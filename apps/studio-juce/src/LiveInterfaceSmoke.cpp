@@ -764,6 +764,9 @@ void livePerformanceModeSmoke(const juce::File& fixture) {
 // #435: preserve the old document, copy all native references, use content
 // identity across imports, and keep the new Show independent on disk.
 void liveManagedMediaSmoke(const juce::File& wave) {
+    liveCheck(live::mediaPathLabel("CON","Item")=="_CON"&&live::mediaPathLabel("A/B:C?","Item")=="A_B_C_"&&
+              live::mediaPathLabel("...","Item")=="Item"&&live::mediaPathLabel("Song. ","Item")=="Song",
+              "Windows-safe readable media labels");
     const auto root=wave.getParentDirectory().getChildFile("managed-media-"+juce::Uuid().toString());
     liveCheck(root.createDirectory().wasOk(),"Create managed media test root");
     const auto one=root.getChildFile("source-a").getChildFile("Drums.wav");
@@ -790,7 +793,7 @@ void liveManagedMediaSmoke(const juce::File& wave) {
         });
         host.attachLivePlayback(first,one);
         const auto firstFile=juce::File(live::playback(host.liveDocument->interfaceState,first)["file"].toString());
-        liveCheck(firstFile.existsAsFile()&&firstFile.isAChildOf(show.getSiblingFile("Media"))&&firstFile!=one,
+        liveCheck(firstFile.existsAsFile()&&firstFile.getParentDirectory()==show.getSiblingFile("Media").getChildFile("Original name")&&firstFile.getFileName()=="Drums.wav"&&firstFile!=one,
                   "Imported WAV is owned by Show");
         host.attachLivePlayback(second,alias);
         liveCheck(live::playback(host.liveDocument->interfaceState,second)["file"].toString()==firstFile.getFullPathName(),
@@ -798,7 +801,7 @@ void liveManagedMediaSmoke(const juce::File& wave) {
         host.editLiveInterface("Save audio version",[&](auto& state){live::saveItem(state,first);});
         host.attachLivePlayback(first,two);
         const auto secondFile=juce::File(live::playback(host.liveDocument->interfaceState,first)["file"].toString());
-        liveCheck(secondFile!=firstFile&&secondFile.getFileName()==firstFile.getFileName()&&secondFile.existsAsFile()&&firstFile.existsAsFile(),
+        liveCheck(secondFile!=firstFile&&secondFile.getParentDirectory()==firstFile.getParentDirectory()&&secondFile.getFileName()=="Drums (2).wav"&&secondFile.existsAsFile()&&firstFile.existsAsFile(),
                   "Different bytes with the same name cannot overwrite an existing asset");
         host.undoLiveInterface();
         liveCheck(live::playback(host.liveDocument->interfaceState,first)["file"].toString()==firstFile.getFullPathName()&&secondFile.existsAsFile(),
@@ -876,7 +879,7 @@ void liveManagedMediaSmoke(const juce::File& wave) {
                   static_cast<double>(live::playback(exportedCopyVersion,exported)["gain"])==-4.,
                   "Save As preserves exported identity, shared current media and saved mix");
         liveCheck(copy!=show&&read.managedMedia&&copied!=secondFile&&savedFile!=firstFile&&
-                  copied.isAChildOf(copy.getSiblingFile("Media"))&&savedFile.isAChildOf(copy.getSiblingFile("Media"))&&
+                  copied.getParentDirectory()==copy.getSiblingFile("Media").getChildFile("Renamed")&&savedFile.isAChildOf(copy.getSiblingFile("Media"))&&
                   mrs::sha256_file(live::mediaFsPath(copied))==mrs::sha256_file(live::mediaFsPath(secondFile))&&
                   mrs::sha256_file(live::mediaFsPath(savedFile))==mrs::sha256_file(live::mediaFsPath(firstFile))&&
                   show.loadFileAsString()==originalBytes&&one.existsAsFile()&&two.existsAsFile(),

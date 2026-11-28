@@ -62,14 +62,45 @@ inline void replaceExportedStemFile(juce::var& state,const juce::String& item,
     put(current,"file",file.getFullPathName());
 }
 
-// Immutable imported media identity is its SHA-256, not an Item name or
-// a display filename. Preserve the original basename for the existing UI.
-// The shared MediaCopy owns publication, verification and rollback.
+// Readable path labels are not identity. Limit each component, preserve Unicode,
+// and reject Windows device names even on non-Windows hosts.
+inline juce::String mediaPathLabel(juce::String label, const juce::String& fallback) {
+    label=label.trim().substring(0,80);
+    for(const auto c:juce::String::fromUTF8("<>:\"/\\|?*"))
+        label=label.replaceCharacter(c,'_');
+    for(juce::juce_wchar c=1;c<32;++c)
+        label=label.replaceCharacter(c,'_');
+    label=label.trim();
+    while(label.endsWithChar('.')||label.endsWithChar(' '))
+        label=label.dropLastCharacters(1);
+    if(label.isEmpty()||label=="."||label=="..")label=fallback;
+    const auto device=label.upToFirstOccurrenceOf(".",false,false).trim().toUpperCase();
+    if(device=="CON"||device=="PRN"||device=="AUX"||device=="NUL"||
+       device=="CONIN$"||device=="CONOUT$"||
+       ((device.startsWith("COM")||device.startsWith("LPT"))&&
+        device.length()==4&&juce::String::fromUTF8("123456789¹²³").containsChar(device[3])))
+        label="_"+label;
+    return label;
+}
+inline bool insideShowMedia(const fs::path& path,const fs::path& root) {
+    const auto relative=path.lexically_relative(root);
+    return !relative.empty()&&!relative.is_absolute()&&*relative.begin()!=".."&&relative!=".";
+}
+inline fs::path mediaComponent(const juce::String& name) {
+    return fs::path(name.toWideCharPointer());
+}
+
+// Stable Item ID -> allocated folder label is Show-level metadata, never
+// part of a Browser saved Item snapshot. A rename does not move live WAVs:
+// shared refs and Undo remain valid. Save As allocates from current names.
+// SHA-256 remains content identity; reuse identical bytes across all Items,
+// including existing hash-named folders. Never follow directory symlinks.
 class ShowMediaCopy {
 public:
     explicit ShowMediaCopy(const juce::File& show)
         : root_(mediaFsPath(show.getParentDirectory())), copies_(root_,false) {}
-    juce::File own(const juce::File& file) {
+    juce::File own(const juce::File& file,juce::var& state,const juce::String& item,
+                   const juce::String& stemName={}) {
         if (!file.existsAsFile() || !file.hasFileExtension("wav"))
             throw std::runtime_error("Missing or unsupported Show WAV: "+file.getFullPathName().toStdString());
         const auto source=mediaFsPath(file);
@@ -77,50 +108,49 @@ public:
         const auto mediaRoot=fs::canonical(root_/"Media");
         if(const auto found=resolved_.find(canonical);found!=resolved_.end())
             return mediaJuceFile(found->second);
-        // A Show's existing files must not be duplicated just because they
-        // predate content-addressed naming (e.g. a portable exported Item).
-        const auto within=canonical.lexically_relative(mediaRoot);
-        if(!within.empty()&&!within.is_absolute()&&*within.begin()!="..") {
-            const auto target=root_/"Media"/within;
+        if(insideShowMedia(canonical,mediaRoot)) {
+            const auto target=root_/"Media"/canonical.lexically_relative(mediaRoot);
             resolved_.emplace(canonical,target);
             return mediaJuceFile(target);
         }
         const auto digest=mrs::sha256_file(canonical);
-        const auto folder=fs::path("Media")/digest;
-        const auto absoluteFolder=root_/folder;
-        if(fs::is_symlink(absoluteFolder))
-            throw std::runtime_error("Show media identity directory must not be a symbolic link");
-        auto relative=folder/source.filename();
-        if(fs::exists(absoluteFolder)) {
-            if(!fs::is_directory(absoluteFolder))
-                throw std::runtime_error("Show media identity directory is not a folder");
-            bool found=false;
-            for(const auto& entry:fs::directory_iterator(absoluteFolder)) {
-                if(entry.is_symlink()||!entry.is_regular_file()||
-                   !mediaJuceFile(entry.path()).hasFileExtension("wav"))
-                    throw std::runtime_error("Unexpected entry in Show media identity directory");
-                // Exactly one content-addressed WAV per digest. A different
-                // name for identical audio reuses the first published file.
-                if(found)throw std::runtime_error("Ambiguous Show media identity directory");
-                found=true;
-                relative=folder/entry.path().filename();
+        const auto bytes=fs::file_size(canonical);
+        // Size is a cheap filter; matching bytes are confirmed by SHA-256.
+        // Do not trust an old directory name or user-edited WAV as a hash.
+        for(auto it=fs::recursive_directory_iterator(mediaRoot),last=fs::recursive_directory_iterator();
+            it!=last;++it) {
+            if(it->is_symlink()) {it.disable_recursion_pending();continue;}
+            if(it->is_directory()) {
+                if(!insideShowMedia(fs::canonical(it->path()),mediaRoot))it.disable_recursion_pending();
+                continue;
             }
+            if(!it->is_regular_file()||!mediaJuceFile(it->path()).hasFileExtension("wav")||
+               it->file_size()!=bytes)continue;
+            const auto existing=fs::canonical(it->path());
+            if(!insideShowMedia(existing,mediaRoot)||mrs::sha256_file(existing)!=digest)continue;
+            const auto target=root_/"Media"/existing.lexically_relative(mediaRoot);
+            resolved_.emplace(canonical,target);
+            return mediaJuceFile(target);
         }
-        const auto destination=copies_.verified(canonical,relative,digest);
+        const auto folder=folderFor(state,item);
+        const auto absoluteFolder=root_/folder;
+        const auto base=mediaPathLabel(stemName.isNotEmpty()?stemName:file.getFileNameWithoutExtension(),"Stem");
+        auto filename=base+".wav";
+        for(int suffix=2;nameExists(absoluteFolder,filename);++suffix) {
+            if(suffix>10000)throw std::runtime_error("Too many WAV name collisions");
+            filename=base+" ("+juce::String(suffix)+").wav";
+        }
+        const auto destination=copies_.verified(canonical,folder/mediaComponent(filename),digest);
         resolved_.emplace(canonical,destination);
         return mediaJuceFile(destination);
     }
     void commit() noexcept { copies_.commit(); }
 
-    // Includes saved Browser snapshots; never lose an audio source that exists
-    // only in a legacy saved version. The new copy has no external WAV refs.
-    void ownAll(juce::var& state, bool savedVersions=true) {
-        const auto bindings=state["performance"]["nativePlayback"];
-        if(bindings.isObject())
-            for(const auto& pair:bindings.getDynamicObject()->getProperties())
-                for(auto row:playbackRows(state,pair.name.toString()))
-                    put(row,"file",own(juce::File(row["file"].toString())).getFullPathName());
-        if(!savedVersions)return;
+    // Includes saved Browser snapshots, but allocates directories using
+    // the CURRENT Item name, not a historical name in a saved snapshot.
+    void ownAll(juce::var& state) {
+        state.getDynamicObject()->removeProperty("mediaFolders");
+        ownBindings(state,state);
         const auto library=state["library"];
         if(library.isObject()) {
             juce::StringArray keys;
@@ -130,12 +160,66 @@ public:
                 auto saved=juce::JSON::parse(library[juce::Identifier(key)].toString());
                 if(!saved["performance"]["nativePlayback"].isObject())continue;
                 validatePlayback(saved);
-                ownAll(saved,false);
+                ownBindings(saved,state);
                 put(map(state,"library"),key,juce::JSON::toString(saved,true,17));
             }
         }
     }
 private:
+    static bool nameExists(const fs::path& directory,const juce::String& name) {
+        if(!fs::exists(directory))return false;
+        if(fs::is_symlink(directory)||!fs::is_directory(directory))
+            throw std::runtime_error("Invalid Show media directory");
+        for(const auto& entry:fs::directory_iterator(directory))
+            if(juce::String(entry.path().filename().wstring().c_str()).equalsIgnoreCase(name))return true;
+        return false;
+    }
+    fs::path folderFor(juce::var& state,const juce::String& id) {
+        const auto item=find(state,"items",id);
+        if(!item.isObject())throw std::runtime_error("Missing Item for Show media");
+        auto& folders=map(state,"mediaFolders");
+        const auto assigned=folders[juce::Identifier(id)].toString();
+        auto label=assigned;
+        const auto used=[&](const juce::String& name) {
+            for(const auto& entry:folders.getDynamicObject()->getProperties())
+                if(entry.name.toString()!=id&&entry.value.toString().equalsIgnoreCase(name))return true;
+            return false;
+        };
+        if(label.isNotEmpty()) {
+            // Existing labels include collision suffixes, so validate against
+            // the complete component, not the 80-character base truncation.
+            if(label.length()>96||label.containsAnyOf("/\\:<>|\"?*")||
+               label=="."||label==".."||label.endsWithChar('.')||label.endsWithChar(' ')||
+               used(label))
+                throw std::runtime_error("Invalid or conflicting Item media folder");
+            const auto base=label.substring(0,80);
+            if(mediaPathLabel(base,"Item")!=base&&label.length()<=80)
+                throw std::runtime_error("Unsafe Item media folder");
+        } else {
+            const auto base=mediaPathLabel(item["name"].toString(),"Item");
+            label=base;
+            for(int suffix=2;used(label)||nameExists(root_/"Media",label);++suffix) {
+                if(suffix>10000)throw std::runtime_error("Too many Item media folder collisions");
+                label=base+" ("+juce::String(suffix)+")";
+            }
+            put(folders,id,label);
+        }
+        const auto relative=fs::path("Media")/mediaComponent(label);
+        const auto absolute=root_/relative;
+        if(fs::is_symlink(absolute)||(fs::exists(absolute)&&
+           (!fs::is_directory(absolute)||!insideShowMedia(fs::canonical(absolute),fs::canonical(root_/"Media")))))
+            throw std::runtime_error("Unsafe Item media directory");
+        return relative;
+    }
+    void ownBindings(juce::var& bindingsState,juce::var& ownerState) {
+        const auto bindings=bindingsState["performance"]["nativePlayback"];
+        if(bindings.isObject())
+            for(const auto& pair:bindings.getDynamicObject()->getProperties()) {
+                const auto id=pair.name.toString();
+                for(auto row:playbackRows(bindingsState,id))
+                    put(row,"file",own(juce::File(row["file"].toString()),ownerState,id).getFullPathName());
+            }
+    }
     fs::path root_;
     mrs::desktop::MediaCopy copies_;
     std::map<fs::path,fs::path> resolved_;

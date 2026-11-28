@@ -1146,7 +1146,7 @@ void Desktop::addLivePlaybackStems(const juce::String &id,const juce::Array<juce
             // A primary lane cannot become a child of a separate Playback group.
             if(target==primary && selected!=primary && used.contains(selected))
                 throw std::runtime_error("Invalid Playback group channel");
-            const auto owned=media?media->own(file):file;
+            const auto owned=media?media->own(file,state,id):file;
             live::bindPlaybackSource(state,id,target,owned.getFullPathName(),false);
             used.insert(target);
         }
@@ -1173,7 +1173,7 @@ void Desktop::attachLivePlayback(const juce::String &id,const juce::File &file,
             throw std::runtime_error("Playback channel was removed");
         selected=requested.isNotEmpty()?requested:primary;
         live::ensureIndependentPlaybackTarget(state,id,selected);
-        const auto owned=media?media->own(file):file;
+        const auto owned=media?media->own(file,state,id):file;
         auto existing=live::playbackStem(state,id,live::playbackStemForChannel(state,id,selected));
         if(existing.isObject()&&live::playbackChannelId(state,existing)==selected&&
            live::named(existing["exportedStemId"]))
@@ -1208,7 +1208,7 @@ void Desktop::commitLiveRelink(const juce::String& item,const juce::String& stem
     auto media=live::beginOwnedMedia(*liveDocument,liveFile);
     editLiveInterface("Relink Playback WAV",[&](auto& state){auto row=live::playbackStem(state,item,stem);
         if(!row.isObject())throw std::runtime_error("Playback source was removed");
-        const auto owned=media?media->own(file):file;
+        const auto owned=media?media->own(file,state,item):file;
         if(live::named(row["exportedStemId"]))live::replaceExportedStemFile(state,item,row,owned);
         else live::put(row,"file",owned.getFullPathName());
     });
