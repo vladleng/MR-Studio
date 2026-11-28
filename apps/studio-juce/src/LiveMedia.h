@@ -64,10 +64,11 @@ inline void replaceExportedStemFile(juce::var& state,const juce::String& item,
 
 // Readable path labels are not identity. Limit each component, preserve Unicode,
 // and reject Windows device names even on non-Windows hosts.
-inline juce::String mediaPathLabel(juce::String label, const juce::String& fallback) {
-    label=label.trim().substring(0,80);
-    for(const auto c:juce::String::fromUTF8("<>:\"/\\|?*"))
-        label=label.replaceCharacter(c,'_');
+inline juce::String mediaPathLabel(juce::String label, const juce::String& fallback,int limit=80) {
+    label=label.trim().substring(0,limit);
+    const auto forbidden=juce::String::fromUTF8("<>:\"/\\|?*");
+    for(int i=0;i<forbidden.length();++i)
+        label=label.replaceCharacter(forbidden[i],'_');
     for(juce::juce_wchar c=1;c<32;++c)
         label=label.replaceCharacter(c,'_');
     label=label.trim();
@@ -78,7 +79,8 @@ inline juce::String mediaPathLabel(juce::String label, const juce::String& fallb
     if(device=="CON"||device=="PRN"||device=="AUX"||device=="NUL"||
        device=="CONIN$"||device=="CONOUT$"||
        ((device.startsWith("COM")||device.startsWith("LPT"))&&
-        device.length()==4&&juce::String::fromUTF8("123456789¹²³").containsChar(device[3])))
+        device.length()==4&&((device[3]>='1'&&device[3]<='9')||
+        device[3]==0xb9||device[3]==0xb2||device[3]==0xb3)))
         label="_"+label;
     return label;
 }
@@ -186,15 +188,9 @@ private:
             return false;
         };
         if(label.isNotEmpty()) {
-            // Existing labels include collision suffixes, so validate against
-            // the complete component, not the 80-character base truncation.
-            if(label.length()>96||label.containsAnyOf("/\\:<>|\"?*")||
-               label=="."||label==".."||label.endsWithChar('.')||label.endsWithChar(' ')||
-               used(label))
+            // Validate the complete allocated component (including suffix).
+            if(label.length()>96||mediaPathLabel(label,"Item",96)!=label||used(label))
                 throw std::runtime_error("Invalid or conflicting Item media folder");
-            const auto base=label.substring(0,80);
-            if(mediaPathLabel(base,"Item")!=base&&label.length()<=80)
-                throw std::runtime_error("Unsafe Item media folder");
         } else {
             const auto base=mediaPathLabel(item["name"].toString(),"Item");
             label=base;
