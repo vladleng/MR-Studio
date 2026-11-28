@@ -321,7 +321,7 @@ jobs:
           if($profileExit -or $separationExit){throw "CTest failed ($env:CHECK_SCOPE); profile=$profileExit separation=$separationExit"}
       - name: VST3 and ARA host contracts
         id: host
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && (env.CHECK_SCOPE == 'studio' || env.CHECK_SCOPE == 'studio-live' || env.CHECK_SCOPE == 'profile') }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.stage.outcome == 'success' && (env.CHECK_SCOPE == 'studio' || env.CHECK_SCOPE == 'studio-live' || env.CHECK_SCOPE == 'profile') }}
         shell: pwsh
         run: |
           $pattern=if($env:BUILD_ARA -eq 'true'){'^(vst3_.*|midi_(live|recording|clips)|ara_.*|ai_ara|juce_ara_editor)$'}else{'^(vst3_.*|midi_(live|recording|clips))$'}
@@ -329,7 +329,7 @@ jobs:
           if($LASTEXITCODE){throw 'Host contracts failed'}
       - name: Offline audio export contracts
         id: export
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && (env.CHECK_SCOPE == 'studio' || env.CHECK_SCOPE == 'studio-live' || env.CHECK_SCOPE == 'profile') }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.stage.outcome == 'success' && (env.CHECK_SCOPE == 'studio' || env.CHECK_SCOPE == 'studio-live' || env.CHECK_SCOPE == 'profile') }}
         shell: pwsh
         run: |
           ctest --test-dir build/windows -C Release --output-on-failure --no-tests=error -R '^(desktop_(offline_export|reverb|cab_collection|cab_combo)|audio_(reverb_library|mp3_export)|processing_(reverb|rig)|juce_export_audio)$'
@@ -339,7 +339,7 @@ jobs:
           }
       - name: Stretch foundation evidence (synthetic, not ASIO)
         id: stretch
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && env.CHECK_SCOPE != 'live' && env.CHECK_SCOPE != 'separation' && env.CHECK_SCOPE != 'separation-ui' && env.CHECK_SCOPE != 'studio' && env.CHECK_SCOPE != 'studio-ui' && env.CHECK_SCOPE != 'studio-live' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.stage.outcome == 'success' && env.CHECK_SCOPE != 'live' && env.CHECK_SCOPE != 'separation' && env.CHECK_SCOPE != 'separation-ui' && env.CHECK_SCOPE != 'studio' && env.CHECK_SCOPE != 'studio-ui' && env.CHECK_SCOPE != 'studio-live' }}
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force build/stretch-evidence | Out-Null
@@ -429,7 +429,7 @@ jobs:
 
   package:
     needs: [plan, studio]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.studio.result == 'success' && needs.studio.outputs.scope != 'separation' && needs.studio.outputs.payload_id != '' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.studio.result == 'success' && needs.studio.outputs.scope != 'separation' }}
     runs-on: windows-2022
     timeout-minutes: 10
     env:
@@ -458,6 +458,35 @@ jobs:
           if($LASTEXITCODE -or $current -ne $env:SOURCE_SHA){throw 'Candidate ref advanced; select the current SHA'}
           $checked=git rev-parse HEAD
           if($LASTEXITCODE -or $checked -ne $env:SOURCE_SHA){throw 'Candidate checkout SHA mismatch'}
+      - name: Require verified package input artifact
+        env:
+          INPUT_ARTIFACT_ID: ${{ needs.studio.outputs.payload_id }}
+        shell: pwsh
+        run: |
+          if($env:INPUT_ARTIFACT_ID -notmatch '^[0-9]+
+        with:
+          artifact-ids: ${{ needs.studio.outputs.payload_id }}
+          path: build/package-input
+          merge-multiple: true
+      - name: Package development acceptance candidate
+        shell: pwsh
+        run: ./tools/ci/Package-Windows.ps1 -PreparedInput build/package-input -Ara:($env:BUILD_ARA -eq 'true') -StudioOnly:($env:STUDIO_ONLY -eq 'true') -LiveOnly:($env:CHECK_SCOPE -eq 'live')
+      - name: Reject superseded upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $current=gh api "repos/$env:GITHUB_REPOSITORY/commits/$env:SOURCE_REF" --jq .sha
+          if($LASTEXITCODE -or $current -ne $env:SOURCE_SHA){throw 'Candidate ref advanced; select the current SHA'}
+      - name: Upload Windows runtime
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ${{ env.RELEASE_ARTIFACT_VERSION }}-Windows-${{ needs.plan.outputs.sha }}-ara-${{ needs.studio.outputs.ara }}
+          path: build/package/
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true
+){throw 'Verified packaging artifact missing'}
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           artifact-ids: ${{ needs.studio.outputs.payload_id }}

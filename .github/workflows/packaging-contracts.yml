@@ -1,0 +1,64 @@
+name: Packaging contracts (no application build)
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/packaging-contracts.yml'
+      - '.github/workflows/audio-engine.yml'
+      - 'tools/ci/Package-*.ps1'
+      - 'tools/ci/verify_package_versions.py'
+      - 'tests/test_package_*.py'
+      - 'tests/test_package_*.ps1'
+      - 'cmake/Juce.cmake'
+      - 'CMakeLists.txt'
+      - 'apps/studio-desktop/include/mrs/version.hpp'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  producer:
+    runs-on: windows-2022
+    timeout-minutes: 5
+    outputs:
+      payload: ${{ steps.artifact.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Source and configure version regression
+        shell: pwsh
+        run: |
+          python -m unittest discover -s tests -p test_package_versions.py
+          if($LASTEXITCODE){throw 'Packaging version regression failed'}
+          $line=Get-Content .github/workflows/audio-engine.yml | Where-Object {$_ -match '^  RELEASE_BANNER:'}
+          if($line -notmatch "^  RELEASE_BANNER: '(.+)'$"){throw 'Missing release banner'}
+          python tools/ci/verify_package_versions.py --banner $Matches[1]
+          if($LASTEXITCODE){throw 'Packaging source preflight failed'}
+      - name: Payload allowlist and integrity regression
+        shell: pwsh
+        run: ./tests/test_package_inputs.ps1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        id: artifact
+        with:
+          name: synthetic-package-contract-${{ github.run_attempt }}
+          path: build/packaging-contract-input/
+          if-no-files-found: error
+          retention-days: 3
+  consumer:
+    needs: producer
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ needs.producer.outputs.payload }}
+          path: build/packaging-contract-input
+          merge-multiple: true
+      - name: Verify same-run artifact on clean runner
+        shell: pwsh
+        run: ./tests/test_package_inputs.ps1 -Consume

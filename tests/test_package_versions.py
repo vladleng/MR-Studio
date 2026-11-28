@@ -20,6 +20,9 @@ class PackageVersionTests(unittest.TestCase):
         (self.root / "CMakeLists.txt").write_text('project(MoonRiverStudio VERSION "${MRS_STUDIO_BINARY_VERSION}" LANGUAGES C CXX)\n'
                                                   'set(MRS_LIVE_BINARY_VERSION "${CMAKE_MATCH_2}")\n')
         self.banner = "MR Studio 0.14.1-fix3 / MR Live 0.9.4 — Windows Release"
+        self.workflow = self.root / ".github/workflows/audio-engine.yml"
+        self.workflow.parent.mkdir(parents=True)
+        self.workflow.write_text("run-name: " + self.banner + "\n", encoding="utf-8")
 
     def test_canonical(self):
         self.assertEqual(validate_sources(self.root, self.banner),
@@ -33,6 +36,11 @@ class PackageVersionTests(unittest.TestCase):
     def test_banner_mismatch(self):
         with self.assertRaisesRegex(ValueError, "release banner"):
             validate_sources(self.root, self.banner.replace("0.9.4", "0.9.3"))
+
+    def test_stale_run_name(self):
+        self.workflow.write_text("run-name: " + self.banner.replace("0.9.4", "0.9.3"), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "workflow run-name"):
+            validate_sources(self.root, self.banner)
 
     def write_info(self, target, version):
         path = self.root / (target + "_artefacts") / "JuceLibraryCode" / "Info.txt"

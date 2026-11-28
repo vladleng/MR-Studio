@@ -51,7 +51,7 @@ function Assert-PackageInputs($Inputs) {
 function Get-PayloadHashes([string]$Root, $Inputs) {
     foreach($name in $Inputs.Keys){
         $file=Get-Item -LiteralPath (Join-Path $Root $name)
-        if($file.PSIsContainer -or $file.Attributes -band [IO.FileAttributes]::ReparsePoint){throw "Invalid payload file: $name"}
+        if($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw "Invalid payload file: $name"}
         @{name=$name;bytes=$file.Length;sha256=(Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash}
     }
 }
@@ -71,7 +71,7 @@ function Assert-PreparedPayload([string]$Root, $Inputs, [string]$Sha, [bool]$Ara
         if(!$Inputs.Contains($item.name) -or !$seen.Add($item.name)){throw "Unexpected or duplicate payload entry: $($item.name)"}
         $path=Join-Path $payload $item.name
         $file=Get-Item -LiteralPath $path
-        if($file.PSIsContainer -or $file.Attributes -band [IO.FileAttributes]::ReparsePoint -or
+        if($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
            $file.Length -ne $item.bytes -or (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -cne $item.sha256){
             throw "Staged payload integrity mismatch: $($item.name)"
         }

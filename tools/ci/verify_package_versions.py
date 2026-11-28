@@ -17,8 +17,8 @@ def require(condition, message):
 
 
 def validate_sources(root, banner):
-    header = (root / "apps/studio-desktop/include/mrs/version.hpp").read_text()
-    juce = (root / "cmake/Juce.cmake").read_text()
+    header = (root / "apps/studio-desktop/include/mrs/version.hpp").read_text(encoding="utf-8")
+    juce = (root / "cmake/Juce.cmake").read_text(encoding="utf-8")
     versions = {}
     for product, (symbol, target, variable) in PRODUCTS.items():
         matches = re.findall(r'(?m)^inline constexpr std::string_view ' + symbol
@@ -32,7 +32,15 @@ def validate_sources(root, banner):
                                   + r"\s+VERSION\s+(\S+)", juce)
         require(declarations == [variable], f"{target}: must derive VERSION from {variable}")
         versions[product] = version.split("-")[0]
-    cmake = (root / "CMakeLists.txt").read_text()
+    workflow = (root / ".github/workflows/audio-engine.yml").read_text(encoding="utf-8")
+    run_names = [line for line in workflow.splitlines() if line.startswith("run-name:")]
+    require(len(run_names) == 1, "Missing/ambiguous Release run-name")
+    for name, product in (("MR Studio", "studio"), ("MR Live", "live")):
+        labels = re.findall(name + r" (" + VERSION + r")(?![\w.-])", run_names[0])
+        banner_version = re.search(name + r" (" + VERSION + r")", banner).group(1)
+        require(labels and all(label == banner_version for label in labels),
+                f"{name}: workflow run-name differs from release banner")
+    cmake = (root / "CMakeLists.txt").read_text(encoding="utf-8")
     require('project(MoonRiverStudio VERSION "${MRS_STUDIO_BINARY_VERSION}"' in cmake,
             "Studio project must use canonical numeric version")
     require('set(MRS_LIVE_BINARY_VERSION "${CMAKE_MATCH_2}")' in cmake,
@@ -47,7 +55,7 @@ def validate_configured(build, versions, scope):
         if product == "live" and scope in {"studio", "studio-ui", "separation", "separation-ui"}:
             continue
         info = build / (target + "_artefacts") / "JuceLibraryCode" / "Info.txt"
-        records = info.read_text().split("\x1e")
+        records = info.read_text(encoding="utf-8").split("\x1e")
         expected = versions[product]
         for key in ("VERSION", "BUILD_VERSION"):
             actual = [record.split("\x1f", 1)[1] for record in records
