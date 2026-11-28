@@ -69,6 +69,72 @@ inline ShowContextSong studioExportContext(const mrs::Project& project,mrs::Samp
     return result;
 }
 
+// Build the new Item on a detached copy. The caller retains the media
+// transaction and is responsible for locking/revalidating the target before
+// any publication. No Setlist entries or active selection are changed.
+struct StudioExportAppend {
+    LiveDocument document;
+    juce::String itemId;
+};
+inline StudioExportAppend appendStudioExportItem(const LiveDocument& target,
+        const mrs::Project& project,mrs::Sample begin,mrs::Sample end,
+        const juce::String& title,std::span<const mrs::Id> selected,
+        const juce::File& stagedDirectory,bool includeSections=true,bool includeChords=true) {
+    if(!target.managedMedia||!target.projects.empty())
+        throw std::runtime_error("Save the target as a native managed Show before direct export");
+    if(!named(juce::var(title))||selected.empty()||selected.size()>32)
+        throw std::runtime_error("Choose an Item name and 1..32 stems");
+    auto context=studioExportContext(project,begin,end,title);
+    auto candidate=target.clone();
+    candidate.ensureInterface();
+    auto& show=candidate.interfaceState;
+    std::vector<juce::String> names;
+    std::vector<mrs::Id> usedTracks;
+    for(const auto& id:selected) {
+        const auto track=std::find_if(project.tracks.begin(),project.tracks.end(),
+            [&](const auto& t){return t.id==id;});
+        if(track==project.tracks.end()||std::find(usedTracks.begin(),usedTracks.end(),id)!=usedTracks.end())
+            throw std::runtime_error("Missing or duplicate selected track");
+        usedTracks.push_back(id);
+        names.push_back(juce::String::fromUTF8(track->name.c_str()));
+    }
+    // Reuse the Show's primary Playback and compatible named child channels.
+    // Never rename/reconfigure an existing channel. New shared channels use
+    // the normal addChannel contract (empty track slots in existing Items).
+    auto primary=primaryPlaybackId(show);
+    if(primary.isEmpty())primary=addChannel(show,"Playback","Playback");
+    std::vector<juce::String> channels{primary};
+    for(std::size_t i=1;i<names.size();++i) {
+        juce::String channel;
+        for(const auto& entry:*show["channels"].getArray()) {
+            const auto id=entry["id"].toString();
+            if(entry["type"].toString()=="Playback"&&entry["playbackParent"].toString()==primary&&
+               !static_cast<bool>(entry["playbackIndependent"])&&entry["name"].toString()==names[i]&&
+               std::find(channels.begin(),channels.end(),id)==channels.end()) {
+                channel=id;break;
+            }
+        }
+        if(channel.isEmpty()) {
+            channel=addChannel(show,"Playback",names[i]);
+            put(require(show,"channels",channel),"playbackParent",primary);
+        }
+        channels.push_back(channel);
+    }
+    context.targetItemId=addItem(show,title);
+    put(require(show,"items",context.targetItemId),"meter",context.sourceMeter);
+    applyShowContext(show,context,{includeSections,true,includeChords,true});
+    put(require(show,"items",context.targetItemId),"duration",static_cast<double>(end-begin)/project.sample_rate);
+    for(std::size_t i=0;i<selected.size();++i) {
+        const auto staged=stagedDirectory.getChildFile("stem-"+juce::String(static_cast<int>(i+1))+".wav");
+        bindPlaybackSource(show,context.targetItemId,channels[i],staged.getFullPathName(),false);
+        auto row=playbackStem(show,context.targetItemId,playbackStemForChannel(show,context.targetItemId,channels[i]));
+        put(row,"exportedStemId",juce::String::fromUTF8(selected[i].value.c_str()));
+    }
+    saveItem(show,context.targetItemId);
+    candidate.validate();
+    return {std::move(candidate),context.targetItemId};
+}
+
 // Prepare a detached document on the UI owner. Its file references are
 // relative to the eventual export folder, and the existing serializer
 // preserves that relationship in both working and Browser saved versions.

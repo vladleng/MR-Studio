@@ -2946,6 +2946,34 @@ void exportAudioSmoke(){
     const auto saved=juce::JSON::parse(exported.interfaceState["library"][juce::Identifier(item)].toString());
     check(live::playback(saved,item)["exportedStemId"]==rows[0]["exportedStemId"],"saved export version retains media identity");
     check(exported.interfaceState["setlists"][0]["entries"].size()==0,"export does not insert performance entry");
+    // Direct export preparation must preserve the target's existing contents
+    // and selection, including saved snapshots, while adding a distinct Item.
+    auto target=exported.clone();target.managedMedia=true;
+    live::insertEntry(target.interfaceState,item);
+    live::put(target.interfaceState,"currentItem",item);
+    const auto oldState=target.signature();
+    const auto oldItem=live::find(target.interfaceState,"items",item).clone();
+    const auto oldChannels=target.interfaceState["channels"].clone();
+    const auto oldLibrary=target.interfaceState["library"][juce::Identifier(item)];
+    const auto oldLists=target.interfaceState["setlists"].clone();
+    const auto prepared=live::appendStudioExportItem(target,*d.project(),0,96000,
+        "backing",stems->selectedTracks(),stemFile.getParentDirectory(),false,false);
+    check(target.signature()==oldState&&prepared.itemId!=item,"append creates detached Item with stable distinct identity");
+    const auto& appended=prepared.document.interfaceState;
+    check(appended["items"].size()==2&&appended["currentItem"].toString()==item&&
+          live::sameShowValue(appended["setlists"],oldLists)&&live::sameShowValue(appended["channels"],oldChannels)&&
+          live::sameShowValue(live::find(appended,"items",item),oldItem)&&
+          appended["library"][juce::Identifier(item)]==oldLibrary,
+          "direct export keeps existing Item, channel, Browser snapshot, Setlist and selection");
+    const auto appendedRows=live::playbackRows(appended,prepared.itemId);
+    check(appendedRows.size()==1&&appendedRows[0]["exportedStemId"]==rows[0]["exportedStemId"]&&
+          live::find(appended,"items",prepared.itemId)["name"].toString()=="backing",
+          "new Item retains source identity without replacing a same-name Item");
+    bool rejected=false;
+    try{auto legacy=target.clone();legacy.managedMedia=false;
+        (void)live::appendStudioExportItem(legacy,*d.project(),0,96000,"backing",stems->selectedTracks(),stemFile.getParentDirectory());
+    }catch(const std::exception&){rejected=true;}
+    check(rejected&&target.signature()==oldState,"legacy target requires Save As before direct export");
     check(d.app.services().projects->state().project==before.project,"stem export preserves project");
     d.exportWindow->closeButtonPressed();
 }
