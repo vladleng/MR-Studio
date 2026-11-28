@@ -59,6 +59,10 @@ jobs:
           REQUEST_INTEGRATION: ${{ inputs.integration }}
           REQUEST_ARA: ${{ inputs.ara }}
         run: python3 tools/ci/candidate_request.py
+      - name: Packaging source preflight
+        run: |
+          python3 -m unittest discover -s tests -p test_package_versions.py
+          python3 tools/ci/verify_package_versions.py --banner "$RELEASE_BANNER"
       - name: Reuse completed evidence and schedule only missing checks
         id: evidence
         env:
@@ -130,6 +134,14 @@ jobs:
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.preflight.result == 'success' }}
     runs-on: windows-2022
     timeout-minutes: 60
+    outputs:
+      scope: ${{ steps.live_scope.outputs.scope }}
+      ara: ${{ steps.live_scope.outputs.ara }}
+      studio_only: ${{ steps.live_scope.outputs.studio_only }}
+      studio_version: ${{ steps.live_scope.outputs.studio_version }}
+      live_version: ${{ steps.live_scope.outputs.live_version }}
+      artifact_version: ${{ steps.live_scope.outputs.artifact_version }}
+      payload_id: ${{ steps.payload.outputs.artifact-id }}
     env:
       # Studio PR/push profiles retain ARA2 ON by default. The targeted Live
       # scope forces ARA2 OFF before SDK acquisition, configure and packaging.
@@ -190,7 +202,17 @@ jobs:
           "BUILD_ARA=$buildAra" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "ara=$buildAra" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "scope=$scope" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "studio_only=$($studioOnly.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "studio_version=$studioVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "live_version=$liveVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "artifact_version=$artifactVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           Write-Host "Check scope: $scope; ARA build: $buildAra"
+      - name: Check repository package inputs before SDK download
+        if: env.CHECK_SCOPE != 'separation'
+        shell: pwsh
+        run: |
+          . ./tools/ci/Package-Inputs.ps1
+          Assert-PackageInputs (Get-PackageInputs 'build/windows' ($env:CHECK_SCOPE -eq 'live') ($env:STUDIO_ONLY -eq 'true') ($env:BUILD_ARA -eq 'true') 'source')
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: build/sdk
@@ -226,6 +248,14 @@ jobs:
       - name: Configure JUCE VST3 ASIO
         shell: pwsh
         run: ./tools/ci/Configure-Windows.ps1 -Ara:($env:BUILD_ARA -eq 'true') -StudioOnly:($env:STUDIO_ONLY -eq 'true')
+      - name: Packaging configure preflight
+        if: env.CHECK_SCOPE != 'separation'
+        shell: pwsh
+        run: |
+          python tools/ci/verify_package_versions.py --banner $env:RELEASE_BANNER --build build/windows --scope $env:CHECK_SCOPE
+          if($LASTEXITCODE){throw 'JUCE configured resource version mismatch'}
+          . ./tools/ci/Package-Inputs.ps1
+          Assert-PackageInputs (Get-PackageInputs 'build/windows' ($env:CHECK_SCOPE -eq 'live') ($env:STUDIO_ONLY -eq 'true') ($env:BUILD_ARA -eq 'true') 'configured')
       - name: Build Release
         id: build
         shell: pwsh
@@ -247,6 +277,11 @@ jobs:
           }
           & cmake @args
           if($LASTEXITCODE){throw 'Release build failed'}
+      - name: Stage and verify package binaries before tests
+        id: stage
+        if: env.CHECK_SCOPE != 'separation'
+        shell: pwsh
+        run: ./tools/ci/Package-Windows.ps1 -StageOnly -Output build/package-input -Ara:($env:BUILD_ARA -eq 'true') -StudioOnly:($env:STUDIO_ONLY -eq 'true') -LiveOnly:($env:CHECK_SCOPE -eq 'live')
       - name: Test profile
         id: test
         shell: pwsh
@@ -340,22 +375,25 @@ jobs:
           if($LASTEXITCODE -or $current -ne $env:SOURCE_SHA){throw 'Candidate ref advanced; select the current SHA'}
           $checked=git rev-parse HEAD
           if($LASTEXITCODE -or $checked -ne $env:SOURCE_SHA){throw 'Candidate checkout SHA mismatch'}
-      - name: Package development acceptance candidate
-        id: package
-        if: success() && steps.build.outcome == 'success' && steps.test.outcome == 'success' && steps.current.outcome == 'success' && env.CHECK_SCOPE != 'separation'
+      - name: Confirm tested binaries match staged payload
+        if: success() && steps.stage.outcome == 'success' && steps.test.outcome == 'success' && steps.current.outcome == 'success'
         shell: pwsh
-        env:
-          CI_TEST_RESULT: ${{ steps.test.outcome == 'success' && (steps.host.outcome == 'success' || steps.host.outcome == 'skipped') && (steps.export.outcome == 'success' || steps.export.outcome == 'skipped') && 'success' || 'failure' }}
-          CI_CHECK_SCOPE: ${{ env.CHECK_SCOPE }}
-        run: ./tools/ci/Package-Windows.ps1 -Ara:($env:BUILD_ARA -eq 'true') -StudioOnly:($env:STUDIO_ONLY -eq 'true') -LiveOnly:($env:CHECK_SCOPE -eq 'live')
-      - name: Upload Windows runtime
-        if: always() && steps.package.outcome == 'success'
+        run: |
+          . ./tools/ci/Package-Inputs.ps1
+          $inputs=Get-PackageInputs 'build/windows' ($env:CHECK_SCOPE -eq 'live') ($env:STUDIO_ONLY -eq 'true') ($env:BUILD_ARA -eq 'true') 'build'
+          $manifest=Assert-PreparedPayload 'build/package-input' $inputs $env:SOURCE_SHA ($env:BUILD_ARA -eq 'true')
+          foreach($entry in $manifest.files){
+            if((Get-FileHash -LiteralPath $inputs[$entry.name] -Algorithm SHA256).Hash -cne $entry.sha256){throw "Package input changed during tests: $($entry.name)"}
+          }
+      - name: Preserve verified packaging inputs (not an acceptance package)
+        id: payload
+        if: success() && steps.stage.outcome == 'success' && steps.test.outcome == 'success' && steps.current.outcome == 'success'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: ${{ env.RELEASE_ARTIFACT_VERSION }}-Windows-${{ needs.plan.outputs.sha }}-ara-${{ steps.live_scope.outputs.ara }}
-          path: build/package/
+          name: package-input-${{ needs.plan.outputs.sha }}-ara-${{ steps.live_scope.outputs.ara }}-attempt-${{ github.run_attempt }}
+          path: build/package-input/
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 3
       - name: Upload symbols
         if: always() && steps.build.outcome == 'success' && steps.current.outcome == 'success' && env.CHECK_SCOPE != 'separation'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -388,3 +426,58 @@ jobs:
             build/windows/*failure*.txt
             build/windows/validation/**/*failure*.txt
           if-no-files-found: warn
+
+  package:
+    needs: [plan, studio]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.studio.result == 'success' && needs.studio.outputs.scope != 'separation' && needs.studio.outputs.payload_id != '' }}
+    runs-on: windows-2022
+    timeout-minutes: 10
+    env:
+      CHECK_SCOPE: ${{ needs.studio.outputs.scope }}
+      INTEGRATION: ${{ needs.plan.outputs.integration }}
+      SOURCE_SHA: ${{ needs.plan.outputs.sha }}
+      SOURCE_REF: ${{ needs.plan.outputs.ref }}
+      BUILD_ARA: ${{ needs.studio.outputs.ara }}
+      STUDIO_ONLY: ${{ needs.studio.outputs.studio_only }}
+      MR_STUDIO_VERSION: ${{ needs.studio.outputs.studio_version }}
+      MR_LIVE_VERSION: ${{ needs.studio.outputs.live_version }}
+      RELEASE_ARTIFACT_VERSION: ${{ needs.studio.outputs.artifact_version }}
+      CI_TEST_RESULT: success
+      CI_CHECK_SCOPE: ${{ needs.studio.outputs.scope }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ needs.plan.outputs.sha }}
+      - name: Reject superseded package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $current=gh api "repos/$env:GITHUB_REPOSITORY/commits/$env:SOURCE_REF" --jq .sha
+          if($LASTEXITCODE -or $current -ne $env:SOURCE_SHA){throw 'Candidate ref advanced; select the current SHA'}
+          $checked=git rev-parse HEAD
+          if($LASTEXITCODE -or $checked -ne $env:SOURCE_SHA){throw 'Candidate checkout SHA mismatch'}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ needs.studio.outputs.payload_id }}
+          path: build/package-input
+          merge-multiple: true
+      - name: Package development acceptance candidate
+        shell: pwsh
+        run: ./tools/ci/Package-Windows.ps1 -PreparedInput build/package-input -Ara:($env:BUILD_ARA -eq 'true') -StudioOnly:($env:STUDIO_ONLY -eq 'true') -LiveOnly:($env:CHECK_SCOPE -eq 'live')
+      - name: Reject superseded upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $current=gh api "repos/$env:GITHUB_REPOSITORY/commits/$env:SOURCE_REF" --jq .sha
+          if($LASTEXITCODE -or $current -ne $env:SOURCE_SHA){throw 'Candidate ref advanced; select the current SHA'}
+      - name: Upload Windows runtime
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ${{ env.RELEASE_ARTIFACT_VERSION }}-Windows-${{ needs.plan.outputs.sha }}-ara-${{ needs.studio.outputs.ara }}
+          path: build/package/
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true
