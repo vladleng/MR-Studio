@@ -72,7 +72,8 @@ class ExistingEvidenceTests(unittest.TestCase):
         self.assertIn("!startsWith(github.event.changes.title.from, '[candidate:')", release)
         self.assertIn('needs: [plan, preflight]', release)
         self.assertIn("needs.plan.result == 'success' && needs.preflight.result == 'success'", release)
-        self.assertIn("id: package\n        if: success()", release)
+        self.assertIn("  package:\n    needs: [plan, studio]", release)
+        self.assertIn("needs.plan.result == 'success' && needs.studio.result == 'success' && needs.studio.outputs.scope != 'separation'", release)
         self.assertIn('python3 tools/ci/verify_ci_evidence.py', release)
         for name in WORKFLOWS:
             self.assertIn("needs.plan.outputs.automatic == 'true' && needs.plan.outputs.need_" + name + " == 'true'", release)
@@ -163,7 +164,33 @@ class ExistingEvidenceTests(unittest.TestCase):
         release = Path('.github/workflows/audio-engine.yml').read_text()
         for step in ('host', 'export'):
             self.assertIn("id: " + step + "\n        if: ${{ !cancelled() && steps.build.outcome == 'success'", release)
-        self.assertIn("id: package\n        if: success()", release)
+        self.assertIn("  package:\n    needs: [plan, studio]", release)
+        self.assertIn("needs.plan.result == 'success' && needs.studio.result == 'success' && needs.studio.outputs.scope != 'separation'", release)
+
+    def test_package_job_consumes_only_verified_same_run_payload(self):
+        release = Path('.github/workflows/audio-engine.yml').read_text()
+        producer, consumer = release.split('\n  package:\n')
+        self.assertIn('payload_id: ${{ steps.payload.outputs.artifact-id }}', producer)
+        self.assertIn("id: payload\n        if: success() && steps.stage.outcome == 'success' && steps.test.outcome == 'success' && steps.current.outcome == 'success'", producer)
+        self.assertIn('retention-days: 3', producer)
+        self.assertIn('Confirm tested binaries match staged payload', producer)
+        self.assertLess(producer.index('id: stage'), producer.index('id: test'))
+        self.assertLess(producer.index('id: test'), producer.index('id: payload'))
+        self.assertNotIn('Package development acceptance candidate', producer)
+        self.assertIn('needs: [plan, studio]', consumer)
+        self.assertIn("needs.studio.result == 'success'", consumer)
+        self.assertIn('INPUT_ARTIFACT_ID: ${{ needs.studio.outputs.payload_id }}', consumer)
+        self.assertIn("if($env:INPUT_ARTIFACT_ID -notmatch '^[0-9]+$'){throw 'Verified packaging artifact missing'}", consumer)
+        self.assertIn('artifact-ids: ${{ needs.studio.outputs.payload_id }}', consumer)
+        self.assertIn('Package-Windows.ps1 -PreparedInput build/package-input', consumer)
+        self.assertIn('CI_TEST_RESULT: success', consumer)
+        for step in ('Require verified package input artifact', 'Package development acceptance candidate',
+                     'Reject superseded upload', 'Upload Windows runtime'):
+            self.assertEqual(consumer.count('- name: ' + step), 1)
+        self.assertEqual(consumer.count('uses: actions/download-artifact@'), 1)
+        self.assertNotIn('Build Release', consumer)
+        self.assertNotIn('cmake --build', consumer)
+        self.assertNotIn('ctest ', consumer)
 
     def test_newer_studio_gui_does_not_hide_live_evidence(self):
         self.data['gui']['checks'].append('gui-live')
