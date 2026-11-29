@@ -635,7 +635,7 @@ catch(const std::exception& error){
 }
 void Desktop::saveLiveAs(const juce::File& requested) try {
     if(!standaloneLive||!liveDocument)throw std::runtime_error("Open a native Show first");
-    if(app.recording()||app.engine()->state().playback==mrs::PlaybackState::playing||
+    if(app.recording()||app.engine()->state().playback!=mrs::PlaybackState::stopped||
        livePlaybackLoading||livePendingItem.isNotEmpty()||liveAutoToken)
         throw std::runtime_error("Stop Playback and finish the Item switch before Save As");
     if(songDirty()&&!transientLiveRuntime())
@@ -831,7 +831,7 @@ void Desktop::confirmDeleteLiveItem(const juce::String& id) {
         throw std::runtime_error("Item no longer exists");
     if(liveFile==juce::File()||documentDirty())
         throw std::runtime_error("Save the Show first before permanently deleting an Item");
-    if(app.recording()||app.engine()->state().playback==mrs::PlaybackState::playing||
+    if(app.recording()||app.engine()->state().playback!=mrs::PlaybackState::stopped||
        livePlaybackLoading||livePendingItem.isNotEmpty()||liveAutoToken)
         throw std::runtime_error("Stop Playback and finish the Item switch before deleting");
     const auto& state=liveDocument->interfaceState;
@@ -857,7 +857,7 @@ void Desktop::deleteLiveItem(const juce::String& id) {
        liveFile==juce::File()||!liveShowLease||!liveShowLease->matches(liveFile))
         throw std::runtime_error("Save a native Show before deleting an Item");
     if(documentDirty())throw std::runtime_error("Save Show changes before deleting an Item");
-    if(app.recording()||app.engine()->state().playback==mrs::PlaybackState::playing||
+    if(app.recording()||app.engine()->state().playback!=mrs::PlaybackState::stopped||
        livePlaybackLoading||livePendingItem.isNotEmpty()||liveAutoToken||busyGesture())
         throw std::runtime_error("Stop Playback and finish pending edits before deleting an Item");
     const auto media=live::deletedItemMedia(*liveDocument,liveFile,id);
@@ -3386,6 +3386,44 @@ void exportAudioSmoke(){
           updatedDirect.interfaceState["setlists"][0]["entries"].size()==0&&
           live::playbackRows(updatedDirect.interfaceState,directId)[0]["file"]==directFile.getFullPathName()&&
           !stems->start.isEnabled(),"#437 modal Update preserves Item identity and deduplicates identical WAV");
+    stems->liveRenderMode.setSelectedId(2,juce::sendNotificationSync);
+    check(stems->updateItem.getNumItems()==0&&!stems->start.isEnabled()&&!stems->trackViewport.isVisible(),
+          "#438 Stereo Mix cannot update a multitrack Item");
+    stems->liveDestination.setSelectedId(2,juce::sendNotificationSync);
+    stems->folder.setText(temp.root.getFullPathName(),false);
+    stems->name.setText("Stereo package",false);stems->updateRange();
+    const auto renderLiveMix=[&]{
+        check(stems->start.isEnabled(),"#438 Stereo Mix export enabled");
+        stems->start.onClick();check(stems->busy,"#438 Stereo Mix worker started");
+        const auto limit=std::chrono::steady_clock::now()+std::chrono::seconds(15);
+        while(stems->busy&&std::chrono::steady_clock::now()<limit){
+            stems->timerCallback();std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        if(stems->busy||!stems->finished||d.app.export_active())
+            throw std::runtime_error("#438 Stereo Mix failed: "+stems->detail.getText().toStdString());
+    };
+    renderLiveMix();
+    const auto mixPackage=temp.root.getChildFile("Stereo package");
+    const auto mixDoc=LiveDocument::read(mixPackage.getChildFile("Item.mrlive"));
+    const auto mixRows=live::playbackRows(mixDoc.interfaceState,mixDoc.interfaceState["items"][0]["id"].toString());
+    const auto mixIdentity=juce::String::fromUTF8(live::studioStereoMixId(*d.project()).value.c_str());
+    check(mixRows.size()==1&&mixRows.front()["exportedStemId"].toString()==mixIdentity&&
+          mixPackage.getChildFile("Stereo Mix.wav").existsAsFile(),"#438 Portable Stereo Mix uses stable identity and named WAV");
+    stems->liveDestination.setSelectedId(1,juce::sendNotificationSync);
+    stems->folder.setText(rollbackShow.getFullPathName(),false);
+    stems->name.setText("Stereo Item",false);stems->updateRange();renderLiveMix();
+    const auto directMixDoc=LiveDocument::read(rollbackShow);
+    check(directMixDoc.interfaceState["items"].size()==2,"#438 Stereo Mix adds separate Browser Item");
+    stems->liveDestination.setSelectedId(3,juce::sendNotificationSync);
+    check(stems->updateItem.getNumItems()==1,"#438 Only compatible Stereo Mix target offered");
+    stems->updateItem.setSelectedId(1,juce::sendNotificationSync);
+    const auto directMixId=stems->selectedUpdateId();
+    renderLiveMix();
+    const auto updatedMix=LiveDocument::read(rollbackShow);
+    check(updatedMix.interfaceState["items"].size()==2&&
+          live::playbackRows(updatedMix.interfaceState,directMixId).size()==1&&
+          live::playbackRows(updatedMix.interfaceState,directMixId).front()["exportedStemId"].toString()==mixIdentity,
+          "#438 Stereo Mix update preserves stable Item and source identity");
     check(d.app.services().projects->state().project==before.project,"stem export preserves project");
     d.exportWindow->closeButtonPressed();
 }

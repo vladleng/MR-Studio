@@ -968,6 +968,55 @@ void liveManagedMediaSmoke(const juce::File& wave) {
         liveCheck(reopened.managedMedia&&juce::File(live::playback(reopened.interfaceState,first)["file"].toString()).isAChildOf(moved.getChildFile("Media")),
                   "Moved project resolves owned WAV relative to new directory");
     }
+    {
+        Desktop host(true,false,true);
+        host.createLive(root.getChildFile("Delete fixture.mrlive"));
+        const auto show=host.documentFile();
+        juce::String a,b,c;
+        host.editLiveInterface("Delete fixture Items",[&](auto& state){
+            a=live::addItem(state,"Shared original");b=live::addItem(state,"Shared reference");
+            c=live::addItem(state,"Unique stems");
+            live::addTask(state,a,{},"Remove Organizer task");
+            live::insertEntry(state,a);live::insertEntry(state,a);live::insertEntry(state,b);
+            const auto firstList=state["activeSetlist"];
+            auto secondList=live::object();const auto listId=live::freshId();
+            live::put(secondList,"id",listId);live::put(secondList,"name","Second list");
+            live::put(secondList,"entries",juce::Array<juce::var>());
+            live::array(state,"setlists").add(secondList);
+            live::put(state,"activeSetlist",listId);live::insertEntry(state,a);
+            live::put(state,"activeSetlist",firstList);
+        });
+        host.attachLivePlayback(a,one);host.attachLivePlayback(b,alias);host.attachLivePlayback(c,two);
+        host.editLiveInterface("Save fixture versions",[&](auto& state){
+            for(const auto& id:{a,b,c})live::saveItem(state,id);
+        });
+        const auto shared=juce::File(live::playback(host.liveDocument->interfaceState,a)["file"].toString());
+        const auto unique=juce::File(live::playback(host.liveDocument->interfaceState,c)["file"].toString());
+        liveCheck(shared.existsAsFile()&&unique.existsAsFile()&&shared!=unique&&
+                  live::playback(host.liveDocument->interfaceState,b)["file"].toString()==shared.getFullPathName(),
+                  "#438 Delete fixture shares one WAV");
+        bool rejected=false;try{host.deleteLiveItem(a);}catch(const std::exception&){rejected=true;}
+        liveCheck(rejected&&shared.existsAsFile()&&live::find(host.liveDocument->interfaceState,"items",a).isObject(),
+                  "#438 Unsaved deletion is refused without changing media");
+        host.saveFile(show);
+        host.deleteLiveItem(a);
+        const auto after=LiveDocument::read(show);
+        liveCheck(!live::find(after.interfaceState,"items",a).isObject()&&
+                  after.interfaceState["library"][juce::Identifier(a)].isVoid()&&
+                  after.interfaceState["performance"]["itemTasks"][juce::Identifier(a)].isVoid()&&
+                  shared.existsAsFile()&&unique.existsAsFile()&&!host.liveUndo.canUndo(),
+                  "#438 Delete removes Item, saved version and Organizer but preserves shared WAV");
+        for(const auto& list:*after.interfaceState["setlists"].getArray())
+            for(const auto& entry:*list["entries"].getArray())
+                liveCheck(entry["itemId"].toString()!=a,"#438 All Setlist occurrences removed");
+        host.deleteLiveItem(c);
+        liveCheck(!unique.exists()&&!unique.getParentDirectory().exists()&&shared.existsAsFile(),
+                  "#438 Unique stems and empty owned directory removed");
+        host.deleteLiveItem(b);
+        liveCheck(!shared.exists()&&!shared.getParentDirectory().exists()&&
+                  LiveDocument::read(show).interfaceState["items"].size()==0&&one.existsAsFile()&&two.existsAsFile(),
+                  "#438 Last reference retires shared WAV and its now-empty folder; external originals survive");
+    }
     liveCheck(root.deleteRecursively(),"Clean managed media fixtures");
 }
 void liveImportedAudioSelectionSmoke(const juce::File& fixture,const juce::File& wave) {
@@ -1172,8 +1221,13 @@ void liveSelectionRefreshSmoke(const juce::File& fixture,const juce::File& wave)
               expected.mode==live::BrowserDropMode::before,
               "#31 P4 Browser indicator resolves before target row");
     const auto unchanged=navigation.liveDocument->interfaceState.clone();
+    const auto orderRevision=navigation.liveUiRevision;
+    const auto localEdits=navigation.liveLocalPatchApplications;
     browser->itemDragMove(gesture);
     browser->itemDropped(gesture);
+    browser->refresh();
+    liveCheck(navigation.liveUiRevision==orderRevision&&navigation.liveLocalPatchApplications>localEdits,
+              "#438 Browser ordering uses local Undo without structural refresh");
     const auto targetParent=live::find(navigation.liveDocument->interfaceState,"items",first)["folder"];
     const auto placed=live::browserSiblings(navigation.liveDocument->interfaceState,targetParent);
     int dropPreviewIndex=-1,firstIndex=-1;

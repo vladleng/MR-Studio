@@ -75,7 +75,7 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
                 updateItem.addItem(entry["name"].toString()+"  ["+itemId+"]",updateIds.size());
             }
             updateDigest=digest;
-            detail.setText(updateIds.isEmpty()?"No previously exported Items in this Show.":"Choose the Item and optional musical data to update.",juce::dontSendNotification);
+            detail.setText(updateIds.isEmpty()?"No compatible exported Items for this render mode.":"Choose the Item and optional musical data to update.",juce::dontSendNotification);
         }catch(const std::exception& error){
             updateItem.clear(juce::dontSendNotification);updateIds.clear();updateDigest.clear();
             detail.setText(juce::String::fromUTF8(error.what()),juce::dontSendNotification);
