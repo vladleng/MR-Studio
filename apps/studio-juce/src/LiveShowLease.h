@@ -22,10 +22,10 @@ public:
         : key_(key(file)), lock_("MRStudio.LiveShow."+juce::String::toHexString(key_.hashCode64())) {
         std::lock_guard guard(registryMutex());
         if(!registry().insert(key_).second)
-            throw std::runtime_error("Show is open or being exported. Close it in MR Live and retry.");
+            throw std::runtime_error("Show is open or being exported. Close it in MR Live and retry. [local session: "+key_.toStdString()+"]");
         try {
             if(!lock_.enter(0))
-                throw std::runtime_error("Show is open or being exported. Close it in MR Live and retry.");
+                throw std::runtime_error("Show is open or being exported. Close it in MR Live and retry. [interprocess lock: "+key_.toStdString()+"]");
         } catch(...) {
             registry().erase(key_);
             throw;

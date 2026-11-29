@@ -258,6 +258,22 @@ class LiveApplication final : public juce::JUCEApplication {
                 check(live.view.lastLiveShow == saved.getFullPathName(),
                       "Successful save/open remembers the last Live show");
                 ui::Desktop direct(true, false, true);
+                // Opening an already-owned Show must fail without taking over
+                // either session. Release it through the normal lifecycle
+                // before exercising the independent startup paths below.
+                const auto lockedBytes = saved.loadFileAsString();
+                bool competingOpenRejected = false;
+                try { startLive(direct, saved.getFullPathName().quoted()); }
+                catch (const std::exception& error) {
+                    competingOpenRejected = juce::String::fromUTF8(error.what()).contains("Show is open or being exported");
+                }
+                check(competingOpenRejected && direct.documentFile() == juce::File() &&
+                          !direct.documentDirty() && live.documentFile() == saved &&
+                          !live.documentDirty() && saved.loadFileAsString() == lockedBytes,
+                      "A competing Show open is rejected without changing either session or the file");
+                live.newLiveShow();
+                check(live.documentFile() == juce::File() && !live.documentDirty(),
+                      "Closing the owning Show returns to a clean untitled session");
                 startLive(direct, saved.getFullPathName().quoted());
                 check(direct.documentFile() == saved && direct.liveDocument->interfaceState["items"].size() == 3 &&
                           !direct.projectHomeVisible(),

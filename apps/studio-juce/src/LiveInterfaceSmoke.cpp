@@ -867,6 +867,31 @@ void liveManagedMediaSmoke(const juce::File& wave) {
         const auto copyRequest=root.getChildFile("Copy.mrlive");
         host.saveLiveAs(copyRequest);
         const auto copy=host.documentFile();
+        // Save As must transfer ownership to the copy, releasing the original.
+        // Different named Shows may coexist, but a failed open must not
+        // silently release the current session's lease.
+        {
+            Desktop peer(true,false,true);
+            peer.openFile(show);
+            liveCheck(peer.documentFile()==show&&host.documentFile()==copy,
+                      "Save As releases the original Show and permits two distinct sessions");
+            const auto copyBytes=copy.loadFileAsString();
+            bool competingCopyRejected=false;
+            try { peer.openFile(copy); } catch(const std::exception& error) {
+                competingCopyRejected=juce::String::fromUTF8(error.what()).contains("Show is open or being exported");
+            }
+            liveCheck(competingCopyRejected&&peer.documentFile()==show&&host.documentFile()==copy&&
+                      copy.loadFileAsString()==copyBytes&&show.loadFileAsString()==originalBytes,
+                      "An occupied target does not replace the current Show or modify either file");
+            bool originalStillOwned=false;
+            try { live::LiveShowLease probe(show); } catch(const std::exception& error) {
+                originalStillOwned=juce::String::fromUTF8(error.what()).contains("Show is open or being exported");
+            }
+            liveCheck(originalStillOwned,"Rejected Open keeps the previous Show lease");
+            peer.newLiveShow();
+            live::LiveShowLease released(show);
+            liveCheck(released.matches(show),"New Show releases the previous named Show lease");
+        }
         const auto read=LiveDocument::read(copy);
         const auto copied=juce::File(live::playback(read.interfaceState,first)["file"].toString());
         const auto saved=juce::JSON::parse(read.interfaceState["library"][juce::Identifier(first)].toString());
