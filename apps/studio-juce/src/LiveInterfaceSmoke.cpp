@@ -442,6 +442,15 @@ void liveNotesAndMusicalNameSmoke(const juce::File& fixture) {
         liveCheck(!host.livePlaybackLoading,"#31 Notes/musical fixture completes Playback startup");
         livePump(); // Let the real workspace refresh its initial cards.
     };
+    // The Notes and musical-lane regressions use independent Desktop sessions.
+    // Reserve separate destinations; remove them only after both owners die.
+    struct SavedShows {
+        juce::File notes, musical;
+        ~SavedShows() { notes.deleteFile(); musical.deleteFile(); }
+    } savedShows{
+        fixture.getSiblingFile("notes-musical-names-fix9-"+juce::Uuid().toString()+".mrlive"),
+        fixture.getSiblingFile("sections-chords-fix9-"+juce::Uuid().toString()+".mrlive")
+    };
     Desktop notesHost(true,false,true);
     notesHost.importLiveShow(fixture);
     settleStartup(notesHost);
@@ -505,9 +514,8 @@ void liveNotesAndMusicalNameSmoke(const juce::File& fixture) {
     livePump();
     liveCheck(notes->getText()==live::find(notesHost.liveDocument->interfaceState,"items",itemId)["notes"].toString(),
               "#31 Separate Notes revision mirrors Redo into the editor");
-    const auto savePath=fixture.getSiblingFile("notes-musical-names-fix9.mrlive");
-    notesHost.saveFile(savePath);
-    auto reopened=LiveDocument::read(savePath);
+    notesHost.saveFile(savedShows.notes);
+    const auto reopened=LiveDocument::read(savedShows.notes);
     liveCheck(live::find(reopened.interfaceState,"items",itemId)["notes"].toString()==
                   live::find(notesHost.liveDocument->interfaceState,"items",itemId)["notes"].toString(),
               "#31 Notes text persists after Save/Open");
@@ -525,8 +533,6 @@ void liveNotesAndMusicalNameSmoke(const juce::File& fixture) {
     notesHost.setLiveItemNotes(itemId,"Short plus a growing note rebuilds the exact cache after fold");
     liveCheck(notesHost.liveCachedEditBytes()==live::editJsonBytes(notesHost.liveDocument->interfaceState),
               "#31 Growing Notes retains the exact JSON size budget after fold");
-    savePath.deleteFile();
-
     Desktop musicalHost(true,false,true);
     musicalHost.importLiveShow(fixture);
     const auto musicalId=musicalHost.liveDocument->interfaceState["currentItem"].toString();
@@ -625,18 +631,21 @@ void liveNotesAndMusicalNameSmoke(const juce::File& fixture) {
     catch(const std::exception&) {invalidRejected=true;}
     liveCheck(invalidRejected&&sectionRow()["name"].toString()=="New Intro",
               "#31 Blank Section names are rejected without mutation");
-    musicalHost.saveFile(savePath);
-    reopened=LiveDocument::read(savePath);
-    liveCheck(live::spanById(live::musicalRows(reopened.interfaceState,musicalId,
+    musicalHost.saveFile(savedShows.musical);
+    liveCheck(notesHost.documentFile()==savedShows.notes &&
+              musicalHost.documentFile()==savedShows.musical &&
+              savedShows.notes.existsAsFile() && savedShows.musical.existsAsFile(),
+              "#31 Independent Notes and musical sessions own distinct saved Shows");
+    const auto musicalReopened=LiveDocument::read(savedShows.musical);
+    liveCheck(live::spanById(live::musicalRows(musicalReopened.interfaceState,musicalId,
                   live::MusicalLane::sections),sec)["name"].toString()=="New Intro"&&
-              live::spanById(live::musicalRows(reopened.interfaceState,musicalId,
+              live::spanById(live::musicalRows(musicalReopened.interfaceState,musicalId,
                   live::MusicalLane::chords),chord)["symbol"].toString()=="Dm9"&&
-              live::spanById(live::musicalRows(reopened.interfaceState,musicalId,
+              live::spanById(live::musicalRows(musicalReopened.interfaceState,musicalId,
                   live::MusicalLane::sections),sec)["color"].toString()=="green"&&
-              live::spanById(live::musicalRows(reopened.interfaceState,musicalId,
+              live::spanById(live::musicalRows(musicalReopened.interfaceState,musicalId,
                   live::MusicalLane::chords),chord)["color"].toString()=="red",
               "#31 Section/Chord names and colors persist after Save/Open");
-    savePath.deleteFile();
 }
 // #31 edit protocol integration: mixed scalar paths share one budget and keep
 // unrelated view objects stable. Runtime/Core operations retain their own path.
