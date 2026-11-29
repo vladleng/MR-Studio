@@ -1009,13 +1009,31 @@ void liveManagedMediaSmoke(const juce::File& wave) {
         for(const auto& list:*after.interfaceState["setlists"].getArray())
             for(const auto& entry:*list["entries"].getArray())
                 liveCheck(entry["itemId"].toString()!=a,"#438 All Setlist occurrences removed");
+        // Verify authorization separately from actual filesystem deletion.
+        // The temp root can use a Windows short-name alias.
+        const auto canonicalUnique=live::mediaJuceFile(std::filesystem::canonical(live::mediaFsPath(unique)));
+        liveCheck(live::safeStudioRetiredFile(show,unique),
+                  ("#438 Owned WAV must pass path validation: "+unique.getFullPathName()+
+                   " canonical="+canonicalUnique.getFullPathName()).toRawUTF8());
+        auto afterUnique=after.interfaceState.clone();live::eraseBrowserItem(afterUnique,c);
+        const auto retirement=live::studioRetirementPlan(show,afterUnique,{unique,shared,one});
+        liveCheck(retirement.size()==1&&retirement.front()==unique,
+                  "#438 Retirement plan authorizes only the unused owned WAV, not shared/external files");
+        auto savedOnly=afterUnique.clone();
+        savedOnly["performance"]["nativePlayback"].getDynamicObject()->removeProperty(juce::Identifier(b));
+        liveCheck(live::studioRetirementPlan(show,savedOnly,{shared}).empty(),
+                  "#438 A saved Browser version alone protects the shared WAV");
         host.deleteLiveItem(c);
-        liveCheck(!unique.exists()&&!unique.getParentDirectory().exists()&&shared.existsAsFile(),
-                  "#438 Unique stems and empty owned directory removed");
+        liveCheck(!unique.exists(),
+                  ("#438 Unique WAV removed: "+unique.getFullPathName()+"; "+host.message).toRawUTF8());
+        liveCheck(!unique.getParentDirectory().exists(),
+                  ("#438 Empty owned directory removed: "+unique.getParentDirectory().getFullPathName()+"; "+host.message).toRawUTF8());
+        liveCheck(shared.existsAsFile(),"#438 Unique Item deletion preserves shared WAV");
         host.deleteLiveItem(b);
-        liveCheck(!shared.exists()&&!shared.getParentDirectory().exists()&&
-                  LiveDocument::read(show).interfaceState["items"].size()==0&&one.existsAsFile()&&two.existsAsFile(),
-                  "#438 Last reference retires shared WAV and its now-empty folder; external originals survive");
+        liveCheck(!shared.exists(),("#438 Last reference retires shared WAV: "+host.message).toRawUTF8());
+        liveCheck(!shared.getParentDirectory().exists(),("#438 Last empty directory removed: "+host.message).toRawUTF8());
+        liveCheck(LiveDocument::read(show).interfaceState["items"].size()==0&&one.existsAsFile()&&two.existsAsFile(),
+                  "#438 Last Item removed from saved Show; external originals survive");
     }
     liveCheck(root.deleteRecursively(),"Clean managed media fixtures");
 }

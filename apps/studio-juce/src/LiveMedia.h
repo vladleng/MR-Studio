@@ -239,17 +239,28 @@ inline void collectStudioWavReferences(const juce::var& value,const juce::File& 
         }
     }
 }
-inline bool safeStudioRetiredFile(const juce::File& show,const juce::File& file) {
-    const auto root=mediaFsPath(show.getParentDirectory().getChildFile("Media"));
-    const auto path=mediaFsPath(file);
-    if(!file.hasFileExtension("wav")||!file.existsAsFile()||
-       fs::is_symlink(root)||fs::is_symlink(path)||!fs::is_regular_file(path))return false;
-    const auto canonicalRoot=fs::canonical(root),canonicalPath=fs::canonical(path);
-    if(!insideShowMedia(canonicalPath,canonicalRoot)||!insideShowMedia(path,root))return false;
+// Compare the relative path below Media, not the spelling of the Show's
+// ancestors (Windows temp directories may have an 8.3 alias). A redirected
+// child, including a junction to another owned directory, is still rejected.
+inline bool safeOwnedMediaPath(const fs::path& root,const fs::path& path) {
+    if(!insideShowMedia(path,root)||fs::is_symlink(root)||fs::is_symlink(path))return false;
     for(auto parent=path.parent_path();parent!=root;parent=parent.parent_path()){
         if(parent.empty()||parent==parent.parent_path()||fs::is_symlink(parent))return false;
     }
-    return mediaJuceFile(canonicalPath)==file;
+    const auto relative=path.lexically_relative(root);
+    for(const auto& component:relative)if(component==".."||component==".")return false;
+    const auto canonicalRoot=fs::canonical(root),canonicalPath=fs::canonical(path);
+    return insideShowMedia(canonicalPath,canonicalRoot)&&
+           mediaJuceFile(canonicalPath)==mediaJuceFile(canonicalRoot/relative);
+}
+inline bool safeStudioRetiredFile(const juce::File& show,const juce::File& file) {
+    const auto root=mediaFsPath(show.getParentDirectory().getChildFile("Media"));
+    const auto path=mediaFsPath(file);
+    return file.hasFileExtension("wav")&&file.existsAsFile()&&fs::is_regular_file(path)&&
+           safeOwnedMediaPath(root,path);
+}
+inline void logMediaRetirement(const juce::String& reason,const juce::File& file) {
+    juce::Logger::writeToLog("live_media_retirement: "+reason+" ["+file.getFullPathName()+"]");
 }
 inline std::vector<juce::File> studioRetirementPlan(const juce::File& show,const juce::var& state,
                                                   const std::vector<juce::File>& retired) noexcept {
@@ -268,12 +279,26 @@ inline std::vector<juce::File> studioRetirementPlan(const juce::File& show,const
                 collectStudioWavReferences(snapshot,folder,refs);
             }
         std::vector<juce::File> result;
-        for(const auto& file:retired)
-            if(safeStudioRetiredFile(show,file)&&
-               std::find(refs.begin(),refs.end(),file)==refs.end()&&
-               std::find(result.begin(),result.end(),file)==result.end())
+        for(const auto& file:retired){
+            if(!safeStudioRetiredFile(show,file)){
+                logMediaRetirement("retained: not a verified owned WAV",file);
+                continue;
+            }
+            // The reference collector records both spellings. Check both
+            // candidate spellings too, so an alias cannot bypass protection.
+            const auto canonicalFile=mediaJuceFile(fs::canonical(mediaFsPath(file)));
+            if(std::find(refs.begin(),refs.end(),file)!=refs.end()||
+               std::find(refs.begin(),refs.end(),canonicalFile)!=refs.end()){
+                logMediaRetirement("retained: referenced by published Show",file);
+                continue;
+            }
+            if(std::find(result.begin(),result.end(),file)==result.end())
                 result.push_back(file);
+        }
         return result;
+    }catch(const std::exception& e){
+        logMediaRetirement("plan aborted: "+juce::String::fromUTF8(e.what()),show);
+        return {};
     }catch(...){return {};}
 }
 inline void retireStudioWavs(const juce::File& show,const std::vector<juce::File>& retired) noexcept {
@@ -283,8 +308,11 @@ inline void retireStudioWavs(const juce::File& show,const std::vector<juce::File
         const auto safe=studioRetirementPlan(show,published.interfaceState,retired);
         for(const auto& file:safe)if(safeStudioRetiredFile(show,file)){
             std::error_code ec;
-            fs::remove(mediaFsPath(file),ec);
+            if(!fs::remove(mediaFsPath(file),ec)&&ec)
+                logMediaRetirement("WAV removal failed: "+juce::String(ec.message()),file);
         }
+    }catch(const std::exception& e){
+        logMediaRetirement("cleanup aborted: "+juce::String::fromUTF8(e.what()),show);
     }catch(...){}
 }
 
@@ -344,9 +372,10 @@ inline juce::String retireDeletedItemMedia(const juce::File& show,const DeletedI
                     if(root.getChildFile(property.value.toString())==directory)assigned=true;
             const auto folder=mediaFsPath(directory);
             if(privateFolder&&!assigned&&directory.getParentDirectory()==root&&
-               !fs::is_symlink(folder)&&!fs::is_symlink(mediaFsPath(root))&&
-               fs::is_directory(folder)&&mediaJuceFile(fs::canonical(folder))==directory){
-                std::error_code ec;fs::remove(folder,ec); // empty directory ONLY
+               fs::is_directory(folder)&&safeOwnedMediaPath(mediaFsPath(root),folder)){
+                std::error_code ec;
+                if(!fs::remove(folder,ec)&&ec) // empty directory ONLY
+                    logMediaRetirement("directory retained: "+juce::String(ec.message()),directory);
             }
             if(directory.exists())retained=true;
         }
