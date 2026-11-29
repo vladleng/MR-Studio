@@ -106,6 +106,48 @@ inline ValuePatch valuePatch(const juce::var& state,EditPath path,const juce::va
     }
     return {std::move(path),{true,node.clone()},{true,value.clone()}};
 }
+// Browser moves modify only parent/order properties. Copy metadata row
+// shells, not nested tracks, plugin blobs or serialized Browser versions.
+inline std::vector<ValuePatch> browserMovePatches(const juce::var& state,const juce::String& source,
+                                                 bool folder,const juce::String& target,BrowserDropMode mode) {
+    auto draft=shallowEditCopy(state);
+    for(const auto* key:{"items","folders"}){
+        juce::Array<juce::var> rows;
+        for(const auto& row:*state[key].getArray())rows.add(shallowEditCopy(row));
+        put(draft,key,rows);
+    }
+    if(!moveBrowserRow(draft,source,folder,target,mode))
+        throw std::runtime_error("Browser drop target is no longer valid");
+    std::vector<ValuePatch> patches;
+    for(const auto* key:{"items","folders"})
+        for(const auto& row:*draft[key].getArray()){
+            const auto id=row["id"].toString();
+            const auto before=find(state,key,id);
+            for(const auto* field:{juce::String(key)=="folders"?"parent":"folder","browserOrder"})
+                if(!sameShowValue(before[field],row[field]))
+                    patches.push_back(valuePatch(state,{key,EditStep::id(id),field},row[field]));
+        }
+    return patches;
+}
+inline ValuePatch setlistDropPatch(const juce::var& state,const juce::String& listId,
+                                    const juce::String& kind,const juce::String& id,
+                                    const juce::String& itemId,const juce::String& target,bool after) {
+    if(!find(state,"setlists",listId).isObject()||state["activeSetlist"].toString()!=listId)
+        throw std::runtime_error("Setlist changed during drag");
+    auto draft=shallowEditCopy(state);
+    auto lists=shallowEditCopy(state["setlists"]);
+    for(auto& list:*lists.getArray())if(list["id"].toString()==listId){
+        list=shallowEditCopy(list);
+        put(list,"entries",list["entries"].clone());
+    }
+    put(draft,"setlists",lists);
+    if(kind=="entry")reorderEntry(draft,id,target,after);
+    else if(kind=="item")insertEntry(draft,itemId,target,after);
+    else throw std::runtime_error("Unsupported Setlist drop");
+    const auto entries=find(draft,"setlists",listId)["entries"];
+    if(entries.size()>1000)throw std::runtime_error("Setlist supports up to 1000 entries");
+    return valuePatch(state,{"setlists",EditStep::id(listId),"entries"},entries);
+}
 class JsonByteCounter final:public juce::OutputStream {
  public:
     bool write(const void*,std::size_t count)override{bytes+=static_cast<juce::int64>(count);return true;}
@@ -191,7 +233,7 @@ inline std::size_t editUndoUnits(const juce::var& value) {
         for(const auto& property:object->getProperties())result+=32+editUndoUnits(property.value);
     return result;
 }
-enum class EditImpact:unsigned { none=0, notes=1, metadata=2, timeline=4, paint=8, cards=16, editor=32, fold=64, browser=128, musical=256, routes=512, extent=1024, performance=2048, regions=4096, channelOrder=8192 };
+enum class EditImpact:unsigned { none=0, notes=1, metadata=2, timeline=4, paint=8, cards=16, editor=32, fold=64, browser=128, musical=256, routes=512, extent=1024, performance=2048, regions=4096, channelOrder=8192, setlistOrder=16384 };
 inline EditImpact operator|(EditImpact a,EditImpact b){return static_cast<EditImpact>(static_cast<unsigned>(a)|static_cast<unsigned>(b));}
 inline bool affects(EditImpact value,EditImpact bit){return (static_cast<unsigned>(value)&static_cast<unsigned>(bit))!=0;}
 struct EditRevisions {

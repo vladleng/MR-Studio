@@ -1502,6 +1502,12 @@ void Desktop::setLiveChannelOutputs(const juce::String& requested,const std::vec
 }
 namespace {
 void applyLocalRuntime(Desktop& owner,const juce::var& next,live::EditImpact impact) {
+    if(live::affects(impact,live::EditImpact::setlistOrder)&&owner.liveAutoToken&&
+       live::nextPerformanceEntry(next,owner.liveCurrentEntry)["id"].toString()!=owner.liveAutoEntry){
+        if(!owner.app.cancel_staged_playback()||owner.app.playback_token()==owner.liveAutoToken)
+            throw std::runtime_error("Item transition in progress; retry the Setlist edit after it completes");
+        owner.liveAutoKey.clear();owner.liveAutoToken=0;
+    }
     if(live::affects(impact,live::EditImpact::regions))validatePlaybackEdit(owner,next);
     if(live::affects(impact,live::EditImpact::performance)){
         const auto& before=owner.liveDocument->interfaceState;

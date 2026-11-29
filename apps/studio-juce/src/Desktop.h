@@ -99,6 +99,8 @@ public:
     void editClipStretch(mrs::Id);
     void renameClips(std::vector<mrs::Id>);
     void confirmDiscard(std::function<void()>,bool songOnly=false);
+    void confirmDeleteLiveItem(const juce::String& item);
+    void deleteLiveItem(const juce::String& item);
     void openFile(const juce::File&);
     void saveFile(const juce::File&);
     void saveLiveAs(const juce::File&);

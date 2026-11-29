@@ -261,10 +261,9 @@ class LiveSetlist final : public juce::Component, public juce::DragAndDropTarget
             const auto sourceId=source.description["mrLiveRow"].toString();
             const bool folder=source.description["kind"].toString()=="folder";
             owner.run([&] {
-                owner.editLiveInterface("Move Browser item",[&](auto &state) {
-                    if(!live::moveBrowserRow(state,sourceId,folder,drop.target,drop.mode))
-                        throw std::runtime_error("Browser drop target is no longer valid");
-                });
+                owner.performLiveValuePatches("Move Browser item",
+                    live::browserMovePatches(data(),sourceId,folder,drop.target,drop.mode),
+                    live::EditImpact::browser);
             });
             return;
         }
@@ -282,10 +281,10 @@ class LiveSetlist final : public juce::Component, public juce::DragAndDropTarget
         const auto kind=payload["kind"].toString();
         const auto itemId=payload["itemId"].toString();
         owner.run([&] {
-            owner.editLiveInterface("Setlist order",[&](auto &state) {
-                if(kind=="entry")live::reorderEntry(state,id,target,after);
-                else if(kind=="item")live::insertEntry(state,itemId,target,after);
-            });
+            const auto state=data();
+            owner.performLiveValuePatches("Setlist order",
+                {live::setlistDropPatch(state,state["activeSetlist"].toString(),kind,id,itemId,target,after)},
+                live::EditImpact::cards|live::EditImpact::timeline|live::EditImpact::setlistOrder);
         });
         dropY=-1;repaint();
     }
@@ -827,17 +826,22 @@ class LiveSetlist final : public juce::Component, public juce::DragAndDropTarget
                             "*.mrsproject");
                 },
                 true);
-        } else if (choice == 4)
-            owner.editLiveInterface("Add to Setlist", [&](auto &state) { live::insertEntry(state, row.itemId); });
+        } else if (choice == 4) {
+            const auto state=data();
+            owner.performLiveValuePatches("Add to Setlist",
+                {live::setlistDropPatch(state,state["activeSetlist"].toString(),"item",{},row.itemId,{},false)},
+                live::EditImpact::cards|live::EditImpact::timeline|live::EditImpact::setlistOrder);
+        }
         else if (choice == 5)
             rename(row);
-        else if (choice == 6)
-            owner.editLiveInterface("Remove Setlist entry", [&](auto &state) {
-                auto &entries = *live::activeEntries(state).getArray();
-                for (int i = entries.size(); --i >= 0;)
-                    if (entries[i]["id"].toString() == row.id)
-                        entries.remove(i);
-            });
+        else if (choice == 6) {
+            const auto state=data();
+            const auto list=live::activeSetlist(state);
+            auto entries=list["entries"].clone();
+            for(int i=entries.size();--i>=0;)if(entries[i]["id"].toString()==row.id)entries.getArray()->remove(i);
+            owner.performLiveValuePatch("Remove Setlist entry",{"setlists",live::EditStep::id(list["id"].toString()),"entries"},
+                entries,live::EditImpact::cards|live::EditImpact::timeline|live::EditImpact::setlistOrder);
+        }
         else if (choice == 10 || choice == 11 || choice == 12) {
             juce::Component::SafePointer<Desktop> safe(&owner);
             const auto folder = row.folder ? juce::var(row.id) : juce::var();
