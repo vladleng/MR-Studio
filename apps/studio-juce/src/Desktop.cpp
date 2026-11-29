@@ -2995,10 +2995,10 @@ void exportAudioSmoke(){
         check(!destination.publish(*d.project(),0,96000,"backing",stems->selectedTracks(),
               stemFile.getParentDirectory(),false,false,cancel.get_token()),"cancelled direct export");
         check(mrs::sha256_file(live::mediaFsPath(concert))==initialDigest,"cancel preserves target bytes");
-        const auto result=destination.publish(*d.project(),0,96000,"backing",stems->selectedTracks(),
+        const auto publishedItem=destination.publish(*d.project(),0,96000,"backing",stems->selectedTracks(),
             stemFile.getParentDirectory(),false,false);
-        check(result.has_value(),"direct export publishes existing managed Show");
-        newItem=*result;
+        check(publishedItem.has_value(),"direct export publishes existing managed Show");
+        newItem=*publishedItem;
     }
     const auto reopened=LiveDocument::read(concert);
     check(reopened.interfaceState["items"].size()==2&&newItem!=item&&
