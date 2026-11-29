@@ -3147,6 +3147,30 @@ void exportAudioSmoke(){
               expandedRows[0]["gain"]==juce::var(-7.)&&expandedSavedRows[0]["gain"]==juce::var(-4.)&&
               live::sameShowValue(expandedDoc.interfaceState["setlists"],updated.interfaceState["setlists"]),
               "#437 named lane reuse, occupied-name collision, and saved version preserve concert mix and audio");
+        // Retire only now-unreferenced replacements; the additional
+        // stems deliberately share the first replacement and keep it alive.
+        const auto replacement2=staging.getChildFile("retirement").getChildFile("stem-1.wav");
+        check(replacement2.getParentDirectory().createDirectory().wasOk(),"#437 retirement stage");
+        static_cast<unsigned char*>(changedSamples.getData())[changedSamples.getSize()-1]^=2;
+        check(replacement2.replaceWithData(changedSamples.getData(),changedSamples.getSize()),"#437 write next PCM fixture");
+        const auto sharedBefore=LiveDocument::read(concert);
+        const auto sharedPath=juce::File(live::playbackRows(sharedBefore.interfaceState,newItem)[0]["file"].toString());
+        {
+            live::StudioShowExportTarget destination(concert);
+            check(destination.publishUpdate(*d.project(),0,96000,newItem,stems->selectedTracks(),replacement2.getParentDirectory()).has_value(),
+                  "#437 publish next replacement before retirement");
+        }
+        const auto retiredDoc=LiveDocument::read(concert);
+        const auto activePath=juce::File(live::playbackRows(retiredDoc.interfaceState,newItem)[0]["file"].toString());
+        check(sharedPath.existsAsFile()&&activePath.existsAsFile()&&activePath!=sharedPath&&
+              juce::File(originalRows[0]["file"].toString()).existsAsFile(),
+              "#437 shared old media survives replacement");
+        {
+            live::StudioShowExportTarget destination(concert);
+            check(destination.publishUpdate(*d.project(),0,96000,newItem,stems->selectedTracks(),staging).has_value(),
+                  "#437 restore prior identical content");
+        }
+        check(!activePath.existsAsFile()&&sharedPath.existsAsFile(),"#437 unreferenced superseded WAV retired after commit");
         auto musicalUpdateProject=*d.project();
         musicalUpdateProject.sections={{mrs::new_id(),"Intro",0,4*mrs::ppq}};
         musicalUpdateProject.chords={{mrs::new_id(),"Dm7",0,4*mrs::ppq}};
@@ -3188,6 +3212,38 @@ void exportAudioSmoke(){
               live::sameShowValue(live::musicalRows(afterChords.interfaceState,newItem,live::MusicalLane::sections),sectionRows)&&
               live::itemPerformanceMode(afterChords.interfaceState,sectionId)==mrs::PerformanceMode::loop,
               "#437 selected Chords update both versions; existing section and mode retained");
+        // A changed meter/tempo at equal seconds, with ALL selected existing
+        // identities. Keep the protected section and concert settings.
+        auto timingProject=addedProject;
+        timingProject.tracks.push_back(extra);
+        timingProject.time.tempos={{0,90.}};
+        timingProject.time.meters={{1,3,4}};
+        auto timingIds=stems->selectedTracks();timingIds.push_back(extra.id);
+        timingIds.insert(timingIds.end(),addedIds.begin(),addedIds.end());
+        check(replacement.copyFileTo(staging.getChildFile("stem-3.wav"))&&
+              replacement.copyFileTo(staging.getChildFile("stem-4.wav")),"#437 stage all timing stems");
+        const auto timingDigest=mrs::sha256_file(live::mediaFsPath(concert));
+        {
+            live::StudioShowExportTarget destination(concert);
+            rejected=false;
+            try{(void)destination.publishUpdate(timingProject,0,96000,newItem,stems->selectedTracks(),staging,{},false,false,true);}
+            catch(const std::exception&){rejected=true;}
+            check(rejected&&mrs::sha256_file(live::mediaFsPath(concert))==timingDigest,
+                  "#437 partial timing update rejected atomically");
+        }
+        {
+            live::StudioShowExportTarget destination(concert);
+            check(destination.publishUpdate(timingProject,0,96000,newItem,timingIds,staging,{},false,false,true).has_value(),
+                  "#437 compatible timing update published");
+        }
+        const auto timingDoc=LiveDocument::read(concert);
+        const auto timingSaved=juce::JSON::parse(timingDoc.interfaceState["library"][juce::Identifier(newItem)].toString());
+        check(live::find(timingDoc.interfaceState,"items",newItem)["meter"].toString()=="3/4"&&
+              live::find(timingSaved,"items",newItem)["tempo"]==juce::var(90.)&&
+              live::sameShowValue(live::musicalRows(timingDoc.interfaceState,newItem,live::MusicalLane::sections),sectionRows)&&
+              live::itemPerformanceMode(timingDoc.interfaceState,sectionId)==mrs::PerformanceMode::loop&&
+              live::sameShowValue(timingDoc.interfaceState["setlists"],afterChords.interfaceState["setlists"]),
+              "#437 timing updates both versions without altering unselected musical data or setlist");
     }
     // A missing second staged stem fails after copying the first new WAV.
     // MediaCopy must roll back the owned file and leave the original JSON.
@@ -3242,8 +3298,9 @@ void exportAudioSmoke(){
     stems->liveDestination.setSelectedId(3,juce::sendNotificationSync);
     check(stems->updateMode()&&stems->updateItem.getNumItems()==1&&!stems->start.isEnabled()&&
           stems->transferSections.isVisible()&&stems->transferChords.isVisible()&&
-          !stems->transferSections.getToggleState()&&!stems->transferChords.getToggleState(),
-          "#437 Update mode requires an explicit target; musical data opt-in");
+          !stems->transferSections.getToggleState()&&!stems->transferChords.getToggleState()&&
+          stems->transferTiming.isVisible()&&!stems->transferTiming.getToggleState(),
+          "#437 Update mode requires an explicit target; musical data and timing opt-in");
     stems->updateItem.setSelectedId(1,juce::sendNotificationSync);
     check(stems->selectedUpdateId()==directId&&stems->start.isEnabled(),"#437 selected Item ID enables Update");
     const auto previewDigest=stems->updateDigest;

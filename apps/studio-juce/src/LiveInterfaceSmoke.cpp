@@ -2115,6 +2115,65 @@ void liveInterfaceSmoke(const juce::File &fixture) {
     live::test::editProtocol();
     live::test::notesDirtyRoundTrip();
     live::test::showContextSelection();
+    {
+        auto moveState=live::empty();
+        const auto groupId=live::addChannel(moveState,"Playback","Backing");
+        const auto sourceLane=live::addChannel(moveState,"Playback","Bass");
+        const auto targetLane=live::addChannel(moveState,"Playback","Bass new");
+        const auto occupiedLane=live::addChannel(moveState,"Playback","Drums");
+        for(const auto& lane:{sourceLane,targetLane,occupiedLane})
+            live::put(live::require(moveState,"channels",lane),"playbackParent",groupId);
+        const auto movedItem=live::addItem(moveState,"Stem move");
+        live::bindPlaybackSource(moveState,movedItem,sourceLane,"bass.wav",false);
+        live::bindPlaybackSource(moveState,movedItem,occupiedLane,"drums.wav",false);
+        auto movedRow=live::playback(moveState,movedItem);
+        live::put(movedRow,"exportedStemId","bass-source");
+        live::put(movedRow,"gain",-3.);
+        const auto authoredRegions=live::defaultPlaybackRegions(movedRow,1.,2.);
+        live::setPlaybackRegions(moveState,movedItem,{},authoredRegions);
+        live::put(live::performance(moveState),"stemsExpanded",true);
+        const auto moveLanes=live::playbackLanes(moveState);
+        liveCheck(std::any_of(moveLanes.begin(),moveLanes.end(),[&](const auto& lane){return lane.channel==targetLane&&lane.child;}),
+                  "#437 empty named child visible as a drop target");
+        const auto moveBefore=moveState.clone();
+        bool collisionRejected=false;
+        try{live::movePlaybackLane(moveState,movedItem,{},occupiedLane);}catch(const std::exception&){collisionRejected=true;}
+        liveCheck(collisionRejected&&live::sameShowValue(moveState,moveBefore),"#437 occupied stem drop is nonmutating");
+        live::movePlaybackLane(moveState,movedItem,{},targetLane);
+        const auto moved=live::playback(moveState,movedItem);
+        liveCheck(live::playbackChannelId(moveState,moved)==targetLane&&moved["exportedStemId"].toString()=="bass-source"&&
+                  moved["gain"]==juce::var(-3.)&&!live::playbackChannelHasSource(moveState,movedItem,sourceLane)&&
+                  live::sameShowValue(live::playbackRegions(moveState,movedItem,moved),authoredRegions),
+                  "#437 moving a stem retains source ID, gain, and regions");
+        live::validatePlayback(moveState);
+        live::ShowContextSong nextTiming;
+        nextTiming.sourceMeter="3/4";nextTiming.bpm=90.;nextTiming.lengthBars=2.;
+        live::put(live::require(moveState,"items",movedItem),"bars",1.);
+        live::put(live::require(moveState,"items",movedItem),"duration",2.);
+        auto secondRow=live::playbackStem(moveState,movedItem,occupiedLane);
+        live::put(secondRow,"exportedStemId","drum-source");
+        const auto beforeTiming=live::canonical(moveState);
+        bool partialRejected=false;
+        try{live::studioUpdateTiming(moveState,movedItem,nextTiming,4.,1.e-7,{"bass-source"},true);}
+        catch(const std::exception&){partialRejected=true;}
+        liveCheck(partialRejected&&live::canonical(moveState)==beforeTiming,"#437 partial timing update cannot change concert state");
+        live::studioUpdateTiming(moveState,movedItem,nextTiming,4.,1.e-7,{"bass-source","drum-source"},true);
+        live::validateStudioUpdatedBounds(moveState,movedItem);
+        liveCheck(live::find(moveState,"items",movedItem)["meter"].toString()=="3/4"&&
+                  live::find(moveState,"items",movedItem)["tempo"]==juce::var(90.)&&
+                  live::find(moveState,"items",movedItem)["duration"]==juce::var(4.)&&
+                  live::sameShowValue(live::playbackRegions(moveState,movedItem,live::playback(moveState,movedItem)),authoredRegions),
+                  "#437 compatible timing update retains audio seconds");
+        auto rejectedDraft=moveState.clone();
+        auto blockingSection=live::object();
+        live::put(blockingSection,"id","timing-blocker");live::put(blockingSection,"name","Outro");
+        live::put(blockingSection,"start",1.);live::put(blockingSection,"length",1.);
+        live::setMusicalRows(rejectedDraft,movedItem,live::MusicalLane::sections,juce::Array<juce::var>{blockingSection});
+        live::put(live::require(rejectedDraft,"items",movedItem),"bars",1.);
+        bool extentRejected=false;
+        try{live::validateStudioUpdatedBounds(rejectedDraft,movedItem);}catch(const std::exception&){extentRejected=true;}
+        liveCheck(extentRejected,"#437 shortening cannot hide authored sections");
+    }
     // Execute the Update Item musical merge in the targeted Live runtime,
     // rather than relying solely on the separate Studio export smoke.
     {
@@ -4855,6 +4914,33 @@ void liveInterfaceSmoke(const juce::File &fixture) {
             const auto* propertyError=dynamic_cast<juce::Label*>(liveComponent(properties,"live-clip-error"));
             liveCheck(propertyError&&propertyError->getText().contains("source changed")&&clipHost.project()->clips[1].length==18000,
                       "Same-path source reload invalidates old properties without applying stale geometry");
+            // Exercise the public edit/Undo path after the existing region
+            // gesture tests; the move carries every split region and its ID.
+            juce::String destinationLane;
+            clipHost.editLiveInterface("Create empty stem lane",[&](auto& model){
+                destinationLane=live::addChannel(model,"Playback","Relocated stem");
+                live::put(live::require(model,"channels",destinationLane),"playbackParent",live::primaryPlaybackId(model));
+                auto sourceBinding=live::playback(model,id);
+                live::put(sourceBinding,"exportedStemId","clip-move-source");
+            });
+            const auto beforeLaneMove=clipHost.liveDocument->interfaceState.clone();
+            const auto beforeLaneRegions=live::playbackRegions(beforeLaneMove,id,live::playback(beforeLaneMove,id));
+            clipHost.moveLivePlaybackLane(id,{},destinationLane);
+            liveCheck(live::playbackChannelId(clipHost.liveDocument->interfaceState,live::playback(clipHost.liveDocument->interfaceState,id))==destinationLane&&
+                      live::sameShowValue(live::playbackRegions(clipHost.liveDocument->interfaceState,id,live::playback(clipHost.liveDocument->interfaceState,id)),beforeLaneRegions),
+                      "#437 public move preserves all split regions");
+            clipHost.undoLiveInterface();
+            liveCheck(live::playbackChannelId(clipHost.liveDocument->interfaceState,live::playback(clipHost.liveDocument->interfaceState,id))==channel,
+                      "#437 Undo restores original source lane");
+            clipHost.undoLiveInterface(true);
+            liveCheck(live::playbackChannelId(clipHost.liveDocument->interfaceState,live::playback(clipHost.liveDocument->interfaceState,id))==destinationLane,
+                      "#437 Redo restores new source lane");
+            clipHost.saveFile(clipShow);
+            const auto savedLaneMove=LiveDocument::read(clipShow);
+            liveCheck(live::playbackChannelId(savedLaneMove.interfaceState,live::playback(savedLaneMove.interfaceState,id))==destinationLane&&
+                      live::playback(savedLaneMove.interfaceState,id)["exportedStemId"].toString()=="clip-move-source"&&
+                      live::sameShowValue(live::playbackRegions(savedLaneMove.interfaceState,id,live::playback(savedLaneMove.interfaceState,id)),beforeLaneRegions),
+                      "#437 stem assignment and regions survive Save/Reopen");
         }
         LiveWaveformCache displayCache;
         const auto source = folder.getChildFile("live-tone.wav").getFullPathName();
