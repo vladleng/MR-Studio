@@ -511,10 +511,11 @@ void Desktop::reconnectDevice(bool session){if(testing||(!session&&!prefs.reconn
 #endif
 }
 void Desktop::openFile(const juce::File& f){if(!standaloneLive&&!testing&&f.hasFileExtension("mrlive")){launchLive(f,false);return;}if(standaloneLive&&!f.hasFileExtension("mrlive"))throw std::runtime_error("MR Live opens .mrlive show documents");mrs::diagnostics::event("project_open_begin "+f.getFullPathName().toStdString());const bool session=app.audio_name()!="Offline clock (no sound)"&&app.audio_name()!="Disconnected";closeEditors();cancelPreview();if(f.hasFileExtension("mrlive")){
+    auto nextLease=(!liveShowLease||!liveShowLease->matches(f))?std::make_unique<live::LiveShowLease>(f):nullptr;
     auto showState=LiveDocument::read(f);if(standaloneLive&&!showState.projects.empty())throw std::runtime_error("This development show uses obsolete Studio project references");
     if(showState.active>=0)app.open_project(path(showState.projects.at(static_cast<std::size_t>(showState.active))));else app.new_project(session?prefs.rate:48000);
-    livePlaybackItem.clear();livePlaybackFile.clear();liveDocument=std::move(showState);liveFile=f;prepareLiveInterface(true);app.workspace(mrs::desktop::Workspace::live);
-}else{const bool leavingLive=liveDocument.has_value()||app.workspace()==mrs::desktop::Workspace::live;app.open_project(path(f));liveDocument.reset();liveFile=juce::File();prepareLiveInterface(false);if(leavingLive)app.workspace(mrs::desktop::Workspace::arrange);}
+    livePlaybackItem.clear();livePlaybackFile.clear();liveDocument=std::move(showState);liveFile=f;if(nextLease)liveShowLease=std::move(nextLease);prepareLiveInterface(true);app.workspace(mrs::desktop::Workspace::live);
+}else{const bool leavingLive=liveDocument.has_value()||app.workspace()==mrs::desktop::Workspace::live;app.open_project(path(f));liveDocument.reset();liveFile=juce::File();liveShowLease.reset();prepareLiveInterface(false);if(leavingLive)app.workspace(mrs::desktop::Workspace::arrange);}
 resetDevice();selectedClip.reset();selectedTrack.reset();remember();refresh(true);arrangement->fit();showProjectHome(false);reconnectDevice(session);if(liveDocument&&liveDocument->active<0)liveEmptyRevision=std::pair{app.services().projects->state().revision,app.graphs()->state().revision};else liveEmptyRevision.reset();mrs::diagnostics::event("project_open_end");}
 bool Desktop::transientLiveRuntime() const{
     if(!standaloneLive || !liveDocument || !liveDocument->projects.empty())return false;
@@ -551,7 +552,9 @@ void Desktop::createLive(const juce::File& requested){
         throw std::runtime_error("Show destination exists; choose a new Show name");
     const auto media=root.getChildFile("Media");
     bool madeMedia=false;
+    std::unique_ptr<live::LiveShowLease> nextLease;
     try {
+        nextLease=std::make_unique<live::LiveShowLease>(file);
         madeMedia=std::filesystem::create_directory(path(media));
         if(!madeMedia)throw std::runtime_error("Cannot create Show Media directory");
         showState.write(file);
@@ -564,7 +567,7 @@ void Desktop::createLive(const juce::File& requested){
         throw;
     }
     const bool session=app.audio_name()!="Offline clock (no sound)"&&app.audio_name()!="Disconnected";
-    closeEditors();cancelPreview();app.new_project(session?prefs.rate:48000);liveDocument=std::move(showState);liveFile=file;prepareLiveInterface(true);
+    closeEditors();cancelPreview();app.new_project(session?prefs.rate:48000);liveDocument=std::move(showState);liveFile=file;liveShowLease=std::move(nextLease);prepareLiveInterface(true);
     resetDevice();app.workspace(mrs::desktop::Workspace::live);remember();refresh(true);showProjectHome(false);reconnectDevice(session);
     liveEmptyRevision=std::pair{app.services().projects->state().revision,app.graphs()->state().revision};
 }
@@ -604,6 +607,7 @@ void Desktop::saveFile(const juce::File& f) try {
         throw std::runtime_error("Cannot save audio changes in this development build");
     if(liveDocument){
         auto showState=liveDocument->clone();captureLiveInputs(showState.interfaceState);auto file=f.withFileExtension("mrlive");
+        auto nextLease=(!liveShowLease||!liveShowLease->matches(file))?std::make_unique<live::LiveShowLease>(file):nullptr;
         if(songDirty()&&!transientInputOnly){
             liveDirty=true; // Keep unsaved references pending if publishing the show fails.
             auto song=app.path();
@@ -622,7 +626,7 @@ void Desktop::saveFile(const juce::File& f) try {
             showState.projects.emplace_back(juce::String(app.path().wstring().c_str()));showState.active=static_cast<int>(showState.projects.size())-1;
             auto itemId=showState.interfaceState["currentItem"].toString();if(itemId.isEmpty()){itemId=live::addItem(showState.interfaceState,LiveDocument::projectLabel(juce::File(juce::String(app.path().wstring().c_str()))));live::insertEntry(showState.interfaceState,itemId);live::put(showState.interfaceState,"currentItem",itemId);}showState.itemProjects[itemId]=showState.active;
         }
-        const bool bindingsChanged=showState.itemProjects!=liveDocument->itemProjects;showState.write(file);if(bindingsChanged)liveUndo.clearUndoHistory();liveDocument=std::move(showState);liveFile=file;liveSavedSnapshot=liveDocument->savedComparisonSnapshot();liveSavedPluginEdits=app.plugin_edit_revision();updateLiveDirty();++liveUiRevision;remember();refresh();return;
+        const bool bindingsChanged=showState.itemProjects!=liveDocument->itemProjects;showState.write(file);if(bindingsChanged)liveUndo.clearUndoHistory();liveDocument=std::move(showState);liveFile=file;if(nextLease)liveShowLease=std::move(nextLease);liveSavedSnapshot=liveDocument->savedComparisonSnapshot();liveSavedPluginEdits=app.plugin_edit_revision();updateLiveDirty();++liveUiRevision;remember();refresh();return;
     }
     auto destination=path(f);if(destination!=app.path())destination=mrs::desktop::project_folder_file(destination);app.save_project(destination);remember();refresh();}
 catch(const std::exception& error){
@@ -1017,10 +1021,10 @@ void Desktop::action(int n){
         if(standaloneLive)confirmDiscard(createShow);else createShow();
         return;
     }
-    if(n==8){confirmDiscard([this]{run([&]{closeEditors();cancelPreview();app.pause();app.new_project();liveDocument.reset();liveFile=juce::File();prepareLiveInterface(false);app.workspace(mrs::desktop::Workspace::arrange);resetDevice();selectedTrack.reset();selectedClip.reset();selectedClips.clear();refresh(true);showProjectHome(true);projectSessionStarted=false;home->rescan();});});return;}
+    if(n==8){confirmDiscard([this]{run([&]{closeEditors();cancelPreview();app.pause();app.new_project();liveDocument.reset();liveFile=juce::File();liveShowLease.reset();prepareLiveInterface(false);app.workspace(mrs::desktop::Workspace::arrange);resetDevice();selectedTrack.reset();selectedClip.reset();selectedClips.clear();refresh(true);showProjectHome(true);projectSessionStarted=false;home->rescan();});});return;}
     if(n==6){app.pause();showProjectHome(true);home->rescan();return;}
     if(n>=1000){auto at=static_cast<std::size_t>(n-1000);if(at<prefs.recent_projects.size()){const auto f=juce::File(label(prefs.recent_projects[at]));confirmDiscard([this,f]{run([&]{openFile(f);});});}return;}
-    if(n==1 || n==2){confirmDiscard([this,n]{run([&]{if(n==1){const bool session=app.audio_name()!="Offline clock (no sound)"&&app.audio_name()!="Disconnected";closeEditors();const bool leavingLive=liveDocument.has_value()||app.workspace()==mrs::desktop::Workspace::live;app.new_project(session?prefs.rate:48000);liveDocument.reset();liveFile=juce::File();prepareLiveInterface(false);if(leavingLive)app.workspace(mrs::desktop::Workspace::arrange);resetDevice();selectedClip.reset();selectedTrack.reset();refresh(true);showProjectHome(false);reconnectDevice(session);}else choose(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles,[this](const auto& f){openFile(f);},"*.mrsproject;*.mrlive");});});}
+    if(n==1 || n==2){confirmDiscard([this,n]{run([&]{if(n==1){const bool session=app.audio_name()!="Offline clock (no sound)"&&app.audio_name()!="Disconnected";closeEditors();const bool leavingLive=liveDocument.has_value()||app.workspace()==mrs::desktop::Workspace::live;app.new_project(session?prefs.rate:48000);liveDocument.reset();liveFile=juce::File();liveShowLease.reset();prepareLiveInterface(false);if(leavingLive)app.workspace(mrs::desktop::Workspace::arrange);resetDevice();selectedClip.reset();selectedTrack.reset();refresh(true);showProjectHome(false);reconnectDevice(session);}else choose(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles,[this](const auto& f){openFile(f);},"*.mrsproject;*.mrlive");});});}
     else if(n==3){if(documentFile()==juce::File())action(4);else saveFile(documentFile());}
     else if(n==4)choose(juce::FileBrowserComponent::saveMode|juce::FileBrowserComponent::canSelectFiles|juce::FileBrowserComponent::warnAboutOverwriting,[this](const auto& f){if(standaloneLive)saveLiveAs(f);else saveFile(f.withFileExtension(liveDocument?"mrlive":"mrsproject"));},liveDocument?"*.mrlive":"*.mrsproject");
     else if(n==5)choose(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles,[this](const auto& f){importFiles({f.getFullPathName()});},"*.wav");
@@ -2919,7 +2923,8 @@ void exportAudioSmoke(){
     d.action(Desktop::exportToLiveAction);
     check(d.exportWindow&&d.exportWindow->isVisible(),"File menu opens stem export window");
     auto* stems=dynamic_cast<ExportAudioPanel*>(d.exportWindow->getContentComponent());
-    check(stems&&stems->liveExport&&stems->stemRows.size()==1,"stem mode reflects source tracks");
+    check(stems&&stems->liveExport&&stems->stemRows.size()==1&&stems->directMode(),"stem mode defaults to existing Show");
+    stems->liveDestination.setSelectedId(2,juce::sendNotificationSync);
     check(!stems->start.isEnabled(),"empty stem selection disables export");
     stems->selectAll.onClick();check(stems->selectedTracks().size()==1&&stems->start.isEnabled(),"All selects eligible tracks");
     stems->selectNone.onClick();check(stems->selectedTracks().empty()&&!stems->start.isEnabled(),"None clears selection");
@@ -2974,6 +2979,89 @@ void exportAudioSmoke(){
         (void)live::appendStudioExportItem(legacy,*d.project(),0,96000,"backing",stems->selectedTracks(),stemFile.getParentDirectory());
     }catch(const std::exception&){rejected=true;}
     check(rejected&&target.signature()==oldState,"legacy target requires Save As before direct export");
+    const auto concert=live::writeManagedShowCopy(target,temp.root.getChildFile("Concert.mrlive"));
+    const auto beforeAppend=LiveDocument::read(concert);
+    const auto initialDigest=mrs::sha256_file(live::mediaFsPath(concert));
+    {
+        live::LiveShowLease open(concert);
+        rejected=false;
+        try{live::StudioShowExportTarget blocked(concert);}catch(const std::exception&){rejected=true;}
+        check(rejected&&mrs::sha256_file(live::mediaFsPath(concert))==initialDigest,"open Show rejects direct export");
+    }
+    juce::String newItem;
+    {
+        live::StudioShowExportTarget destination(concert);
+        std::stop_source cancel;cancel.request_stop();
+        check(!destination.publish(*d.project(),0,96000,"backing",stems->selectedTracks(),
+              stemFile.getParentDirectory(),false,false,cancel.get_token()),"cancelled direct export");
+        check(mrs::sha256_file(live::mediaFsPath(concert))==initialDigest,"cancel preserves target bytes");
+        const auto result=destination.publish(*d.project(),0,96000,"backing",stems->selectedTracks(),
+            stemFile.getParentDirectory(),false,false);
+        check(result.has_value(),"direct export publishes existing managed Show");
+        newItem=*result;
+    }
+    const auto reopened=LiveDocument::read(concert);
+    check(reopened.interfaceState["items"].size()==2&&newItem!=item&&
+          live::sameShowValue(reopened.interfaceState["setlists"],beforeAppend.interfaceState["setlists"])&&
+          live::sameShowValue(reopened.interfaceState["channels"],beforeAppend.interfaceState["channels"])&&
+          reopened.interfaceState["library"][juce::Identifier(item)]==beforeAppend.interfaceState["library"][juce::Identifier(item)],
+          "direct export Save/Reopen preserves existing concert data");
+    const auto directRows=live::playbackRows(reopened.interfaceState,newItem);
+    const auto originalRows=live::playbackRows(reopened.interfaceState,item);
+    check(directRows.size()==1&&directRows[0]["file"]==originalRows[0]["file"]&&
+          juce::File(directRows[0]["file"].toString()).existsAsFile(),"direct export reuses identical Show WAV");
+    {
+        live::StudioShowExportTarget destination(concert);
+        auto external=LiveDocument::read(concert);external.title="External edit";external.write(concert);
+        const auto externalDigest=mrs::sha256_file(live::mediaFsPath(concert));
+        rejected=false;
+        try{(void)destination.publish(*d.project(),0,96000,"backing",stems->selectedTracks(),
+            stemFile.getParentDirectory(),false,false);}catch(const std::exception&){rejected=true;}
+        check(rejected&&mrs::sha256_file(live::mediaFsPath(concert))==externalDigest,
+              "changed target rejected without overwriting external edit");
+    }
+    // A missing second staged stem fails after copying the first new WAV.
+    // MediaCopy must roll back the owned file and leave the original JSON.
+    LiveDocument blank;blank.ensureInterface();blank.managedMedia=true;
+    const auto rollbackShow=live::writeManagedShowCopy(blank,temp.root.getChildFile("Rollback.mrlive"));
+    const auto rollbackDigest=mrs::sha256_file(live::mediaFsPath(rollbackShow));
+    auto twoTracks=*d.project();
+    auto second=twoTracks.tracks.front();second.id=mrs::Id{"direct-export-missing-stem"};second.name="Missing stem";
+    twoTracks.tracks.push_back(second);
+    auto twoIds=stems->selectedTracks();twoIds.push_back(second.id);
+    {
+        live::StudioShowExportTarget destination(rollbackShow);
+        rejected=false;
+        try{(void)destination.publish(twoTracks,0,96000,"New Item",twoIds,
+            stemFile.getParentDirectory(),false,false);}catch(const std::exception&){rejected=true;}
+        check(rejected&&mrs::sha256_file(live::mediaFsPath(rollbackShow))==rollbackDigest,
+              "failed multi-stem publication leaves Show JSON intact");
+    }
+    check(rollbackShow.getParentDirectory().getChildFile("Media").findChildFiles(juce::File::findFiles,true,"*.wav").isEmpty(),
+          "failed multi-stem publication removes newly copied WAV");
+    // Exercise the direct destination through the actual renderer/UI worker.
+    stems->liveDestination.setSelectedId(1,juce::sendNotificationSync);
+    stems->showFile=rollbackShow.getFullPathName();
+    stems->folder.setText(stems->showFile,false);
+    stems->name.setText("Direct Item",false);
+    stems->transferSections.setToggleState(false,juce::dontSendNotification);
+    stems->transferChords.setToggleState(false,juce::dontSendNotification);
+    stems->updateRange();check(stems->start.isEnabled(),"direct Show selection enables export");
+    stems->start.onClick();check(stems->busy,"direct export worker started");
+    const auto directLimit=std::chrono::steady_clock::now()+std::chrono::seconds(15);
+    while(stems->busy&&std::chrono::steady_clock::now()<directLimit){
+        stems->timerCallback();std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    if(stems->busy||!stems->finished||d.app.export_active())
+        throw std::runtime_error("direct export did not complete: "+stems->detail.getText().toStdString());
+    const auto directDoc=LiveDocument::read(rollbackShow);
+    check(directDoc.interfaceState["items"].size()==1&&directDoc.interfaceState["setlists"][0]["entries"].size()==0,
+          "direct dialog creates Browser Item only");
+    const auto directId=directDoc.interfaceState["items"][0]["id"].toString();
+    const auto directFile=juce::File(live::playbackRows(directDoc.interfaceState,directId)[0]["file"].toString());
+    const auto expectedName=live::mediaPathLabel(juce::String::fromUTF8(d.project()->tracks.front().name.c_str()),"Stem")+".wav";
+    check(directFile.existsAsFile()&&directFile.getFileName()==expectedName&&
+          directFile.getParentDirectory().getFileName()=="Direct Item","direct dialog publishes readable owned WAV");
     check(d.app.services().projects->state().project==before.project,"stem export preserves project");
     d.exportWindow->closeButtonPressed();
 }

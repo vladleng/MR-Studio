@@ -1,14 +1,18 @@
 #pragma once
 #include "LiveDocument.h"
+#include "LiveMedia.h"
+#include "LiveShowLease.h"
 #include "LiveShowContextImport.h"
 #include <mrs/core.hpp>
 #include <algorithm>
 #include <cmath>
+#include <optional>
+#include <stop_token>
 
 // Studio -> native Live show. Do not approximate unsupported timing maps.
 namespace ui::live {
 inline ShowContextSong studioExportContext(const mrs::Project& project,mrs::Sample begin,mrs::Sample end,
-                                          const juce::String& title) {
+                                          const juce::String& title,bool includeSections=true,bool includeChords=true) {
     if(begin<0||end<=begin||end>mrs::max_sample)throw std::invalid_argument("Invalid Live export range");
     const mrs::Timeline timeline(project.time,project.sample_rate);
     const auto firstTick=timeline.to_ticks(begin);
@@ -60,8 +64,8 @@ inline ShowContextSong studioExportContext(const mrs::Project& project,mrs::Samp
         put(row,"id",freshId());put(row,"start",a);put(row,"length",normalizedLength);
         put(row,key,juce::String::fromUTF8(text.c_str()));rows.add(row);
     };
-    for(const auto& event:project.sections)append(sections,event,"name",event.name);
-    for(const auto& event:project.chords)append(chords,event,"symbol",event.symbol);
+    if(includeSections)for(const auto& event:project.sections)append(sections,event,"name",event.name);
+    if(includeChords)for(const auto& event:project.chords)append(chords,event,"symbol",event.symbol);
     result.sections=juce::var(sections);result.chords=juce::var(chords);
     result.sourceSectionCount=sections.size();result.sourceChordCount=chords.size();
     validateMusicalRows(result.sections,MusicalLane::sections);
@@ -84,7 +88,7 @@ inline StudioExportAppend appendStudioExportItem(const LiveDocument& target,
         throw std::runtime_error("Save the target as a native managed Show before direct export");
     if(!named(juce::var(title))||selected.empty()||selected.size()>32)
         throw std::runtime_error("Choose an Item name and 1..32 stems");
-    auto context=studioExportContext(project,begin,end,title);
+    auto context=studioExportContext(project,begin,end,title,includeSections,includeChords);
     auto candidate=target.clone();
     candidate.ensureInterface();
     auto& show=candidate.interfaceState;
@@ -134,6 +138,76 @@ inline StudioExportAppend appendStudioExportItem(const LiveDocument& target,
     candidate.validate();
     return {std::move(candidate),context.targetItemId};
 }
+
+// Own the destination lease from before rendering until publication or abort.
+// The detached document is the only model mutated on the export worker.
+// Old/non-cooperating writers are checked by digest, but must not be used
+// concurrently: only applications taking the lease can be serialized.
+class StudioShowExportTarget {
+public:
+    explicit StudioShowExportTarget(const juce::File& file)
+        : file_(canonicalShowFile(file)), lease_(file_) {
+        if(!file_.hasFileExtension("mrlive")||!file_.existsAsFile()||
+           file_.getSize()>maximumShowBytes)
+            throw std::runtime_error("Choose an existing MR Live Show");
+        digest_=mrs::sha256_file(mediaFsPath(file_));
+        target_=LiveDocument::read(file_);
+        if(!target_.managedMedia||!target_.projects.empty())
+            throw std::runtime_error("Save the target as a native managed Show before direct export");
+        const auto root=mediaFsPath(file_.getParentDirectory());
+        const auto media=root/"Media";
+        if(!fs::is_directory(media)||fs::is_symlink(media)||
+           fs::canonical(media).parent_path()!=fs::canonical(root))
+            throw std::runtime_error("Target Show requires its own Media directory");
+        checkUnchanged();
+    }
+    std::optional<juce::String> publish(const mrs::Project& project,mrs::Sample begin,mrs::Sample end,
+        const juce::String& title,std::span<const mrs::Id> selected,const juce::File& staged,
+        bool includeSections,bool includeChords,std::stop_token stop={}) {
+        if(stop.stop_requested())return std::nullopt;
+        checkUnchanged();
+        auto prepared=appendStudioExportItem(target_,project,begin,end,title,selected,staged,
+                                             includeSections,includeChords);
+        auto& state=prepared.document.interfaceState;
+        ShowMediaCopy media(file_);
+        // Own only the new Item's WAVs. Existing Items/saved versions are
+        // untouched (except the standard empty slots for new shared channels).
+        for(auto row:playbackRows(state,prepared.itemId)) {
+            if(stop.stop_requested())return std::nullopt;
+            const auto identity=row["exportedStemId"].toString();
+            const auto track=std::find_if(project.tracks.begin(),project.tracks.end(),
+                [&](const auto& t){return juce::String::fromUTF8(t.id.value.c_str())==identity;});
+            if(track==project.tracks.end())throw std::runtime_error("Missing exported source track");
+            const juce::File source(row["file"].toString());
+            const auto wav=mrs::audio::inspect_wav(mediaFsPath(source));
+            if(wav.sample_rate!=48000||wav.bits!=24||wav.channels!=2)
+                throw std::runtime_error("Invalid rendered Show stem format");
+            validateExportedStemExtent(state,prepared.itemId,row,wav);
+            const auto owned=media.own(source,state,prepared.itemId,juce::String::fromUTF8(track->name.c_str()));
+            put(row,"file",owned.getFullPathName());
+        }
+        // Refresh only the new Browser snapshot with the final owned paths.
+        saveItem(state,prepared.itemId);
+        prepared.document.validate();
+        checkUnchanged();
+        if(stop.stop_requested())return std::nullopt;
+        // write() stages and replaces the JSON last. Until it succeeds the
+        // MediaCopy destructor rolls back only newly copied files.
+        prepared.document.write(file_);
+        media.commit(); // noexcept; the JSON now owns the media
+        return prepared.itemId;
+    }
+private:
+    void checkUnchanged() const {
+        if(!file_.existsAsFile()||file_.getSize()>maximumShowBytes||
+           mrs::sha256_file(mediaFsPath(file_))!=digest_)
+            throw std::runtime_error("Target Show changed during export; nothing was published. Retry.");
+    }
+    juce::File file_;
+    LiveShowLease lease_;
+    std::string digest_;
+    LiveDocument target_;
+};
 
 // Prepare a detached document on the UI owner. Its file references are
 // relative to the eventual export folder, and the existing serializer

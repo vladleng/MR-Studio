@@ -797,6 +797,7 @@ void Desktop::newLiveShow() {
     app.new_project(session ? prefs.rate : 48000);
     liveDocument.emplace();
     liveFile = juce::File();
+    liveShowLease.reset();
     prepareLiveInterface(true); // Clean untitled document; first edit enables Save/close confirmation.
     selectedTrack.reset();
     selectedClip.reset();
@@ -973,6 +974,7 @@ void Desktop::importLiveShow(const juce::File &file) {
     resetDevice();
     liveDocument = std::move(imported);
     liveFile = juce::File();
+    liveShowLease.reset();
     app.workspace(mrs::desktop::Workspace::live);
     prepareLiveInterface(false);
     selectedTrack.reset();

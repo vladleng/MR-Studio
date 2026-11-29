@@ -6,6 +6,7 @@
 #include "Settings.h"
 #include "Playhead.h"
 #include "LiveDocument.h"
+#include "LiveShowLease.h"
 #include "LiveEditProtocol.h"
 #if defined(MRS_PROJECT_IMPORT_UI)
 #include "ProjectImportCommit.h"
@@ -369,6 +370,8 @@ public:
     bool transientLiveRuntime() const;
     bool documentDirty() const{return liveDirty||songDirty()||(liveDocument&&!liveChannelTracks.empty()&&liveSavedPluginEdits!=app.plugin_edit_revision());}
     std::optional<std::pair<std::uint64_t,std::uint64_t>> liveEmptyRevision;
+    // Held for the entire named Show session, including unsaved edits.
+    std::unique_ptr<live::LiveShowLease> liveShowLease;
     std::optional<LiveDocument> liveDocument;
     juce::File liveFile;
     bool liveDirty{},liveLayoutActive{};

@@ -31,7 +31,10 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
     juce::Label heading,subheading,formatLabel,nameLabel,folderLabel,rangeLabel,durationLabel,operation,metrics,detail;
     juce::TextButton wav{"WAV   |   48 kHz / 24 bit"},mp3{"MP3   |   320 kbps CBR"},browse{"Browse..."},start{"Export"},cancel{"Cancel"},reveal{"Open folder"};
     juce::TextEditor name,folder;
-    juce::ComboBox range;
+    juce::ComboBox range,liveDestination;
+    juce::ToggleButton transferSections{"Sections"},transferChords{"Chords"};
+    juce::String portableFolder,showFile;
+    bool directMode() const {return liveExport&&liveDestination.getSelectedId()==1;}
     double barValue{};
     juce::ProgressBar bar{barValue};
     std::array<std::optional<mrs::LoopRange>,3> ranges;
@@ -40,6 +43,7 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
     struct Progress {
         std::atomic<mrs::Sample> processed{},total{},written{};
         std::atomic<float> conversion{-1.f};
+        std::atomic<bool> publishing{false};
         std::stop_source stop;
     };
     std::shared_ptr<Progress> progress;
@@ -81,13 +85,15 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
         const auto selected=liveExport?selectedTracks().size():0;
         const auto mode=liveExport?juce::String(static_cast<int>(selected))+" stems  /  Offline":juce::String("Master Out  /  Offline");
         durationLabel.setText(r?"Duration  "+timeText(seconds)+"    |    "+mode:"Selected range is unavailable",juce::dontSendNotification);
-        start.setEnabled(!busy&&r.has_value()&&(!liveExport||(selected>0&&selected<=32))&&name.getText().trim().isNotEmpty()&&folder.getText().trim().isNotEmpty());
+        start.setEnabled(!busy&&r.has_value()&&(!liveExport||(selected>0&&selected<=32))&&name.getText().trim().isNotEmpty()&&folder.getText().trim().isNotEmpty()&&
+            (!directMode()||juce::File(folder.getText()).existsAsFile()));
         if(liveExport&&selected>32)durationLabel.setText("MR Live supports up to 32 stems",juce::dontSendNotification);
     }
     void enableSettings(bool enabled){
         for(auto* c:std::array<juce::Component*,6>{&wav,&mp3,&browse,&name,&folder,&range})c->setEnabled(enabled);
         if(liveExport){
             selectAll.setEnabled(enabled);selectNone.setEnabled(enabled);
+            liveDestination.setEnabled(enabled);transferSections.setEnabled(enabled);transferChords.setEnabled(enabled);
             for(auto& row:stemRows)row.toggle->setEnabled(enabled&&row.eligible);
         }
         updateRange();
@@ -103,15 +109,24 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
         try{
             if(owner.app.recording()||owner.app.engine()->state().playback==mrs::PlaybackState::playing)throw std::runtime_error("Stop playback or recording before export");
             const auto filename=name.getText().trim();
-            if(filename.isEmpty()||filename!=juce::File::createLegalFileName(filename)||filename=="."||filename=="..")
+            const bool direct=directMode();
+            if(filename.isEmpty()||(!direct&&(filename!=juce::File::createLegalFileName(filename)||filename=="."||filename=="..")))
                 throw std::invalid_argument("Enter a valid filename without a directory");
             if(!juce::File::isAbsolutePath(folder.getText()))throw std::invalid_argument("Choose an absolute output directory");
             const juce::File directory(folder.getText());
-            output=directory.getChildFile(liveExport?filename:filename+(format==1?".wav":".mp3"));
-            if(output.exists())throw std::runtime_error("Output already exists. Choose another name.");
-            const auto made=directory.createDirectory();if(made.failed())throw std::runtime_error(made.getErrorMessage().toStdString());
+            output=direct?directory:directory.getChildFile(liveExport?filename:filename+(format==1?".wav":".mp3"));
+            if(direct) {
+                if(!output.existsAsFile()||!output.hasFileExtension("mrlive"))
+                    throw std::runtime_error("Choose an existing .mrlive Show");
+            } else {
+                if(output.exists())throw std::runtime_error("Output already exists. Choose another name.");
+                const auto made=directory.createDirectory();if(made.failed())throw std::runtime_error(made.getErrorMessage().toStdString());
+            }
             std::optional<LiveDocument> livePackage;
-            if(liveExport)livePackage=live::studioExportDocument(*owner.project(),r->start,r->end,filename,ids,output);
+            const auto sourceProject=owner.project();
+            const bool sections=transferSections.getToggleState(),chords=transferChords.getToggleState();
+            if(liveExport&&!direct)livePackage=live::studioExportDocument(*sourceProject,r->start,r->end,filename,ids,output);
+            if(direct)(void)live::studioExportContext(*sourceProject,r->start,r->end,filename,sections,chords);
             busy=true;finished=false;enableSettings(false);reveal.setVisible(false);cancel.setButtonText("Cancel Export");
             barValue=0.;operation.setText("Preparing project and plugins...",juce::dontSendNotification);
             detail.setText({},juce::dontSendNotification);metrics.setText({},juce::dontSendNotification);
@@ -125,7 +140,7 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
             const auto destination=std::filesystem::path(output.getFullPathName().toWideCharPointer());
             const bool isMp3=format==2;
             const bool stems=liveExport;
-            work=std::async(std::launch::async,[job,state,destination,isMp3,stems,livePackage=std::move(livePackage)]()->Result{
+            work=std::async(std::launch::async,[job,state,destination,isMp3,stems,direct,sourceProject,ids,r,filename,sections,chords,livePackage=std::move(livePackage)]()->Result{
                 mrs::audio::WavExportCallbacks callbacks;
                 callbacks.stop=state->stop.get_token();
                 callbacks.continue_render=[state](const auto& p){
@@ -133,6 +148,35 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
                     return !state->stop.stop_requested();
                 };
                 callbacks.continue_conversion=[state](float p){state->conversion.store(p);return !state->stop.stop_requested();};
+                if(direct){
+                    live::StudioShowExportTarget target(live::mediaJuceFile(destination));
+                    // The renderer owns its own staging/rename contract. Use
+                    // an exclusive private directory, never the target Show.
+                    struct Scratch {
+                        std::filesystem::path root;
+                        explicit Scratch(std::filesystem::path p):root(std::move(p)) {
+                            if(!std::filesystem::create_directory(root))
+                                throw std::runtime_error("Cannot reserve export staging directory");
+                        }
+                        ~Scratch(){std::error_code ec;std::filesystem::remove_all(root,ec);}
+                    };
+                    Scratch scratch(live::mediaFsPath(juce::File::getSpecialLocation(juce::File::tempDirectory)
+                        .getChildFile("MRStudio-export-"+juce::Uuid().toString())));
+                    const auto staged=scratch.root/"stems";
+                    const auto batch=job->export_stem_wavs(staged,callbacks);
+                    Result aggregate{};
+                    for(const auto& stem:batch.stems){
+                        aggregate.frames=stem.frames;
+                        aggregate.peak=std::max(aggregate.peak,stem.peak);
+                        aggregate.clipped_samples+=stem.clipped_samples;
+                    }
+                    if(batch.completed&&!state->stop.stop_requested()){
+                        state->publishing.store(true);
+                        aggregate.completed=target.publish(*sourceProject,r->start,r->end,filename,ids,
+                            live::mediaJuceFile(staged),sections,chords,state->stop.get_token()).has_value();
+                    }
+                    return aggregate;
+                }
                 if(stems){
                     // Serialize relative paths against the FINAL location,
                     // then write these bytes inside the private staging folder.
@@ -179,7 +223,8 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
         const bool hasConversion=format==2||plan->rate()!=48000;
         const double rendered=total>0?std::clamp(static_cast<double>(processed)/static_cast<double>(total),0.,1.):0.;
         barValue=converting>=0?.85+.15*static_cast<double>(converting):rendered*(hasConversion?.85:1.);
-        operation.setText(progress->stop.stop_requested()?"Cancelling...":converting>=0?"Encoding / converting audio...":liveExport?"Rendering selected stems...":"Rendering Master Out...",juce::dontSendNotification);
+        if(directMode())barValue*=.95;
+        operation.setText(progress->stop.stop_requested()?"Cancelling...":progress->publishing.load()?"Publishing Item to Show...":converting>=0?"Encoding / converting audio...":liveExport?"Rendering selected stems...":"Rendering Master Out...",juce::dontSendNotification);
         const auto remaining=barValue>.001?elapsed*(1./barValue-1.): -1.;
         const auto speed=elapsed>0?static_cast<double>(processed)/plan->rate()/elapsed:0.;
         metrics.setText("Elapsed  "+timeText(elapsed)+"     Remaining  ~"+timeText(remaining)+"     Speed  "+juce::String(speed,1)+"x",juce::dontSendNotification);
@@ -193,7 +238,7 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
         if(error.isNotEmpty()){operation.setText(result.completed?"File saved; audio restart failed":"Export failed",juce::dontSendNotification);reveal.setVisible(result.completed);detail.setText(error,juce::dontSendNotification);}
         else if(result.completed){
             barValue=1.;operation.setText(liveExport?"Stem export complete":"Export complete",juce::dontSendNotification);reveal.setVisible(true);
-            detail.setText(result.clipped_samples?"Warning: "+juce::String(static_cast<juce::int64>(result.clipped_samples))+" clipped samples; no normalization applied.": liveExport?"MR Live document and WAV stems saved.":"File saved successfully.",juce::dontSendNotification);
+            detail.setText(result.clipped_samples?"Warning: "+juce::String(static_cast<juce::int64>(result.clipped_samples))+" clipped samples; no normalization applied.": directMode()?"New Item added to Show Browser.":liveExport?"MR Live document and WAV stems saved.":"File saved successfully.",juce::dontSendNotification);
         }else{operation.setText("Export cancelled",juce::dontSendNotification);detail.setText(liveExport?"Incomplete stems removed.":"Incomplete file removed.",juce::dontSendNotification);}
         updateRange();repaint();
     }
@@ -201,7 +246,7 @@ public:
     explicit ExportAudioPanel(Desktop& d,bool forLive=false):owner(d),liveExport(forLive){
         setComponentID(liveExport?"export-to-live":"export-audio");
         labelText(heading,liveExport?"Export to MR Live":"Stereo mixdown",false);heading.setFont(Theme::browserFont().withHeight(23.f));
-        labelText(subheading,liveExport?"Create a portable MR Live Item and its selected backing tracks.":"Render the Master signal directly to disk.");
+        labelText(subheading,liveExport?"Export selected backing tracks to MR Live.":"Render the Master signal directly to disk.");
         labelText(formatLabel,liveExport?"STEREO WAV  /  48 kHz  /  24 bit":"OUTPUT FORMAT");labelText(nameLabel,liveExport?"ITEM / FOLDER NAME":"FILE NAME");
         labelText(folderLabel,"DESTINATION");labelText(rangeLabel,"EXPORT RANGE");
         labelText(durationLabel,"");labelText(operation,"Ready to export",false);labelText(metrics,"");labelText(detail,"");
@@ -214,6 +259,11 @@ public:
         const auto p=owner.project();const mrs::Timeline time(p->time,p->sample_rate);
         if(liveExport){
             wav.setVisible(false);mp3.setVisible(false);
+            addAndMakeVisible(liveDestination);addAndMakeVisible(transferSections);addAndMakeVisible(transferChords);
+            liveDestination.addItem("Existing Show",1);liveDestination.addItem("Portable Item",2);
+            liveDestination.setSelectedId(1,juce::dontSendNotification);
+            transferSections.setToggleState(true,juce::dontSendNotification);
+            transferChords.setToggleState(true,juce::dontSendNotification);
             labelText(trackHeading,"SELECT TRACKS  /  MASTER ROUTES");
             addAndMakeVisible(selectAll);addAndMakeVisible(selectNone);
             addAndMakeVisible(trackViewport);trackViewport.setViewedComponent(&trackList,false);
@@ -254,13 +304,29 @@ public:
         name.setText(juce::File::createLegalFileName(juce::String::fromUTF8(p->title.c_str())),false);
         const auto root=owner.app.path().empty()?juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("MR Studio"):
             juce::File(juce::String(owner.app.path().parent_path().wstring().c_str()));
-        folder.setText(root.getChildFile("Exports").getFullPathName(),false);
+        portableFolder=root.getChildFile("Exports").getFullPathName();
         folder.setReadOnly(true);
+        const auto configureDestination=[this]{
+            folder.setText(directMode()?showFile:portableFolder,false);
+            folderLabel.setText(directMode()?"DESTINATION SHOW (.mrlive)":"DESTINATION",juce::dontSendNotification);
+            nameLabel.setText(directMode()?"ITEM NAME":liveExport?"ITEM / FOLDER NAME":"FILE NAME",juce::dontSendNotification);
+            transferSections.setVisible(directMode());transferChords.setVisible(directMode());
+            updateRange();resized();
+        };
+        liveDestination.onChange=configureDestination;
+        configureDestination();
         browse.onClick=[this]{
-            chooser=std::make_unique<juce::FileChooser>("Export destination",juce::File(folder.getText()),"*",true);
+            const bool direct=directMode();
+            const auto initial=direct&&showFile.isEmpty()?juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
+                .getChildFile("MR Studio").getChildFile("Lives"):juce::File(folder.getText());
+            chooser=std::make_unique<juce::FileChooser>(direct?"Choose MR Live Show":"Export destination",initial,direct?"*.mrlive":"*",true);
             juce::Component::SafePointer<ExportAudioPanel> safe(this);
-            chooser->launchAsync(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectDirectories,
-                [safe](const juce::FileChooser& c){if(safe&&c.getResult()!=juce::File()){safe->folder.setText(c.getResult().getFullPathName(),false);safe->updateRange();}});
+            chooser->launchAsync(juce::FileBrowserComponent::openMode|(direct?juce::FileBrowserComponent::canSelectFiles:juce::FileBrowserComponent::canSelectDirectories),
+                [safe,direct](const juce::FileChooser& c){if(safe&&c.getResult()!=juce::File()){
+                    const auto path=c.getResult().getFullPathName();
+                    if(direct)safe->showFile=path;else safe->portableFolder=path;
+                    if(safe->directMode()==direct){safe->folder.setText(path,false);safe->updateRange();}
+                }});
         };
         range.onChange=[this]{updateRange();};name.onTextChange=[this]{updateRange();};
         start.onClick=[this]{begin();};cancel.onClick=[this]{requestClose();};
@@ -289,11 +355,16 @@ public:
             auto formats=area.removeFromTop(50);
             wav.setBounds(formats.removeFromLeft(formats.getWidth()/2-4));formats.removeFromLeft(8);mp3.setBounds(formats);
         }
+        if(liveExport){liveDestination.setBounds(area.removeFromTop(28));}
         area.removeFromTop(12);
         nameLabel.setBounds(area.removeFromTop(20));name.setBounds(area.removeFromTop(32));area.removeFromTop(10);
         folderLabel.setBounds(area.removeFromTop(20));auto destination=area.removeFromTop(32);
         browse.setBounds(destination.removeFromRight(92));destination.removeFromRight(8);folder.setBounds(destination);area.removeFromTop(10);
         rangeLabel.setBounds(area.removeFromTop(20));range.setBounds(area.removeFromTop(32));durationLabel.setBounds(area.removeFromTop(27));
+        if(directMode()){
+            auto musical=area.removeFromTop(26);
+            transferSections.setBounds(musical.removeFromLeft(110));transferChords.setBounds(musical.removeFromLeft(110));
+        }
         auto footer=area.removeFromBottom(34);start.setBounds(footer.removeFromRight(liveExport?120:100));footer.removeFromRight(8);cancel.setBounds(footer.removeFromRight(124));reveal.setBounds(footer.removeFromLeft(110));
         if(liveExport){
             auto trackHeader=area.removeFromTop(28);
