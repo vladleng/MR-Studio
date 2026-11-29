@@ -3342,7 +3342,7 @@ void exportAudioSmoke(){
     const auto directId=directDoc.interfaceState["items"][0]["id"].toString();
     const auto publishedRows=live::playbackRows(directDoc.interfaceState,directId);
     check(publishedRows.size()==1&&live::playbackChannelId(directDoc.interfaceState,publishedRows.front())!=live::primaryPlaybackId(directDoc.interfaceState)&&
-          live::find(directDoc.interfaceState,"channels",live::playbackChannelId(directDoc.interfaceState,publishedRows.front()))["name"].toString()==sourceName,
+          live::find(directDoc.interfaceState,"channels",live::playbackChannelId(directDoc.interfaceState,publishedRows.front()))["name"].toString()==juce::String::fromUTF8(d.project()->tracks.front().name.c_str()),
           "#437 Missing named child is created for first exported stem");
     check(stems->barValue==1.&&stems->metrics.getText().contains("Remaining  00:00"),
           "#437 Publication completes progress and remaining time");
