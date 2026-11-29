@@ -4923,9 +4923,36 @@ void liveInterfaceSmoke(const juce::File &fixture) {
                 auto sourceBinding=live::playback(model,id);
                 live::put(sourceBinding,"exportedStemId","clip-move-source");
             });
+            clipHost.setLivePlaybackStemsExpanded(true);
+            const auto moveReadyUntil=juce::Time::getMillisecondCounter()+5000;
+            while(juce::Time::getMillisecondCounter()<moveReadyUntil){
+                clipHost.app.poll();clipHost.syncLivePlayback();clipHost.refresh();
+                if(clipHost.livePlaybackReady()&&clipHost.app.clip_waveform(clipHost.app.playback_sources()[0]))break;
+                juce::Thread::sleep(1);
+            }
+            liveCheck(clipHost.livePlaybackReady(),"#437 stem move source ready");
             const auto beforeLaneMove=clipHost.liveDocument->interfaceState.clone();
             const auto beforeLaneRegions=live::playbackRegions(beforeLaneMove,id,live::playback(beforeLaneMove,id));
-            clipHost.moveLivePlaybackLane(id,{},destinationLane);
+            auto* moveTimeline=dynamic_cast<LiveTimeline*>(liveComponent(clipHost,"live-show-timeline"));
+            liveCheck(moveTimeline!=nullptr,"#437 expanded stem timeline");
+            moveTimeline->refresh();
+            auto* moveBody=liveComponent(*moveTimeline,"live-timeline-items");
+            liveCheck(moveBody!=nullptr,"#437 stem drop surface");
+            const auto fromLaneBounds=moveTimeline->playbackStemLaneBounds(channel);
+            const auto toLaneBounds=moveTimeline->playbackStemLaneBounds(destinationLane);
+            liveCheck(!fromLaneBounds.isEmpty()&&!toLaneBounds.isEmpty(),"#437 visible source and empty target lanes");
+            const juce::Point<float> startMove{clipOrigin+32.f,static_cast<float>(fromLaneBounds.getY()+20)};
+            const juce::Point<float> endMove{startMove.x,static_cast<float>(toLaneBounds.getY()+20)};
+            const auto moveMouse=[&](juce::Point<float> point,bool dragged){
+                const auto eventTime=juce::Time::getCurrentTime();
+                return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),point,
+                    juce::ModifierKeys::leftButtonModifier,1,0,0,0,0,moveBody,moveBody,eventTime,startMove,eventTime,1,dragged);
+            };
+            moveBody->mouseDown(moveMouse(startMove,false));
+            moveBody->mouseDrag(moveMouse(endMove,true));
+            liveCheck(live::playbackChannelId(clipHost.liveDocument->interfaceState,live::playback(clipHost.liveDocument->interfaceState,id))==channel,
+                      "#437 vertical drag is preview only");
+            moveBody->mouseUp(moveMouse(endMove,true));
             liveCheck(live::playbackChannelId(clipHost.liveDocument->interfaceState,live::playback(clipHost.liveDocument->interfaceState,id))==destinationLane&&
                       live::sameShowValue(live::playbackRegions(clipHost.liveDocument->interfaceState,id,live::playback(clipHost.liveDocument->interfaceState,id)),beforeLaneRegions),
                       "#437 public move preserves all split regions");

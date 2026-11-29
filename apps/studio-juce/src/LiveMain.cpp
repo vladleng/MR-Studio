@@ -11,6 +11,11 @@
 #error "MR Live must not inherit the Studio-only ARA2 host"
 #endif
 
+// Test entry only: the Live binary shares the Studio Desktop implementation
+// with ARA disabled, so targeted CI can execute the same export smoke without
+// building a second GUI executable or packaging a release.
+namespace ui { void exportAudioSmoke(); }
+
 namespace {
 bool applyRequest(ui::Desktop &desktop, const juce::String &args) {
     const auto tokens = juce::StringArray::fromTokens(args, true);
@@ -162,6 +167,17 @@ class LiveApplication final : public juce::JUCEApplication {
     }
     bool moreThanOneInstanceAllowed() override { return false; }
     void initialise(const juce::String &args) override {
+        if (args.contains("--shared-export-audio-smoke")) {
+            try {
+                ui::exportAudioSmoke();
+                setApplicationReturnValue(0);
+            } catch (const std::exception& error) {
+                juce::File::getCurrentWorkingDirectory().getChildFile("export-audio-failure.txt")
+                    .replaceWithText(juce::String::fromUTF8(error.what()));
+                setApplicationReturnValue(1);
+            }
+            quit();return;
+        }
         if (args.contains("--live-entry-smoke")) {
             try {
                 const auto tokens = juce::StringArray::fromTokens(args, true);

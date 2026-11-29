@@ -124,10 +124,11 @@ jobs:
       - name: Targeted Live runtime tests
         shell: pwsh
         run: |
-          ctest --test-dir build/windows -C Release --output-on-failure --no-tests=error -R '^(juce_live_(entry_smoke|application)|processing_subpatch_settings|vst3_(processing|state|editor|desktop|realtime))$'
+          ctest --test-dir build/windows -C Release --output-on-failure --no-tests=error -R '^(juce_live_(entry_smoke|application|shared_export_audio)|processing_subpatch_settings|vst3_(processing|state|editor|desktop|realtime))$'
           $testExit=$LASTEXITCODE
           if(Test-Path build/windows/live-entry-failure.txt){Get-Content build/windows/live-entry-failure.txt}
           if(Test-Path build/windows/live-application-failure.txt){Get-Content build/windows/live-application-failure.txt}
+          if(Test-Path build/windows/export-audio-failure.txt){Get-Content build/windows/export-audio-failure.txt}
           if($testExit){throw 'Live runtime regression failed'}
   compile:
     name: Compile JUCE GUI with MSVC (no link/package)
