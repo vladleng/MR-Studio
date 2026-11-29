@@ -11,6 +11,43 @@
 
 // Studio -> native Live show. Do not approximate unsupported timing maps.
 namespace ui::live {
+// Master mix has a reserved, stable identity separate from real track IDs.
+// This synthetic Track exists only in detached export metadata, never in Core.
+inline mrs::Id studioStereoMixId(const mrs::Project& project) {
+    return {"mrstudio-master-mix:"+project.id.value};
+}
+inline bool studioStereoMixIdentity(const juce::var& id) {
+    return id.toString().startsWith("mrstudio-master-mix:");
+}
+inline std::shared_ptr<const mrs::Project> studioStereoMixMetadata(std::shared_ptr<const mrs::Project> source) {
+    auto copy=std::make_shared<mrs::Project>(*source);
+    mrs::Track track;track.id=studioStereoMixId(*source);track.name="Stereo Mix";
+    if(std::any_of(copy->tracks.begin(),copy->tracks.end(),[&](const auto& row){return row.id==track.id;}))
+        throw std::runtime_error("Reserved Stereo Mix identity collides with a real track");
+    copy->tracks.push_back(std::move(track));
+    return copy;
+}
+inline bool studioUpdateModeCompatible(const juce::var& state,const juce::String& item,
+                                       bool mix,const juce::String& identity={}) {
+    const auto rows=playbackRows(state,item);
+    const bool hasMix=std::any_of(rows.begin(),rows.end(),[](const auto& row){return studioStereoMixIdentity(row["exportedStemId"]);});
+    if(!mix)return !hasMix;
+    return rows.size()==1&&studioStereoMixIdentity(rows.front()["exportedStemId"])&&
+           (identity.isEmpty()||rows.front()["exportedStemId"].toString()==identity);
+}
+inline std::vector<juce::String> studioPortableWavNames(const mrs::Project& project,std::span<const mrs::Id> selected) {
+    juce::StringArray used;
+    std::vector<juce::String> names;
+    for(const auto& id:selected){
+        const auto track=std::find_if(project.tracks.begin(),project.tracks.end(),[&](const auto& row){return row.id==id;});
+        if(track==project.tracks.end())throw std::runtime_error("Missing export source track");
+        const auto base=mediaPathLabel(juce::String::fromUTF8(track->name.c_str()),"Stem");
+        auto name=base+".wav";
+        for(int suffix=2;used.contains(name,true);++suffix)name=base+" ("+juce::String(suffix)+").wav";
+        used.add(name);names.push_back(name);
+    }
+    return names;
+}
 inline ShowContextSong studioExportContext(const mrs::Project& project,mrs::Sample begin,mrs::Sample end,
                                           const juce::String& title,bool includeSections=true,bool includeChords=true) {
     if(begin<0||end<=begin||end>mrs::max_sample)throw std::invalid_argument("Invalid Live export range");
@@ -365,6 +402,10 @@ public:
         const auto item=find(state,"items",itemId);
         if(itemId.isEmpty()||!item.isObject()||selected.empty()||selected.size()>32)
             throw std::runtime_error("Choose an existing Item and 1..32 exported stems to update");
+        const bool mix=selected.size()==1&&selected.front()==studioStereoMixId(project);
+        const auto mixIdentity=mix?juce::String::fromUTF8(selected.front().value.c_str()):juce::String();
+        if(!studioUpdateModeCompatible(state,itemId,mix,mixIdentity))
+            throw std::runtime_error("Stereo Mix and Multitrack cannot be combined in Update Item; choose the original export mode");
         const auto context=studioExportContext(project,begin,end,item["name"].toString(),includeSections,includeChords);
         const double duration=static_cast<double>(end-begin)/project.sample_rate;
         const double tolerance=1./48000.+1./project.sample_rate;
@@ -373,6 +414,8 @@ public:
         if(!stored.isString())throw std::runtime_error("Save the target Item in its Show before updating");
         auto savedContext=juce::JSON::parse(stored.toString());
         validatePlayback(savedContext);
+        if(!studioUpdateModeCompatible(savedContext,itemId,mix,mixIdentity))
+            throw std::runtime_error("Saved Item export mode differs; reconcile before updating");
         const bool savedTimingChanged=!studioUpdateTimingMatches(find(savedContext,"items",itemId),context,duration,tolerance);
         std::set<juce::String> selectedIdentities;
         for(const auto& id:selected)selectedIdentities.insert(juce::String::fromUTF8(id.value.c_str()));
@@ -467,18 +510,22 @@ private:
 // relative to the eventual export folder, and the existing serializer
 // preserves that relationship in both working and Browser saved versions.
 inline LiveDocument studioExportDocument(const mrs::Project& project,mrs::Sample begin,mrs::Sample end,
-        const juce::String& title,std::span<const mrs::Id> selected,const juce::File& directory){
+        const juce::String& title,std::span<const mrs::Id> selected,const juce::File& directory,
+        bool includeSections=true,bool includeChords=true){
     if(selected.empty()||selected.size()>32)throw std::runtime_error("MR Live supports 1..32 stems");
-    auto context=studioExportContext(project,begin,end,title);
+    auto context=studioExportContext(project,begin,end,title,includeSections,includeChords);
+    const auto names=studioPortableWavNames(project,selected);
     LiveDocument doc;doc.title=title;doc.ensureInterface();
     auto& show=doc.interfaceState;
     context.targetItemId=addItem(show,title);
     auto item=require(show,"items",context.targetItemId);
     put(item,"meter",context.sourceMeter);
-    applyShowContext(show,context,{true,true,true,true});
+    applyShowContext(show,context,{includeSections,true,includeChords,true});
     // applyShowContext replaces the candidate; reacquire the item object.
     item=require(show,"items",context.targetItemId);
     put(item,"duration",static_cast<double>(end-begin)/project.sample_rate);
+    auto primary=primaryPlaybackId(show);
+    if(primary.isEmpty())primary=addChannel(show,"Playback","Playback");
     std::vector<mrs::Id> used;
     for(std::size_t i=0;i<selected.size();++i){
         const auto track=std::find_if(project.tracks.begin(),project.tracks.end(),
@@ -487,8 +534,8 @@ inline LiveDocument studioExportDocument(const mrs::Project& project,mrs::Sample
             throw std::runtime_error("Missing or duplicate selected track");
         used.push_back(selected[i]);
         const auto channel=addChannel(show,"Playback",juce::String::fromUTF8(track->name.c_str()));
-        if(i>0)put(require(show,"channels",channel),"playbackParent",primaryPlaybackId(show));
-        const auto file=directory.getChildFile("stem-"+juce::String(static_cast<int>(i+1))+".wav");
+        put(require(show,"channels",channel),"playbackParent",primary);
+        const auto file=directory.getChildFile(names[i]);
         bindPlaybackSource(show,context.targetItemId,channel,file.getFullPathName(),false);
         auto row=playbackStem(show,context.targetItemId,playbackStemForChannel(show,context.targetItemId,channel));
         // Stable source-track identity; filename, order, and channel title are not identity.

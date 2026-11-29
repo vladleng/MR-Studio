@@ -2991,15 +2991,18 @@ void exportAudioSmoke(){
         stems->timerCallback();std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     if(stems->busy||!stems->finished||d.app.export_active())throw std::runtime_error("stem export did not complete: "+stems->detail.getText().toStdString());
-    const auto stemFile=temp.root.getChildFile("backing").getChildFile("stem-1.wav");
-    const auto stemInfo=mrs::audio::inspect_wav(std::filesystem::path(stemFile.getFullPathName().toWideCharPointer()));
+    const auto portableNames=live::studioPortableWavNames(*d.project(),stems->selectedTracks());
+    const auto portableStemFile=temp.root.getChildFile("backing").getChildFile(portableNames.front());
+    const auto stemInfo=mrs::audio::inspect_wav(live::mediaFsPath(portableStemFile));
+    const auto stemFile=temp.root.getChildFile("numbered-fixture").getChildFile("stem-1.wav");
+    check(stemFile.getParentDirectory().createDirectory().wasOk()&&portableStemFile.copyFileTo(stemFile),"stage numbered renderer fixture");
     check(stemInfo.sample_rate==48000&&stemInfo.bits==24&&stemInfo.channels==2&&stemInfo.frame_count==96000,"stem WAV produced through dialog");
     const auto liveFile=temp.root.getChildFile("backing").getChildFile("Item.mrlive");
     const auto exported=LiveDocument::read(liveFile);
     check(exported.interfaceState["items"].size()==1,"one native item exported");
     const auto item=exported.interfaceState["items"][0]["id"].toString();
     const auto rows=live::playbackRows(exported.interfaceState,item);
-    check(rows.size()==1&&rows[0]["file"].toString()==stemFile.getFullPathName(),"native item relinks exported WAV");
+    check(rows.size()==1&&rows[0]["file"].toString()==portableStemFile.getFullPathName(),"native item relinks exported WAV");
     check(rows[0]["exportedStemId"].toString()==juce::String::fromUTF8(stems->selectedTracks().front().value.c_str()),"export persists stable source track identity");
     const auto saved=juce::JSON::parse(exported.interfaceState["library"][juce::Identifier(item)].toString());
     check(live::playback(saved,item)["exportedStemId"]==rows[0]["exportedStemId"],"saved export version retains media identity");
@@ -3009,9 +3012,10 @@ void exportAudioSmoke(){
     auto target=exported.clone();target.managedMedia=true;
     live::insertEntry(target.interfaceState,item);
     live::put(target.interfaceState,"currentItem",item);
-    const auto sourceName=juce::String::fromUTF8(d.project()->tracks.front().name.c_str());
-    const auto namedLane=live::addChannel(target.interfaceState,"Playback",sourceName);
-    live::put(live::require(target.interfaceState,"channels",namedLane),"playbackParent",live::primaryPlaybackId(target.interfaceState));
+    const auto namedLane=live::playbackChannelId(target.interfaceState,rows[0]);
+    check(live::find(target.interfaceState,"channels",live::primaryPlaybackId(target.interfaceState))["name"].toString()=="Playback"&&
+          live::find(target.interfaceState,"channels",namedLane)["playbackParent"].toString()==live::primaryPlaybackId(target.interfaceState),
+          "#438 Portable Item uses a Playback container and named child");
     live::saveItem(target.interfaceState,item);
     const auto oldState=target.signature();
     const auto oldItem=live::find(target.interfaceState,"items",item).clone();
@@ -3395,7 +3399,7 @@ void ui::Desktop::showExportAudio(bool forLive){
     exportWindow.reset();
     auto* content=new ExportAudioPanel(*this,forLive);
     exportWindow=std::make_unique<EditorWindow>(forLive?"Export to MR Live":"Export Audio",content,false);
-    exportWindow->setLookAndFeel(&theme);exportWindow->setResizable(true,false);exportWindow->setResizeLimits(forLive?600:520,forLive?740:570,1000,900);
+    exportWindow->setLookAndFeel(&theme);exportWindow->setResizable(true,false);exportWindow->setResizeLimits(forLive?600:520,forLive?610:570,1000,900);
     exportWindow->setOwner(*this);exportWindow->getProperties().set("mrs-hide-on-close",false);
     exportWindow->onClose=[content]{content->requestClose();};
     exportWindow->setVisible(true);applyGraphiteWindowCaption(*exportWindow);exportWindow->enterModalState(true,nullptr,false);

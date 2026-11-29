@@ -780,10 +780,15 @@ void Desktop::launchLive(const juce::File &file, bool create) {
         throw std::runtime_error("MR Live is already running");
     if (app.recording())
         throw std::runtime_error("Stop recording before launching MR Live");
-    const auto executable =
-        juce::File::getSpecialLocation(juce::File::currentExecutableFile).getSiblingFile("MR Live.exe");
-    if (!executable.existsAsFile())
-        throw std::runtime_error("MR Live is installed separately; place its runtime beside Studio to use this launcher");
+    // Resolve the user's stable desktop shortcut each time, so changing
+    // Studio's build location cannot silently select an older Live binary.
+    const auto shortcut=juce::File::getSpecialLocation(juce::File::userDesktopDirectory).getChildFile("MR Live.lnk");
+    if(!shortcut.existsAsFile())
+        throw std::runtime_error("Create the MR Live.lnk shortcut on your desktop, pointing to the desired MR Live.exe");
+    const auto target=shortcut.getNativeLinkedTarget();
+    const auto executable=juce::File::isAbsolutePath(target)?juce::File(target):shortcut.getLinkedTarget();
+    if(!executable.existsAsFile()||!executable.getFileName().equalsIgnoreCase("MR Live.exe"))
+        throw std::runtime_error("The desktop MR Live shortcut does not point to an existing MR Live.exe. Update the shortcut and retry.");
     const bool session = app.audio_name() != "Offline clock (no sound)" && app.audio_name() != "Disconnected";
     app.pause();
     app.disconnect();
