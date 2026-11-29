@@ -3111,6 +3111,42 @@ void exportAudioSmoke(){
         auto expectedUpdateStem=live::playback(expectedSaved,newItem);
         live::put(expectedUpdateStem,"file",newFile.getFullPathName());
         check(live::sameShowValue(expectedSaved,updatedSaved),"#437 only selected source path changes in saved version");
+
+        // Reuse a free named channel, but never overwrite a same-name occupied
+        // channel. New bindings must exist in the independent Browser snapshot.
+        auto expanded=updated.clone();
+        auto& expandedState=expanded.interfaceState;
+        const auto reusableLane=live::addChannel(expandedState,"Playback","Update fixture free lane");
+        live::put(live::require(expandedState,"channels",reusableLane),"playbackParent",live::primaryPlaybackId(expandedState));
+        expanded.write(concert); // saved version deliberately has no new lane
+        auto addedProject=*d.project();
+        auto newSource=addedProject.tracks.front();newSource.id=mrs::Id{"update-fixture-new"};
+        newSource.name="Update fixture free lane";addedProject.tracks.push_back(newSource);
+        auto collidingSource=newSource;collidingSource.id=mrs::Id{"update-fixture-collision"};
+        collidingSource.name="Update fixture second stem";addedProject.tracks.push_back(collidingSource);
+        const std::vector<mrs::Id> addedIds{newSource.id,collidingSource.id};
+        check(replacement.copyFileTo(staging.getChildFile("stem-2.wav")),"#437 stage second new source");
+        {
+            live::StudioShowExportTarget destination(concert);
+            check(destination.publishUpdate(addedProject,0,96000,newItem,addedIds,staging)==std::optional<juce::String>(newItem),
+                  "#437 new sources added to existing Item");
+        }
+        const auto expandedDoc=LiveDocument::read(concert);
+        const auto expandedRows=live::playbackRows(expandedDoc.interfaceState,newItem);
+        const auto expandedSaved=juce::JSON::parse(expandedDoc.interfaceState["library"][juce::Identifier(newItem)].toString());
+        const auto expandedSavedRows=live::playbackRows(expandedSaved,newItem);
+        check(expandedRows.size()==4&&expandedSavedRows.size()==4&&
+              expandedRows[2]["exportedStemId"].toString()=="update-fixture-new"&&
+              live::playbackChannelId(expandedDoc.interfaceState,expandedRows[2])==reusableLane&&
+              expandedRows[3]["exportedStemId"].toString()=="update-fixture-collision"&&
+              live::playbackChannelId(expandedDoc.interfaceState,expandedRows[3])!=secondaryLane&&
+              live::playbackChannelId(expandedSaved,expandedSavedRows[3])==live::playbackChannelId(expandedDoc.interfaceState,expandedRows[3])&&
+              expandedSavedRows[2]["file"]==expandedRows[2]["file"]&&
+              live::sameShowValue(expandedRows[1],updatedRows[1])&&
+              expandedRows[0]["file"]==updatedRows[0]["file"]&&
+              expandedRows[0]["gain"]==juce::var(-7.)&&expandedSavedRows[0]["gain"]==juce::var(-4.)&&
+              live::sameShowValue(expandedDoc.interfaceState["setlists"],updated.interfaceState["setlists"]),
+              "#437 named lane reuse, occupied-name collision, and saved version preserve concert mix and audio");
     }
     // A missing second staged stem fails after copying the first new WAV.
     // MediaCopy must roll back the owned file and leave the original JSON.

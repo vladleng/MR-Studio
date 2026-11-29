@@ -139,6 +139,75 @@ inline StudioExportAppend appendStudioExportItem(const LiveDocument& target,
     return {std::move(candidate),context.targetItemId};
 }
 
+// A new source must occupy a free compatible lane in BOTH the working
+// Item and its saved Browser version. An empty native binding is not enough
+// if an authored track slot still contains other media or clip/patch data.
+inline juce::var studioUpdateTrack(const juce::var& state,const juce::String& item,
+                                  const juce::String& channel) {
+    const auto tracks=find(state,"items",item)["tracks"];
+    if(const auto* rows=tracks.getArray())
+        for(const auto& row:*rows)if(row["channelId"].toString()==channel)return row;
+    return {};
+}
+inline bool studioUpdateSlotFree(const juce::var& state,const juce::String& item,
+                                 const juce::String& channel) {
+    if(playbackChannelHasSource(state,item,channel))return false;
+    const auto track=studioUpdateTrack(state,item,channel);
+    if(!track.isObject())return true;
+    const auto spans=track["spans"];
+    const auto clips=state["performance"]["clips"][juce::Identifier(track["id"].toString())];
+    return track["media"].isVoid() && track["recordTrack"].isVoid() &&
+           track["patchId"].toString().isEmpty() && track["subPatchId"].toString().isEmpty() &&
+           track["patchOrder"].size()==0 &&
+           (!spans.isObject()||spans.getDynamicObject()->getProperties().size()==0) &&
+           (clips.isVoid()||(clips.isArray()&&clips.size()==0));
+}
+inline bool studioNamedChild(const juce::var& channel,const juce::String& primary) {
+    return channel["type"].toString()=="Playback"&&channel["playbackParent"].toString()==primary&&
+           !static_cast<bool>(channel["playbackIndependent"]);
+}
+inline void appendStudioUpdateStem(juce::var& state,juce::var& saved,const juce::String& item,
+                                  const juce::String& name,const juce::String& identity,
+                                  const juce::File& file) {
+    const auto primary=primaryPlaybackId(state);
+    if(primary.isEmpty()||primaryPlaybackId(saved)!=primary)
+        throw std::runtime_error("Playback parent differs between Item versions; reconcile before adding a stem");
+    juce::String lane;
+    for(const auto& entry:*state["channels"].getArray()){
+        const auto id=entry["id"].toString();
+        const auto savedChannel=find(saved,"channels",id);
+        if(studioNamedChild(entry,primary)&&entry["name"].toString()==name&&
+           (!savedChannel.isObject()||studioNamedChild(savedChannel,primary))&&
+           studioUpdateSlotFree(state,item,id)&&studioUpdateSlotFree(saved,item,id)){
+            lane=id;break;
+        }
+    }
+    if(lane.isEmpty()){
+        lane=addChannel(state,"Playback",name);
+        put(require(state,"channels",lane),"playbackParent",primary);
+    }
+    // Preserve the saved version's existing mixer settings. Only introduce
+    // the channel/empty track slot if that version has never had them.
+    if(!find(saved,"channels",lane).isObject())
+        array(saved,"channels").add(find(state,"channels",lane).clone());
+    if(!studioUpdateTrack(saved,item,lane).isObject()){
+        const auto track=studioUpdateTrack(state,item,lane);
+        if(!track.isObject())throw std::runtime_error("Missing new stem track slot");
+        auto blank=object();
+        put(blank,"id",track["id"]);put(blank,"channelId",lane);
+        for(const auto* key:{"patchId","subPatchId","media","recordTrack"})put(blank,key,{});
+        put(blank,"patchOrder",juce::Array<juce::var>());put(blank,"spans",object());put(blank,"playbackGain",0.);
+        array(require(saved,"items",item),"tracks").add(blank);
+    }
+    for(auto* version:{&state,&saved}){
+        bindPlaybackSource(*version,item,lane,file.getFullPathName(),false);
+        auto row=playbackStem(*version,item,playbackStemForChannel(*version,item,lane));
+        put(row,"exportedStemId",identity);
+    }
+    validatePlayback(saved);
+    put(map(state,"library"),item,juce::JSON::toString(saved,true,17));
+}
+
 // Own the destination lease from before rendering until publication or abort.
 // The detached document is the only model mutated on the export worker.
 // Old/non-cooperating writers are checked by digest, but must not be used
@@ -204,11 +273,9 @@ public:
         media.commit(); // noexcept; the JSON now owns the media
         return prepared.itemId;
     }
-    // First Update Item slice: replace selected, already-exported sources
-    // by stable identity in the explicitly chosen Item. Never replace a
-    // manual WAV based on its label or ordinal. Timing and new sources are
-    // separate operations; until their compatibility rules are implemented,
-    // reject rather than implicitly resizing concert data.
+    // Replace known sources by stable identity and add genuinely new
+    // sources in free named child lanes. Never replace a manual WAV by
+    // label or ordinal. Timing changes remain fail-closed in this slice.
     std::optional<juce::String> publishUpdate(const mrs::Project& project,mrs::Sample begin,mrs::Sample end,
         const juce::String& itemId,std::span<const mrs::Id> selected,const juce::File& staged,
         std::stop_token stop={}) {
@@ -229,8 +296,7 @@ public:
             throw std::runtime_error("Source timing differs from the Item; compatible timing update is required");
         const auto stored=state["library"][juce::Identifier(itemId)];
         if(!stored.isString())throw std::runtime_error("Save the target Item in its Show before updating");
-        const auto saved=juce::JSON::parse(stored.toString());
-        validatePlayback(saved);
+        validatePlayback(juce::JSON::parse(stored.toString()));
         ShowMediaCopy media(file_);
         std::set<juce::String> used;
         for(std::size_t i=0;i<selected.size();++i) {
@@ -243,22 +309,37 @@ public:
             juce::var current;
             for(const auto& row:playbackRows(state,itemId))
                 if(row["exportedStemId"].toString()==identity)current=row;
+            // Reload the snapshot after each preceding replacement/addition.
+            // Otherwise a later new stem could restore an earlier WAV path.
+            auto saved=juce::JSON::parse(state["library"][juce::Identifier(itemId)].toString());
             bool inSaved=false;
             for(const auto& row:playbackRows(saved,itemId))
                 if(row["exportedStemId"].toString()==identity)inSaved=true;
-            if(!current.isObject()||!inSaved)
-                throw std::runtime_error("Selected source is not present in both Item versions; new stem or reconciliation is required");
+            if(current.isObject()!=inSaved)
+                throw std::runtime_error("Selected source differs between Item versions; reconcile before updating");
             const auto source=staged.getChildFile("stem-"+juce::String(static_cast<int>(i+1))+".wav");
             const auto wav=mrs::audio::inspect_wav(mediaFsPath(source));
             if(wav.sample_rate!=48000||wav.bits!=24||wav.channels!=2||
                std::abs(static_cast<double>(wav.frame_count)/wav.sample_rate-duration)>tolerance)
                 throw std::runtime_error("Invalid rendered replacement WAV format or length");
-            const auto previous=mrs::audio::inspect_wav(mediaFsPath(juce::File(current["file"].toString())));
-            if(std::abs(static_cast<double>(previous.frame_count)/previous.sample_rate-duration)>tolerance)
-                throw std::runtime_error("Replacement extent differs from existing source");
-            validateExportedStemExtent(state,itemId,current,wav);
-            const auto owned=media.own(source,state,itemId,juce::String::fromUTF8(track->name.c_str()));
-            replaceExportedStemFile(state,itemId,current,owned);
+            const auto trackName=juce::String::fromUTF8(track->name.c_str());
+            if(current.isObject()){
+                const auto previous=mrs::audio::inspect_wav(mediaFsPath(juce::File(current["file"].toString())));
+                if(std::abs(static_cast<double>(previous.frame_count)/previous.sample_rate-duration)>tolerance)
+                    throw std::runtime_error("Replacement extent differs from existing source");
+                validateExportedStemExtent(state,itemId,current,wav);
+                const auto owned=media.own(source,state,itemId,trackName);
+                replaceExportedStemFile(state,itemId,current,owned);
+            }else{
+                const auto savedItem=find(saved,"items",itemId);
+                if(std::abs(duration-static_cast<double>(savedItem["duration"]))>tolerance||
+                   savedItem["meter"].toString()!=context.sourceMeter||
+                   std::abs(*context.bpm-static_cast<double>(savedItem["tempo"]))>1.e-7||
+                   std::abs(*context.lengthBars-static_cast<double>(savedItem["bars"]))>1.e-6)
+                    throw std::runtime_error("Saved Item timing differs; reconcile before adding a stem");
+                const auto owned=media.own(source,state,itemId,trackName);
+                appendStudioUpdateStem(state,saved,itemId,trackName,identity,owned);
+            }
         }
         candidate.validate();
         checkUnchanged();
