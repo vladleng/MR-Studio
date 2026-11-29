@@ -834,6 +834,8 @@ class LiveSetlist final : public juce::Component, public juce::DragAndDropTarget
         }
         else if (choice == 5)
             rename(row);
+        else if (choice == 7 && browser)
+            owner.confirmDeleteLiveItem(row.itemId);
         else if (choice == 6) {
             const auto state=data();
             const auto list=live::activeSetlist(state);

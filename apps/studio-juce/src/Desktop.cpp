@@ -826,6 +826,59 @@ void Desktop::confirmDiscard(std::function<void()> nextAction,bool songOnly){if(
             else safe->choose(juce::FileBrowserComponent::saveMode|juce::FileBrowserComponent::canSelectFiles|juce::FileBrowserComponent::warnAboutOverwriting,[safe,nextAction](auto f){if(safe){if(safe->standaloneLive)safe->saveLiveAs(f);else safe->saveFile(f.withFileExtension(safe->liveDocument?"mrlive":"mrsproject"));nextAction();}},safe->liveDocument?"*.mrlive":"*.mrsproject");});
     }),true);
 }
+void Desktop::confirmDeleteLiveItem(const juce::String& id) {
+    if(!liveDocument||!live::find(liveDocument->interfaceState,"items",id).isObject())
+        throw std::runtime_error("Item no longer exists");
+    if(liveFile==juce::File()||documentDirty())
+        throw std::runtime_error("Save the Show first before permanently deleting an Item");
+    if(app.recording()||app.engine()->state().playback==mrs::PlaybackState::playing||
+       livePlaybackLoading||livePendingItem.isNotEmpty()||liveAutoToken)
+        throw std::runtime_error("Stop Playback and finish the Item switch before deleting");
+    const auto& state=liveDocument->interfaceState;
+    juce::StringArray affected;
+    for(const auto& list:*state["setlists"].getArray())
+        for(const auto& entry:*list["entries"].getArray())
+            if(entry["itemId"].toString()==id){affected.add(list["name"].toString());break;}
+    auto* alert=new StudioAlertWindow(*this,"Delete Item?",
+        live::find(state,"items",id)["name"].toString()+"\n\nDelete this Item, its saved version and unused owned stems.\nSetlists: "+
+        (affected.isEmpty()?juce::String("None"):affected.joinIntoString(", "))+
+        "\nThis saves the Show and clears its Undo history. Shared media is kept.",
+        juce::MessageBoxIconType::WarningIcon);
+    alert->addButton("Delete",1);alert->addButton("Cancel",0,juce::KeyPress(juce::KeyPress::escapeKey));
+    juce::Component::SafePointer<Desktop> safe(this);
+    const auto generation=liveDocumentGeneration,revision=liveUiRevision,mutation=liveEdits.mutation;
+    alert->enterModalState(true,juce::ModalCallbackFunction::create([safe,id,generation,revision,mutation](int result){
+        if(result==1&&safe&&safe->liveDocumentGeneration==generation&&safe->liveUiRevision==revision&&safe->liveEdits.mutation==mutation)
+            safe->run([&]{safe->deleteLiveItem(id);});
+    }),true);
+}
+void Desktop::deleteLiveItem(const juce::String& id) {
+    if(!liveDocument||!liveDocument->projects.empty()||!liveDocument->itemProjects.empty()||
+       liveFile==juce::File()||!liveShowLease||!liveShowLease->matches(liveFile))
+        throw std::runtime_error("Save a native Show before deleting an Item");
+    if(documentDirty())throw std::runtime_error("Save Show changes before deleting an Item");
+    if(app.recording()||app.engine()->state().playback==mrs::PlaybackState::playing||
+       livePlaybackLoading||livePendingItem.isNotEmpty()||liveAutoToken||busyGesture())
+        throw std::runtime_error("Stop Playback and finish pending edits before deleting an Item");
+    const auto media=live::deletedItemMedia(*liveDocument,liveFile,id);
+    auto candidate=liveDocument->clone();
+    live::eraseBrowserItem(candidate.interfaceState,id);
+    candidate.validate();
+    // Atomic JSON first; failure leaves current model, Undo and WAVs intact.
+    candidate.write(liveFile);
+    liveDocument=std::move(candidate);
+    liveUndo.clearUndoHistory();liveTypingLabel.clear();++liveDocumentGeneration;++liveSelectionRevision;
+    liveMixCleanBaseRevision.reset();
+    if(liveBrowserItem==id)liveBrowserItem.clear();
+    app.stop_library_preview();
+    invalidateLivePlayback(id);
+    liveSavedSnapshot=liveDocument->savedComparisonSnapshot();
+    liveSavedPluginEdits=app.plugin_edit_revision();
+    updateLiveDirty();++liveUiRevision;++liveTimelineFocusRevision;
+    syncLivePlayback();refresh(true);
+    message=live::retireDeletedItemMedia(liveFile,media);
+    repaint();
+}
 juce::StringArray Desktop::getMenuBarNames(){return {"File","Options","Edit","Track","Transport","AI: "+label(std::string(app.ai_permissions().enabled?mrs::ai::permission_name(app.ai_permissions().mode):std::string_view("OFF")))};}
 juce::PopupMenu Desktop::getMenuForIndex(int n,const juce::String&){juce::PopupMenu m;
     if(n==1){

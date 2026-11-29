@@ -292,8 +292,12 @@ class LiveItemEditor final : public juce::Component, private juce::Timer {
             button->setButtonText(actionNames[i]);
             button->setArt(i == 0 ? art->expand.get() : nullptr);
             button->onClick = [this, i] {
-                const std::array<int, 3> commands{13, 6, 12};
-                if (action&&owner&&documentGeneration==owner->liveDocumentGeneration) action(commands[static_cast<std::size_t>(i)]);
+                const std::array<int, 3> commands{13, removeFromSetlist?6:7, 12};
+                if (action&&owner&&documentGeneration==owner->liveDocumentGeneration) {
+                    const auto callback=action;
+                    if(i==1&&!removeFromSetlist&&close)close();
+                    callback(commands[static_cast<std::size_t>(i)]);
+                }
             };
             addAndMakeVisible(*button);
             actions.push_back(std::move(button));
@@ -354,9 +358,10 @@ class LiveItemEditor final : public juce::Component, private juce::Timer {
     std::function<void()> close;
     void setActions(std::function<void(int)> handler, bool entryActions) {
         action = std::move(handler);
+        removeFromSetlist=entryActions;
+        actions[1]->setButtonText(entryActions?juce::String::fromUTF8("Убрать из setlist"):juce::String("Delete Item..."));
         for (const int i : {0, 1, 2})
-            actions[static_cast<std::size_t>(i)]->setEnabled(static_cast<bool>(action) &&
-                                                             (i != 1 || entryActions));
+            actions[static_cast<std::size_t>(i)]->setEnabled(static_cast<bool>(action));
     }
     void paint(juce::Graphics &g) override {
         g.setColour(theme.role(ColourRole::border, outline));
@@ -626,6 +631,7 @@ class LiveItemEditor final : public juce::Component, private juce::Timer {
     juce::String itemId;
     std::uint64_t documentGeneration{};
     std::function<void(int)> action;
+    bool removeFromSetlist{};
     juce::String observedNotes, observedName, observedTempo, observedKey, observedDuration, observedRootProgress;
     std::uint64_t observedNotesRevision{~std::uint64_t{0}};
     int notesBlockHeight{72};
