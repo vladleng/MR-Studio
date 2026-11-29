@@ -32,7 +32,7 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
     juce::TextButton wav{"WAV   |   48 kHz / 24 bit"},mp3{"MP3   |   320 kbps CBR"},browse{"Browse..."},start{"Export"},cancel{"Cancel"},reveal{"Open folder"};
     juce::TextEditor name,folder;
     juce::ComboBox range,liveDestination,updateItem;
-    juce::ToggleButton transferSections{"Sections"},transferChords{"Chords"};
+    juce::ToggleButton transferSections{"Sections"},transferChords{"Chords"},transferTiming{"Timing / Length"};
     juce::String portableFolder,showFile;
     juce::StringArray updateIds;
     std::string updateDigest;
@@ -137,7 +137,7 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
         if(liveExport){
             selectAll.setEnabled(enabled);selectNone.setEnabled(enabled);
             liveDestination.setEnabled(enabled);updateItem.setEnabled(enabled);
-            transferSections.setEnabled(enabled);transferChords.setEnabled(enabled);
+            transferSections.setEnabled(enabled);transferChords.setEnabled(enabled);transferTiming.setEnabled(enabled);
             for(auto& row:stemRows)row.toggle->setEnabled(enabled&&row.eligible);
         }
         updateRange();
@@ -174,6 +174,7 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
             std::optional<LiveDocument> livePackage;
             const auto sourceProject=owner.project();
             const bool sections=transferSections.getToggleState(),chords=transferChords.getToggleState();
+            const bool timing=updating&&transferTiming.getToggleState();
             if(liveExport&&!direct)livePackage=live::studioExportDocument(*sourceProject,r->start,r->end,filename,ids,output);
             if(direct&&!updating)(void)live::studioExportContext(*sourceProject,r->start,r->end,filename,sections,chords);
             busy=true;finished=false;enableSettings(false);reveal.setVisible(false);cancel.setButtonText("Cancel Export");
@@ -189,7 +190,7 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
             const auto destination=std::filesystem::path(output.getFullPathName().toWideCharPointer());
             const bool isMp3=format==2;
             const bool stems=liveExport;
-            work=std::async(std::launch::async,[job,state,destination,isMp3,stems,direct,updating,targetItemId,previewDigest,sourceProject,ids,r,filename,sections,chords,livePackage=std::move(livePackage)]()->Result{
+            work=std::async(std::launch::async,[job,state,destination,isMp3,stems,direct,updating,targetItemId,previewDigest,sourceProject,ids,r,filename,sections,chords,timing,livePackage=std::move(livePackage)]()->Result{
                 mrs::audio::WavExportCallbacks callbacks;
                 callbacks.stop=state->stop.get_token();
                 callbacks.continue_render=[state](const auto& p){
@@ -224,7 +225,7 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
                         state->publishing.store(true);
                         aggregate.completed=updating?
                             target.publishUpdate(*sourceProject,r->start,r->end,targetItemId,ids,
-                                live::mediaJuceFile(staged),state->stop.get_token(),sections,chords).has_value():
+                                live::mediaJuceFile(staged),state->stop.get_token(),sections,chords,timing).has_value():
                             target.publish(*sourceProject,r->start,r->end,filename,ids,
                                 live::mediaJuceFile(staged),sections,chords,state->stop.get_token()).has_value();
                     }
@@ -328,6 +329,8 @@ public:
         if(liveExport){
             wav.setVisible(false);mp3.setVisible(false);
             addAndMakeVisible(liveDestination);addAndMakeVisible(transferSections);addAndMakeVisible(transferChords);
+            addAndMakeVisible(transferTiming);transferTiming.setVisible(false);
+            transferTiming.setTooltip("Update tempo, meter and duration; select all existing exported stems if timing changes");
             addAndMakeVisible(updateItem);updateItem.setVisible(false);
             liveDestination.addItem("Existing Show",1);liveDestination.addItem("Portable Item",2);
             liveDestination.addItem("Update Item",3);
@@ -394,7 +397,7 @@ public:
                 }
                 previousUpdateMode=updateMode();
             }
-            transferSections.setVisible(directMode());transferChords.setVisible(directMode());
+            transferSections.setVisible(directMode());transferChords.setVisible(directMode());transferTiming.setVisible(updateMode());
             start.setButtonText(updateMode()?"Update Item":liveExport?"Export Item":"Export");
             if(updateMode())refreshUpdateItems();
             updateRange();resized();
@@ -461,6 +464,7 @@ public:
         if(directMode()){
             auto musical=area.removeFromTop(26);
             transferSections.setBounds(musical.removeFromLeft(110));transferChords.setBounds(musical.removeFromLeft(110));
+            if(updateMode())transferTiming.setBounds(musical.removeFromLeft(170));
         }
         auto footer=area.removeFromBottom(34);start.setBounds(footer.removeFromRight(liveExport?120:100));footer.removeFromRight(8);cancel.setBounds(footer.removeFromRight(124));reveal.setBounds(footer.removeFromLeft(110));
         if(liveExport){

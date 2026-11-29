@@ -149,19 +149,6 @@ inline juce::var studioUpdateTrack(const juce::var& state,const juce::String& it
         for(const auto& row:*rows)if(row["channelId"].toString()==channel)return row;
     return {};
 }
-inline bool studioUpdateSlotFree(const juce::var& state,const juce::String& item,
-                                 const juce::String& channel) {
-    if(playbackChannelHasSource(state,item,channel))return false;
-    const auto track=studioUpdateTrack(state,item,channel);
-    if(!track.isObject())return true;
-    const auto spans=track["spans"];
-    const auto clips=state["performance"]["clips"][juce::Identifier(track["id"].toString())];
-    return track["media"].isVoid() && track["recordTrack"].isVoid() &&
-           track["patchId"].toString().isEmpty() && track["subPatchId"].toString().isEmpty() &&
-           track["patchOrder"].size()==0 &&
-           (!spans.isObject()||spans.getDynamicObject()->getProperties().size()==0) &&
-           (clips.isVoid()||(clips.isArray()&&clips.size()==0));
-}
 inline bool studioNamedChild(const juce::var& channel,const juce::String& primary) {
     return channel["type"].toString()=="Playback"&&channel["playbackParent"].toString()==primary&&
            !static_cast<bool>(channel["playbackIndependent"]);
@@ -178,7 +165,7 @@ inline void appendStudioUpdateStem(juce::var& state,juce::var& saved,const juce:
         const auto savedChannel=find(saved,"channels",id);
         if(studioNamedChild(entry,primary)&&entry["name"].toString()==name&&
            (!savedChannel.isObject()||studioNamedChild(savedChannel,primary))&&
-           studioUpdateSlotFree(state,item,id)&&studioUpdateSlotFree(saved,item,id)){
+           playbackSlotFree(state,item,id)&&playbackSlotFree(saved,item,id)){
             lane=id;break;
         }
     }
@@ -237,6 +224,66 @@ inline void studioUpdateMusicalLane(juce::var& state,const juce::String& item,
                 throw std::runtime_error("Sections update conflicts with a concert performance mode: "+
                     existing["name"].toString().toStdString()+". Reconcile the section in MR Live first.");
     setMusicalRows(state,item,lane,next);
+}
+
+inline bool studioUpdateTimingMatches(const juce::var& item,const ShowContextSong& context,
+                                     double duration,double tolerance) {
+    return std::abs(duration-static_cast<double>(item["duration"]))<=tolerance&&
+           context.sourceMeter==item["meter"].toString()&&
+           std::abs(*context.bpm-static_cast<double>(item["tempo"]))<=1.e-7&&
+           std::abs(*context.lengthBars-static_cast<double>(item["bars"]))<=1.e-6;
+}
+inline void studioUpdateTiming(juce::var& state,const juce::String& itemId,
+                               const ShowContextSong& context,double duration,double tolerance,
+                               const std::set<juce::String>& selected,bool enabled) {
+    auto& item=require(state,"items",itemId);
+    if(studioUpdateTimingMatches(item,context,duration,tolerance))return;
+    if(!enabled)throw std::runtime_error("Source timing differs; select Timing / Length to update explicitly");
+    for(const auto& row:playbackRows(state,itemId))
+        if(!named(row["exportedStemId"])||!selected.contains(row["exportedStemId"].toString()))
+            throw std::runtime_error("Timing changes require all existing exported stems; manual or unselected WAVs need reconciliation");
+    const double bars=*context.lengthBars;
+    const double oldBars=static_cast<double>(item["bars"]);
+    // Patch bounds remain in bars, authored audio regions in seconds.
+    if(const auto* tracks=item["tracks"].getArray())for(const auto& track:*tracks){
+        if(track["recordTrack"].isObject()||!track["media"].isVoid())
+            throw std::runtime_error("Timing change conflicts with recorded or manually attached track media");
+        if(const auto* spans=track["spans"].getDynamicObject())
+            for(const auto& span:spans->getProperties())
+                if(static_cast<double>(span.value["start"])+static_cast<double>(span.value["length"])>bars+1.e-7)
+                    throw std::runtime_error("New length would cut an existing Patch or Sub-patch block");
+        const auto clipRows=state["performance"]["clips"][juce::Identifier(track["id"].toString())];
+        if(clipRows.isArray()&&clipRows.size()>0&&!playbackChannelHasSource(state,itemId,track["channelId"].toString()))
+            throw std::runtime_error("Timing change conflicts with non-Playback clip data");
+    }
+    const auto view=state["performance"]["arrangement"][juce::Identifier(itemId)];
+    const double start=static_cast<double>(view["start"]);
+    if(start>bars-.25+1.e-7)throw std::runtime_error("New length conflicts with Item start");
+    if(!view["length"].isVoid()){
+        const double length=static_cast<double>(view["length"]);
+        if(std::abs(length-oldBars)>=1.e-6&&length>bars+1.e-7)
+            throw std::runtime_error("New length conflicts with authored Item end");
+    }
+    pinLegacyPlaybackTimebase(state,itemId,playbackSecondsPerBar(state,itemId));
+    if(!view["length"].isVoid()&&std::abs(static_cast<double>(view["length"])-oldBars)<1.e-6)
+        setItemView(state,itemId,"length",bars);
+    put(item,"tempo",*context.bpm);put(item,"meter",context.sourceMeter);
+    put(item,"bars",bars);put(item,"duration",duration);
+}
+inline void validateStudioUpdatedBounds(const juce::var& state,const juce::String& itemId) {
+    const double bars=static_cast<double>(find(state,"items",itemId)["bars"]);
+    for(const auto lane:{MusicalLane::sections,MusicalLane::chords}){
+        const auto rows=musicalRows(state,itemId,lane);
+        if(const auto* entries=rows.getArray())for(const auto& row:*entries)
+            if(static_cast<double>(row["start"])+static_cast<double>(row["length"])>bars+1.e-7)
+                throw std::runtime_error("New length would hide an existing section or chord");
+    }
+    for(const auto& row:playbackRows(state,itemId)){
+        const auto regions=playbackRegions(state,itemId,row);
+        if(const auto* entries=regions.getArray())for(const auto& region:*entries)
+            if(static_cast<double>(region["start"])+static_cast<double>(region["length"])>bars+1.e-7)
+                throw std::runtime_error("New length would hide an authored Playback region");
+    }
 }
 
 // Own the destination lease from before rendering until publication or abort.
@@ -306,10 +353,11 @@ public:
     }
     // Replace known sources by stable identity and add genuinely new
     // sources in free named child lanes. Never replace a manual WAV by
-    // label or ordinal. Timing changes remain fail-closed in this slice.
+    // label or ordinal. Timing changes require explicit selection and
+    // compatible concert state in both versions.
     std::optional<juce::String> publishUpdate(const mrs::Project& project,mrs::Sample begin,mrs::Sample end,
         const juce::String& itemId,std::span<const mrs::Id> selected,const juce::File& staged,
-        std::stop_token stop={},bool includeSections=false,bool includeChords=false) {
+        std::stop_token stop={},bool includeSections=false,bool includeChords=false,bool includeTiming=false) {
         if(stop.stop_requested())return std::nullopt;
         checkUnchanged();
         auto candidate=target_.clone();
@@ -320,29 +368,31 @@ public:
         const auto context=studioExportContext(project,begin,end,item["name"].toString(),includeSections,includeChords);
         const double duration=static_cast<double>(end-begin)/project.sample_rate;
         const double tolerance=1./48000.+1./project.sample_rate;
-        if(std::abs(duration-static_cast<double>(item["duration"]))>tolerance ||
-           context.sourceMeter!=item["meter"].toString() ||
-           std::abs(*context.bpm-static_cast<double>(item["tempo"]))>1.e-7 ||
-           std::abs(*context.lengthBars-static_cast<double>(item["bars"]))>1.e-6)
-            throw std::runtime_error("Source timing differs from the Item; compatible timing update is required");
+        const bool timingChanged=!studioUpdateTimingMatches(item,context,duration,tolerance);
         const auto stored=state["library"][juce::Identifier(itemId)];
         if(!stored.isString())throw std::runtime_error("Save the target Item in its Show before updating");
         auto savedContext=juce::JSON::parse(stored.toString());
         validatePlayback(savedContext);
-        if(includeSections||includeChords){
-            const auto savedItem=find(savedContext,"items",itemId);
-            if(savedItem["meter"].toString()!=context.sourceMeter||
-               std::abs(*context.bpm-static_cast<double>(savedItem["tempo"]))>1.e-7||
-               std::abs(*context.lengthBars-static_cast<double>(savedItem["bars"]))>1.e-6)
-                throw std::runtime_error("Saved Item timing differs; reconcile before updating musical data");
+        const bool savedTimingChanged=!studioUpdateTimingMatches(find(savedContext,"items",itemId),context,duration,tolerance);
+        std::set<juce::String> selectedIdentities;
+        for(const auto& id:selected)selectedIdentities.insert(juce::String::fromUTF8(id.value.c_str()));
+        studioUpdateTiming(state,itemId,context,duration,tolerance,selectedIdentities,includeTiming);
+        // Audio-only replacement retains the saved version's independent grid.
+        // Selected musical context needs the same grid in both versions.
+        if(includeTiming||includeSections||includeChords)
+            studioUpdateTiming(savedContext,itemId,context,duration,tolerance,selectedIdentities,includeTiming);
+        if(includeTiming||includeSections||includeChords){
             for(auto* version:{&state,&savedContext}){
                 if(includeSections)studioUpdateMusicalLane(*version,itemId,MusicalLane::sections,context.sections);
                 if(includeChords)studioUpdateMusicalLane(*version,itemId,MusicalLane::chords,context.chords);
             }
+            if(timingChanged||includeSections||includeChords)validateStudioUpdatedBounds(state,itemId);
+            if(savedTimingChanged||includeSections||includeChords)validateStudioUpdatedBounds(savedContext,itemId);
             validatePlayback(savedContext);
             put(map(state,"library"),itemId,juce::JSON::toString(savedContext,true,17));
         }
         ShowMediaCopy media(file_);
+        std::vector<juce::File> retired;
         std::set<juce::String> used;
         for(std::size_t i=0;i<selected.size();++i) {
             if(stop.stop_requested())return std::nullopt;
@@ -370,8 +420,12 @@ public:
             const auto trackName=juce::String::fromUTF8(track->name.c_str());
             if(current.isObject()){
                 const auto previous=mrs::audio::inspect_wav(mediaFsPath(juce::File(current["file"].toString())));
-                if(std::abs(static_cast<double>(previous.frame_count)/previous.sample_rate-duration)>tolerance)
+                if(!(includeTiming&&(timingChanged||savedTimingChanged))&&
+                   std::abs(static_cast<double>(previous.frame_count)/previous.sample_rate-duration)>tolerance)
                     throw std::runtime_error("Replacement extent differs from existing source");
+                retired.emplace_back(current["file"].toString());
+                for(const auto& oldRow:playbackRows(saved,itemId))
+                    if(oldRow["exportedStemId"].toString()==identity)retired.emplace_back(oldRow["file"].toString());
                 validateExportedStemExtent(state,itemId,current,wav);
                 const auto owned=media.own(source,state,itemId,trackName);
                 replaceExportedStemFile(state,itemId,current,owned);
@@ -389,10 +443,12 @@ public:
         candidate.validate();
         checkUnchanged();
         if(stop.stop_requested())return std::nullopt;
-        // Keep both old and new files until the atomic document replacement
-        // has succeeded. Unreferenced old-file cleanup is a separate follow-up.
+        // Deletion is not part of the rollback transaction. Only retire
+        // known superseded, unreferenced files after the new Show is durable.
+        const auto retirement=studioRetirementPlan(file_,candidate.interfaceState,retired);
         candidate.write(file_);
         media.commit();
+        retireStudioWavs(file_,retirement);
         return itemId;
     }
 private:

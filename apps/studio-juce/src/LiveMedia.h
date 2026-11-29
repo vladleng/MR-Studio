@@ -221,6 +221,73 @@ private:
     std::map<fs::path,fs::path> resolved_;
 };
 
+// Only known superseded export WAVs may be retired. Inspect persisted
+// references including saved Browser snapshots and recorded takes.
+inline void collectStudioWavReferences(const juce::var& value,const juce::File& folder,
+                                       std::vector<juce::File>& refs) {
+    if(const auto* entries=value.getArray()){
+        for(const auto& entry:*entries)collectStudioWavReferences(entry,folder,refs);
+    }else if(const auto* obj=value.getDynamicObject()){
+        for(const auto& pair:obj->getProperties())
+            collectStudioWavReferences(pair.value,folder,refs);
+    }else if(value.isString()){
+        const auto path=value.toString();
+        if(path.length()<=4096&&path.endsWithIgnoreCase(".wav")){
+            const auto file=folder.getChildFile(path);
+            refs.push_back(file);
+            if(file.existsAsFile())refs.push_back(mediaJuceFile(fs::canonical(mediaFsPath(file))));
+        }
+    }
+}
+inline bool safeStudioRetiredFile(const juce::File& show,const juce::File& file) {
+    const auto root=mediaFsPath(show.getParentDirectory().getChildFile("Media"));
+    const auto path=mediaFsPath(file);
+    if(!file.hasFileExtension("wav")||!file.existsAsFile()||
+       fs::is_symlink(root)||fs::is_symlink(path)||!fs::is_regular_file(path))return false;
+    const auto canonicalRoot=fs::canonical(root),canonicalPath=fs::canonical(path);
+    if(!insideShowMedia(canonicalPath,canonicalRoot)||!insideShowMedia(path,root))return false;
+    for(auto parent=path.parent_path();parent!=root;parent=parent.parent_path()){
+        if(parent.empty()||parent==parent.parent_path()||fs::is_symlink(parent))return false;
+    }
+    return mediaJuceFile(canonicalPath)==file;
+}
+inline std::vector<juce::File> studioRetirementPlan(const juce::File& show,const juce::var& state,
+                                                  const std::vector<juce::File>& retired) noexcept {
+    try{
+        if(retired.empty())return {};
+        const auto folder=show.getParentDirectory();
+        // A private managed folder should contain exactly one Show.
+        for(const auto& other:folder.findChildFiles(juce::File::findFiles,false,"*.mrlive"))
+            if(other!=show)return {};
+        std::vector<juce::File> refs;
+        collectStudioWavReferences(state,folder,refs);
+        if(const auto* library=state["library"].getDynamicObject())
+            for(const auto& pair:library->getProperties()){
+                juce::var snapshot;
+                if(!pair.value.isString()||juce::JSON::parse(pair.value.toString(),snapshot).failed()||!snapshot.isObject())return {};
+                collectStudioWavReferences(snapshot,folder,refs);
+            }
+        std::vector<juce::File> result;
+        for(const auto& file:retired)
+            if(safeStudioRetiredFile(show,file)&&
+               std::find(refs.begin(),refs.end(),file)==refs.end()&&
+               std::find(result.begin(),result.end(),file)==result.end())
+                result.push_back(file);
+        return result;
+    }catch(...){return {};}
+}
+inline void retireStudioWavs(const juce::File& show,const std::vector<juce::File>& retired) noexcept {
+    try{
+        if(retired.empty())return;
+        const auto published=LiveDocument::read(show);
+        const auto safe=studioRetirementPlan(show,published.interfaceState,retired);
+        for(const auto& file:safe)if(safeStudioRetiredFile(show,file)){
+            std::error_code ec;
+            fs::remove(mediaFsPath(file),ec);
+        }
+    }catch(...){}
+}
+
 inline std::unique_ptr<ShowMediaCopy> beginOwnedMedia(const LiveDocument& document,const juce::File& show) {
     if(!document.managedMedia||show==juce::File())return {};
     return std::make_unique<ShowMediaCopy>(show);
