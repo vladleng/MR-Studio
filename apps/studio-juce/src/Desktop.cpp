@@ -3037,9 +3037,10 @@ void exportAudioSmoke(){
         live::put(otherStem,"exportedStemId","update-fixture-other");
         live::put(otherStem,"gain",-3.);
         live::insertEntry(editState,newItem);
-        live::put(live::playback(editState,newItem),"gain",-4.);
+        auto currentUpdateStem=live::playback(editState,newItem);
+        live::put(currentUpdateStem,"gain",-4.);
         live::saveItem(editState,newItem);
-        live::put(live::playback(editState,newItem),"gain",-7.);
+        live::put(currentUpdateStem,"gain",-7.);
         edit.write(concert);
         const auto baseline=LiveDocument::read(concert);
         const auto beforeUpdate=mrs::sha256_file(live::mediaFsPath(concert));
@@ -3107,7 +3108,8 @@ void exportAudioSmoke(){
               juce::File(originalRows[0]["file"].toString()).existsAsFile(),
               "#437 selective update preserves other stems, shared media, IDs, channel mix and independent saved gain");
         auto expectedSaved=baselineSaved.clone();
-        live::put(live::playback(expectedSaved,newItem),"file",newFile.getFullPathName());
+        auto expectedUpdateStem=live::playback(expectedSaved,newItem);
+        live::put(expectedUpdateStem,"file",newFile.getFullPathName());
         check(live::sameShowValue(expectedSaved,updatedSaved),"#437 only selected source path changes in saved version");
     }
     // A missing second staged stem fails after copying the first new WAV.
