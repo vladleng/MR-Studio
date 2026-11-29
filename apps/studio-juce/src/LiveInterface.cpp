@@ -685,6 +685,15 @@ void Desktop::setLivePlaybackRegions(const juce::String& item,const juce::String
         live::EditImpact::metadata|live::EditImpact::timeline|live::EditImpact::regions);
     syncLivePlayback();
 }
+void Desktop::moveLivePlaybackLane(const juce::String& item,const juce::String& stem,const juce::String& target) {
+    if(!liveDocument)throw std::runtime_error("Open a MR Live show first");
+    if(app.recording()||app.engine()->state().playback==mrs::PlaybackState::playing)
+        throw std::runtime_error("Stop Playback before moving stems");
+    editLiveInterface("Move Playback stem",[&](auto& draft){live::movePlaybackLane(draft,item,stem,target);});
+    livePlaybackStem=live::playbackStemForChannel(liveDocument->interfaceState,item,target);
+    livePlaybackSelectedChannel=live::playbackGroupForChannel(liveDocument->interfaceState,item,target);
+    syncLivePlayback();
+}
 void Desktop::setLiveMusicalName(const juce::String& itemId,const juce::String& eventId,
                                  bool section,const juce::String& proposedName) {
     if(!liveDocument||!live::find(liveDocument->interfaceState,"items",itemId).isObject())

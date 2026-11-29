@@ -375,6 +375,18 @@ inline std::vector<juce::var> playbackGroupRows(const juce::var &state,const juc
             result.push_back(row);
     return result;
 }
+inline bool playbackSlotFree(const juce::var& state,const juce::String& item,const juce::String& channel) {
+    if(playbackChannelHasSource(state,item,channel))return false;
+    const auto track=channelItemTrack(state,item,channel);
+    if(!track.isObject())return true;
+    const auto spans=track["spans"];
+    const auto clips=state["performance"]["clips"][juce::Identifier(track["id"].toString())];
+    return track["media"].isVoid() && track["recordTrack"].isVoid() &&
+           track["patchId"].toString().isEmpty() && track["subPatchId"].toString().isEmpty() &&
+           track["patchOrder"].size()==0 &&
+           (!spans.isObject()||spans.getDynamicObject()->getProperties().size()==0) &&
+           (clips.isVoid()||(clips.isArray()&&clips.size()==0));
+}
 inline juce::String playbackStemForChannel(const juce::var &state,const juce::String &item,
                                           const juce::String &channel) {
     if (channel.isEmpty()) return {};
@@ -436,6 +448,36 @@ inline void bindPlaybackSource(juce::var &state,const juce::String &item,
         else stems.getArray()->add(row);
         put(root,"stems",stems);
         put(map(performance(state),"nativePlayback"),item,root);
+    }
+}
+// Move one complete source binding, including its authored regions.
+inline void validatePlaybackLaneMove(const juce::var& state,const juce::String& item,
+                                     const juce::String& stem,const juce::String& target) {
+    const auto row=playbackStem(state,item,stem);
+    const auto channel=find(state,"channels",target);
+    const auto source=playbackChannelId(state,row);
+    if(!row.isObject()||target.isEmpty()||source==target||
+       channel["type"].toString()!="Playback"||target==primaryPlaybackId(state)||
+       playbackGroupForRow(state,item,row)!=playbackGroupForChannel(state,item,target)||
+       playbackGroupForChannel(state,item,target)==target)
+        throw std::runtime_error("Choose another stem lane in the same Playback group");
+    if(!playbackSlotFree(state,item,target))
+        throw std::runtime_error("Destination stem lane is occupied");
+}
+inline void movePlaybackLane(juce::var& state,const juce::String& item,
+                             const juce::String& stem,const juce::String& target) {
+    validatePlaybackLaneMove(state,item,stem,target);
+    auto row=playbackStem(state,item,stem);
+    const auto sourceTrack=playbackTrackId(state,item,row);
+    const auto regions=storedPlaybackRegions(state,item,row).clone();
+    if(sourceTrack.isNotEmpty())
+        map(performance(state),"clips").getDynamicObject()->removeProperty(juce::Identifier(sourceTrack));
+    row.getDynamicObject()->removeProperty("regions");
+    put(row,"id",target);
+    const auto targetTrack=playbackTrackId(state,item,row);
+    if(!regions.isVoid()){
+        if(targetTrack.isEmpty())put(row,"regions",regions);
+        else put(map(performance(state),"clips"),targetTrack,regions);
     }
 }
 inline juce::var defaultPlaybackRegions(const juce::var &row,double sourceBars,double secondsPerBar) {
@@ -580,6 +622,15 @@ inline std::vector<PlaybackLane> playbackLanes(const juce::var &state) {
                 if(group==channelId)roots.insert(channelId);
                 else children[group].insert(channelId);
             }
+        }
+    // Explicit empty children are valid destinations in an expanded group.
+    if(const auto* channels=state["channels"].getArray())
+        for(const auto& channel:*channels){
+            const auto parent=channel["playbackParent"].toString();
+            const auto id=channel["id"].toString();
+            if(channel["type"].toString()=="Playback"&&!static_cast<bool>(channel["playbackIndependent"])&&
+               parent!=id&&find(state,"channels",parent)["type"].toString()=="Playback")
+                children[parent].insert(id);
         }
     if(const auto *channels=state["channels"].getArray())
         for(const auto &channel:*channels) {
