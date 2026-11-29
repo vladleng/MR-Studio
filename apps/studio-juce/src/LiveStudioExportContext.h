@@ -161,6 +161,13 @@ public:
             throw std::runtime_error("Target Show requires its own Media directory");
         checkUnchanged();
     }
+    // The selector is a read-only preview, not an ownership lease. Bind
+    // its explicit Item choice to the exact bytes seen by the user.
+    void requirePreviewDigest(const std::string& expected)const{
+        if(expected.empty()||expected!=digest_)
+            throw std::runtime_error("Target Show changed since Item selection. Choose the Show again.");
+        checkUnchanged();
+    }
     std::optional<juce::String> publish(const mrs::Project& project,mrs::Sample begin,mrs::Sample end,
         const juce::String& title,std::span<const mrs::Id> selected,const juce::File& staged,
         bool includeSections,bool includeChords,std::stop_token stop={}) {

@@ -3160,6 +3160,40 @@ void exportAudioSmoke(){
     const auto expectedName=live::mediaPathLabel(juce::String::fromUTF8(d.project()->tracks.front().name.c_str()),"Stem")+".wav";
     check(directFile.existsAsFile()&&directFile.getFileName()==expectedName&&
           directFile.getParentDirectory().getFileName()=="Direct Item","direct dialog publishes readable owned WAV");
+    // Update through the actual Studio modal and renderer. Never infer
+    // the target from a same-name Item or auto-select the first entry.
+    stems->liveDestination.setSelectedId(3,juce::sendNotificationSync);
+    check(stems->updateMode()&&stems->updateItem.getNumItems()==1&&!stems->start.isEnabled()&&
+          !stems->transferSections.isVisible()&&!stems->transferChords.isVisible(),
+          "#437 Update mode requires an explicit target and exposes audio-only scope");
+    stems->updateItem.setSelectedId(1,juce::sendNotificationSync);
+    check(stems->selectedUpdateId()==directId&&stems->start.isEnabled(),"#437 selected Item ID enables Update");
+    const auto previewDigest=stems->updateDigest;
+    {
+        auto externallyChanged=LiveDocument::read(rollbackShow);
+        externallyChanged.title="Changed after Item selection";
+        externallyChanged.write(rollbackShow);
+        live::StudioShowExportTarget destination(rollbackShow);
+        rejected=false;
+        try{destination.requirePreviewDigest(previewDigest);}catch(const std::exception&){rejected=true;}
+        check(rejected,"#437 stale Item selection rejected before render");
+    }
+    stems->refreshUpdateItems();stems->updateRange();
+    check(!stems->start.isEnabled(),"#437 refreshed preview requires explicit selection");
+    stems->updateItem.setSelectedId(1,juce::sendNotificationSync);
+    stems->start.onClick();check(stems->busy,"#437 Update worker started");
+    const auto updateLimit=std::chrono::steady_clock::now()+std::chrono::seconds(15);
+    while(stems->busy&&std::chrono::steady_clock::now()<updateLimit){
+        stems->timerCallback();std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    if(stems->busy||!stems->finished||d.app.export_active())
+        throw std::runtime_error("Update export did not complete: "+stems->detail.getText().toStdString());
+    const auto updatedDirect=LiveDocument::read(rollbackShow);
+    check(updatedDirect.interfaceState["items"].size()==1&&
+          updatedDirect.interfaceState["items"][0]["id"].toString()==directId&&
+          updatedDirect.interfaceState["setlists"][0]["entries"].size()==0&&
+          live::playbackRows(updatedDirect.interfaceState,directId)[0]["file"]==directFile.getFullPathName()&&
+          !stems->start.isEnabled(),"#437 modal Update preserves Item identity and deduplicates identical WAV");
     check(d.app.services().projects->state().project==before.project,"stem export preserves project");
     d.exportWindow->closeButtonPressed();
 }

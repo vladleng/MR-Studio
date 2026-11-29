@@ -31,10 +31,49 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
     juce::Label heading,subheading,formatLabel,nameLabel,folderLabel,rangeLabel,durationLabel,operation,metrics,detail;
     juce::TextButton wav{"WAV   |   48 kHz / 24 bit"},mp3{"MP3   |   320 kbps CBR"},browse{"Browse..."},start{"Export"},cancel{"Cancel"},reveal{"Open folder"};
     juce::TextEditor name,folder;
-    juce::ComboBox range,liveDestination;
+    juce::ComboBox range,liveDestination,updateItem;
     juce::ToggleButton transferSections{"Sections"},transferChords{"Chords"};
     juce::String portableFolder,showFile;
-    bool directMode() const {return liveExport&&liveDestination.getSelectedId()==1;}
+    juce::StringArray updateIds;
+    std::string updateDigest;
+    bool updateMode() const {return liveExport&&liveDestination.getSelectedId()==3;}
+    bool directMode() const {return liveExport&&(liveDestination.getSelectedId()==1||updateMode());}
+    juce::String selectedUpdateId()const{
+        const auto id=updateItem.getSelectedId();
+        return id>0&&id<=updateIds.size()?updateIds[id-1]:juce::String();
+    }
+    void refreshUpdateItems(){
+        updateItem.clear(juce::dontSendNotification);updateIds.clear();updateDigest.clear();
+        if(!updateMode())return;
+        updateItem.setTextWhenNothingSelected("Choose existing Item");
+        if(showFile.isEmpty())return;
+        try{
+            const juce::File file(showFile);
+            if(!file.existsAsFile()||!file.hasFileExtension("mrlive")||file.getSize()>live::maximumShowBytes)
+                throw std::runtime_error("Choose an existing .mrlive Show");
+            const auto digest=mrs::sha256_file(live::mediaFsPath(file));
+            const auto document=LiveDocument::read(file);
+            if(!document.managedMedia||!document.projects.empty())
+                throw std::runtime_error("Save the target as a native managed Show before updating");
+            if(mrs::sha256_file(live::mediaFsPath(file))!=digest)
+                throw std::runtime_error("Show changed while reading; choose it again");
+            const auto& state=document.interfaceState;
+            for(const auto& entry:*state["items"].getArray()){
+                const auto itemId=entry["id"].toString();
+                const auto rows=live::playbackRows(state,itemId);
+                if(std::none_of(rows.begin(),rows.end(),[](const auto& row){return live::named(row["exportedStemId"]);}))continue;
+                updateIds.add(itemId);
+                // Duplicate titles are legal. Show a stable ID suffix and
+                // retain the complete identity behind the menu entry.
+                updateItem.addItem(entry["name"].toString()+"  ["+itemId+"]",updateIds.size());
+            }
+            updateDigest=digest;
+            detail.setText(updateIds.isEmpty()?"No previously exported Items in this Show.":"Choose the Item to update; audio only for now.",juce::dontSendNotification);
+        }catch(const std::exception& error){
+            updateItem.clear(juce::dontSendNotification);updateIds.clear();updateDigest.clear();
+            detail.setText(juce::String::fromUTF8(error.what()),juce::dontSendNotification);
+        }
+    }
     double barValue{};
     juce::ProgressBar bar{barValue};
     std::array<std::optional<mrs::LoopRange>,3> ranges;
@@ -85,7 +124,8 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
         const auto selected=liveExport?selectedTracks().size():0;
         const auto mode=liveExport?juce::String(static_cast<int>(selected))+" stems  /  Offline":juce::String("Master Out  /  Offline");
         durationLabel.setText(r?"Duration  "+timeText(seconds)+"    |    "+mode:"Selected range is unavailable",juce::dontSendNotification);
-        start.setEnabled(!busy&&r.has_value()&&(!liveExport||(selected>0&&selected<=32))&&name.getText().trim().isNotEmpty()&&folder.getText().trim().isNotEmpty()&&
+        const bool validItem=updateMode()?selectedUpdateId().isNotEmpty()&&!updateDigest.empty():name.getText().trim().isNotEmpty();
+        start.setEnabled(!busy&&r.has_value()&&(!liveExport||(selected>0&&selected<=32))&&validItem&&folder.getText().trim().isNotEmpty()&&
             (!directMode()||juce::File(folder.getText()).existsAsFile()));
         if(liveExport&&selected>32)durationLabel.setText("MR Live supports up to 32 stems",juce::dontSendNotification);
     }
@@ -93,7 +133,8 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
         for(auto* c:std::array<juce::Component*,6>{&wav,&mp3,&browse,&name,&folder,&range})c->setEnabled(enabled);
         if(liveExport){
             selectAll.setEnabled(enabled);selectNone.setEnabled(enabled);
-            liveDestination.setEnabled(enabled);transferSections.setEnabled(enabled);transferChords.setEnabled(enabled);
+            liveDestination.setEnabled(enabled);updateItem.setEnabled(enabled);
+            transferSections.setEnabled(enabled&&!updateMode());transferChords.setEnabled(enabled&&!updateMode());
             for(auto& row:stemRows)row.toggle->setEnabled(enabled&&row.eligible);
         }
         updateRange();
@@ -108,9 +149,14 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
         if(liveExport&&ids.empty())return;
         try{
             if(owner.app.recording()||owner.app.engine()->state().playback==mrs::PlaybackState::playing)throw std::runtime_error("Stop playback or recording before export");
+            const bool updating=updateMode();
+            const auto targetItemId=selectedUpdateId();
+            const auto previewDigest=updateDigest;
             const auto filename=name.getText().trim();
             const bool direct=directMode();
-            if(filename.isEmpty()||(!direct&&(filename!=juce::File::createLegalFileName(filename)||filename=="."||filename=="..")))
+            if(updating&&(targetItemId.isEmpty()||previewDigest.empty()||folder.getText()!=showFile))
+                throw std::runtime_error("Choose a Show and its existing Item before updating");
+            if(!updating&&(filename.isEmpty()||(!direct&&(filename!=juce::File::createLegalFileName(filename)||filename=="."||filename==".."))))
                 throw std::invalid_argument("Enter a valid filename without a directory");
             if(!juce::File::isAbsolutePath(folder.getText()))throw std::invalid_argument("Choose an absolute output directory");
             const juce::File directory(folder.getText());
@@ -126,7 +172,7 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
             const auto sourceProject=owner.project();
             const bool sections=transferSections.getToggleState(),chords=transferChords.getToggleState();
             if(liveExport&&!direct)livePackage=live::studioExportDocument(*sourceProject,r->start,r->end,filename,ids,output);
-            if(direct)(void)live::studioExportContext(*sourceProject,r->start,r->end,filename,sections,chords);
+            if(direct&&!updating)(void)live::studioExportContext(*sourceProject,r->start,r->end,filename,sections,chords);
             busy=true;finished=false;enableSettings(false);reveal.setVisible(false);cancel.setButtonText("Cancel Export");
             barValue=0.;operation.setText("Preparing project and plugins...",juce::dontSendNotification);
             detail.setText({},juce::dontSendNotification);metrics.setText({},juce::dontSendNotification);
@@ -140,7 +186,7 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
             const auto destination=std::filesystem::path(output.getFullPathName().toWideCharPointer());
             const bool isMp3=format==2;
             const bool stems=liveExport;
-            work=std::async(std::launch::async,[job,state,destination,isMp3,stems,direct,sourceProject,ids,r,filename,sections,chords,livePackage=std::move(livePackage)]()->Result{
+            work=std::async(std::launch::async,[job,state,destination,isMp3,stems,direct,updating,targetItemId,previewDigest,sourceProject,ids,r,filename,sections,chords,livePackage=std::move(livePackage)]()->Result{
                 mrs::audio::WavExportCallbacks callbacks;
                 callbacks.stop=state->stop.get_token();
                 callbacks.continue_render=[state](const auto& p){
@@ -150,6 +196,7 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
                 callbacks.continue_conversion=[state](float p){state->conversion.store(p);return !state->stop.stop_requested();};
                 if(direct){
                     live::StudioShowExportTarget target(live::mediaJuceFile(destination));
+                    if(updating)target.requirePreviewDigest(previewDigest);
                     // The renderer owns its own staging/rename contract. Use
                     // an exclusive private directory, never the target Show.
                     struct Scratch {
@@ -172,8 +219,11 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
                     }
                     if(batch.completed&&!state->stop.stop_requested()){
                         state->publishing.store(true);
-                        aggregate.completed=target.publish(*sourceProject,r->start,r->end,filename,ids,
-                            live::mediaJuceFile(staged),sections,chords,state->stop.get_token()).has_value();
+                        aggregate.completed=updating?
+                            target.publishUpdate(*sourceProject,r->start,r->end,targetItemId,ids,
+                                live::mediaJuceFile(staged),state->stop.get_token()).has_value():
+                            target.publish(*sourceProject,r->start,r->end,filename,ids,
+                                live::mediaJuceFile(staged),sections,chords,state->stop.get_token()).has_value();
                     }
                     return aggregate;
                 }
@@ -246,8 +296,15 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
         if(error.isNotEmpty()){operation.setText(result.completed?"File saved; audio restart failed":"Export failed",juce::dontSendNotification);reveal.setVisible(result.completed);detail.setText(error,juce::dontSendNotification);}
         else if(result.completed){
             operation.setText(liveExport?"Stem export complete":"Export complete",juce::dontSendNotification);reveal.setVisible(true);
-            detail.setText(result.clipped_samples?"Warning: "+juce::String(static_cast<juce::int64>(result.clipped_samples))+" clipped samples; no normalization applied.": directMode()?"New Item added to Show Browser.":liveExport?"MR Live document and WAV stems saved.":"File saved successfully.",juce::dontSendNotification);
+            detail.setText(result.clipped_samples?"Warning: "+juce::String(static_cast<juce::int64>(result.clipped_samples))+" clipped samples; no normalization applied.": updateMode()?"Existing Item updated.":directMode()?"New Item added to Show Browser.":liveExport?"MR Live document and WAV stems saved.":"File saved successfully.",juce::dontSendNotification);
         }else{operation.setText("Export cancelled",juce::dontSendNotification);detail.setText(liveExport?"Incomplete stems removed.":"Incomplete file removed.",juce::dontSendNotification);}
+        // A completed update changes the Show digest; require a fresh,
+        // explicit Item selection before another update. Preserve the result.
+        if(result.completed&&updateMode()){
+            const auto resultDetail=detail.getText();
+            refreshUpdateItems();
+            detail.setText(resultDetail,juce::dontSendNotification);
+        }
         updateRange();repaint();
     }
 public:
@@ -268,7 +325,10 @@ public:
         if(liveExport){
             wav.setVisible(false);mp3.setVisible(false);
             addAndMakeVisible(liveDestination);addAndMakeVisible(transferSections);addAndMakeVisible(transferChords);
+            addAndMakeVisible(updateItem);updateItem.setVisible(false);
             liveDestination.addItem("Existing Show",1);liveDestination.addItem("Portable Item",2);
+            liveDestination.addItem("Update Item",3);
+            updateItem.onChange=[this]{updateRange();};
             liveDestination.setSelectedId(1,juce::dontSendNotification);
             transferSections.setToggleState(true,juce::dontSendNotification);
             transferChords.setToggleState(true,juce::dontSendNotification);
@@ -317,8 +377,11 @@ public:
         const auto configureDestination=[this]{
             folder.setText(directMode()?showFile:portableFolder,false);
             folderLabel.setText(directMode()?"DESTINATION SHOW (.mrlive)":"DESTINATION",juce::dontSendNotification);
-            nameLabel.setText(directMode()?"ITEM NAME":liveExport?"ITEM / FOLDER NAME":"FILE NAME",juce::dontSendNotification);
-            transferSections.setVisible(directMode());transferChords.setVisible(directMode());
+            nameLabel.setText(updateMode()?"EXISTING ITEM":directMode()?"ITEM NAME":liveExport?"ITEM / FOLDER NAME":"FILE NAME",juce::dontSendNotification);
+            name.setVisible(!updateMode());updateItem.setVisible(updateMode());
+            transferSections.setVisible(directMode()&&!updateMode());transferChords.setVisible(directMode()&&!updateMode());
+            start.setButtonText(updateMode()?"Update Item":liveExport?"Export Item":"Export");
+            if(updateMode())refreshUpdateItems();
             updateRange();resized();
         };
         liveDestination.onChange=configureDestination;
@@ -333,7 +396,11 @@ public:
                 [safe,direct](const juce::FileChooser& c){if(safe&&c.getResult()!=juce::File()){
                     const auto path=c.getResult().getFullPathName();
                     if(direct)safe->showFile=path;else safe->portableFolder=path;
-                    if(safe->directMode()==direct){safe->folder.setText(path,false);safe->updateRange();}
+                    if(safe->directMode()==direct){
+                        safe->folder.setText(path,false);
+                        if(safe->updateMode())safe->refreshUpdateItems();
+                        safe->updateRange();
+                    }
                 }});
         };
         range.onChange=[this]{updateRange();};name.onTextChange=[this]{updateRange();};
@@ -365,11 +432,18 @@ public:
         }
         if(liveExport){liveDestination.setBounds(area.removeFromTop(28));}
         area.removeFromTop(12);
-        nameLabel.setBounds(area.removeFromTop(20));name.setBounds(area.removeFromTop(32));area.removeFromTop(10);
+        const auto itemControls=[&]{
+            nameLabel.setBounds(area.removeFromTop(20));
+            const auto bounds=area.removeFromTop(32);
+            if(updateMode())updateItem.setBounds(bounds);else name.setBounds(bounds);
+            area.removeFromTop(10);
+        };
+        if(!updateMode())itemControls();
         folderLabel.setBounds(area.removeFromTop(20));auto destination=area.removeFromTop(32);
         browse.setBounds(destination.removeFromRight(92));destination.removeFromRight(8);folder.setBounds(destination);area.removeFromTop(10);
+        if(updateMode())itemControls();
         rangeLabel.setBounds(area.removeFromTop(20));range.setBounds(area.removeFromTop(32));durationLabel.setBounds(area.removeFromTop(27));
-        if(directMode()){
+        if(directMode()&&!updateMode()){
             auto musical=area.removeFromTop(26);
             transferSections.setBounds(musical.removeFromLeft(110));transferChords.setBounds(musical.removeFromLeft(110));
         }
