@@ -3442,7 +3442,14 @@ void liveInterfaceSmoke(const juce::File &fixture) {
     live::put(payload, "itemId", second);
     juce::DragAndDropTarget::SourceDetails drag(payload, list, {12, 42});
     liveCheck(list->isInterestedInDragSource(drag), "Native setlist accepts Browser items");
+    const auto beforeDropTimelineRevision=desktop.liveEdits.timeline;
+    const auto beforeDropStructureRevision=desktop.liveUiRevision;
+    const auto beforeDropLocalApplications=desktop.liveLocalPatchApplications;
     list->itemDropped(drag);
+    liveCheck(desktop.liveEdits.timeline==beforeDropTimelineRevision+1&&
+                  desktop.liveUiRevision==beforeDropStructureRevision&&
+                  desktop.liveLocalPatchApplications==beforeDropLocalApplications+1,
+              "#438 Setlist drop publishes one local Undo and invalidates Timeline without a global refresh");
     liveCheck(live::activeSetlist(desktop.liveDocument->interfaceState)["entries"].size() == count + 1 &&
                   desktop.liveDocument->interfaceState["items"].size() == 3,
               "Browser drop inserts a reference, not a copied item");
@@ -3453,6 +3460,14 @@ void liveInterfaceSmoke(const juce::File &fixture) {
     liveCheck(timeline->itemCount() == 3 &&
                   live::activeSetlist(desktop.liveDocument->interfaceState)["entries"].size() == count,
               "Drop Undo restores both setlist and timeline");
+    desktop.action(11);
+    timeline->refresh();
+    liveCheck(timeline->itemCount()==4&&
+                  live::activeSetlist(desktop.liveDocument->interfaceState)["entries"].size()==count+1,
+              "#438 Drop Redo restores the repeated entry and Timeline");
+    desktop.action(10);
+    timeline->refresh();
+    liveCheck(timeline->itemCount()==3,"#438 second Drop Undo restores Timeline");
     desktop.editLiveInterface("Empty setlist",
                               [](auto &state) { live::activeEntries(state) = juce::Array<juce::var>(); });
     timeline->refresh();

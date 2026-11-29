@@ -114,7 +114,9 @@ inline std::vector<ValuePatch> browserMovePatches(const juce::var& state,const j
     for(const auto* key:{"items","folders"}){
         juce::Array<juce::var> rows;
         for(const auto& row:*state[key].getArray())rows.add(shallowEditCopy(row));
-        put(draft,key,rows);
+        // JUCE 9 setProperty skips equal values, leaving the shared array
+        // attached to the source. Force the detached storage before mutation.
+        property(draft,key)=juce::var(std::move(rows));
     }
     if(!moveBrowserRow(draft,source,folder,target,mode))
         throw std::runtime_error("Browser drop target is no longer valid");
@@ -149,9 +151,11 @@ inline ValuePatch setlistDropPatch(const juce::var& state,const juce::String& li
     auto lists=shallowEditCopy(state["setlists"]);
     for(auto& list:*lists.getArray())if(list["id"].toString()==listId){
         list=shallowEditCopy(list);
-        put(list,"entries",list["entries"].clone());
+        property(list,"entries")=list["entries"].clone();
     }
-    put(draft,"setlists",lists);
+    // Both copies are equal to the original until the actual drop. Direct
+    // slot assignment is required to detach them even when values compare equal.
+    property(draft,"setlists")=std::move(lists);
     if(kind=="entry")reorderEntry(draft,id,target,after);
     else if(kind=="item")insertEntry(draft,itemId,target,after);
     else throw std::runtime_error("Unsupported Setlist drop");
