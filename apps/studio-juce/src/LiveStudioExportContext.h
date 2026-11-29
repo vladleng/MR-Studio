@@ -208,6 +208,37 @@ inline void appendStudioUpdateStem(juce::var& state,juce::var& saved,const juce:
     put(map(state,"library"),item,juce::JSON::toString(saved,true,17));
 }
 
+// Musical data can change independently of audio and concert settings.
+// Preserve exact existing spans' identity and visual metadata. A changed
+// or removed performance-controlled section requires explicit reconciliation.
+inline void studioUpdateMusicalLane(juce::var& state,const juce::String& item,
+                                    MusicalLane lane,const juce::var& incoming) {
+    validateMusicalRows(incoming,lane);
+    const auto before=musicalRows(state,item,lane);
+    auto next=incoming.clone();
+    std::set<juce::String> retained;
+    const auto* label=lane==MusicalLane::sections?"name":"symbol";
+    for(auto& row:*next.getArray()){
+        juce::var matched;
+        int matches=0;
+        if(const auto* entries=before.getArray())for(const auto& existing:*entries)
+            if(existing[label]==row[label]&&
+               std::abs(static_cast<double>(existing["start"])-static_cast<double>(row["start"]))<1.e-7&&
+               std::abs(static_cast<double>(existing["length"])-static_cast<double>(row["length"]))<1.e-7){
+                matched=existing;++matches;
+            }
+        if(matches==1&&retained.insert(matched["id"].toString()).second)
+            row=matched.clone();
+    }
+    if(lane==MusicalLane::sections)
+        if(const auto* entries=before.getArray())for(const auto& existing:*entries)
+            if(!retained.contains(existing["id"].toString())&&
+               itemPerformanceMode(state,existing["id"].toString())!=mrs::PerformanceMode::normal)
+                throw std::runtime_error("Sections update conflicts with a concert performance mode: "+
+                    existing["name"].toString().toStdString()+". Reconcile the section in MR Live first.");
+    setMusicalRows(state,item,lane,next);
+}
+
 // Own the destination lease from before rendering until publication or abort.
 // The detached document is the only model mutated on the export worker.
 // Old/non-cooperating writers are checked by digest, but must not be used
@@ -278,7 +309,7 @@ public:
     // label or ordinal. Timing changes remain fail-closed in this slice.
     std::optional<juce::String> publishUpdate(const mrs::Project& project,mrs::Sample begin,mrs::Sample end,
         const juce::String& itemId,std::span<const mrs::Id> selected,const juce::File& staged,
-        std::stop_token stop={}) {
+        std::stop_token stop={},bool includeSections=false,bool includeChords=false) {
         if(stop.stop_requested())return std::nullopt;
         checkUnchanged();
         auto candidate=target_.clone();
@@ -286,7 +317,7 @@ public:
         const auto item=find(state,"items",itemId);
         if(itemId.isEmpty()||!item.isObject()||selected.empty()||selected.size()>32)
             throw std::runtime_error("Choose an existing Item and 1..32 exported stems to update");
-        const auto context=studioExportContext(project,begin,end,item["name"].toString(),false,false);
+        const auto context=studioExportContext(project,begin,end,item["name"].toString(),includeSections,includeChords);
         const double duration=static_cast<double>(end-begin)/project.sample_rate;
         const double tolerance=1./48000.+1./project.sample_rate;
         if(std::abs(duration-static_cast<double>(item["duration"]))>tolerance ||
@@ -296,7 +327,21 @@ public:
             throw std::runtime_error("Source timing differs from the Item; compatible timing update is required");
         const auto stored=state["library"][juce::Identifier(itemId)];
         if(!stored.isString())throw std::runtime_error("Save the target Item in its Show before updating");
-        validatePlayback(juce::JSON::parse(stored.toString()));
+        auto savedContext=juce::JSON::parse(stored.toString());
+        validatePlayback(savedContext);
+        if(includeSections||includeChords){
+            const auto savedItem=find(savedContext,"items",itemId);
+            if(savedItem["meter"].toString()!=context.sourceMeter||
+               std::abs(*context.bpm-static_cast<double>(savedItem["tempo"]))>1.e-7||
+               std::abs(*context.lengthBars-static_cast<double>(savedItem["bars"]))>1.e-6)
+                throw std::runtime_error("Saved Item timing differs; reconcile before updating musical data");
+            for(auto* version:{&state,&savedContext}){
+                if(includeSections)studioUpdateMusicalLane(*version,itemId,MusicalLane::sections,context.sections);
+                if(includeChords)studioUpdateMusicalLane(*version,itemId,MusicalLane::chords,context.chords);
+            }
+            validatePlayback(savedContext);
+            put(map(state,"library"),itemId,juce::JSON::toString(savedContext,true,17));
+        }
         ShowMediaCopy media(file_);
         std::set<juce::String> used;
         for(std::size_t i=0;i<selected.size();++i) {

@@ -16,6 +16,7 @@
 #include "../../../tests/live_studio_one_import_plan_checks.hpp"
 #include "ProjectHome.h"
 #include "LiveMedia.h"
+#include "LiveStudioExportContext.h"
 #include <fstream>
 #include <windows.h>
 #include "../../../tests/live_subpatch_runtime_checks.hpp"
@@ -2114,6 +2115,33 @@ void liveInterfaceSmoke(const juce::File &fixture) {
     live::test::editProtocol();
     live::test::notesDirtyRoundTrip();
     live::test::showContextSelection();
+    // Execute the Update Item musical merge in the targeted Live runtime,
+    // rather than relying solely on the separate Studio export smoke.
+    {
+        auto musicalState=live::empty();
+        const auto musicalItem=live::addItem(musicalState,"Musical update");
+        auto authoredSection=live::object();
+        live::put(authoredSection,"id","update-section");
+        live::put(authoredSection,"name","Intro");
+        live::put(authoredSection,"start",0.);
+        live::put(authoredSection,"length",1.);
+        live::put(authoredSection,"color","blue");
+        live::setMusicalRows(musicalState,musicalItem,live::MusicalLane::sections,juce::Array<juce::var>{authoredSection});
+        live::setPerformanceMode(musicalState,musicalItem,"update-section",mrs::PerformanceMode::loop);
+        auto importedSection=authoredSection.clone();
+        live::put(importedSection,"id","new-source-id");
+        importedSection.getDynamicObject()->removeProperty("color");
+        live::studioUpdateMusicalLane(musicalState,musicalItem,live::MusicalLane::sections,juce::Array<juce::var>{importedSection});
+        liveCheck(live::sameShowValue(live::musicalRows(musicalState,musicalItem,live::MusicalLane::sections)[0],authoredSection)&&
+                  live::itemPerformanceMode(musicalState,"update-section")==mrs::PerformanceMode::loop,
+                  "#437 matching section retains ID, color and performance mode");
+        const auto protectedState=live::canonical(musicalState);
+        bool rejectedSection=false;
+        try{live::studioUpdateMusicalLane(musicalState,musicalItem,live::MusicalLane::sections,juce::Array<juce::var>{});}
+        catch(const std::exception&){rejectedSection=true;}
+        liveCheck(rejectedSection&&live::canonical(musicalState)==protectedState,
+                  "#437 protected section removal is rejected without mutation");
+    }
     live::test::studioOneShowReader();
     live::test::studioOneImportPlan();
     // #309 point 5: left-of-centre advances naturally, then centred follow

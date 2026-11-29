@@ -3147,6 +3147,47 @@ void exportAudioSmoke(){
               expandedRows[0]["gain"]==juce::var(-7.)&&expandedSavedRows[0]["gain"]==juce::var(-4.)&&
               live::sameShowValue(expandedDoc.interfaceState["setlists"],updated.interfaceState["setlists"]),
               "#437 named lane reuse, occupied-name collision, and saved version preserve concert mix and audio");
+        auto musicalUpdateProject=*d.project();
+        musicalUpdateProject.sections={{mrs::new_id(),"Intro",0,4*mrs::ppq}};
+        musicalUpdateProject.chords={{mrs::new_id(),"Dm7",0,4*mrs::ppq}};
+        {
+            live::StudioShowExportTarget destination(concert);
+            check(destination.publishUpdate(musicalUpdateProject,0,96000,newItem,stems->selectedTracks(),staging,{},true,false)==std::optional<juce::String>(newItem),
+                  "#437 update selected Sections only");
+        }
+        auto afterSections=LiveDocument::read(concert);
+        const auto sectionRows=live::musicalRows(afterSections.interfaceState,newItem,live::MusicalLane::sections);
+        const auto sectionId=sectionRows[0]["id"].toString();
+        check(sectionRows.size()==1&&sectionRows[0]["name"].toString()=="Intro"&&
+              live::sameShowValue(live::musicalRows(afterSections.interfaceState,newItem,live::MusicalLane::chords),
+                                  live::musicalRows(expandedDoc.interfaceState,newItem,live::MusicalLane::chords)),
+              "#437 unchecked Chords unchanged");
+        live::setPerformanceMode(afterSections.interfaceState,newItem,sectionId,mrs::PerformanceMode::loop);
+        afterSections.write(concert);
+        const auto protectedDigest=mrs::sha256_file(live::mediaFsPath(concert));
+        auto conflictingProject=musicalUpdateProject;
+        conflictingProject.sections.clear();
+        {
+            live::StudioShowExportTarget destination(concert);
+            rejected=false;
+            try{(void)destination.publishUpdate(conflictingProject,0,96000,newItem,stems->selectedTracks(),staging,{},true,false);}
+            catch(const std::exception&){rejected=true;}
+            check(rejected&&mrs::sha256_file(live::mediaFsPath(concert))==protectedDigest,
+                  "#437 removing performance-controlled section is atomic conflict");
+        }
+        {
+            live::StudioShowExportTarget destination(concert);
+            check(destination.publishUpdate(musicalUpdateProject,0,96000,newItem,stems->selectedTracks(),staging,{},false,true)==std::optional<juce::String>(newItem),
+                  "#437 update selected Chords only");
+        }
+        const auto afterChords=LiveDocument::read(concert);
+        const auto chordRows=live::musicalRows(afterChords.interfaceState,newItem,live::MusicalLane::chords);
+        const auto musicalSaved=juce::JSON::parse(afterChords.interfaceState["library"][juce::Identifier(newItem)].toString());
+        check(chordRows.size()==1&&chordRows[0]["symbol"].toString()=="Dm7"&&
+              live::sameShowValue(live::musicalRows(musicalSaved,newItem,live::MusicalLane::chords),chordRows)&&
+              live::sameShowValue(live::musicalRows(afterChords.interfaceState,newItem,live::MusicalLane::sections),sectionRows)&&
+              live::itemPerformanceMode(afterChords.interfaceState,sectionId)==mrs::PerformanceMode::loop,
+              "#437 selected Chords update both versions; existing section and mode retained");
     }
     // A missing second staged stem fails after copying the first new WAV.
     // MediaCopy must roll back the owned file and leave the original JSON.
@@ -3200,8 +3241,9 @@ void exportAudioSmoke(){
     // the target from a same-name Item or auto-select the first entry.
     stems->liveDestination.setSelectedId(3,juce::sendNotificationSync);
     check(stems->updateMode()&&stems->updateItem.getNumItems()==1&&!stems->start.isEnabled()&&
-          !stems->transferSections.isVisible()&&!stems->transferChords.isVisible(),
-          "#437 Update mode requires an explicit target and exposes audio-only scope");
+          stems->transferSections.isVisible()&&stems->transferChords.isVisible()&&
+          !stems->transferSections.getToggleState()&&!stems->transferChords.getToggleState(),
+          "#437 Update mode requires an explicit target; musical data opt-in");
     stems->updateItem.setSelectedId(1,juce::sendNotificationSync);
     check(stems->selectedUpdateId()==directId&&stems->start.isEnabled(),"#437 selected Item ID enables Update");
     const auto previewDigest=stems->updateDigest;

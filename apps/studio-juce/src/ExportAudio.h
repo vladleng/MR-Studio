@@ -36,6 +36,9 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
     juce::String portableFolder,showFile;
     juce::StringArray updateIds;
     std::string updateDigest;
+    bool previousUpdateMode{};
+    bool appendSections{true},appendChords{true};
+    bool updateSections{},updateChords{};
     bool updateMode() const {return liveExport&&liveDestination.getSelectedId()==3;}
     bool directMode() const {return liveExport&&(liveDestination.getSelectedId()==1||updateMode());}
     juce::String selectedUpdateId()const{
@@ -68,7 +71,7 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
                 updateItem.addItem(entry["name"].toString()+"  ["+itemId+"]",updateIds.size());
             }
             updateDigest=digest;
-            detail.setText(updateIds.isEmpty()?"No previously exported Items in this Show.":"Choose the Item to update; audio only for now.",juce::dontSendNotification);
+            detail.setText(updateIds.isEmpty()?"No previously exported Items in this Show.":"Choose the Item and optional musical data to update.",juce::dontSendNotification);
         }catch(const std::exception& error){
             updateItem.clear(juce::dontSendNotification);updateIds.clear();updateDigest.clear();
             detail.setText(juce::String::fromUTF8(error.what()),juce::dontSendNotification);
@@ -134,7 +137,7 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
         if(liveExport){
             selectAll.setEnabled(enabled);selectNone.setEnabled(enabled);
             liveDestination.setEnabled(enabled);updateItem.setEnabled(enabled);
-            transferSections.setEnabled(enabled&&!updateMode());transferChords.setEnabled(enabled&&!updateMode());
+            transferSections.setEnabled(enabled);transferChords.setEnabled(enabled);
             for(auto& row:stemRows)row.toggle->setEnabled(enabled&&row.eligible);
         }
         updateRange();
@@ -221,7 +224,7 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
                         state->publishing.store(true);
                         aggregate.completed=updating?
                             target.publishUpdate(*sourceProject,r->start,r->end,targetItemId,ids,
-                                live::mediaJuceFile(staged),state->stop.get_token()).has_value():
+                                live::mediaJuceFile(staged),state->stop.get_token(),sections,chords).has_value():
                             target.publish(*sourceProject,r->start,r->end,filename,ids,
                                 live::mediaJuceFile(staged),sections,chords,state->stop.get_token()).has_value();
                     }
@@ -379,7 +382,19 @@ public:
             folderLabel.setText(directMode()?"DESTINATION SHOW (.mrlive)":"DESTINATION",juce::dontSendNotification);
             nameLabel.setText(updateMode()?"EXISTING ITEM":directMode()?"ITEM NAME":liveExport?"ITEM / FOLDER NAME":"FILE NAME",juce::dontSendNotification);
             name.setVisible(!updateMode());updateItem.setVisible(updateMode());
-            transferSections.setVisible(directMode()&&!updateMode());transferChords.setVisible(directMode()&&!updateMode());
+            if(updateMode()!=previousUpdateMode){
+                if(updateMode()){
+                    appendSections=transferSections.getToggleState();appendChords=transferChords.getToggleState();
+                    transferSections.setToggleState(updateSections,juce::dontSendNotification);
+                    transferChords.setToggleState(updateChords,juce::dontSendNotification);
+                }else{
+                    updateSections=transferSections.getToggleState();updateChords=transferChords.getToggleState();
+                    transferSections.setToggleState(appendSections,juce::dontSendNotification);
+                    transferChords.setToggleState(appendChords,juce::dontSendNotification);
+                }
+                previousUpdateMode=updateMode();
+            }
+            transferSections.setVisible(directMode());transferChords.setVisible(directMode());
             start.setButtonText(updateMode()?"Update Item":liveExport?"Export Item":"Export");
             if(updateMode())refreshUpdateItems();
             updateRange();resized();
@@ -443,7 +458,7 @@ public:
         browse.setBounds(destination.removeFromRight(92));destination.removeFromRight(8);folder.setBounds(destination);area.removeFromTop(10);
         if(updateMode())itemControls();
         rangeLabel.setBounds(area.removeFromTop(20));range.setBounds(area.removeFromTop(32));durationLabel.setBounds(area.removeFromTop(27));
-        if(directMode()&&!updateMode()){
+        if(directMode()){
             auto musical=area.removeFromTop(26);
             transferSections.setBounds(musical.removeFromLeft(110));transferChords.setBounds(musical.removeFromLeft(110));
         }
