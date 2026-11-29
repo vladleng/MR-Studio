@@ -3025,6 +3025,91 @@ void exportAudioSmoke(){
         check(rejected&&mrs::sha256_file(live::mediaFsPath(concert))==externalDigest,
               "changed target rejected without overwriting external edit");
     }
+    // #437 Audio-only Update Item: two independently authored concert
+    // snapshots and a shared original WAV must survive a selective replacement.
+    {
+        auto edit=LiveDocument::read(concert);
+        auto& editState=edit.interfaceState;
+        const auto secondaryLane=live::addChannel(editState,"Playback","Update fixture second stem");
+        live::put(live::require(editState,"channels",secondaryLane),"playbackParent",live::primaryPlaybackId(editState));
+        live::bindPlaybackSource(editState,newItem,secondaryLane,directRows[0]["file"].toString(),false);
+        auto otherStem=live::playbackStem(editState,newItem,live::playbackStemForChannel(editState,newItem,secondaryLane));
+        live::put(otherStem,"exportedStemId","update-fixture-other");
+        live::put(otherStem,"gain",-3.);
+        live::insertEntry(editState,newItem);
+        live::put(live::playback(editState,newItem),"gain",-4.);
+        live::saveItem(editState,newItem);
+        live::put(live::playback(editState,newItem),"gain",-7.);
+        edit.write(concert);
+        const auto baseline=LiveDocument::read(concert);
+        const auto beforeUpdate=mrs::sha256_file(live::mediaFsPath(concert));
+        const auto staging=temp.root.getChildFile("update-staging");
+        check(staging.createDirectory().wasOk(),"#437 update staging folder");
+        const auto replacement=staging.getChildFile("stem-1.wav");
+        juce::MemoryBlock changedSamples;
+        check(stemFile.loadFileAsData(changedSamples)&&changedSamples.getSize()>44,"#437 load synthetic PCM fixture");
+        static_cast<unsigned char*>(changedSamples.getData())[changedSamples.getSize()-1]^=1;
+        check(replacement.replaceWithData(changedSamples.getData(),changedSamples.getSize()),"#437 write different PCM fixture");
+        {
+            live::StudioShowExportTarget destination(concert);
+            std::stop_source stopped;stopped.request_stop();
+            check(!destination.publishUpdate(*d.project(),0,96000,newItem,stems->selectedTracks(),staging,stopped.get_token()),
+                  "#437 cancelled update");
+            rejected=false;
+            try{(void)destination.publishUpdate(*d.project(),0,96000,"missing-item",stems->selectedTracks(),staging);}
+            catch(const std::exception&){rejected=true;}
+            check(rejected&&mrs::sha256_file(live::mediaFsPath(concert))==beforeUpdate,
+                  "#437 missing target cannot create or overwrite an Item");
+            rejected=false;
+            try{(void)destination.publishUpdate(*d.project(),0,192000,newItem,stems->selectedTracks(),staging);}
+            catch(const std::exception&){rejected=true;}
+            check(rejected&&mrs::sha256_file(live::mediaFsPath(concert))==beforeUpdate,
+                  "#437 incompatible length cannot silently resize a Show");
+        }
+        // Fail on the second source after the first replacement was copied.
+        // A rolled-back copy must not accumulate an owned file.
+        auto updateProject=*d.project();
+        auto extra=updateProject.tracks.front();extra.id=mrs::Id{"update-fixture-other"};extra.name="Update fixture second stem";
+        updateProject.tracks.push_back(extra);
+        auto updateIds=stems->selectedTracks();updateIds.push_back(extra.id);
+        const auto mediaFolder=concert.getParentDirectory().getChildFile("Media");
+        const auto originalFileCount=mediaFolder.findChildFiles(juce::File::findFiles,true,"*.wav").size();
+        {
+            live::StudioShowExportTarget destination(concert);
+            rejected=false;
+            try{(void)destination.publishUpdate(updateProject,0,96000,newItem,updateIds,staging);}
+            catch(const std::exception&){rejected=true;}
+            check(rejected&&mrs::sha256_file(live::mediaFsPath(concert))==beforeUpdate&&
+                  mediaFolder.findChildFiles(juce::File::findFiles,true,"*.wav").size()==originalFileCount,
+                  "#437 missing second replacement rolls back WAV and document");
+        }
+        {
+            live::StudioShowExportTarget destination(concert);
+            check(destination.publishUpdate(*d.project(),0,96000,newItem,stems->selectedTracks(),staging)==std::optional<juce::String>(newItem),
+                  "#437 updates explicit Item identity");
+        }
+        const auto updated=LiveDocument::read(concert);
+        const auto updatedRows=live::playbackRows(updated.interfaceState,newItem);
+        const auto baselineRows=live::playbackRows(baseline.interfaceState,newItem);
+        const auto updatedSaved=juce::JSON::parse(updated.interfaceState["library"][juce::Identifier(newItem)].toString());
+        const auto baselineSaved=juce::JSON::parse(baseline.interfaceState["library"][juce::Identifier(newItem)].toString());
+        const auto newFile=juce::File(updatedRows[0]["file"].toString());
+        check(updatedRows.size()==2&&newFile!=juce::File(baselineRows[0]["file"].toString())&&
+              mrs::sha256_file(live::mediaFsPath(newFile))==mrs::sha256_file(live::mediaFsPath(replacement))&&
+              updatedRows[0]["gain"]==juce::var(-7.)&&live::playback(updatedSaved,newItem)["gain"]==juce::var(-4.)&&
+              live::playback(updatedSaved,newItem)["file"]==updatedRows[0]["file"]&&
+              live::sameShowValue(updatedRows[1],baselineRows[1])&&
+              live::sameShowValue(updated.interfaceState["items"],baseline.interfaceState["items"])&&
+              live::sameShowValue(updated.interfaceState["channels"],baseline.interfaceState["channels"])&&
+              live::sameShowValue(updated.interfaceState["setlists"],baseline.interfaceState["setlists"])&&
+              updated.interfaceState["library"][juce::Identifier(item)]==baseline.interfaceState["library"][juce::Identifier(item)]&&
+              live::playbackRows(updated.interfaceState,item)[0]["file"]==originalRows[0]["file"]&&
+              juce::File(originalRows[0]["file"].toString()).existsAsFile(),
+              "#437 selective update preserves other stems, shared media, IDs, channel mix and independent saved gain");
+        auto expectedSaved=baselineSaved.clone();
+        live::put(live::playback(expectedSaved,newItem),"file",newFile.getFullPathName());
+        check(live::sameShowValue(expectedSaved,updatedSaved),"#437 only selected source path changes in saved version");
+    }
     // A missing second staged stem fails after copying the first new WAV.
     // MediaCopy must roll back the owned file and leave the original JSON.
     LiveDocument blank;blank.ensureInterface();blank.managedMedia=true;

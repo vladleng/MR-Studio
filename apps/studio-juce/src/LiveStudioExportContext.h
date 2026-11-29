@@ -197,6 +197,71 @@ public:
         media.commit(); // noexcept; the JSON now owns the media
         return prepared.itemId;
     }
+    // First Update Item slice: replace selected, already-exported sources
+    // by stable identity in the explicitly chosen Item. Never replace a
+    // manual WAV based on its label or ordinal. Timing and new sources are
+    // separate operations; until their compatibility rules are implemented,
+    // reject rather than implicitly resizing concert data.
+    std::optional<juce::String> publishUpdate(const mrs::Project& project,mrs::Sample begin,mrs::Sample end,
+        const juce::String& itemId,std::span<const mrs::Id> selected,const juce::File& staged,
+        std::stop_token stop={}) {
+        if(stop.stop_requested())return std::nullopt;
+        checkUnchanged();
+        auto candidate=target_.clone();
+        auto& state=candidate.interfaceState;
+        const auto item=find(state,"items",itemId);
+        if(itemId.isEmpty()||!item.isObject()||selected.empty()||selected.size()>32)
+            throw std::runtime_error("Choose an existing Item and 1..32 exported stems to update");
+        const auto context=studioExportContext(project,begin,end,item["name"].toString(),false,false);
+        const double duration=static_cast<double>(end-begin)/project.sample_rate;
+        const double tolerance=1./48000.+1./project.sample_rate;
+        if(std::abs(duration-static_cast<double>(item["duration"]))>tolerance ||
+           context.sourceMeter!=item["meter"].toString() ||
+           std::abs(*context.bpm-static_cast<double>(item["tempo"]))>1.e-7 ||
+           std::abs(*context.lengthBars-static_cast<double>(item["bars"]))>1.e-6)
+            throw std::runtime_error("Source timing differs from the Item; compatible timing update is required");
+        const auto stored=state["library"][juce::Identifier(itemId)];
+        if(!stored.isString())throw std::runtime_error("Save the target Item in its Show before updating");
+        const auto saved=juce::JSON::parse(stored.toString());
+        validatePlayback(saved);
+        ShowMediaCopy media(file_);
+        std::set<juce::String> used;
+        for(std::size_t i=0;i<selected.size();++i) {
+            if(stop.stop_requested())return std::nullopt;
+            const auto identity=juce::String::fromUTF8(selected[i].value.c_str());
+            if(!used.insert(identity).second)throw std::runtime_error("Duplicate source track in update");
+            const auto track=std::find_if(project.tracks.begin(),project.tracks.end(),
+                [&](const auto& value){return value.id==selected[i];});
+            if(track==project.tracks.end())throw std::runtime_error("Missing source track in update");
+            juce::var current;
+            for(const auto& row:playbackRows(state,itemId))
+                if(row["exportedStemId"].toString()==identity)current=row;
+            bool inSaved=false;
+            for(const auto& row:playbackRows(saved,itemId))
+                if(row["exportedStemId"].toString()==identity)inSaved=true;
+            if(!current.isObject()||!inSaved)
+                throw std::runtime_error("Selected source is not present in both Item versions; new stem or reconciliation is required");
+            const auto source=staged.getChildFile("stem-"+juce::String(static_cast<int>(i+1))+".wav");
+            const auto wav=mrs::audio::inspect_wav(mediaFsPath(source));
+            if(wav.sample_rate!=48000||wav.bits!=24||wav.channels!=2||
+               std::abs(static_cast<double>(wav.frame_count)/wav.sample_rate-duration)>tolerance)
+                throw std::runtime_error("Invalid rendered replacement WAV format or length");
+            const auto previous=mrs::audio::inspect_wav(mediaFsPath(juce::File(current["file"].toString())));
+            if(std::abs(static_cast<double>(previous.frame_count)/previous.sample_rate-duration)>tolerance)
+                throw std::runtime_error("Replacement extent differs from existing source");
+            validateExportedStemExtent(state,itemId,current,wav);
+            const auto owned=media.own(source,state,itemId,juce::String::fromUTF8(track->name.c_str()));
+            replaceExportedStemFile(state,itemId,current,owned);
+        }
+        candidate.validate();
+        checkUnchanged();
+        if(stop.stop_requested())return std::nullopt;
+        // Keep both old and new files until the atomic document replacement
+        // has succeeded. Unreferenced old-file cleanup is a separate follow-up.
+        candidate.write(file_);
+        media.commit();
+        return itemId;
+    }
 private:
     void checkUnchanged() const {
         if(!file_.existsAsFile()||file_.getSize()>maximumShowBytes||
