@@ -846,9 +846,9 @@ void Desktop::confirmDeleteLiveItem(const juce::String& id) {
         juce::MessageBoxIconType::WarningIcon);
     alert->addButton("Delete",1);alert->addButton("Cancel",0,juce::KeyPress(juce::KeyPress::escapeKey));
     juce::Component::SafePointer<Desktop> safe(this);
-    const auto generation=liveDocumentGeneration,revision=liveUiRevision,mutation=liveEdits.mutation;
-    alert->enterModalState(true,juce::ModalCallbackFunction::create([safe,id,generation,revision,mutation](int result){
-        if(result==1&&safe&&safe->liveDocumentGeneration==generation&&safe->liveUiRevision==revision&&safe->liveEdits.mutation==mutation)
+    const auto generation=liveDocumentGeneration,expectedUiRevision=liveUiRevision,mutation=liveEdits.mutation;
+    alert->enterModalState(true,juce::ModalCallbackFunction::create([safe,id,generation,expectedUiRevision,mutation](int result){
+        if(result==1&&safe&&safe->liveDocumentGeneration==generation&&safe->liveUiRevision==expectedUiRevision&&safe->liveEdits.mutation==mutation)
             safe->run([&]{safe->deleteLiveItem(id);});
     }),true);
 }
