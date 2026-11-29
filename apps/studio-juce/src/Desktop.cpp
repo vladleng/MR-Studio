@@ -635,7 +635,7 @@ catch(const std::exception& error){
 }
 void Desktop::saveLiveAs(const juce::File& requested) try {
     if(!standaloneLive||!liveDocument)throw std::runtime_error("Open a native Show first");
-    if(app.recording()||app.engine()->state().playback!=mrs::PlaybackState::stopped||
+    if(app.recording()||app.engine()->state().playback==mrs::PlaybackState::playing||
        livePlaybackLoading||livePendingItem.isNotEmpty()||liveAutoToken)
         throw std::runtime_error("Stop Playback and finish the Item switch before Save As");
     if(songDirty()&&!transientLiveRuntime())
