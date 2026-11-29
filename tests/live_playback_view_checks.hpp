@@ -61,5 +61,33 @@ inline void playbackViews() {
           "Cue does not inherit aggregate musical Playback gain");
     auto primaryCue=row.clone();put(primaryCue,"cue",true);
     check(close(playbackMix(state,item,primaryCue).gain,1.f),"A primary-source Cue also bypasses the musical group gain");
+    // New exports use named child channels for EVERY WAV, even the first
+    // serialized row. It must inherit the same parent mix and lane folding.
+    auto namedState=empty();
+    const auto parent=addChannel(namedState,"Playback","Backing");
+    const auto namedDrums=addChannel(namedState,"Playback","Drums");
+    const auto namedBass=addChannel(namedState,"Playback","Bass");
+    put(require(namedState,"channels",namedDrums),"playbackParent",parent);
+    put(require(namedState,"channels",namedBass),"playbackParent",parent);
+    const auto namedItem=addItem(namedState,"Named stems");
+    bindPlaybackSource(namedState,namedItem,namedDrums,"drums.wav",false);
+    bindPlaybackSource(namedState,namedItem,namedBass,"bass.wav",false);
+    const auto namedRows=playbackRows(namedState,namedItem);
+    check(namedRows.size()==2 && playbackChannelId(namedState,namedRows.front())==namedDrums &&
+          playbackGroupRows(namedState,namedItem,parent).size()==2,
+          "#437 First serialized WAV remains a named child of Backing");
+    put(require(namedState,"channels",parent),"gain",-6.);
+    check(close(playbackMix(namedState,namedItem,namedRows.front()).gain,static_cast<float>(std::pow(10.,-6./20.))),
+          "#437 First named stem inherits group gain");
+    put(require(namedState,"channels",parent),"mute",true);
+    check(playbackMix(namedState,namedItem,namedRows.front()).mute,"#437 Group mute reaches first named stem");
+    check(playbackLanes(namedState).size()==1,"#437 Collapsed Backing hides both named children");
+    put(performance(namedState),"stemsExpanded",true);
+    const auto namedLanes=playbackLanes(namedState);
+    check(namedLanes.size()==3 && namedLanes[0].channel==parent && namedLanes[0].container &&
+          namedLanes[1].channel==namedDrums && namedLanes[1].child &&
+          namedLanes[2].channel==namedBass && namedLanes[2].child,
+          "#437 Expanded Backing displays both named stems without a fake root WAV");
+    validatePlayback(namedState);
 }
 } // namespace ui::live::test

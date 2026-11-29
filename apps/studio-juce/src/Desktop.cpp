@@ -2956,6 +2956,10 @@ void exportAudioSmoke(){
     auto target=exported.clone();target.managedMedia=true;
     live::insertEntry(target.interfaceState,item);
     live::put(target.interfaceState,"currentItem",item);
+    const auto sourceName=juce::String::fromUTF8(d.project()->tracks.front().name.c_str());
+    const auto namedLane=live::addChannel(target.interfaceState,"Playback",sourceName);
+    live::put(live::require(target.interfaceState,"channels",namedLane),"playbackParent",live::primaryPlaybackId(target.interfaceState));
+    live::saveItem(target.interfaceState,item);
     const auto oldState=target.signature();
     const auto oldItem=live::find(target.interfaceState,"items",item).clone();
     const auto oldChannels=target.interfaceState["channels"].clone();
@@ -2972,6 +2976,7 @@ void exportAudioSmoke(){
           "direct export keeps existing Item, channel, Browser snapshot, Setlist and selection");
     const auto appendedRows=live::playbackRows(appended,prepared.itemId);
     check(appendedRows.size()==1&&appendedRows[0]["exportedStemId"]==rows[0]["exportedStemId"]&&
+          live::playbackChannelId(appended,appendedRows[0])==namedLane&&
           live::find(appended,"items",prepared.itemId)["name"].toString()=="backing",
           "new Item retains source identity without replacing a same-name Item");
     bool rejected=false;
@@ -3058,7 +3063,13 @@ void exportAudioSmoke(){
     check(directDoc.interfaceState["items"].size()==1&&directDoc.interfaceState["setlists"][0]["entries"].size()==0,
           "direct dialog creates Browser Item only");
     const auto directId=directDoc.interfaceState["items"][0]["id"].toString();
-    const auto directFile=juce::File(live::playbackRows(directDoc.interfaceState,directId)[0]["file"].toString());
+    const auto publishedRows=live::playbackRows(directDoc.interfaceState,directId);
+    check(publishedRows.size()==1&&live::playbackChannelId(directDoc.interfaceState,publishedRows.front())!=live::primaryPlaybackId(directDoc.interfaceState)&&
+          live::find(directDoc.interfaceState,"channels",live::playbackChannelId(directDoc.interfaceState,publishedRows.front()))["name"].toString()==sourceName,
+          "#437 Missing named child is created for first exported stem");
+    check(stems->barValue==1.&&stems->metrics.getText().contains("Remaining  00:00"),
+          "#437 Publication completes progress and remaining time");
+    const auto directFile=juce::File(publishedRows[0]["file"].toString());
     const auto expectedName=live::mediaPathLabel(juce::String::fromUTF8(d.project()->tracks.front().name.c_str()),"Stem")+".wav";
     check(directFile.existsAsFile()&&directFile.getFileName()==expectedName&&
           directFile.getParentDirectory().getFileName()=="Direct Item","direct dialog publishes readable owned WAV");

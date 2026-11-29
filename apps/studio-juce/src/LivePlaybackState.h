@@ -157,8 +157,10 @@ inline mrs::Track::Mix playbackMix(const juce::var &state, const juce::String &i
         ? selectedParent : primary;
     const bool rootOnOtherChannel = row["id"].isString() &&
         row["id"] == playback(state, id)["id"];
+    // The first serialized WAV may itself be a named child. An explicit
+    // parent takes precedence over the legacy independent-root convention.
     const bool groupChild = !cue && !static_cast<bool>(channel["playbackIndependent"]) &&
-        !rootOnOtherChannel && channel["id"] != parent["id"];
+        (!rootOnOtherChannel || selectedParent.isObject()) && channel["id"] != parent["id"];
     // A Cue promoted to the primary source is independent of the group.
     if (cue && channel["id"] == primary["id"]) channel = juce::var();
     const auto gainFor=[&](const juce::var& value)->double {
@@ -316,11 +318,11 @@ inline juce::String playbackGroupForRow(const juce::var &state,const juce::Strin
     const auto primary=playbackChannelId(state,juce::var());
     if(id==primary)return primary;
     const auto channel=find(state,"channels",id);
-    if(static_cast<bool>(channel["playbackIndependent"]) ||
-       (row["id"].isString() && row["id"]==playback(state,item)["id"]))
-        return id;
+    if(static_cast<bool>(channel["playbackIndependent"]))return id;
     const auto parent=channel["playbackParent"].toString();
-    return find(state,"channels",parent)["type"].toString()=="Playback"?parent:primary;
+    if(find(state,"channels",parent)["type"].toString()=="Playback" && parent!=id)return parent;
+    if(row["id"].isString() && row["id"]==playback(state,item)["id"])return id;
+    return primary;
 }
 // Map a selected stem back to its owning group. Legacy stems inherit Backing.
 inline juce::String playbackGroupForChannel(const juce::var &state,const juce::String &item,
@@ -568,22 +570,15 @@ inline std::vector<PlaybackLane> playbackLanes(const juce::var &state) {
     bool primarySource=false;
     if(const auto *items=state["items"].getArray())
         for(const auto &item:*items) {
-            const auto rows=playbackRows(state,item["id"].toString());
+            const auto itemId=item["id"].toString();
+            const auto rows=playbackRows(state,itemId);
             if(rows.empty())continue;
-            const auto rootChannel=playbackChannelId(state,rows[0]);
-            roots.insert(rootChannel);
-            primarySource=primarySource || rootChannel==primary;
-            for(std::size_t i=1;i<rows.size();++i){
-                const auto channelId=rows[i]["id"].toString();
-                const auto channel=find(state,"channels",channelId);
-                if(static_cast<bool>(channel["playbackIndependent"])) {
-                    roots.insert(channelId);
-                    continue;
-                }
-                auto parent=channel["playbackParent"].toString();
-                if(find(state,"channels",parent)["type"].toString()!="Playback" ||
-                   parent==channelId)parent=primary;
-                children[parent].insert(channelId);
+            for(const auto& row:rows) {
+                const auto channelId=playbackChannelId(state,row);
+                const auto group=playbackGroupForRow(state,itemId,row);
+                primarySource=primarySource || channelId==primary;
+                if(group==channelId)roots.insert(channelId);
+                else children[group].insert(channelId);
             }
         }
     if(const auto *channels=state["channels"].getArray())

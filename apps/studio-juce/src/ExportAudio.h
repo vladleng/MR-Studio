@@ -223,7 +223,9 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
         const bool hasConversion=format==2||plan->rate()!=48000;
         const double rendered=total>0?std::clamp(static_cast<double>(processed)/static_cast<double>(total),0.,1.):0.;
         barValue=converting>=0?.85+.15*static_cast<double>(converting):rendered*(hasConversion?.85:1.);
-        if(directMode())barValue*=.95;
+        // Rendering/conversion is not publication. Never display a finished
+        // progress bar before the worker confirms that the output was saved.
+        barValue=std::clamp(barValue,0.,.95);
         operation.setText(progress->stop.stop_requested()?"Cancelling...":progress->publishing.load()?"Publishing Item to Show...":converting>=0?"Encoding / converting audio...":liveExport?"Rendering selected stems...":"Rendering Master Out...",juce::dontSendNotification);
         const auto remaining=barValue>.001?elapsed*(1./barValue-1.): -1.;
         const auto speed=elapsed>0?static_cast<double>(processed)/plan->rate()/elapsed:0.;
@@ -234,10 +236,16 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
         try{result=work.get();}catch(const std::exception& e){error=juce::String::fromUTF8(e.what());}catch(...){error="Unknown export error";}
         try{releasePlan();}catch(const std::exception& e){error+=" | Audio restart: "+juce::String::fromUTF8(e.what());}
         busy=false;finished=result.completed;
+        if(result.completed) {
+            barValue=1.;
+            metrics.setText("Elapsed  "+timeText(elapsed)+"     Remaining  00:00     Speed  "+juce::String(speed,1)+"x",juce::dontSendNotification);
+        }
+        // Keep the fill and completion text in sync even after our timer stops.
+        bar.repaint();
         enableSettings(true);cancel.setButtonText("Close");cancel.setEnabled(true);
         if(error.isNotEmpty()){operation.setText(result.completed?"File saved; audio restart failed":"Export failed",juce::dontSendNotification);reveal.setVisible(result.completed);detail.setText(error,juce::dontSendNotification);}
         else if(result.completed){
-            barValue=1.;operation.setText(liveExport?"Stem export complete":"Export complete",juce::dontSendNotification);reveal.setVisible(true);
+            operation.setText(liveExport?"Stem export complete":"Export complete",juce::dontSendNotification);reveal.setVisible(true);
             detail.setText(result.clipped_samples?"Warning: "+juce::String(static_cast<juce::int64>(result.clipped_samples))+" clipped samples; no normalization applied.": directMode()?"New Item added to Show Browser.":liveExport?"MR Live document and WAV stems saved.":"File saved successfully.",juce::dontSendNotification);
         }else{operation.setText("Export cancelled",juce::dontSendNotification);detail.setText(liveExport?"Incomplete stems removed.":"Incomplete file removed.",juce::dontSendNotification);}
         updateRange();repaint();

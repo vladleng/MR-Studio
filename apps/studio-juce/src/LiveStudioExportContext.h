@@ -107,8 +107,8 @@ inline StudioExportAppend appendStudioExportItem(const LiveDocument& target,
     // the normal addChannel contract (empty track slots in existing Items).
     auto primary=primaryPlaybackId(show);
     if(primary.isEmpty())primary=addChannel(show,"Playback","Playback");
-    std::vector<juce::String> channels{primary};
-    for(std::size_t i=1;i<names.size();++i) {
+    std::vector<juce::String> channels;
+    for(std::size_t i=0;i<names.size();++i) {
         juce::String channel;
         for(const auto& entry:*show["channels"].getArray()) {
             const auto id=entry["id"].toString();
