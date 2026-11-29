@@ -118,6 +118,17 @@ inline std::vector<ValuePatch> browserMovePatches(const juce::var& state,const j
     }
     if(!moveBrowserRow(draft,source,folder,target,mode))
         throw std::runtime_error("Browser drop target is no longer valid");
+    for(const auto& row:*draft["folders"].getArray()){
+        auto parent=row["parent"].toString();
+        std::set<juce::String> seen{row["id"].toString()};
+        while(parent.isNotEmpty()){
+            if(!seen.insert(parent).second||seen.size()>32)
+                throw std::runtime_error("Browser folder nesting limit");
+            const auto ancestor=find(draft,"folders",parent);
+            if(!ancestor.isObject())throw std::runtime_error("Browser folder parent missing");
+            parent=ancestor["parent"].toString();
+        }
+    }
     std::vector<ValuePatch> patches;
     for(const auto* key:{"items","folders"})
         for(const auto& row:*draft[key].getArray()){
@@ -233,11 +244,11 @@ inline std::size_t editUndoUnits(const juce::var& value) {
         for(const auto& property:object->getProperties())result+=32+editUndoUnits(property.value);
     return result;
 }
-enum class EditImpact:unsigned { none=0, notes=1, metadata=2, timeline=4, paint=8, cards=16, editor=32, fold=64, browser=128, musical=256, routes=512, extent=1024, performance=2048, regions=4096, channelOrder=8192, setlistOrder=16384 };
+enum class EditImpact:unsigned { none=0, notes=1, metadata=2, timeline=4, paint=8, cards=16, editor=32, fold=64, browser=128, musical=256, routes=512, extent=1024, performance=2048, regions=4096, channelOrder=8192, setlistOrder=16384, browserOrder=32768 };
 inline EditImpact operator|(EditImpact a,EditImpact b){return static_cast<EditImpact>(static_cast<unsigned>(a)|static_cast<unsigned>(b));}
 inline bool affects(EditImpact value,EditImpact bit){return (static_cast<unsigned>(value)&static_cast<unsigned>(bit))!=0;}
 struct EditRevisions {
-    std::uint64_t mutation{},metadata{},timeline{},paint{},cards{},editor{},browser{};
+    std::uint64_t mutation{},metadata{},timeline{},paint{},cards{},editor{},browser{},browserOrder{},setlistOrder{};
     void publish(EditImpact impact){
         ++mutation;
         if(affects(impact,EditImpact::metadata))++metadata;
@@ -246,6 +257,8 @@ struct EditRevisions {
         if(affects(impact,EditImpact::cards))++cards;
         if(affects(impact,EditImpact::editor))++editor;
         if(affects(impact,EditImpact::browser))++browser;
+        if(affects(impact,EditImpact::browserOrder))++browserOrder;
+        if(affects(impact,EditImpact::setlistOrder))++setlistOrder;
     }
 };
 } // namespace ui::live

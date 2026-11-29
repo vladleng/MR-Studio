@@ -291,10 +291,12 @@ inline void retireStudioWavs(const juce::File& show,const std::vector<juce::File
 struct DeletedItemMedia {
     std::vector<juce::File> wavs;
     juce::File folder;
+    bool managed{};
 };
 inline DeletedItemMedia deletedItemMedia(const LiveDocument& doc,const juce::File& show,const juce::String& item) {
     DeletedItemMedia result;
     if(!doc.managedMedia||show==juce::File())return result;
+    result.managed=true;
     const auto& state=doc.interfaceState;
     const auto append=[&](const juce::var& version){
         for(const auto& row:playbackRows(version,item)){
@@ -318,22 +320,35 @@ inline DeletedItemMedia deletedItemMedia(const LiveDocument& doc,const juce::Fil
 // Post-commit: never destroy shared or unknown files in an Item directory.
 inline juce::String retireDeletedItemMedia(const juce::File& show,const DeletedItemMedia& media) noexcept {
     try{
+        if(!media.managed)return "Item deleted. External/unmanaged media retained.";
         retireStudioWavs(show,media.wavs);
         bool retained=false;
-        for(const auto& file:media.wavs)
+        const auto root=show.getParentDirectory().getChildFile("Media");
+        std::vector<juce::File> folders;
+        if(media.folder!=juce::File())folders.push_back(media.folder);
+        for(const auto& file:media.wavs){
             if(file.existsAsFile())retained=true;
-        if(media.folder!=juce::File()&&media.folder.exists()){
-            const auto root=show.getParentDirectory().getChildFile("Media");
-            const auto folder=mediaFsPath(media.folder);
-            bool privateFolder=true;
-            for(const auto& other:show.getParentDirectory().findChildFiles(juce::File::findFiles,false,"*.mrlive"))
-                if(other!=show)privateFolder=false;
-            if(privateFolder&&media.folder.getParentDirectory()==root&&
+            const auto parent=file.getParentDirectory();
+            if(parent.getParentDirectory()==root&&std::find(folders.begin(),folders.end(),parent)==folders.end())
+                folders.push_back(parent);
+        }
+        const auto current=LiveDocument::read(show);
+        bool privateFolder=true;
+        for(const auto& other:show.getParentDirectory().findChildFiles(juce::File::findFiles,false,"*.mrlive"))
+            if(other!=show)privateFolder=false;
+        for(const auto& directory:folders){
+            if(!directory.exists())continue;
+            bool assigned=false;
+            if(auto* obj=current.interfaceState["mediaFolders"].getDynamicObject())
+                for(const auto& property:obj->getProperties())
+                    if(root.getChildFile(property.value.toString())==directory)assigned=true;
+            const auto folder=mediaFsPath(directory);
+            if(privateFolder&&!assigned&&directory.getParentDirectory()==root&&
                !fs::is_symlink(folder)&&!fs::is_symlink(mediaFsPath(root))&&
-               fs::is_directory(folder)&&mediaJuceFile(fs::canonical(folder))==media.folder){
-                std::error_code ec;fs::remove(folder,ec);
+               fs::is_directory(folder)&&mediaJuceFile(fs::canonical(folder))==directory){
+                std::error_code ec;fs::remove(folder,ec); // empty directory ONLY
             }
-            if(media.folder.exists())retained=true;
+            if(directory.exists())retained=true;
         }
         return retained?"Item deleted. Shared, external, unknown or locked media retained.":"Item and unused owned stems deleted.";
     }catch(...){return "Item deleted; media cleanup incomplete. Remaining files were retained.";}

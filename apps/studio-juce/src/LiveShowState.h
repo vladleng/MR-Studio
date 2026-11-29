@@ -2155,7 +2155,7 @@ inline void eraseBrowserItem(juce::var& state,const juce::String& id) {
         if(auto* obj=value.getDynamicObject())obj->removeProperty(juce::Identifier(key));
     };
     auto perf=state["performance"];
-    for(const auto* key:{"nativePlayback","chords","itemColors","itemWorkflow","arrangement"})
+    for(const auto* key:{"nativePlayback","chords","itemColors","itemWorkflow","itemTasks","arrangement"})
         removeKey(perf[key],id);
     for(const auto& track:tracks)removeKey(perf["clips"],track);
     for(const auto& record:records)removeKey(perf["takes"],record);
