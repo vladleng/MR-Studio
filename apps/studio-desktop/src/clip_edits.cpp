@@ -59,7 +59,7 @@ bool Application::edit_clip_state(const Project& candidate,const ICommand* comma
         if(playing&&workspace_==Workspace::live)return false;
         const auto metrics=engine_->metrics();
         const bool prepare_midi=midi_changed||(prior&&(!metrics.anticipation_active||metrics.mixed_anticipation));
-        asynchronous=(prior||playing||!device_config_->process_buffer_frames)&&
+        asynchronous=(prior||playing||!device_config_->process_buffer_frames||(midi_changed&&metrics.mixed_anticipation))&&
             engine_->async_clip_transition_available(audio_changed,prepare_midi);
         if(!asynchronous){
             if(playing||midi_changed)return false;
@@ -71,6 +71,7 @@ bool Application::edit_clip_state(const Project& candidate,const ICommand* comma
             if(prepare_midi)timing=engine_->prepare_timing(candidate,mixer_tracks_);
             if(audio_changed)voices=prepare_clip_voices(candidate);
             plan=engine_->prepare_clip_transition(std::move(voices),std::move(timing),prior);
+            if(!plan)return false;
         }
     }else if(midi_changed){
         std::vector<Id> tracks;

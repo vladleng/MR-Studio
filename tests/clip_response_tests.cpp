@@ -1,5 +1,6 @@
 #include <mrs/desktop.hpp>
 #include <mrs/arrangement.hpp>
+#include <mrs/ahead_renderer.hpp>
 #include <array>
 #include <algorithm>
 #include <atomic>
@@ -239,6 +240,45 @@ void playback_edits(const std::filesystem::path& file){
     check(app.redo(),"Redo mixed removal while playing");
     pump(.0625f);
 }
+void mixed_device_midi_edit(){
+    auto engine=std::make_shared<audio::AudioEngine>();
+    audio::RenderGraph graph;
+    graph.mixer.resize(2);
+    graph.live_midi={true,false};
+    auto source=std::make_shared<const audio::AudioData>(audio::AudioData{48000,1,std::vector<float>(2048,.25f)});
+    graph.voices={{source,0,0,2048,{{0,0,1}},nullptr,1}};
+    engine->prepare({48000,0,1,128,128,2},std::move(graph));
+    audio::AheadRenderer renderer(engine,128,512);
+    renderer.start();
+    check(engine->metrics().mixed_anticipation,"fixture requires a mixed processing owner");
+
+    Project edited;
+    edited.id=new_id();
+    edited.title="Mixed processing MIDI edit";
+    const std::array tracks{new_id(),new_id()};
+    edited.tracks={{tracks[0],"Live keys",TrackKind::instrument,{}},{tracks[1],"Ahead",TrackKind::instrument,{}}};
+    Clip clip;
+    clip.id=new_id();
+    clip.track=tracks[0];
+    clip.name="MIDI";
+    clip.midi=MidiClip{0,ppq,0,{{new_id(),0,ppq/2,60,100,0}}};
+    edited.clips={clip};
+
+    auto prepared=engine->prepare_clip_transition({},engine->prepare_timing(edited,tracks));
+    check(engine->stage_transition(prepared),"MIDI edit on a device-owned lane with Process Buffer");
+    std::array<float,128> out{};
+    renderer.process(nullptr,out.data(),128);
+    check(engine->acknowledge_transition(prepared),"mixed device did not adopt the MIDI edit");
+    check(engine->metrics().mixed_anticipation,"MIDI edit stopped the Process Buffer");
+    edited.clips[0].track=tracks[1];
+    check(!engine->prepare_clip_transition({},engine->prepare_timing(edited,tracks)),
+          "hot edit incorrectly moved a MIDI lane to an ahead owner");
+    renderer.stop();
+    auto stopped=engine->prepare_timing(edited,tracks);
+    engine->swap_timing(stopped,true);
+    check(engine->processing_domains().channels[1].owner==audio::ProcessingDomains::Owner::device,
+          "stopped edit restarted a MIDI lane on the ahead producer");
+}
 void midi_schedule_continuity(){
     using processing::MidiKind;
     audio::MidiPlayback lane, next;
@@ -299,6 +339,6 @@ void application_edits(const std::filesystem::path& file,bool buffered){
 }
 int main(){try{shared_state();voice_publication();publication_race();auto directory=std::filesystem::temp_directory_path()/("mrs-clip-response-"+mrs::new_id().value);std::filesystem::create_directory(directory);
     struct Cleanup{std::filesystem::path path;~Cleanup(){std::error_code e;std::filesystem::remove_all(path,e);}}cleanup{directory};
-    auto file=directory/"fixture.wav";wav(file);application_edits(file,false);application_edits(file,true);playback_edits(file);midi_schedule_continuity();midi_move_stream_budget(directory);
+    auto file=directory/"fixture.wav";wav(file);application_edits(file,false);application_edits(file,true);playback_edits(file);mixed_device_midi_edit();midi_schedule_continuity();midi_move_stream_budget(directory);
     std::cout<<"PASS immutable opaque snapshots, value serialization, callback no alloc/free, PCM handoff/cancel, clip edits/Undo, plugin retention, queued Play, buffered restart rollback\n";
 }catch(const std::exception& e){std::cerr<<"FAIL: "<<e.what()<<'\n';return 1;}}

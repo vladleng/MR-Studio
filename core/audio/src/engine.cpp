@@ -399,7 +399,7 @@ std::shared_ptr<AudioEngine::PreparedTransition> AudioEngine::prepare_clip_trans
                 (previous&&previous->graph.midi_events[t]!=timing->events[t]);
             if((result->notes_changed[t]||result->events_changed[t])&&mixed_anticipation_.load(std::memory_order_acquire)&&
                info->domains.channels[t].owner!=ProcessingDomains::Owner::device)
-                throw std::logic_error("This MIDI lane requires a stopped edit with Process Buffer");
+                return {}; // Moving a MIDI lane between owners requires joined producers.
         }
         info->graph.midi_notes=timing->notes;
         info->graph.midi_events=timing->events;
@@ -925,9 +925,20 @@ void AudioEngine::swap_timing(TimingPlan& plan,bool midi_only){
             next.asset->validate();
             for(std::size_t r=0;r<next.routes.size();++r)if(next.routes[r].source_channel!=previous.routes[r].source_channel||next.routes[r].output_channel!=previous.routes[r].output_channel||next.routes[r].gain!=previous.routes[r].gain)throw std::logic_error("timing replacement must retain routes");}
     }
+    std::optional<ProcessingDomains> next_domains;
+    if(midi_only&&process_buffer_frames_.load(std::memory_order_relaxed)){
+        // A stopped fallback can put the first MIDI events on an ahead lane.
+        // Reclassify before restarting producers so that lane stays on device.
+        auto next_graph=graph_;
+        next_graph.midi_notes=plan.notes;
+        next_graph.midi_events=plan.events;
+        next_domains=build_routing(next_graph,config_).domains;
+    }
     if(!midi_only){using std::swap;swap(metronome_,plan.metronome);swap(graph_.click_time,plan.time);graph_.tempos.swap(plan.tempos);graph_.meters.swap(plan.meters);}
     if(plan.voices)graph_.voices.swap(*plan.voices);
-    graph_.midi_notes.swap(plan.notes);graph_.midi_events.swap(plan.events);midi_playback_.swap(plan.playback);external_playback_.swap(plan.external);refresh_control_info();
+    graph_.midi_notes.swap(plan.notes);graph_.midi_events.swap(plan.events);midi_playback_.swap(plan.playback);external_playback_.swap(plan.external);
+    if(next_domains)domains_=std::move(*next_domains);
+    refresh_control_info();
 }
 void AudioEngine::prime_streams(Sample position) {
     for (auto& voice : control_graph().voices) if (voice.stream)
@@ -1158,7 +1169,7 @@ void AudioEngine::process(const float* input, float* output, std::uint32_t frame
     if(!speculative_){const auto minimum=min_frames_.load(std::memory_order_relaxed);if(!minimum||frames<minimum)min_frames_=frames;if(frames>max_frames_.load(std::memory_order_relaxed))max_frames_=frames;}
     consume_controls();
     if(pending_velocity_.load(std::memory_order_acquire)) adopt_midi_velocities();
-    if(!graph_.performance)adopt_voice_transition();
+    if(!graph_.performance&&pending_transition_.load(std::memory_order_relaxed))adopt_voice_transition();
     if(count_started_&&rt_.count_remaining&&!processing_fault_.load()){
         const auto count=static_cast<std::uint32_t>(std::min<Sample>(frames,rt_.count_remaining));
         const auto elapsed=graph_.count_frames-rt_.count_remaining;const auto now=midi_clock_ns();
