@@ -255,6 +255,7 @@ struct AudioEngine::PreparedTransition {
     std::unique_ptr<PreparedState> next;
     bool voices_only{};
     std::optional<std::vector<Voice>> voices;
+    std::optional<std::vector<Voice>> ahead_voices; // prepared separately for the mixed producer
     std::optional<TimingPlan> timing;
     std::array<bool,max_mixer_tracks> notes_changed{}, events_changed{};
     std::shared_ptr<const ControlInfo> previous_info;
@@ -323,7 +324,8 @@ bool AudioEngine::stage_insert_switch(const std::shared_ptr<PreparedInsertSwitch
     for(std::size_t i=0;i<next->changes.size();++i)
         if(next->changes[i].track>=current.inserts.size()||
            current.inserts[next->changes[i].track]!=next->previous[i])return false;
-    if(pending_transition_.load(std::memory_order_acquire)!=nullptr)return false;
+    if(pending_transition_.load(std::memory_order_acquire)!=nullptr||
+       (mixed_owner_&&mixed_owner_->clip_transition_active()))return false;
     auto phase=TransitionPhase::prepared;
     if(!next->phase.compare_exchange_strong(phase,TransitionPhase::pending))return false;
     PreparedInsertSwitch* empty{};
@@ -360,9 +362,9 @@ bool AudioEngine::acknowledge_insert_switch(const std::shared_ptr<PreparedInsert
     next->phase.store(TransitionPhase::acknowledged,std::memory_order_release);
     return true;
 }
-bool AudioEngine::async_clip_transition_available(bool edits_audio,bool edits_midi) const noexcept {
+bool AudioEngine::async_clip_transition_available(bool /*edits_audio*/,bool edits_midi) const noexcept {
     const bool mixed=mixed_anticipation_.load(std::memory_order_acquire);
-    if((edits_audio&&mixed)||(edits_midi&&!mixed&&anticipation_active_.load(std::memory_order_acquire)))return false;
+    if(edits_midi&&!mixed&&anticipation_active_.load(std::memory_order_acquire))return false;
     RealtimeState head;
     return !processing_fault_.load()&&try_state(head)&&!head.count_remaining;
 }
@@ -406,6 +408,14 @@ std::shared_ptr<AudioEngine::PreparedTransition> AudioEngine::prepare_clip_trans
         result->timing=std::move(timing);
     }
     result->info=info;
+    const auto prepare_ahead=[&]{
+        if(!result->voices||!mixed_anticipation_.load(std::memory_order_acquire))return;
+        auto& filtered=result->ahead_voices.emplace();
+        filtered.reserve(result->voices->size());
+        for(const auto& voice:*result->voices)
+            if(voice.mixer_track!=no_mixer_track&&info->domains.channels[voice.mixer_track].owner==ProcessingDomains::Owner::ahead)
+                filtered.push_back(voice);
+    };
     if(!edited_voices){
         // A MIDI edit can supersede an unconsumed audio edit. Carry its PCM
         // mapping forward without opening files or touching stream cursors.
@@ -413,6 +423,7 @@ std::shared_ptr<AudioEngine::PreparedTransition> AudioEngine::prepare_clip_trans
             result->voices=previous->graph.voices;
             info->graph.voices=*result->voices;
         }
+        prepare_ahead();
         return result;
     }
     auto& voices=*edited_voices;
@@ -432,7 +443,7 @@ std::shared_ptr<AudioEngine::PreparedTransition> AudioEngine::prepare_clip_trans
             disk_bytes+=ReadAhead::pages*static_cast<std::size_t>(ReadAhead::page_frames)*voice.asset->channels*sizeof(float);
             if(disk_bytes>256ull*1024*1024)throw std::invalid_argument("Disk voice memory budget exceeded (256 MiB)");
             for(std::size_t i=0;i<old.voices.size();++i){const auto& v=old.voices[i];
-                if(!used[i]&&v.asset==voice.asset&&v.start==voice.start&&v.source_offset==voice.source_offset&&v.length==voice.length&&v.stream){voice.stream=v.stream;used[i]=true;break;}}
+                if(!used[i]&&v.asset==voice.asset&&v.mixer_track==voice.mixer_track&&v.start==voice.start&&v.source_offset==voice.source_offset&&v.length==voice.length&&v.stream){voice.stream=v.stream;used[i]=true;break;}}
             if(!voice.stream){voice.stream=std::make_shared<ReadAhead>(voice.asset->file);
                 voice.stream->prime(voice.source_offset+std::clamp(head.sample-voice.start,Sample{0},voice.length-1));
                 if(head.loop&&head.loop->start<voice.start+voice.length&&head.loop->end>voice.start){const auto source=voice.source_offset+std::max(Sample{0},head.loop->start-voice.start);voice.stream->loop(source);voice.stream->prime(source);}}
@@ -440,6 +451,7 @@ std::shared_ptr<AudioEngine::PreparedTransition> AudioEngine::prepare_clip_trans
     }
     info->graph.voices=voices;
     result->voices=std::move(edited_voices);
+    prepare_ahead();
     return result;
 }
 void AudioEngine::swap_voice_transition_stopped(const std::shared_ptr<PreparedTransition>& next){
@@ -459,16 +471,25 @@ void AudioEngine::rollback_voice_transition_stopped(const std::shared_ptr<Prepar
     }
     next->phase.store(TransitionPhase::cancelled,std::memory_order_release);
 }
-void AudioEngine::adopt_voice_transition() noexcept {
-    // The render owner swaps only prepared storage. The control owner retires
-    // the old PCM and MIDI tables after acknowledgement.
+AudioEngine::PreparedTransition* AudioEngine::acquire_voice_transition() noexcept {
     auto* next=pending_transition_.exchange(nullptr,std::memory_order_acq_rel);
-    if(!next)return;
+    if(!next)return nullptr;
     next->phase.store(TransitionPhase::acquired,std::memory_order_release);
     if(!next->voices_only||next->expected!=graph_.performance_token){
         next->phase.store(TransitionPhase::cancelled,std::memory_order_release);
-        return;
+        return nullptr;
     }
+    return next;
+}
+bool AudioEngine::has_ahead_voice_transition(const PreparedTransition* next) noexcept {
+    return next->ahead_voices.has_value();
+}
+void AudioEngine::swap_ahead_voice_transition(PreparedTransition* next,AudioEngine& ahead) noexcept {
+    ahead.graph_.voices.swap(*next->ahead_voices);
+}
+void AudioEngine::apply_voice_transition(PreparedTransition* next) noexcept {
+    // The render owner swaps only prepared storage. The control owner retires
+    // the old PCM and MIDI tables after all owners acknowledge.
     if(next->voices)graph_.voices.swap(*next->voices);
     if(next->timing){
         auto& timing=*next->timing;
@@ -479,7 +500,16 @@ void AudioEngine::adopt_voice_transition() noexcept {
         graph_.midi_notes.swap(timing.notes);
         graph_.midi_events.swap(timing.events);
     }
+}
+void AudioEngine::complete_voice_transition(PreparedTransition* next) noexcept {
     next->phase.store(TransitionPhase::adopted,std::memory_order_release);
+}
+void AudioEngine::adopt_voice_transition() noexcept {
+    if(mixed_owner_){mixed_owner_->adopt_clip_transition();return;}
+    if(auto* next=acquire_voice_transition()){
+        apply_voice_transition(next);
+        complete_voice_transition(next);
+    }
 }
 void AudioEngine::adopt_insert_switch() noexcept {
     auto* next=pending_insert_switch_.exchange(nullptr,std::memory_order_acq_rel);
@@ -515,7 +545,8 @@ bool AudioEngine::stage_transition(const std::shared_ptr<PreparedTransition>& ne
     if(!next || next->expected!=control_graph().performance_token || next->phase.load()!=TransitionPhase::prepared)return false;
     if(pending_insert_switch_.load(std::memory_order_acquire)!=nullptr)return false;
     if(next->voices_only&&(!async_clip_transition_available(next->voices.has_value(),next->timing.has_value())||
-       !control_info_||next->previous_info->generation!=control_info_->generation))return false;
+       !control_info_||next->previous_info->generation!=control_info_->generation||
+       (next->voices&&mixed_anticipation_.load(std::memory_order_acquire)&&!next->ahead_voices)))return false;
     auto phase=TransitionPhase::prepared;if(!next->phase.compare_exchange_strong(phase,TransitionPhase::pending))return false;
     PreparedTransition* empty{};
     if(pending_transition_.compare_exchange_strong(empty,next.get(),std::memory_order_release))return true;
@@ -1169,7 +1200,25 @@ void AudioEngine::process(const float* input, float* output, std::uint32_t frame
     if(!speculative_){const auto minimum=min_frames_.load(std::memory_order_relaxed);if(!minimum||frames<minimum)min_frames_=frames;if(frames>max_frames_.load(std::memory_order_relaxed))max_frames_=frames;}
     consume_controls();
     if(pending_velocity_.load(std::memory_order_acquire)) adopt_midi_velocities();
-    if(!graph_.performance&&pending_transition_.load(std::memory_order_relaxed))adopt_voice_transition();
+    if(!graph_.performance&&(mixed_owner_||pending_transition_.load(std::memory_order_relaxed)))adopt_voice_transition();
+    // Mixed PCM edits have a known delivered-sample boundary, independent of
+    // loop/seek timeline position. Split a variable-size device block there.
+    if(mixed_owner_){
+        const auto first=mixed_owner_->clip_boundary(frames);
+        if(first<frames){
+            process_span(input,output,first,input_flags);
+            if(!processing_fault_.load(std::memory_order_relaxed)){
+                adopt_voice_transition();
+                process_span(input?input+static_cast<std::size_t>(first)*config_.input_channels:nullptr,
+                             output+static_cast<std::size_t>(first)*config_.output_channels,frames-first,input_flags);
+            }else std::fill_n(output+static_cast<std::size_t>(first)*config_.output_channels,
+                             static_cast<std::size_t>(frames-first)*config_.output_channels,0.f);
+            return;
+        }
+    }
+    process_span(input,output,frames,input_flags);
+}
+void AudioEngine::process_span(const float* input,float* output,std::uint32_t frames,std::uint32_t input_flags) noexcept {
     if(count_started_&&rt_.count_remaining&&!processing_fault_.load()){
         const auto count=static_cast<std::uint32_t>(std::min<Sample>(frames,rt_.count_remaining));
         const auto elapsed=graph_.count_frames-rt_.count_remaining;const auto now=midi_clock_ns();

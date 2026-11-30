@@ -481,6 +481,12 @@ private:
     std::atomic<PreparedInsertSwitch*> pending_insert_switch_{};
     void adopt_insert_switch() noexcept;
     void adopt_voice_transition() noexcept;
+    PreparedTransition* acquire_voice_transition() noexcept;
+    static bool has_ahead_voice_transition(const PreparedTransition*) noexcept;
+    static void swap_ahead_voice_transition(PreparedTransition*,AudioEngine&) noexcept;
+    void apply_voice_transition(PreparedTransition*) noexcept;
+    static void complete_voice_transition(PreparedTransition*) noexcept;
+    void process_span(const float*,float*,std::uint32_t,std::uint32_t) noexcept;
     std::atomic<std::uint64_t> published_performance_token_{},published_manual_revision_{},published_end_serial_{};
     std::atomic<int> published_performance_action_{};
     std::atomic<bool> published_performance_stalled_{};

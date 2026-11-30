@@ -280,16 +280,18 @@ void mixed_device_midi_edit(){
           "stopped edit restarted a MIDI lane on the ahead producer");
 }
 void mixed_device_pcm_edit(){
-    // Use the same mixed-owner fixture as mixed_device_midi_edit.
-    // A PCM edit must be accepted while playing without joining the producer.
     auto engine=std::make_shared<audio::AudioEngine>();
     audio::RenderGraph graph;
-    graph.mixer.resize(2);
-    graph.live_midi={true,false};
+    graph.mixer.resize(3);
+    graph.live_midi={true,false,false};
     auto source=std::make_shared<const audio::AudioData>(audio::AudioData{48000,1,std::vector<float>(48000,.25f)});
     audio::Voice voice{source,0,0,48000,{{0,0,1}},nullptr,1};
-    graph.voices={voice};
+    auto reference=voice;reference.mixer_track=2;reference.routes.front().gain=.5f;
+    graph.voices={voice,reference};
     engine->prepare({48000,0,1,128,128,2},std::move(graph));
+    // Keep plan handles alive until the renderer has joined both owners,
+    // including when an assertion throws.
+    std::shared_ptr<audio::AudioEngine::PreparedTransition> prepared,successor;
     audio::AheadRenderer renderer(engine,128,512);
     renderer.start();
     check(engine->metrics().mixed_anticipation,"PCM fixture requires mixed processing");
@@ -299,31 +301,59 @@ void mixed_device_pcm_edit(){
     check(engine->state().playback==PlaybackState::playing,"mixed PCM fixture must be playing");
     check(engine->async_clip_transition_available(true,false),
           "PCM edit blocked during mixed Process Buffer playback");
-    voice.start=24000;
-    auto prepared=engine->prepare_voice_transition({voice});
-    check(bool(prepared),"prepare mixed PCM edit");
-    const bool staged=engine->stage_transition(prepared);
-    if(!staged)check(engine->cancel_transition(prepared),"rejected PCM plan must be cancellable");
-    check(staged,"stage mixed PCM edit while playing");
-    bool adopted=false;
-    for(int i=0;i<64&&!adopted;++i){
+    const auto pump=[&]{
+        std::this_thread::sleep_for(std::chrono::milliseconds(8));
         const auto before=engine->state().sample;
         allocations=0;deallocations=0;probing=true;
         renderer.process(nullptr,out.data(),128);
         probing=false;
-        if(allocations.load()||deallocations.load()||
-           engine->state().playback!=PlaybackState::playing||engine->state().sample!=before+128||
-           !engine->metrics().mixed_anticipation){
-            renderer.stop();
-            throw std::runtime_error("PCM edit interrupted playback/producer or allocated on callback");
+        check(!allocations.load()&&!deallocations.load(),"mixed PCM callback allocated/freed");
+        check(engine->state().playback==PlaybackState::playing&&engine->state().sample==before+128,
+              "mixed PCM interrupted transport");
+        check(engine->metrics().mixed_anticipation,"PCM edit stopped the Process Buffer");
+    };
+    // Play itself invalidates the paused queue; establish steady playback
+    // before measuring continuity through the edit.
+    for(int i=0;i<8;++i)pump();
+    const auto baseline=out.front();
+    check(baseline>.1f&&std::all_of(out.begin(),out.end(),[&](float x){return std::abs(x-baseline)<1e-5f;}),"mixed PCM fixture did not produce steady audio");
+    const auto reference_level=baseline/3.f;
+    const auto stage=[&](const audio::Voice& edited){
+        prepared=engine->prepare_voice_transition({edited,reference});
+        check(bool(prepared),"prepare mixed PCM edit");
+        const bool staged=engine->stage_transition(prepared);
+        if(!staged)check(engine->cancel_transition(prepared),"rejected PCM plan must be cancellable");
+        check(staged,"stage mixed PCM edit while playing");
+    };
+    const auto await=[&](float expected,float alternate){
+        bool adopted=false;
+        for(int i=0;i<64&&!adopted;++i){
+            pump();
+            check(std::all_of(out.begin(),out.end(),[&](float x){return std::abs(x-expected)<1e-5f||std::abs(x-alternate)<1e-5f;}),
+                  "mixed PCM edit caused a gap or duplicate voice on an unrelated track");
+            adopted=engine->acknowledge_transition(prepared);
         }
-        adopted=engine->acknowledge_transition(prepared);
-        if(!adopted)std::this_thread::sleep_for(std::chrono::milliseconds(2));
-    }
-    renderer.stop(); // join owners before retiring the prepared storage
-    check(adopted,"mixed PCM edit never acknowledged");
-    check(engine->stopped_graph().voices.size()==1&&engine->stopped_graph().voices.front().start==24000,
-          "mixed PCM move was not committed");
+        check(adopted,"mixed PCM edit never acknowledged");
+        pump();
+        check(std::all_of(out.begin(),out.end(),[&](float x){return std::abs(x-expected)<1e-5f;}),
+              "mixed PCM edit did not reach the heard output");
+    };
+    auto moved=voice;moved.start=24000;
+    stage(moved);await(reference_level,baseline);
+    check(engine->stopped_graph().voices.front().start==24000,"mixed PCM move was not committed");
+    stage(voice);await(baseline,reference_level); // restore original location
+    // Moving between owners must not briefly double or drop the voice.
+    auto deviceVoice=voice;deviceVoice.mixer_track=0;
+    stage(deviceVoice);await(baseline,baseline);
+    check(engine->stopped_graph().voices.front().mixer_track==0,"mixed PCM cross-owner move not committed");
+    stage(voice);
+    pump(); // first plan has been acquired, but its cutover is still ahead
+    successor=engine->prepare_clip_transition(std::vector<audio::Voice>{deviceVoice,reference},{},prepared);
+    check(bool(successor)&&engine->stage_transition(successor,prepared),"rapid PCM successor was rejected");
+    await(baseline,baseline);
+    prepared=successor;await(baseline,baseline);
+    check(engine->stopped_graph().voices.front().mixer_track==0,"rapid PCM edit lost the latest mapping");
+    renderer.stop();
 }
 void midi_schedule_continuity(){
     using processing::MidiKind;
