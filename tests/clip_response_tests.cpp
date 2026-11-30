@@ -279,6 +279,52 @@ void mixed_device_midi_edit(){
     check(engine->processing_domains().channels[1].owner==audio::ProcessingDomains::Owner::device,
           "stopped edit restarted a MIDI lane on the ahead producer");
 }
+void mixed_device_pcm_edit(){
+    // Use the same mixed-owner fixture as mixed_device_midi_edit.
+    // A PCM edit must be accepted while playing without joining the producer.
+    auto engine=std::make_shared<audio::AudioEngine>();
+    audio::RenderGraph graph;
+    graph.mixer.resize(2);
+    graph.live_midi={true,false};
+    auto source=std::make_shared<const audio::AudioData>(audio::AudioData{48000,1,std::vector<float>(48000,.25f)});
+    audio::Voice voice{source,0,0,48000,{{0,0,1}},nullptr,1};
+    graph.voices={voice};
+    engine->prepare({48000,0,1,128,128,2},std::move(graph));
+    audio::AheadRenderer renderer(engine,128,512);
+    renderer.start();
+    check(engine->metrics().mixed_anticipation,"PCM fixture requires mixed processing");
+    check(engine->enqueue({audio::ControlKind::play}),"queue Play in mixed PCM fixture");
+    std::array<float,128> out{};
+    renderer.process(nullptr,out.data(),128);
+    check(engine->state().playback==PlaybackState::playing,"mixed PCM fixture must be playing");
+    check(engine->async_clip_transition_available(true,false),
+          "PCM edit blocked during mixed Process Buffer playback");
+    voice.start=24000;
+    auto prepared=engine->prepare_voice_transition({voice});
+    check(bool(prepared),"prepare mixed PCM edit");
+    const bool staged=engine->stage_transition(prepared);
+    if(!staged)check(engine->cancel_transition(prepared),"rejected PCM plan must be cancellable");
+    check(staged,"stage mixed PCM edit while playing");
+    bool adopted=false;
+    for(int i=0;i<64&&!adopted;++i){
+        const auto before=engine->state().sample;
+        allocations=0;deallocations=0;probing=true;
+        renderer.process(nullptr,out.data(),128);
+        probing=false;
+        if(allocations.load()||deallocations.load()||
+           engine->state().playback!=PlaybackState::playing||engine->state().sample!=before+128||
+           !engine->metrics().mixed_anticipation){
+            renderer.stop();
+            throw std::runtime_error("PCM edit interrupted playback/producer or allocated on callback");
+        }
+        adopted=engine->acknowledge_transition(prepared);
+        if(!adopted)std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    renderer.stop(); // join owners before retiring the prepared storage
+    check(adopted,"mixed PCM edit never acknowledged");
+    check(engine->stopped_graph().voices.size()==1&&engine->stopped_graph().voices.front().start==24000,
+          "mixed PCM move was not committed");
+}
 void midi_schedule_continuity(){
     using processing::MidiKind;
     audio::MidiPlayback lane, next;
@@ -339,6 +385,6 @@ void application_edits(const std::filesystem::path& file,bool buffered){
 }
 int main(){try{shared_state();voice_publication();publication_race();auto directory=std::filesystem::temp_directory_path()/("mrs-clip-response-"+mrs::new_id().value);std::filesystem::create_directory(directory);
     struct Cleanup{std::filesystem::path path;~Cleanup(){std::error_code e;std::filesystem::remove_all(path,e);}}cleanup{directory};
-    auto file=directory/"fixture.wav";wav(file);application_edits(file,false);application_edits(file,true);playback_edits(file);mixed_device_midi_edit();midi_schedule_continuity();midi_move_stream_budget(directory);
+    auto file=directory/"fixture.wav";wav(file);application_edits(file,false);application_edits(file,true);playback_edits(file);mixed_device_midi_edit();mixed_device_pcm_edit();midi_schedule_continuity();midi_move_stream_budget(directory);
     std::cout<<"PASS immutable opaque snapshots, value serialization, callback no alloc/free, PCM handoff/cancel, clip edits/Undo, plugin retention, queued Play, buffered restart rollback\n";
 }catch(const std::exception& e){std::cerr<<"FAIL: "<<e.what()<<'\n';return 1;}}
