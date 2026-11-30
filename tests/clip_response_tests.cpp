@@ -180,6 +180,87 @@ void midi_move_stream_budget(const std::filesystem::path& directory){
     verify();check(app.undo()&&*app.services().projects->state().project==before,"group MIDI move undo");verify();
     check(app.redo()&&midi(two).midi->start==3*ppq,"group MIDI move redo");verify();
 }
+void playback_edits(const std::filesystem::path& file){
+    Counts counts;
+    Application app;
+    app.import_wav(file);
+    const auto reference=app.services().projects->state().project->clips.front();
+    app.set_track_mix(reference.track,{.5f});
+    const auto editedTrack=app.add_audio_track("Edited audio");
+    app.import_wavs({file},editedTrack);
+    const auto edited=app.services().projects->state().project->clips.back();
+    const auto instrument=app.add_instrument_track("Edited MIDI");
+    const auto midi=app.create_midi_clip(instrument,ppq,ppq);
+    const MidiNote note{new_id(),0,ppq/4,60,100,0};
+    app.set_midi_notes(midi,{note});
+    app.connect(std::make_unique<Device>(counts),{0,48000,128,{}, {0,1}});
+    auto& engine=*app.engine();
+    std::array<float,256> out{};
+    app.play();
+    callback(engine,out);
+    const auto stops=counts.stops, starts=counts.starts;
+    const auto generation=app.insert_generation(), midiGeneration=engine.midi_generation();
+    const auto pump=[&](float expected){
+        const auto before=engine.state().sample;
+        callback(engine,out);
+        app.poll();
+        check(engine.state().playback==PlaybackState::playing&&engine.state().sample==before+128,"editing interrupted transport");
+        if(!std::all_of(out.begin(),out.end(),[&](float value){return std::abs(value-expected)<1e-5f;})){
+            const auto [low,high]=std::minmax_element(out.begin(),out.end());
+            std::cerr<<"sample "<<before<<", expected "<<expected<<", got "<<*low<<" to "<<*high<<'\n';
+            throw std::runtime_error("editing interrupted the unrelated audio track");
+        }
+        check(counts.stops==stops&&counts.starts==starts&&app.insert_generation()==generation&&engine.midi_generation()==midiGeneration,"editing stopped the device or rebuilt DSP");
+    };
+    const Timeline time(app.services().projects->state().project->time,48000);
+    auto moved=note;
+    moved.start=ppq/4;
+    app.set_midi_notes(midi,{moved});
+    app.set_midi_events(midi,{{new_id(),ppq/2,2,0,1,50}});
+    pump(.1875f);
+    auto graph=engine.stopped_graph();
+    check(graph.midi_notes.back().size()==1&&graph.midi_notes.back().front().start==time.to_samples(ppq+ppq/4),
+          "rapid controller edit lost the pending note move");
+    check(graph.midi_events.back().size()==1&&graph.midi_events.back().front().sample==time.to_samples(ppq+ppq/2),
+          "controller edit did not reach the engine");
+    app.move_clips({edited.id,midi},time.to_samples(ppq));
+    pump(.0625f);
+    auto clips=app.services().projects->state().project->clips;
+    app.trim_clips({clips[1],clips.back()},-time.to_samples(ppq/4),false);
+    pump(.0625f);
+    app.remove_clips({edited.id,midi});
+    pump(.0625f);
+    graph=engine.stopped_graph();
+    check(graph.voices.size()==1&&graph.midi_notes.back().empty()&&graph.midi_events.back().empty(),
+          "mixed removal left a voice or MIDI events scheduled");
+    check(app.services().projects->state().project->clips.size()==1,"clip deletion did not commit");
+    check(app.undo(),"Undo mixed removal while playing");
+    pump(.0625f);
+    check(app.redo(),"Redo mixed removal while playing");
+    pump(.0625f);
+}
+void midi_schedule_continuity(){
+    using processing::MidiKind;
+    audio::MidiPlayback lane, next;
+    const audio::PlaybackMidiNote held{0,512,60,100,0};
+    const audio::PlaybackMidiNote removed{0,512,62,100,0};
+    const audio::PlaybackMidiEvent program{0,{0,MidiKind::program,0,4,0}};
+    lane.prepare({held,removed},{{0,{0,MidiKind::cc,0,64,127}},program});
+    processing::MidiBuffer events;
+    check(lane.render(0,128,true,events),"initial MIDI block");
+    next.prepare({held,{192,256,64,100,0}},{program});
+    allocations=deallocations=0;
+    probing=true;
+    lane.swap_schedule(next,true,true);
+    events.clear();
+    const bool rendered=lane.render(128,128,true,events);
+    probing=false;
+    check(rendered&&allocations.load()==0&&deallocations.load()==0,"schedule adoption allocated or failed");
+    check(events.size==3,"editing retriggered the unrelated held note");
+    check(events.events[0]==processing::MidiEvent{0,MidiKind::note_off,0,62,0},"removed note not released");
+    check(events.events[1]==processing::MidiEvent{0,MidiKind::cc,0,64,0},"removed sustain not reset");
+    check(events.events[2]==processing::MidiEvent{64,MidiKind::note_on,0,64,100},"added note not scheduled");
+}
 void application_edits(const std::filesystem::path& file,bool buffered){
     Counts counts;Application app;app.new_project();app.import_wav(file);
     const auto id=app.services().projects->state().project->clips.front().id,track=app.services().projects->state().project->clips.front().track;
@@ -218,6 +299,6 @@ void application_edits(const std::filesystem::path& file,bool buffered){
 }
 int main(){try{shared_state();voice_publication();publication_race();auto directory=std::filesystem::temp_directory_path()/("mrs-clip-response-"+mrs::new_id().value);std::filesystem::create_directory(directory);
     struct Cleanup{std::filesystem::path path;~Cleanup(){std::error_code e;std::filesystem::remove_all(path,e);}}cleanup{directory};
-    auto file=directory/"fixture.wav";wav(file);application_edits(file,false);application_edits(file,true);midi_move_stream_budget(directory);
+    auto file=directory/"fixture.wav";wav(file);application_edits(file,false);application_edits(file,true);playback_edits(file);midi_schedule_continuity();midi_move_stream_budget(directory);
     std::cout<<"PASS immutable opaque snapshots, value serialization, callback no alloc/free, PCM handoff/cancel, clip edits/Undo, plugin retention, queued Play, buffered restart rollback\n";
 }catch(const std::exception& e){std::cerr<<"FAIL: "<<e.what()<<'\n';return 1;}}

@@ -342,7 +342,7 @@ public:
     // Clip-only publication: preserves DSP, PDC, mixer, MIDI and transport.
     // All allocation/stream priming is done by the control owner beforehand.
     std::shared_ptr<PreparedTransition> prepare_voice_transition(std::vector<Voice>);
-    bool async_voice_transition_available() const noexcept;
+    bool async_clip_transition_available(bool edits_audio, bool edits_midi) const noexcept;
     void swap_voice_transition_stopped(const std::shared_ptr<PreparedTransition>&); // device/producers joined
     void rollback_voice_transition_stopped(const std::shared_ptr<PreparedTransition>&); // failed restart
     // #375: one channel's complete insert chain is replaced at the next device
@@ -360,7 +360,8 @@ public:
     bool cancel_insert_switch(const std::shared_ptr<PreparedInsertSwitch>&) noexcept;
     TransitionPhase insert_switch_phase(const std::shared_ptr<PreparedInsertSwitch>&) const noexcept;
     bool acknowledge_insert_switch(const std::shared_ptr<PreparedInsertSwitch>&);
-    bool stage_transition(const std::shared_ptr<PreparedTransition>&);
+    bool stage_transition(const std::shared_ptr<PreparedTransition>&,
+                          const std::shared_ptr<PreparedTransition>& supersede = {});
     bool cancel_transition(const std::shared_ptr<PreparedTransition>&) noexcept;
     TransitionPhase transition_phase(const std::shared_ptr<PreparedTransition>&) const noexcept;
     bool acknowledge_transition(const std::shared_ptr<PreparedTransition>&);
@@ -379,6 +380,10 @@ public:
         std::optional<std::vector<Voice>> voices; // optional stopped PCM replacement; swap also rolls back
     };
     TimingPlan prepare_timing(const Project&,std::span<const Id>,bool capture_voices=false) const; // control thread; no mutation
+    std::shared_ptr<PreparedTransition> prepare_clip_transition(
+        std::optional<std::vector<Voice>>, std::optional<TimingPlan>,
+        const std::shared_ptr<PreparedTransition>& prior = {});
+
     void swap_timing(TimingPlan&,bool midi_only=false); // stopped/joined; MIDI-only retains timing/loop
     // Control thread, only for velocity-only model diffs with unchanged event geometry.
     void publish_midi_velocities(TimingPlan&&);

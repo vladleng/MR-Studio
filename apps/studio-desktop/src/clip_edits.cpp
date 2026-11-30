@@ -1,6 +1,7 @@
 #include <mrs/desktop.hpp>
 #include <mrs/arrangement.hpp>
 #include <algorithm>
+#include <ranges>
 #include <stdexcept>
 
 namespace mrs::desktop {
@@ -36,26 +37,61 @@ std::vector<audio::Voice> Application::prepare_clip_voices(const Project& projec
     return voices;
 }
 bool Application::edit_clip_state(const Project& candidate,const ICommand* command,std::optional<bool> history){
-    require_not_playing();require_not_recording();poll_clip_updates();
+    require_not_recording();
+    poll_clip_updates();
     const auto& before=*services_.projects->state().project;
-    if(!before.ara_bindings.empty()||!candidate.ara_bindings.empty()||performance_plan_||recording())return false;
+    if(performance_plan_)return false;
+    const auto midi=[](const Clip& clip){return clip.midi.has_value();};
+    const auto wave=[](const Clip& clip){return !clip.midi;};
+    const bool audio_changed=!std::ranges::equal(before.clips|std::views::filter(wave),
+                                                  candidate.clips|std::views::filter(wave));
+    const bool midi_changed=!std::ranges::equal(before.clips|std::views::filter(midi),
+                                                 candidate.clips|std::views::filter(midi));
+    if(workspace_==Workspace::live&&midi_changed)return false;
+    if(audio_changed&&(!before.ara_bindings.empty()||!candidate.ara_bindings.empty()))return false;
     candidate.validate();
+    if(candidate.clips.size()>audio::max_voices)throw std::invalid_argument("Too many playback clips");
+    const auto prior=clip_updates_.empty()?nullptr:clip_updates_.back();
+    bool asynchronous=false;
     std::shared_ptr<audio::AudioEngine::PreparedTransition> plan;
     if(device_){
-        // Withdraw only unconsumed plans. Acquired plans stay owned until their
-        // callback acknowledgement; no destructor can run on that callback.
-        for(const auto& pending:clip_updates_)engine_->cancel_transition(pending);
-        poll_clip_updates();
-        plan=engine_->prepare_voice_transition(prepare_clip_voices(candidate));
+        const bool playing=engine_->state().playback==PlaybackState::playing;
+        if(playing&&workspace_==Workspace::live)return false;
+        const auto metrics=engine_->metrics();
+        const bool prepare_midi=midi_changed||(prior&&(!metrics.anticipation_active||metrics.mixed_anticipation));
+        asynchronous=(prior||playing||!device_config_->process_buffer_frames)&&
+            engine_->async_clip_transition_available(audio_changed,prepare_midi);
+        if(!asynchronous){
+            if(playing||midi_changed)return false;
+            if(prior)throw std::runtime_error("Clip publication busy; retry edit");
+            plan=engine_->prepare_voice_transition(prepare_clip_voices(candidate));
+        }else{
+            std::optional<audio::AudioEngine::TimingPlan> timing;
+            std::optional<std::vector<audio::Voice>> voices;
+            if(prepare_midi)timing=engine_->prepare_timing(candidate,mixer_tracks_);
+            if(audio_changed)voices=prepare_clip_voices(candidate);
+            plan=engine_->prepare_clip_transition(std::move(voices),std::move(timing),prior);
+        }
+    }else if(midi_changed){
+        std::vector<Id> tracks;
+        for(const auto& track:candidate.tracks)if(track.kind!=TrackKind::midi)tracks.push_back(track.id);
+        (void)audio::compile_midi_clips(candidate,tracks);
+        (void)audio::compile_midi_events(candidate,tracks);
     }
     auto transaction=services_.projects->prepare_transaction(command,history);
     if(!transaction)return false;
-    if(!device_){transaction->commit();transaction->finish();return true;}
-    if(!device_config_->process_buffer_frames&&engine_->async_voice_transition_available()){
-        clip_updates_.push_back(plan); // allocate before publication
+    if(!device_){transaction->commit();transaction->finish();unsaved_=true;return true;}
+    if(asynchronous){
+        clip_updates_.push_back(plan);
         transaction->commit();
-        if(!engine_->stage_transition(plan)){transaction->rollback();clip_updates_.pop_back();throw std::runtime_error("Clip publication busy; retry edit");}
-        transaction->finish();return true;
+        if(!engine_->stage_transition(plan,prior)){
+            transaction->rollback();
+            clip_updates_.pop_back();
+            throw std::runtime_error("Clip publication busy; retry edit");
+        }
+        transaction->finish();
+        unsaved_=true;
+        return true;
     }
     // Process Buffer owns speculative copies. Quiesce that owner, but keep DSP,
     // PDC, prepared buffers and worker calibration instead of rebuilding them.
@@ -67,7 +103,7 @@ bool Application::edit_clip_state(const Project& candidate,const ICommand* comma
         catch(...){transaction->rollback();disconnect();throw std::runtime_error("Clip edit rolled back; audio could not restart");}
         std::rethrow_exception(error);
     }
-    transaction->finish();return true;
+    transaction->finish();unsaved_=true;return true;
 }
 bool Application::refresh_clip_audio(const Project& project){
     if(!device_||!project.ara_bindings.empty()||performance_plan_)return false;

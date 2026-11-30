@@ -4,8 +4,12 @@ namespace mrs::audio {
 struct PlaybackMidiNote {
     Sample start{},end{};
     std::uint8_t pitch{},velocity{100},channel{};
+    bool operator==(const PlaybackMidiNote&) const = default;
 };
-struct PlaybackMidiEvent {Sample sample{};processing::MidiEvent event;unsigned order{1};};
+struct PlaybackMidiEvent {
+    Sample sample{};processing::MidiEvent event;unsigned order{1};
+    bool operator==(const PlaybackMidiEvent&) const = default;
+};
 std::vector<std::vector<PlaybackMidiEvent>> compile_midi_events(const Project&,std::span<const Id>);
 std::vector<std::vector<PlaybackMidiNote>> compile_midi_clips(const Project&,std::span<const Id> tracks);
 // Prepared off RT, mutated only by its channel's device scheduler.
@@ -18,6 +22,8 @@ public:
         notes_.swap(prepared.notes_);
         events_.swap(prepared.events_);
     }
+    // Adopt prepared tables without losing already sounding keys.
+    void swap_schedule(MidiPlayback& prepared, bool notes_changed, bool controls_changed) noexcept;
     void invalidate() noexcept {expected_=-1;}
     void forget() noexcept {active_count_=0;expected_=-1;was_playing_=false;}
     bool render(Sample,std::uint32_t,bool,processing::MidiBuffer&) noexcept;
@@ -34,7 +40,9 @@ private:
     std::array<std::uint16_t,128> active_{};
     std::size_t active_count_{},cursor_{};
     Sample expected_{-1};
-    bool was_playing_{};
+    bool was_playing_{}, notes_changed_{}, controls_changed_{};
+    std::array<std::pair<std::uint16_t,processing::MidiEvent>,64> previous_controls_{};
+    std::size_t previous_control_count_{};
     bool emit(processing::MidiEvent,processing::MidiBuffer&) noexcept;
 };
 }

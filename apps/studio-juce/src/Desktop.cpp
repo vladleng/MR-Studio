@@ -2465,7 +2465,7 @@ void Arrangement::mouseDown(const juce::MouseEvent& e){
         shiftRemove=e.mods.isShiftDown()&&!copyDrag&&selection.contains(c->id.value);
         if(e.mods.isShiftDown())selection.insert(c->id.value);else if(!selection.contains(c->id.value))selection={c->id.value};
         owner.activateClip(c->id);owner.selectedClips=std::move(selection);if(owner.app.recording())return;
-        if(!c->midi&&!copyDrag&&!e.mods.isShiftDown()&&owner.app.engine()->state().playback!=mrs::PlaybackState::playing){const auto r=clipRect(*c);const auto width=r.getWidth();const auto xIn=r.getX()+juce::jlimit(6.f,juce::jmax(6.f,width-6),static_cast<float>(static_cast<double>(c->fade_in)/c->length*width));const auto xOut=r.getRight()-juce::jlimit(6.f,juce::jmax(6.f,width-6),static_cast<float>(static_cast<double>(c->fade_out)/c->length*width));
+        if(!c->midi&&!copyDrag&&!e.mods.isShiftDown()&&(!owner.standaloneLive||owner.app.engine()->state().playback!=mrs::PlaybackState::playing)){const auto r=clipRect(*c);const auto width=r.getWidth();const auto xIn=r.getX()+juce::jlimit(6.f,juce::jmax(6.f,width-6),static_cast<float>(static_cast<double>(c->fade_in)/c->length*width));const auto xOut=r.getRight()-juce::jlimit(6.f,juce::jmax(6.f,width-6),static_cast<float>(static_cast<double>(c->fade_out)/c->length*width));
             if(width>=24&&std::abs(e.position.y-(r.getY()+26))<=5&&(std::abs(e.position.x-xIn)<=5||std::abs(e.position.x-xOut)<=5)){
                 fadeOriginal=*c;fadeStore=owner.app.services().projects;fadeRight=std::abs(e.position.x-xOut)<std::abs(e.position.x-xIn);fadeInPreview=c->fade_in;fadeOutPreview=c->fade_out;drag.reset();dragGroup.clear();repaint();return;}}
 
