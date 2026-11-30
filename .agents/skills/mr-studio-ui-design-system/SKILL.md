@@ -7,7 +7,7 @@ description: Detailed JUCE GUI implementation guidance for MR Studio, MR Live an
 
 ## Scope and design decisions
 
-The current user request and DSH task define the scope. This Skill provides **technical JUCE guidance**, not a second mandatory visual style. `mr-unified-gui` governs the general GUI approach; do not automatically reload it or other Skills if the applicable instructions are already known.
+The current user request and, when available, the linked GitHub Issue define the scope. This Skill provides **technical JUCE guidance**, not a second mandatory visual style. `mr-unified-gui` governs the general GUI approach; do not automatically reload it or other Skills if the applicable instructions are already known.
 
 - **Fix:** preserve the appearance outside the defect.
 - **Improve:** change affected controls, layout or hierarchy when required by the UX goal.
