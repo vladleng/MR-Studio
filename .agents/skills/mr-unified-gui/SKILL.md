@@ -7,7 +7,7 @@ description: "Use for designing, improving, redesigning or checking MR Studio, M
 
 ## Scope and design freedom
 
-The current user request and assigned DSH task define **what may change**. Do not treat historical approvals, screenshots, UI tokens, exact dimensions or the current `ui::Theme` as permanent design restrictions. They describe the existing implementation or a useful reference, **not a prohibition on explicitly requested changes**.
+The current user request and, when available, the linked GitHub Issue define **what may change**. Do not treat historical approvals, screenshots, UI tokens, exact dimensions or the current `ui::Theme` as permanent design restrictions. They describe the existing implementation or a useful reference, **not a prohibition on explicitly requested changes**.
 
 Choose the approach from the intent of the request (no special mode command required):
 
@@ -19,7 +19,7 @@ If the user asks for a visible redesign, the implementation must produce a **mea
 
 ## Read only what the task requires
 
-1. Follow the global and project `AGENTS.md`, the assigned DSH task and current local checkout. Use `dsh-task-manager-workflow` **only when interacting with the task journal**. Before editing, check current branch, HEAD and working diff.
+1. Follow the global and project `AGENTS.md`, the linked GitHub Issue if there is one, and the current local checkout. Before editing, check current branch, HEAD and working diff.
 2. Locate the **active** JUCE component, layout code, LookAndFeel/theme and affected binding; verify that the edited component is used by the actual target. Do not mistake a design document, old issue, Gallery concept or unused control for the running UI.
 3. Read **only relevant sections** of `docs/MR_UNIFIED_DESIGN_SYSTEM.md` when shared visual roles or assets matter. It is a reference for design choices, not a mandatory full-document read or a fixed target during redesign.
 4. Use `mr-studio-ui-design-system` only when its detailed JUCE implementation guidance is necessary (geometry, focus, DPI, window behavior). Use `mr-studio-build-test` only for applicable build/test procedures. Do not automatically chain other Skills.
@@ -48,6 +48,6 @@ If the user asks for a visible redesign, the implementation must produce a **mea
    - **Cosmetic only** (color, tint, stroke/background with no geometry, hit-area, layout, bindings, behavior or build-system change): inspect diff and asset/source correctness. No mandatory build, screenshots, GUI smoke or DPI matrix. Build only when an updated executable is requested or technically needed.
    - **Layout or interaction**: build/test the affected local target and changed behavior; check meaningful states, keyboard/pointer/focus, sizing and relevant DPI cases, using available tools. Avoid automatic full CTest, cross-product rebuilds or packaging.
    - **Substantial redesign**: where GUI execution or screenshots are available, compare **before and after on the same target/build/scale** and assess whether the requested change is actually visible and usable. Run only the relevant functional regressions. Do not require a full DPI matrix, vector mockup or Gallery preview unless justified by scope or explicitly requested.
-4. **Report accurately.** Distinguish code changed, build/test PASS, appearance visually verified, and user acceptance. If the actual GUI cannot be run or inspected, mark visual verification **NOT TESTED** and give concise manual acceptance steps; never claim that a code diff proves the new interface looks correct. Record significant results in the DSH task when that work is authorized.
+4. **Report accurately.** Distinguish code changed, build/test PASS, appearance visually verified, and user acceptance. If the actual GUI cannot be run or inspected, mark visual verification **NOT TESTED** and give concise manual acceptance steps; never claim that a code diff proves the new interface looks correct. Record significant results and blockers in the linked GitHub Issue when authorized.
 
-Do not initiate unrelated redesigns, new tasks, Git push/merge or releases from this Skill. Authorization and task state remain governed by project `AGENTS.md` and DSH Task Manager.
+Do not initiate unrelated redesigns, new tasks, Git push/merge or releases from this Skill. Follow project `AGENTS.md` for authorization and acceptance.
