@@ -38,6 +38,8 @@ Development mode: LOCAL
 
 | Skill | Когда нужен |
 | --- | --- |
+| `mr-github-issues` | Только LOCAL: работа с GitHub Issues и нативными Sub-issues. Для локальной работы с задачами используй этот Skill, а не `mr-github-workflow`. |
+| `mr-github-workflow` | Только CLOUD: Issue-first, тематические ветки, PR, проверки GitHub Actions и приёмка. Не загружай в LOCAL. |
 | `mr-studio-build-test` | Выбор и выполнение локальных тестов и сборок, диагностика FAIL, подготовка пакета. |
 | `mr-realtime-audio-safety` | Изменение RT callback, аудиографа, маршрутизации, transport timing, host, recording или межпоточного состояния аудио. |
 | `mr-unified-gui` | Нетривиальная разработка/переработка GUI, иконок, SVG, общих контролов и визуальная оценка. Не обязателен для простой локальной правки. |
