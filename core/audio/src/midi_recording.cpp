@@ -8,7 +8,10 @@ Sample midi_record_sample(Sample head,Sample start,std::uint64_t now,std::uint64
     const auto elapsed=static_cast<long double>(now-stamp)*rate/1000000000.L;
     return head-std::min(head-start,static_cast<Sample>(std::min(elapsed,static_cast<long double>(max_sample))));
 }
-MidiRecorder::MidiRecorder(Sample start,std::size_t note_limit,std::size_t event_limit,std::vector<std::uint16_t> existing_keys):start_(start),end_(start),entries_(capacity),note_limit_(note_limit),event_limit_(event_limit){
+MidiRecorder::MidiRecorder(Sample start,std::size_t note_limit,std::size_t event_limit,std::vector<std::uint16_t> existing_keys,
+                           std::optional<LoopRange> loop):start_(start),loop_(loop),end_(start),entries_(capacity),note_limit_(note_limit),event_limit_(event_limit){
+    if (loop_ && (loop_->start < start_ || loop_->end <= loop_->start || loop_->end > max_sample))
+        throw std::invalid_argument("invalid MIDI recording loop");
     std::sort(existing_keys.begin(),existing_keys.end());existing_keys.erase(std::unique(existing_keys.begin(),existing_keys.end()),existing_keys.end());if(existing_keys.size()>keys_.size()||!note_limit||note_limit>4096||event_limit>8176)throw std::invalid_argument("no MIDI recording capacity");key_count_=existing_keys.size();std::copy(existing_keys.begin(),existing_keys.end(),keys_.begin());
 }
 void MidiRecorder::capture(Sample sample,processing::MidiEvent event) noexcept {
@@ -25,18 +28,36 @@ MidiClip MidiRecorder::finish(const Timeline& time) const {return materialize(ti
 MidiClip MidiRecorder::preview(const Timeline& time) const {const auto count=published_.load(std::memory_order_acquire);return materialize(time,count,end());}
 MidiClip MidiRecorder::materialize(const Timeline& time,std::size_t count,Sample head) const {
     using processing::MidiKind;
-    MidiClip clip;clip.start=time.to_ticks(start_);clip.length=std::max<Tick>(1,time.to_ticks(head)-clip.start);
+    MidiClip clip;clip.start=time.to_ticks(start_);clip.length=std::max<Tick>(1,time.to_ticks(loop_ ? std::min(head,loop_->end) : head)-clip.start);
     auto entries=std::vector<Entry>(entries_.begin(),entries_.begin()+static_cast<std::ptrdiff_t>(count));
     std::stable_sort(entries.begin(),entries.end(),[](const auto& a,const auto& b){return a.sample<b.sample;});
     std::array<std::optional<std::size_t>,2048> open{};
     const auto close=[&](std::size_t key,Tick tick){if(open[key]){auto& note=clip.notes[*open[key]];note.length=std::max<Tick>(0,tick-note.start);open[key].reset();}};
-    for(const auto& entry:entries){const auto& e=entry.event;const auto tick=std::clamp(time.to_ticks(entry.sample)-clip.start,Tick{0},clip.length);const auto key=static_cast<std::size_t>(e.channel)*128+e.data1;
+    const auto loop_length = loop_ ? loop_->end-loop_->start : 0;
+    const auto pass_at = [&](Sample sample) { return loop_ && sample>=loop_->start ? (sample-loop_->start)/loop_length : Sample{0}; };
+    const auto sample_at = [&](Sample sample, Sample pass) { return sample-pass*loop_length; };
+    const auto tick_at = [&](Sample sample) { return std::clamp(time.to_ticks(sample)-clip.start,Tick{0},clip.length); };
+    Sample pass{};
+    for(const auto& entry:entries){
+        const auto entry_pass = pass_at(entry.sample);
+        if (entry_pass != pass) {
+            for (std::size_t key=0; key<open.size(); ++key) close(key,clip.length);
+            pass = entry_pass;
+        }
+        const auto& e=entry.event;
+        const auto tick=tick_at(sample_at(entry.sample,pass));
+        const auto key=static_cast<std::size_t>(e.channel)*128+e.data1;
         if(entry.cut){for(std::size_t k=0;k<open.size();++k)close(k,tick);for(int ch=0;ch<16;++ch){bool held=false;for(const auto& ce:clip.events)if(ce.kind==2&&ce.channel==ch&&ce.data1==64)held=ce.data2>=64;if(held)clip.events.push_back({new_id(),tick,2,ch,64,0});}continue;}
         if(e.kind==MidiKind::note_on){close(key,tick);open[key]=clip.notes.size();clip.notes.push_back({new_id(),tick,1,e.data1,e.data2,e.channel});}
         else if(e.kind==MidiKind::note_off)close(key,tick);
         else {clip.events.push_back({new_id(),tick,static_cast<int>(e.kind),e.channel,e.data1,e.data2});if(e.kind==MidiKind::cc&&(e.data1==120||e.data1==123))for(std::size_t pitch=0;pitch<128;++pitch)close(e.channel*128+pitch,tick);}
     }
-    for(std::size_t key=0;key<open.size();++key)close(key,clip.length);
+    const auto stop_tick = pass_at(head)==pass ? tick_at(sample_at(head,pass)) : clip.length;
+    for(std::size_t key=0;key<open.size();++key)close(key,stop_tick);
+    if (loop_) {
+        std::stable_sort(clip.notes.begin(),clip.notes.end(),[](const auto& a,const auto& b){return a.start<b.start;});
+        std::stable_sort(clip.events.begin(),clip.events.end(),[](const auto& a,const auto& b){return a.start<b.start;});
+    }
     std::erase_if(clip.notes,[](const auto& note){return note.length==0;});
     // Release retained sustain at take end, including unplug/Stop with held pedal.
     for(int channel=0;channel<16;++channel){bool sustain=false;for(const auto& e:clip.events)if(e.channel==channel&&e.kind==2&&e.data1==64)sustain=e.data2>=64;if(sustain)clip.events.push_back({new_id(),clip.length,2,channel,64,0});}

@@ -407,6 +407,28 @@ void recording() {
     rejects([&] { (void)recorder->finish(); });
     rejects([&] { Recorder existing(file.path,48000,0); });
     CHECK(load_wav(file.path).samples == data.samples);
+    {
+        TempFile loop_file;
+        const LoopRange loop{100,106};
+        auto take=std::make_shared<Recorder>(loop_file.path,48000,loop.start,std::vector<std::uint32_t>{0,1},loop);
+        RenderGraph capture;capture.recording=take;
+        RealtimeState initial;initial.sample=loop.start;initial.loop=loop;
+        engine->prepare({48000,2,2,8},capture,initial);
+        transport.play();
+        std::array<float,8> stereo{.125f,-.125f,.25f,-.25f,.375f,-.375f,.5f,-.5f};
+        const auto allocations=allocation_check::count.load(),frees=allocation_check::frees.load();
+        allocation_check::enabled=true;
+        engine->process(stereo.data(),output.data(),4);
+        engine->process(stereo.data(),output.data(),4);
+        allocation_check::enabled=false;
+        CHECK(allocation_check::count.load()==allocations&&allocation_check::frees.load()==frees);
+        CHECK(engine->state().sample==102&&take->status().frames==6);
+        engine->prepare({48000,0,2,8},{});
+        CHECK(take->finish().frames==6);
+        const auto recorded=load_wav(loop_file.path);
+        const std::vector<float> expected{.375f,-.375f,.5f,-.5f,.375f,-.375f,.5f,-.5f,.125f,-.125f,.25f,-.25f};
+        CHECK(recorded.channels==2&&recorded.samples==expected);
+    }
     for (const auto flag : {1U,2U}) {
         TempFile prefix; auto take = std::make_shared<Recorder>(prefix.path,48000,0);
         RenderGraph capture; capture.recording = take;

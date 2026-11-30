@@ -2864,7 +2864,7 @@ audio::RenderGraph Application::render(const audio::DeviceConfig& c,bool retain_
     audio::RenderGraph result;
     result.performance=performance_plan_;result.performance_token=performance_token_;
     result.click=click_settings_;result.click_time=project->time;
-    if(recording())configure_count(result,*project,click_settings_,engine_->state().sample);
+    if(recording())configure_count(result,*project,click_settings_,recording_visible_start_);
     for (const auto& capture : captures_) result.recordings.push_back(capture.recorder);
     for(const auto& capture:midi_captures_){const auto at=std::find(mixer_tracks_.begin(),mixer_tracks_.end(),capture.track);require(at!=mixer_tracks_.end(),"missing MIDI record track");result.midi_recordings.push_back({static_cast<std::size_t>(at-mixer_tracks_.begin()),capture.recorder});}
     result.monitoring = monitoring_;
@@ -3208,7 +3208,6 @@ void Application::start_project_recording(const std::filesystem::path& projects_
     if(!audio){start_recording({});return;}
     require(audio_running()&&device_config_,"connect audio before recording");
     require(audio_name_!="Offline clock (no sound)","recording needs a hardware input; Offline clock cannot record");
-    require(!engine_->state().loop,"turn off loop before recording");
     for(const auto& t:p->tracks)if(track_armed(t.id)){
         if(t.kind==TrackKind::instrument){require(!t.midi_input.empty(),"select a MIDI input for the armed instrument track");continue;}
         const auto inputs=track_inputs(t,default_inputs_);require(!inputs.empty(),"armed track has no selected input");
@@ -3238,7 +3237,6 @@ void Application::start_recording(const std::filesystem::path& destination) {
     sync_arm(); require(!armed_tracks_.empty(),"Arm one or more audio/instrument tracks before recording");
     require(audio_running() && device_config_,"connect audio before recording");
     require(audio_name_ != "Offline clock (no sound)","recording needs a hardware input; Offline clock cannot record");
-    auto position=engine_->state(); require(!position.loop,"turn off loop before recording");
     const auto p=services_.projects->state().project;
     require(p->clips.size()+armed_tracks_.size() <= audio::max_voices && assets_.size()+armed_tracks_.size() <= 128,"no free clip/source capacity for recording");
     std::size_t disk{}, bytes{};
@@ -3256,17 +3254,18 @@ void Application::start_recording(const std::filesystem::path& destination) {
         bytes+=8*8192*inputs.size()*sizeof(float); pending.push_back(std::move(take));
     }
     require(disk+pending.size() <= 32 && bytes <= 256*1024*1024,"no disk voice capacity for recording");
-    device_->stop(); position=engine_->state();if(position.playback==PlaybackState::playing)position.playback=PlaybackState::paused;
+    device_->stop(); auto position=engine_->state();if(position.playback==PlaybackState::playing)position.playback=PlaybackState::paused;
     try {
         recording_error_.clear(); last_take_.clear(); last_takes_.clear(); last_recording_status_={};
+        if (position.loop) position.sample=position.loop->start;
         recording_visible_start_=position.sample;audio::RenderGraph count;configure_count(count,*p,click_settings_,position.sample);
         const auto source_start=position.sample-std::min({position.sample,count.count_frames,Sample{2}*p->sample_rate});
-        for (const auto& take : pending) captures_.push_back({take.track,std::make_shared<audio::Recorder>(take.path,p->sample_rate,source_start,take.selectors)});
+        for (const auto& take : pending) captures_.push_back({take.track,std::make_shared<audio::Recorder>(take.path,p->sample_rate,source_start,take.selectors,position.loop)});
         std::size_t project_notes{},project_events{};for(const auto& clip:p->clips)if(clip.midi){project_notes+=clip.midi->notes.size();project_events+=clip.midi->events.size();}
         for(const auto& id:midi_pending){std::size_t track_notes{},track_events{};std::vector<std::uint16_t> keys;for(const auto& clip:p->clips)if(clip.midi&&clip.track==id){track_notes+=clip.midi->notes.size();track_events+=clip.midi->events.size()+32;for(const auto& event:clip.midi->events)keys.push_back(static_cast<std::uint16_t>((event.kind*16+event.channel)*128+((event.kind==2||event.kind==6)?event.data1:0)));}
             const auto note_limit=std::min<std::size_t>(4096-std::min<std::size_t>(track_notes,4096),(32768-project_notes)/midi_pending.size());
             const auto event_limit=std::min<std::size_t>(8192-std::min<std::size_t>(track_events,8192),(65536-project_events)/midi_pending.size());require(event_limit>48,"no MIDI controller recording capacity");
-            midi_captures_.push_back({id,std::make_shared<audio::MidiRecorder>(source_start,note_limit,std::min<std::size_t>(8144,event_limit-48),std::move(keys))});
+            midi_captures_.push_back({id,std::make_shared<audio::MidiRecorder>(source_start,note_limit,std::min<std::size_t>(8144,event_limit-48),std::move(keys),position.loop)});
         }
         if(!captures_.empty())recording_=captures_.front().recorder;
         engine_->prepare({device_config_->sample_rate,static_cast<std::uint32_t>(device_config_->inputs.size()),static_cast<std::uint32_t>(device_config_->outputs.size()),8192,device_config_->buffer_frames,device_config_->processing_workers},render(*device_config_,true),position);
@@ -3310,7 +3309,7 @@ bool Application::stop_recording() {
             } catch (const std::exception& e) { failure=e.what(); }
         }
         const auto project=services_.projects->state().project;const Timeline time(project->time,project->sample_rate);
-        for(const auto& capture:midi_sessions){if(capture.recorder->end()<=recording_visible_start_)continue;auto data=capture.recorder->finish(time);if(capture.recorder->fault())recording_error_="MIDI recording interrupted (input/queue/capacity); captured prefix retained";if(data.notes.empty()&&data.events.empty())continue;const auto visible=time.to_ticks(recording_visible_start_);data.source_offset=visible-data.start;data.length=std::max(Tick{1},data.length-data.source_offset);data.start=visible;Clip clip;clip.id=new_id();clip.track=capture.track;clip.name="MIDI take";clip.midi=std::move(data);command.clips.push_back(std::move(clip));}
+        for(const auto& capture:midi_sessions){if(capture.recorder->end()<=recording_visible_start_)continue;auto data=capture.recorder->finish(time);if(capture.recorder->fault())recording_error_="MIDI recording interrupted (input/queue/capacity); captured prefix retained";if(data.notes.empty()&&data.events.empty())continue;const auto visible=time.to_ticks(recording_visible_start_);data.source_offset=visible-data.start;data.length=std::max(Tick{1},data.length-data.source_offset);data.start=visible;Clip clip;clip.id=new_id();clip.track=capture.track;clip.name=capture.recorder->loop()?"MIDI recording":"MIDI take";clip.midi=std::move(data);command.clips.push_back(std::move(clip));}
         // Capture sinks have been detached by preparing an empty render graph.
         // A voice-only transition cannot restore that graph's mixer, inserts or MIDI.
         // Rebuild the complete graph while retaining the existing insert runtimes.

@@ -1331,10 +1331,59 @@ void recording() {
     const auto count = app.services().projects->state().project->clips.size();
     app.start_recording(dir.path/"Empty.wav"); CHECK(!app.stop_recording());
     CHECK(app.services().projects->state().project->clips.size() == count && !std::filesystem::exists(dir.path/"Empty.wav"));
-    app.services().transport->set_loop(LoopRange{0,2000});
-    app.engine()->process(input.data(),output.data(),128);
-    rejects([&] { app.start_recording(dir.path/"Loop.wav"); });
-    app.services().transport->set_loop({}); app.engine()->process(input.data(),output.data(),128);
+    {
+        Application loop_app;
+        loop_app.new_project(44100);
+        const auto mic=loop_app.add_audio_track("Loop audio");
+        const auto keys=loop_app.add_instrument_track("Loop MIDI");
+        loop_app.set_track_input(mic,0);
+        loop_app.set_track_armed(mic,true);
+        loop_app.set_midi_input(keys,"fixture:unavailable",-1,false);
+        loop_app.set_track_armed(keys,true);
+        loop_app.connect(std::make_unique<ManualDevice>(),{0,44100,128,{0},{0,1}});
+        const LoopRange record_loop{1000,1230}; // two wraps, both inside a device block
+        loop_app.seek(1100);
+        loop_app.services().transport->set_loop(record_loop);
+        std::array<float,128> loop_input{};
+        std::array<float,256> loop_output{};
+        loop_app.engine()->process(loop_input.data(),loop_output.data(),128);
+        const auto destination=dir.path/"Loop.wav";
+        loop_app.start_recording(destination);
+        const auto engine=loop_app.engine();
+        const auto generation=engine->midi_generation();
+        using processing::MidiKind;
+        std::array<float,230> expected{};
+        for (int block=0;block<4;++block) {
+            const auto kind=block%2==0?MidiKind::note_on:MidiKind::note_off;
+            CHECK(engine->enqueue_live_midi({generation,1,{0,kind,0,static_cast<std::uint8_t>(60+block/2),100}}));
+            loop_input.fill(static_cast<float>(block+1)/8);
+            for (std::size_t f=0;f<loop_input.size();++f)
+                expected[(block*loop_input.size()+f)%expected.size()]=loop_input[f];
+            engine->process(loop_input.data(),loop_output.data(),128);
+            loop_app.poll();
+            CHECK(loop_app.recording()&&engine->state().loop==record_loop);
+        }
+        CHECK(engine->state().sample==1052);
+        const auto preview=loop_app.midi_recording_preview();
+        CHECK(preview.size()==1&&preview.front().midi->notes.size()==2);
+        CHECK(loop_app.stop_recording()&&engine->state().loop==record_loop);
+        CHECK(loop_app.recording_error().empty());
+        const auto project=*loop_app.services().projects->state().project;
+        CHECK(project.clips.size()==2&&project.clips[0].start==record_loop.start&&project.clips[0].length==230);
+        const auto& midi=*project.clips[1].midi;
+        const Timeline time(project.time,project.sample_rate);
+        CHECK(midi.start==time.to_ticks(record_loop.start)&&midi.length==time.to_ticks(record_loop.end)-midi.start);
+        CHECK(midi.notes.size()==2&&midi.notes[0].pitch==60&&midi.notes[1].pitch==61);
+        CHECK(midi.notes[1].start==time.to_ticks(1026)-midi.start);
+        const auto wave=audio::load_wav(destination);
+        CHECK(wave.frames()==230&&std::equal(wave.samples.begin(),wave.samples.end(),expected.begin(),expected.end()));
+        CHECK(loop_app.undo()&&loop_app.services().projects->state().project->clips.empty());
+        CHECK(loop_app.redo()&&*loop_app.services().projects->state().project==project);
+        const auto file=dir.path/"Loop.mrsproject";
+        loop_app.save_project(file);
+        loop_app.open_project(file);
+        CHECK(loop_app.services().projects->state().project->clips[1].midi==midi);
+    }
     const auto stop_start=app.engine()->state().sample;
     app.start_recording(dir.path/"Stop.wav"); app.engine()->process(input.data(),output.data(),128);
     app.stop(); CHECK(!app.recording() && app.services().projects->state().project->clips.size() == count+1);

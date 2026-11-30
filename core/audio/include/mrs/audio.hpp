@@ -434,6 +434,7 @@ private:
     ClickSettings click_;
     bool count_started_{};
     std::uint64_t record_start_ns_{};
+    Sample loop_capture_frames_{}; // device-owned; never wrapped with the playhead
     std::atomic<Sample> published_count_{};
     SpscQueue<LiveMidi,1024> live_midi_queue_;
     SpscQueue<LiveMidi,128> audition_midi_queue_;
