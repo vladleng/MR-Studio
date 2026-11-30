@@ -743,6 +743,7 @@ public:
     void zoom(double);void fit();
     void wheel(float,juce::ModifierKeys,float);
     juce::Rectangle<float> clipRect(const mrs::Clip&) const;
+    bool clipInCollapsedFolder(const mrs::Clip&) const;
     mrs::Tick displaySpacing() const;
     mrs::Tick snapTick(mrs::Tick) const;
     mrs::Sample snapSample(mrs::Sample) const;
@@ -767,6 +768,7 @@ public:
     std::vector<std::vector<std::size_t>> folderMembers;
     std::vector<std::unique_ptr<TrackFolderHeader>> folderHeaders;
     std::vector<int> trackPositions;
+    std::vector<juce::Range<int>> collapsedClipBands;
     void syncFolderChannels();
     int contentHeight{},layoutTrackHeight{};
     std::vector<std::unique_ptr<Strip>> rows;

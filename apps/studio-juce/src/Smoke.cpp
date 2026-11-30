@@ -278,6 +278,71 @@ void trackFolderSmoke(){
         auto bandOutput=juce::File::getCurrentWorkingDirectory().getChildFile("arrange-folder-band.png").createOutputStream();
         check(bandOutput&&bandOutput->setPosition(0)&&bandOutput->truncate().wasOk()&&juce::PNGImageFormat().writeImageToStream(image,*bandOutput),"collapsed band preview export");
     }
+    {
+        d.app.new_project();d.setWorkspace(mrs::desktop::Workspace::arrange);
+        d.setSize(1400,1100);d.snap=false;
+        const auto closedTrack=d.app.add_instrument_track("Closed A");
+        const auto secondClosedTrack=d.app.add_instrument_track("Closed B");
+        const auto openTrack=d.app.add_instrument_track("Open member");
+        const auto outsideTrack=d.app.add_instrument_track("Outside");
+        const auto firstFolder=d.app.create_track_folder("First collapsed",{closedTrack});
+        const auto secondFolder=d.app.create_track_folder("Second collapsed",{secondClosedTrack});
+        d.app.create_track_folder("Expanded",{openTrack});
+        d.app.update_track_folder(firstFolder,"First collapsed",true);
+        d.app.update_track_folder(secondFolder,"Second collapsed",true);
+        const std::array clipIds{
+            d.app.create_midi_clip(closedTrack,0),d.app.create_midi_clip(secondClosedTrack,0),
+            d.app.create_midi_clip(openTrack,0),d.app.create_midi_clip(outsideTrack,0)};
+        d.refresh(true);
+        view.horizontal=0;
+        view.vertical=0;
+        view.resized();
+        const auto storedClip=[&](const mrs::Id& clipId) {
+            const auto snapshot=d.project();
+            return *std::find_if(snapshot->clips.begin(),snapshot->clips.end(),[&](const auto& item){return item.id==clipId;});
+        };
+        const auto mouse=[&](juce::Point<float> position,juce::Point<float> origin,int mods) {
+            const auto eventTime=juce::Time::getCurrentTime();
+            return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),position,juce::ModifierKeys(mods),
+                1,0,0,0,0,&view,&view,eventTime,origin,eventTime,1,position!=origin);
+        };
+        constexpr auto button=juce::ModifierKeys::leftButtonModifier;
+        const auto first=view.clipRect(storedClip(clipIds[0])).getCentre();
+        const auto last=view.clipRect(storedClip(clipIds[3])).getCentre();
+        check(view.clipAt(first)==clipIds[0]&&view.clipAt(last)==clipIds[3],
+            "collapsed band shares clip hit testing with regular lanes");
+        const auto move=[&](juce::Point<float> origin) {
+            const auto destination=origin.translated(48.f,0.f);
+            view.mouseDown(mouse(origin,origin,button));
+            view.mouseDrag(mouse(destination,origin,button));
+            view.mouseUp(mouse(destination,origin,0));
+        };
+        move(first);
+        check(storedClip(clipIds[0]).midi->start>0&&storedClip(clipIds[0]).track==closedTrack
+            &&storedClip(clipIds[1]).midi->start==0,"move one clip in a collapsed folder preserves its track");
+        d.action(10);
+        check(storedClip(clipIds[0]).midi->start==0,"Undo single collapsed clip move");
+
+        const juce::Point<float> from{static_cast<float>(view.left+1),view.clipRect(storedClip(clipIds[0])).getY()-1};
+        const auto to=last.translated(20.f,1.f);
+        view.mouseDown(mouse(from,from,button));
+        view.mouseDrag(mouse(to,from,button));
+        view.mouseUp(mouse(to,from,0));
+        check(d.selectedClips.size()==clipIds.size(),"one marquee selects collapsed folders, open folder and outside clip");
+        for(const auto& clipId:clipIds)check(d.selectedClips.contains(clipId.value),"mixed marquee retains every clip id");
+        move(first);
+        const auto commonStart=storedClip(clipIds[0]).midi->start;
+        const std::array trackIds{closedTrack,secondClosedTrack,openTrack,outsideTrack};
+        check(commonStart>0,"mixed group moves from a collapsed clip");
+        for(std::size_t k=0;k<clipIds.size();++k){
+            const auto member=storedClip(clipIds[k]);
+            check(member.track==trackIds[k]&&member.midi->start==commonStart,"group move retains tracks and distance");
+        }
+        d.action(10);
+        for(const auto& clipId:clipIds)check(storedClip(clipId).midi->start==0,"one Undo restores the folder group");
+        d.action(11);
+        for(const auto& clipId:clipIds)check(storedClip(clipId).midi->start==commonStart,"one Redo moves the folder group");
+    }
 }
 void arrangeAudioSmoke(){
     const auto check=[](bool ok,const char* text){if(!ok)throw std::runtime_error(text);};

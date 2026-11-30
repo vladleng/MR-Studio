@@ -1980,7 +1980,7 @@ public:
     bool keyPressed(const juce::KeyPress& k) override{if(k==juce::KeyPress::returnKey||k==juce::KeyPress::spaceKey){toggle();return true;}return false;}
 };
 void Arrangement::rebuildFolderLayout(){
-    const auto p=owner.project();trackPositions.assign(p->tracks.size(),-1);folderRows.clear();folderHeaders.clear();folderMembers.clear();contentHeight=0;layoutTrackHeight=trackHeight;
+    const auto p=owner.project();trackPositions.assign(p->tracks.size(),-1);collapsedClipBands.assign(p->tracks.size(),{});folderRows.clear();folderHeaders.clear();folderMembers.clear();contentHeight=0;layoutTrackHeight=trackHeight;
     // A Bus linked to a folder is that folder's channel, so it never becomes a
     // second row at the end of the track list.
     std::set<std::string> linked;
@@ -1999,14 +1999,29 @@ void Arrangement::rebuildFolderLayout(){
         FolderRow row;row.folder=*f;row.y=contentHeight;row.depth=task.depth;row.height=36;
         if(f->bus){const auto at=std::find_if(p->tracks.begin(),p->tracks.end(),[&](const auto& t){return t.id==*f->bus&&t.kind==mrs::TrackKind::bus;});
             if(at!=p->tracks.end()){row.channel=static_cast<int>(at-p->tracks.begin());row.height=trackHeight;trackPositions[static_cast<std::size_t>(row.channel)]=contentHeight;}}
+        auto& members=folderMembers.emplace_back();
+        for(std::size_t t=0;t<p->tracks.size();++t){
+            auto parent=p->tracks[t].folder;
+            for(std::size_t n=0;parent&&n<p->folders.size();++n){
+                if(*parent==f->id){members.push_back(t);break;}
+                const auto ancestor=std::find_if(p->folders.begin(),p->folders.end(),[&](const auto& item){return item.id==*parent;});
+                if(ancestor==p->folders.end())break;
+                parent=ancestor->parent;
+            }
+        }
+        if(f->collapsed&&!members.empty()){
+            // Keep each member separately hittable, even in a dense folder.
+            const auto count=static_cast<int>(members.size());
+            row.height=std::max(row.height,6+count*3);
+            const auto usable=row.height-6;
+            for(int member=0;member<count;++member){
+                const auto top=row.y+3+member*usable/count;
+                const auto bottom=row.y+3+(member+1)*usable/count-1;
+                collapsedClipBands[members[static_cast<std::size_t>(member)]]={top,bottom};
+            }
+        }
         folderRows.push_back(row);contentHeight+=row.height;
         if(!f->collapsed){const auto next=children(f->id,task.depth+1);tasks.insert(tasks.end(),next.rbegin(),next.rend());}}
-    // Descendant tracks per folder row, for the collapsed aggregate preview.
-    folderMembers.resize(folderRows.size());
-    for(std::size_t i=0;i<folderRows.size();++i){const auto id=folderRows[i].folder.id;
-        for(std::size_t t=0;t<p->tracks.size();++t){auto parent=p->tracks[t].folder;
-            for(std::size_t n=0;parent&&n<p->folders.size();++n){if(*parent==id){folderMembers[i].push_back(t);break;}
-                const auto f=std::find_if(p->folders.begin(),p->folders.end(),[&](const auto& v){return v.id==*parent;});if(f==p->folders.end())break;parent=f->parent;}}}
     for(std::size_t i=0;i<folderRows.size();++i){if(folderRows[i].channel>=0)continue;auto component=std::make_unique<TrackFolderHeader>(*this,owner,folderRows[i]);rowsBody.addAndMakeVisible(*component);folderRows[i].header=static_cast<int>(folderHeaders.size());folderHeaders.push_back(std::move(component));}
 }
 void Arrangement::syncFolderChannels(){
@@ -2094,7 +2109,7 @@ juce::MouseCursor bracketCursor(bool right,bool stretch=false){
 }
 juce::MouseCursor noteTrimCursor(bool right){return bracketCursor(right);}
 int Arrangement::edgeAt(const mrs::Clip& c,juce::Point<float> point) const{
-    const auto r=clipRect(c);if(!r.contains(point))return 0;
+    const auto r=clipRect(c);if(clipInCollapsedFolder(c)||!r.contains(point))return 0;
     const auto l=point.x-r.getX(),right=r.getRight()-point.x;
     return std::min(l,right)<7.f?(l<=right?-1:1):0;
 }
@@ -2210,8 +2225,32 @@ mrs::Sample Arrangement::seekSampleAt(float x) const{
     if(captured)return *captured;
     return raw;
 }
-juce::Rectangle<float> Arrangement::clipRect(const mrs::Clip& c) const{int index=0;for(const auto& t:owner.project()->tracks){if(t.id==c.track)break;++index;}
-    const auto p=owner.project();const mrs::Timeline t(p->time,p->sample_rate);const double rate=p->sample_rate;const auto start=mrs::clip_start(c,t),end=mrs::clip_end(c,t);return {static_cast<float>(left+start/rate*pixelsPerSecond-horizontal),static_cast<float>(headerHeight()+trackY(index)-vertical+1),juce::jmax(2.f,static_cast<float>((end-start)/rate*pixelsPerSecond)),static_cast<float>(trackHeight-2)};}
+bool Arrangement::clipInCollapsedFolder(const mrs::Clip& clip) const {
+    const auto p=owner.project();
+    const auto track=std::find_if(p->tracks.begin(),p->tracks.end(),[&](const auto& row){return row.id==clip.track;});
+    const auto index=static_cast<std::size_t>(track-p->tracks.begin());
+    return track!=p->tracks.end()&&index<collapsedClipBands.size()&&!collapsedClipBands[index].isEmpty();
+}
+juce::Rectangle<float> Arrangement::clipRect(const mrs::Clip& clip) const {
+    const auto p=owner.project();
+    const auto track=std::find_if(p->tracks.begin(),p->tracks.end(),[&](const auto& row){return row.id==clip.track;});
+    const auto index=static_cast<std::size_t>(track-p->tracks.begin());
+    if(track==p->tracks.end()||index>=trackPositions.size())return {};
+    auto y=trackPositions[index]+1;
+    auto height=trackHeight-2;
+    if(trackPositions[index]<0){
+        const auto band=collapsedClipBands[index];
+        if(band.isEmpty())return {};
+        y=band.getStart();
+        height=band.getLength();
+    }
+    const mrs::Timeline time(p->time,p->sample_rate);
+    const double rate=p->sample_rate;
+    const auto start=mrs::clip_start(clip,time),end=mrs::clip_end(clip,time);
+    return {static_cast<float>(left+start/rate*pixelsPerSecond-horizontal),
+        headerHeight()+y-vertical,juce::jmax(2.f,static_cast<float>((end-start)/rate*pixelsPerSecond)),
+        static_cast<float>(height)};
+}
 std::optional<mrs::LoopRange> Arrangement::rememberedLoop() const {
     return loopProject.lock()==owner.app.services().projects?customLoop:std::nullopt;
 }
@@ -2255,20 +2294,8 @@ void Arrangement::paint(juce::Graphics& g){g.fillAll(juce::Colour(arrangementCan
     for(std::size_t i=0;i<folderRows.size();++i){const auto& row=folderRows[i];const int y=headerHeight()+row.y-static_cast<int>(vertical);const int height=row.height;
         g.setColour(row.channel<0?juce::Colour(panel):juce::Colour(surface).withAlpha(.45f));g.fillRect(left,y,getWidth()-left,height-1);
         g.setColour(juce::Colour(outline));g.drawHorizontalLine(y+height-1,static_cast<float>(left),static_cast<float>(getWidth()));
-        // Collapsed folder: its members stay audible and visible as compressed
-        // bands. This is presentation only, so clips remain non-interactive.
-        if(!row.folder.collapsed||i>=folderMembers.size()||folderMembers[i].empty())continue;
-        const auto& members=folderMembers[i];const int usable=juce::jmax(4,height-6);
-        const int bands=juce::jmax(1,juce::jmin(static_cast<int>(members.size()),usable/4));
-        const int bandHeight=juce::jmax(2,usable/bands-1);
-        for(std::size_t m=0;m<members.size();++m){const auto& track=p->tracks[members[m]];
-            const int band=static_cast<int>(m*static_cast<std::size_t>(bands)/members.size());
-            const int bandTop=y+3+band*(usable/bands);
-            if(bandTop+bandHeight>y+height-2)continue;
-            for(const auto& c:p->clips){if(c.track!=track.id)continue;const auto r=clipRect(c);if(r.getRight()<left||r.getX()>static_cast<float>(getWidth()))continue;
-                const juce::Rectangle<float> bar{r.getX(),static_cast<float>(bandTop),r.getWidth(),static_cast<float>(bandHeight)};
-                g.setColour(juce::Colour(0xff000000|c.color.value_or(track.color.value_or(ObjectPalette::defaultClip))).withAlpha(.55f));g.fillRoundedRectangle(bar,2.f);
-                g.setColour(juce::Colour(outline).withAlpha(.65f));g.drawRoundedRectangle(bar.reduced(.25f),2.f,.5f);}}
+        if(!row.folder.collapsed||folderMembers[i].empty())continue;
+        const auto& members=folderMembers[i];
         if(height>=24){const auto caption=juce::String(static_cast<int>(members.size()))+(members.size()==1?" track":" tracks");
             const auto chip=juce::Rectangle<float>(static_cast<float>(getWidth()-66),static_cast<float>(y+3),60.f,static_cast<float>(juce::jmin(16,height-8)));
             g.setColour(juce::Colour(panel).withAlpha(.88f));g.fillRoundedRectangle(chip,2.f);
@@ -2289,7 +2316,17 @@ void Arrangement::paint(juce::Graphics& g){g.fillAll(juce::Colour(arrangementCan
         if(stretching)c=stretchDrag->preview;
         const auto midi=c.midi?c.midi:stored.midi;
         const auto defaultColor=owner.assetSkin()?ObjectPalette::defaultClip:((c.id==owner.selectedClip||owner.selectedClips.contains(c.id.value))?0x3266ac:0x294d7e);
-        auto r=clipRect(c);if(!r.intersects(getLocalBounds().toFloat()))continue;g.setColour(juce::Colour(0xff000000|c.color.value_or(defaultColor)).withAlpha(arrangeClipFillAlpha));g.fillRoundedRectangle(r,cornerRadius);if(c.id==owner.selectedClip||owner.selectedClips.contains(c.id.value)){g.setColour(owner.selectionColour().withAlpha(.10f));g.fillRoundedRectangle(r,cornerRadius);}g.setColour((c.id==owner.selectedClip||owner.selectedClips.contains(c.id.value))?owner.selectionColour():juce::Colour(outline));g.drawRoundedRectangle(r.reduced(.5f),cornerRadius,borderWidth);g.setColour(juce::Colour(primaryText));
+        auto r=clipRect(c);if(!r.intersects(getLocalBounds().toFloat()))continue;
+        if(clipInCollapsedFolder(c)){
+            const auto track=std::find_if(p->tracks.begin(),p->tracks.end(),[&](const auto& item){return item.id==c.track;});
+            const bool selected=c.id==owner.selectedClip||owner.selectedClips.contains(c.id.value);
+            const auto color=c.color.value_or(track->color.value_or(ObjectPalette::defaultClip));
+            g.setColour(juce::Colour(0xff000000|color).withAlpha(selected?.85f:.55f));g.fillRoundedRectangle(r,2.f);
+            g.setColour(selected?owner.selectionColour():juce::Colour(outline).withAlpha(.65f));
+            g.drawRoundedRectangle(r.reduced(.25f),2.f,selected?1.f:.5f);
+            continue;
+        }
+        g.setColour(juce::Colour(0xff000000|c.color.value_or(defaultColor)).withAlpha(arrangeClipFillAlpha));g.fillRoundedRectangle(r,cornerRadius);if(c.id==owner.selectedClip||owner.selectedClips.contains(c.id.value)){g.setColour(owner.selectionColour().withAlpha(.10f));g.fillRoundedRectangle(r,cornerRadius);}g.setColour((c.id==owner.selectedClip||owner.selectedClips.contains(c.id.value))?owner.selectionColour():juce::Colour(outline));g.drawRoundedRectangle(r.reduced(.5f),cornerRadius,borderWidth);g.setColour(juce::Colour(primaryText));
         const auto clipInk=owner.assetSkin()?ObjectPalette::ink(c.color.value_or(defaultColor),arrangeClipFillAlpha,arrangementCanvas):c.color&&juce::Colour(0xff000000|*c.color).getPerceivedBrightness()>.65f?juce::Colour(0xff16212a):juce::Colour(primaryText);g.setColour(clipInk);
         if(owner.assetSkin()){
             juce::Graphics::ScopedSaveState clipScope(g);g.reduceClipRegion(r.toNearestInt().reduced(1));
@@ -2350,8 +2387,8 @@ void Arrangement::paint(juce::Graphics& g){g.fillAll(juce::Colour(arrangementCan
         }
     }
     {juce::Graphics::ScopedSaveState save(g);g.reduceClipRegion(juce::Rectangle<int>(left,headerHeight(),getWidth()-left,getHeight()-headerHeight()));for(const auto& rect:midiDropRects()){g.setColour(owner.selectionColour().withAlpha(.25f));g.fillRoundedRectangle(rect,cornerRadius);g.setColour(owner.selectionColour().withAlpha(.8f));g.drawRoundedRectangle(rect.reduced(.5f),cornerRadius,1.f);g.drawText("MIDI",rect.toNearestInt().withHeight(20).reduced(5,0),juce::Justification::left);}}
-    for(const auto& c:owner.recordingPreview){auto r=clipRect(c);g.setColour(juce::Colour(0xff683741).withAlpha(.72f));g.fillRoundedRectangle(r,cornerRadius);g.setColour(juce::Colours::salmon);g.drawRoundedRectangle(r.reduced(.5f),cornerRadius,borderWidth);g.drawText("Recording MIDI",r.toNearestInt().withHeight(20).reduced(5,0),juce::Justification::left);g.saveState();g.reduceClipRegion(r.toNearestInt().reduced(1));for(const auto& n:c.midi->notes){const auto begin=std::max(n.start,c.midi->source_offset),end=std::min(n.start+n.length,c.midi->source_offset+c.midi->length);if(begin>=end)continue;const float x=static_cast<float>(left+static_cast<double>(time.to_samples(c.midi->start+begin-c.midi->source_offset))/p->sample_rate*pixelsPerSecond-horizontal);const float width=static_cast<float>(static_cast<double>(time.to_samples(c.midi->start+end-c.midi->source_offset)-time.to_samples(c.midi->start+begin-c.midi->source_offset))/p->sample_rate*pixelsPerSecond);g.fillRect(x,r.getY()+25+(127-n.pitch)/127.f*juce::jmax(1.f,r.getHeight()-32),juce::jmax(2.f,width),3.f);}g.restoreState();}
-    for(const auto& preview:owner.audioRecordingPreview){auto r=clipRect(preview.clip);g.setColour(juce::Colour(0xff683741).withAlpha(.72f));g.fillRoundedRectangle(r,cornerRadius);g.setColour(juce::Colours::salmon);g.drawRoundedRectangle(r.reduced(.5f),cornerRadius,borderWidth);g.drawText("Recording audio",r.toNearestInt().withHeight(20).reduced(5,0),juce::Justification::left);if(preview.waveform)drawRecordingWaveform(g,*preview.waveform,r.withTrimmedTop(22),p->sample_rate/pixelsPerSecond,static_cast<double>(preview.clip.source_offset));}
+    for(const auto& c:owner.recordingPreview){auto r=clipRect(c);g.setColour(juce::Colour(0xff683741).withAlpha(.72f));g.fillRoundedRectangle(r,cornerRadius);g.setColour(juce::Colours::salmon);g.drawRoundedRectangle(r.reduced(.5f),cornerRadius,borderWidth);if(clipInCollapsedFolder(c))continue;g.drawText("Recording MIDI",r.toNearestInt().withHeight(20).reduced(5,0),juce::Justification::left);g.saveState();g.reduceClipRegion(r.toNearestInt().reduced(1));for(const auto& n:c.midi->notes){const auto begin=std::max(n.start,c.midi->source_offset),end=std::min(n.start+n.length,c.midi->source_offset+c.midi->length);if(begin>=end)continue;const float x=static_cast<float>(left+static_cast<double>(time.to_samples(c.midi->start+begin-c.midi->source_offset))/p->sample_rate*pixelsPerSecond-horizontal);const float width=static_cast<float>(static_cast<double>(time.to_samples(c.midi->start+end-c.midi->source_offset)-time.to_samples(c.midi->start+begin-c.midi->source_offset))/p->sample_rate*pixelsPerSecond);g.fillRect(x,r.getY()+25+(127-n.pitch)/127.f*juce::jmax(1.f,r.getHeight()-32),juce::jmax(2.f,width),3.f);}g.restoreState();}
+    for(const auto& preview:owner.audioRecordingPreview){auto r=clipRect(preview.clip);g.setColour(juce::Colour(0xff683741).withAlpha(.72f));g.fillRoundedRectangle(r,cornerRadius);g.setColour(juce::Colours::salmon);g.drawRoundedRectangle(r.reduced(.5f),cornerRadius,borderWidth);if(clipInCollapsedFolder(preview.clip))continue;g.drawText("Recording audio",r.toNearestInt().withHeight(20).reduced(5,0),juce::Justification::left);if(preview.waveform)drawRecordingWaveform(g,*preview.waveform,r.withTrimmedTop(22),p->sample_rate/pixelsPerSecond,static_cast<double>(preview.clip.source_offset));}
     if(selecting){g.setColour((owner.assetSkin()?owner.selectionColour():juce::Colours::skyblue).withAlpha(.12f));g.fillRect(selectionBox);g.setColour(owner.assetSkin()?owner.selectionColour():juce::Colours::skyblue);g.drawRect(selectionBox,1.f);}
     g.restoreState();
 }
@@ -2465,7 +2502,7 @@ void Arrangement::mouseDown(const juce::MouseEvent& e){
         shiftRemove=e.mods.isShiftDown()&&!copyDrag&&selection.contains(c->id.value);
         if(e.mods.isShiftDown())selection.insert(c->id.value);else if(!selection.contains(c->id.value))selection={c->id.value};
         owner.activateClip(c->id);owner.selectedClips=std::move(selection);if(owner.app.recording())return;
-        if(!c->midi&&!copyDrag&&!e.mods.isShiftDown()&&(!owner.standaloneLive||owner.app.engine()->state().playback!=mrs::PlaybackState::playing)){const auto r=clipRect(*c);const auto width=r.getWidth();const auto xIn=r.getX()+juce::jlimit(6.f,juce::jmax(6.f,width-6),static_cast<float>(static_cast<double>(c->fade_in)/c->length*width));const auto xOut=r.getRight()-juce::jlimit(6.f,juce::jmax(6.f,width-6),static_cast<float>(static_cast<double>(c->fade_out)/c->length*width));
+        if(!clipInCollapsedFolder(*c)&&!c->midi&&!copyDrag&&!e.mods.isShiftDown()&&(!owner.standaloneLive||owner.app.engine()->state().playback!=mrs::PlaybackState::playing)){const auto r=clipRect(*c);const auto width=r.getWidth();const auto xIn=r.getX()+juce::jlimit(6.f,juce::jmax(6.f,width-6),static_cast<float>(static_cast<double>(c->fade_in)/c->length*width));const auto xOut=r.getRight()-juce::jlimit(6.f,juce::jmax(6.f,width-6),static_cast<float>(static_cast<double>(c->fade_out)/c->length*width));
             if(width>=24&&std::abs(e.position.y-(r.getY()+26))<=5&&(std::abs(e.position.x-xIn)<=5||std::abs(e.position.x-xOut)<=5)){
                 fadeOriginal=*c;fadeStore=owner.app.services().projects;fadeRight=std::abs(e.position.x-xOut)<std::abs(e.position.x-xIn);fadeInPreview=c->fade_in;fadeOutPreview=c->fade_out;drag.reset();dragGroup.clear();repaint();return;}}
 
@@ -2481,12 +2518,15 @@ void Arrangement::mouseDrag(const juce::MouseEvent& e){
     if(rulerLoop){updateRulerLoop(e.position.x);repaint();return;}
     if(stretchDrag){updateStretchDrag(e.position.x,owner.snap&&!e.mods.isShiftDown());repaint();return;}
     if(selectingAudioRange&&selectedAudioRange){for(const auto& c:owner.project()->clips)if(c.id==selectedAudioRange->clip){const auto end=std::clamp(sampleAt(e.position.x)-c.start,mrs::Sample{0},c.length);selectedAudioRange->offset=std::min(audioRangeAnchor,end);selectedAudioRange->length=std::max(mrs::Sample{1},std::abs(end-audioRangeAnchor));}repaint();return;}
-    if(drag&&!trim&&!drag->midi&&dragGroup.size()==1&&!owner.standaloneLive){const auto p=owner.project();const auto target=trackAt(e.position.y);if(e.x>=left&&target>=0&&target<static_cast<int>(p->tracks.size())&&p->tracks[static_cast<std::size_t>(target)].kind==mrs::TrackKind::instrument&&e.getDistanceFromDragStart()>=2){transcriptionDrop=true;dragTrack=p->tracks[static_cast<std::size_t>(target)].id;dragStart=sampleAt(e.position.x);dragMoved=true;setMouseCursor(juce::MouseCursor::CopyingCursor);setTooltip(juce::String::fromUTF8("Convert stem to MIDI · Instrument Track"));repaint();return;}transcriptionDrop=false;}
+    if(drag&&!trim&&!drag->midi&&dragGroup.size()==1&&!owner.standaloneLive&&!clipInCollapsedFolder(*drag)){const auto p=owner.project();const auto target=trackAt(e.position.y);if(e.x>=left&&target>=0&&target<static_cast<int>(p->tracks.size())&&p->tracks[static_cast<std::size_t>(target)].kind==mrs::TrackKind::instrument&&e.getDistanceFromDragStart()>=2){transcriptionDrop=true;dragTrack=p->tracks[static_cast<std::size_t>(target)].id;dragStart=sampleAt(e.position.x);dragMoved=true;setMouseCursor(juce::MouseCursor::CopyingCursor);setTooltip(juce::String::fromUTF8("Convert stem to MIDI · Instrument Track"));repaint();return;}transcriptionDrop=false;}
     if(fadeOriginal){const auto r=clipRect(*fadeOriginal);const auto frames=static_cast<mrs::Sample>(std::llround(static_cast<double>(fadeRight?r.getRight()-e.position.x:e.position.x-r.getX())/static_cast<double>(juce::jmax(1.f,r.getWidth()))*static_cast<double>(fadeOriginal->length)));if(fadeRight)fadeOutPreview=std::clamp(frames,mrs::Sample{0},fadeOriginal->length);else fadeInPreview=std::clamp(frames,mrs::Sample{0},fadeOriginal->length);repaint();return;}if(rulerSeeking){if(e.x>=left&&e.y>=0&&e.y<20)owner.run([&]{owner.app.seek(seekSampleAt(e.position.x));});return;}if(selecting){selectionBox=juce::Rectangle<float>(selectionOrigin,e.position).getIntersection(juce::Rectangle<float>(static_cast<float>(left),static_cast<float>(headerHeight()),static_cast<float>(getWidth()-left),static_cast<float>(getHeight()-headerHeight())));owner.selectedClips=selectionBase;owner.selectedClip=selectionBase.empty()?std::nullopt:std::optional<mrs::Id>{mrs::Id{*selectionBase.begin()}};for(const auto& c:owner.project()->clips)if(clipRect(c).intersects(selectionBox)){owner.selectedClips.insert(c.id.value);if(!owner.selectedClip)owner.selectedClip=c.id;}repaint();return;}if(!drag)return;
     const auto p=owner.project();const mrs::Timeline time(p->time,p->sample_rate);auto delta=static_cast<mrs::Sample>((e.x-dragX)/pixelsPerSecond*p->sample_rate);if(trim){updateTrim(delta,owner.snap&&!e.mods.isShiftDown());repaint();return;}if(!trim){mrs::Sample low=-mrs::max_sample,high=mrs::max_sample;for(const auto& c:dragGroup){const auto start=mrs::clip_start(c,time);low=std::max(low,-start);high=std::min(high,mrs::max_sample-mrs::clip_end(c,time));}delta=std::clamp(delta,low,high);if(owner.snap&&!e.mods.isShiftDown()){const auto snapped=sampleAt(static_cast<float>(left+static_cast<double>(drag->start+delta)/p->sample_rate*pixelsPerSecond-horizontal));delta=std::clamp(snapped-drag->start,low,high);}}dragStart=juce::jmax<mrs::Sample>(0,drag->start+delta);
-    const auto anchor=std::find_if(p->tracks.begin(),p->tracks.end(),[&](const auto& t){return t.id==drag->track;});if(anchor==p->tracks.end()){keyPressed(juce::KeyPress(juce::KeyPress::escapeKey));return;}const int targetIndex=trackAt(e.position.y);if(targetIndex<0)return;
+    dragMoved=dragMoved||std::abs(e.x-dragX)>=2;
+    if(clipInCollapsedFolder(*drag)){repaint();return;}
+
+    const auto anchor=std::find_if(p->tracks.begin(),p->tracks.end(),[&](const auto& t){return t.id==drag->track;});if(anchor==p->tracks.end()){keyPressed(juce::KeyPress(juce::KeyPress::escapeKey));return;}const int targetIndex=trackAt(e.position.y);if(targetIndex<0){repaint();return;}
     // A folder's Bus row is a channel, not a clip lane: keep the last valid target.
-    if(targetIndex<static_cast<int>(p->tracks.size())&&p->tracks[static_cast<std::size_t>(targetIndex)].kind==mrs::TrackKind::bus)return;int wanted=targetIndex-static_cast<int>(anchor-p->tracks.begin()),low=0,high=static_cast<int>(p->tracks.size())-1;if(!dragGroup.empty()){low=-static_cast<int>(p->tracks.size());high=static_cast<int>(p->tracks.size());for(const auto& c:dragGroup){const auto t=std::find_if(p->tracks.begin(),p->tracks.end(),[&](const auto& item){return item.id==c.track;});const int at=static_cast<int>(t-p->tracks.begin());low=std::max(low,-at);high=std::min(high,static_cast<int>(p->tracks.size())-1-at);}}dragTrackDelta=std::clamp(wanted,low,high);dragTrack=p->tracks[static_cast<std::size_t>(static_cast<int>(anchor-p->tracks.begin())+dragTrackDelta)].id;dragMoved=dragMoved||std::abs(e.x-dragX)>=2||dragTrackDelta!=0;repaint();
+    if(targetIndex<static_cast<int>(p->tracks.size())&&p->tracks[static_cast<std::size_t>(targetIndex)].kind==mrs::TrackKind::bus){repaint();return;}int wanted=targetIndex-static_cast<int>(anchor-p->tracks.begin()),low=0,high=static_cast<int>(p->tracks.size())-1;if(!dragGroup.empty()){low=-static_cast<int>(p->tracks.size());high=static_cast<int>(p->tracks.size());for(const auto& c:dragGroup){const auto t=std::find_if(p->tracks.begin(),p->tracks.end(),[&](const auto& item){return item.id==c.track;});const int at=static_cast<int>(t-p->tracks.begin());low=std::max(low,-at);high=std::min(high,static_cast<int>(p->tracks.size())-1-at);}}dragTrackDelta=std::clamp(wanted,low,high);dragTrack=p->tracks[static_cast<std::size_t>(static_cast<int>(anchor-p->tracks.begin())+dragTrackDelta)].id;dragMoved=dragMoved||std::abs(e.x-dragX)>=2||dragTrackDelta!=0;repaint();
 }
 void Arrangement::mouseUp(const juce::MouseEvent& e){
     if(rulerLoop){
