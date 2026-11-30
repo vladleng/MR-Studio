@@ -1,13 +1,6 @@
 #pragma once
 #include <juce_core/juce_core.h>
 #include <filesystem>
-#include <vector>
-#if JUCE_WINDOWS
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
 
 namespace ui::live {
 // A saved explicit choice is authoritative. In automatic mode inspect link
@@ -22,19 +15,7 @@ inline bool sameLiveExecutable(const juce::File& a,const juce::File& b) {
         std::filesystem::path(a.getFullPathName().toWideCharPointer()),
         std::filesystem::path(b.getFullPathName().toWideCharPointer()),ec);
 }
-inline juce::String expandLiveLinkTarget(juce::String value) {
-#if JUCE_WINDOWS
-    if(value.containsChar('%')){
-        const auto required=ExpandEnvironmentStringsW(value.toWideCharPointer(),nullptr,0);
-        if(required>0&&required<=32768){
-            std::vector<wchar_t> expanded(required);
-            const auto written=ExpandEnvironmentStringsW(value.toWideCharPointer(),expanded.data(),required);
-            if(written>0&&written<=required)value=juce::String(expanded.data());
-        }
-    }
-#endif
-    return value;
-}
+juce::String expandLiveLinkTarget(juce::String value);
 inline juce::Array<juce::File> liveLaunchTargets(const juce::String& preference,
                                                const juce::Array<juce::File>& desktops) {
     juce::Array<juce::File> result;

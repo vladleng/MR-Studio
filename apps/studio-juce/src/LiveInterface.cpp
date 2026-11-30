@@ -8,9 +8,31 @@
 #include "LiveClipEdit.h"
 #include "LiveMedia.h"
 #include "LiveLaunch.h"
+#include <vector>
 #if JUCE_WINDOWS
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 #include <shlobj.h>
 #endif
+
+namespace ui::live {
+// Keep Windows SDK macros out of shared UI headers.
+juce::String expandLiveLinkTarget(juce::String value) {
+#if JUCE_WINDOWS
+    if(value.containsChar('%')){
+        const auto required=ExpandEnvironmentStringsW(value.toWideCharPointer(),nullptr,0);
+        if(required>0&&required<=32768){
+            std::vector<wchar_t> expanded(required);
+            const auto written=ExpandEnvironmentStringsW(value.toWideCharPointer(),expanded.data(),required);
+            if(written>0&&written<=required)value=juce::String(expanded.data());
+        }
+    }
+#endif
+    return value;
+}
+} // namespace ui::live
 
 namespace {
 // B1: switch-phase timings for the local diagnostic journal. UI thread only.
@@ -812,18 +834,18 @@ void Desktop::launchLive(const juce::File &file, bool create) {
         return;
     }
     // Do not disconnect audio until the user chooses a verified executable.
-    juce::PopupMenu menu;menu.setLookAndFeel(&theme);
+    juce::PopupMenu launchMenu;launchMenu.setLookAndFeel(&theme);
     if(targets.isEmpty())
-        menu.addSectionHeader(view.liveExecutable.isNotEmpty()?"Saved MR Live path unavailable":"No valid MR Live desktop shortcut found");
+        launchMenu.addSectionHeader(view.liveExecutable.isNotEmpty()?"Saved MR Live path unavailable":"No valid MR Live desktop shortcut found");
     else{
-        menu.addSectionHeader("Choose the MR Live installation");
-        for(int i=0;i<targets.size();++i)menu.addItem(i+1,targets[i].getFullPathName());
-        menu.addSeparator();
+        launchMenu.addSectionHeader("Choose the MR Live installation");
+        for(int i=0;i<targets.size();++i)launchMenu.addItem(i+1,targets[i].getFullPathName());
+        launchMenu.addSeparator();
     }
     const auto browse=targets.size()+1;
-    menu.addItem(browse,"Choose MR Live.exe...");
+    launchMenu.addItem(browse,"Choose MR Live.exe...");
     juce::Component::SafePointer<Desktop> safe(this);
-    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this),
+    launchMenu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this),
         [safe,file,create,targets,browse](int selected){
             if(!safe||selected==0)return;
             safe->run([&]{
