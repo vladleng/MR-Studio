@@ -51,6 +51,7 @@ struct ViewSettings {
     bool channelInspector{};int channelInspectorWidth{288}; // UI-only dock for the selected channel.
     bool liveRestoreLastShow{true};
     juce::String lastLiveShow;
+    juce::String liveExecutable; // explicit Studio launch preference; empty means desktop auto-discovery
     juce::String lastStudioOneShow; // Last validated .show import source; never part of project data.
     double liveUiZoom{}, liveMenuOpacity{.9}, liveWindowOpacity{1.};
     // Global timeline zoom is a view factor: it never enters the show document,
@@ -67,6 +68,7 @@ struct ViewSettings {
         auto* object=new juce::DynamicObject;
         object->setProperty("liveRestoreLastShow",liveRestoreLastShow);object->setProperty("lastLiveShow",lastLiveShow);
         object->setProperty("lastStudioOneShow",lastStudioOneShow);
+        object->setProperty("liveExecutable",liveExecutable);
         object->setProperty("liveContextStyleVersion",1);object->setProperty("liveUiZoom",liveUiZoom);object->setProperty("liveMenuOpacity",liveMenuOpacity);object->setProperty("liveWindowOpacity",liveWindowOpacity);
         object->setProperty("liveMixerHeight",liveMixerHeight);
         object->setProperty("liveMixerFaderHeight",liveMixerFaderHeight);
@@ -119,6 +121,7 @@ struct ViewSettings {
         if(value["separationModel"].isString())result.separationModel=value["separationModel"].toString().substring(0,128);
         result.lastLiveShow=value["lastLiveShow"].toString().substring(0,32768);
         result.lastStudioOneShow=value["lastStudioOneShow"].toString().substring(0,32768);
+        if(value["liveExecutable"].isString())result.liveExecutable=value["liveExecutable"].toString().substring(0,32768);
         if(value.hasProperty("liveMixerHeight")) {const auto h=value["liveMixerHeight"];
             if(!h.isInt() || static_cast<int>(h)<180 || static_cast<int>(h)>1600)
                 throw std::runtime_error("Invalid Live mixer dock height");

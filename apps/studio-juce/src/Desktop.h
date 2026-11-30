@@ -108,6 +108,8 @@ public:
     void newLiveShow();
     void createLive(const juce::File&);
     void launchLive(const juce::File&,bool create);
+    void launchLiveExecutable(const juce::File&,bool create,const juce::File&);
+    void setLiveExecutable(const juce::File&);
     bool standaloneLive{};
     std::function<void(const juce::File&,bool)> liveLaunchOverride;
     void selectLiveProject(int);

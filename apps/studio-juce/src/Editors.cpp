@@ -674,6 +674,18 @@ public:
         }else if(name=="Plugins"){
             action("VST3 catalogue","Scan folder...",[this]{juce::Component::SafePointer<Desktop> safe(&owner);owner.choose(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectDirectories,[safe](const auto& f){if(safe)safe->run([&]{safe->scan(f);});});});
             note.setText("Scanning uses the existing VST3 catalogue and plugin browser.",juce::dontSendNotification);
+        }else if(name=="MR Live"){
+            const auto updateNote=[this]{
+                note.setText(owner.view.liveExecutable.isEmpty()?"Automatic: find MR Live desktop shortcuts.": "Selected: "+owner.view.liveExecutable,juce::dontSendNotification);
+            };
+            action("MR Live executable","Choose MR Live.exe...",[this,updateNote]{
+                juce::Component::SafePointer<Desktop> safe(&owner);
+                juce::Component::SafePointer<PreferenceUtilityPage> page(this);
+                owner.choose(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles,
+                    [safe,page,updateNote](const auto& executable){if(safe){safe->setLiveExecutable(executable);if(page)updateNote();}},"*.exe");
+            });
+            action("Launch selection","Use desktop shortcuts",[this,updateNote]{owner.setLiveExecutable({});updateNote();});
+            updateNote();
         }else if(name=="Time / Pitch"){
             auto& c=choice("Preparation workers");c.addItem("Auto ("+juce::String(static_cast<int>(mrs::desktop::Application::stretch_worker_limit(0,std::thread::hardware_concurrency())))+" workers)",1);
             for(int n=1;n<=16;++n)c.addItem(juce::String(n),n+1);
@@ -728,7 +740,7 @@ private:
 class PreferencesPanel final : public juce::Component {
 public:
     explicit PreferencesPanel(Desktop& desktop,const juce::String& requested):owner(desktop){
-        addPage("Audio");addPage("MIDI");addPage("Plugins");addPage("Time / Pitch");
+        addPage("Audio");addPage("MIDI");addPage("Plugins");addPage("Time / Pitch");addPage("MR Live");
 #if defined(MRS_TRANSCRIPTION_UI)
         addPage("Audio-to-MIDI");
 #endif

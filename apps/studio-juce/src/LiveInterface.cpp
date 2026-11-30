@@ -7,6 +7,10 @@
 #include "LivePerformanceEdit.h"
 #include "LiveClipEdit.h"
 #include "LiveMedia.h"
+#include "LiveLaunch.h"
+#if JUCE_WINDOWS
+#include <shlobj.h>
+#endif
 
 namespace {
 // B1: switch-phase timings for the local diagnostic journal. UI thread only.
@@ -771,6 +775,28 @@ void Desktop::editLiveItemView(const juce::String &id, const juce::Identifier &k
     if (live::sameShowValue(prior, updatedView)) return;
     performLiveValuePatch("Item "+key.toString(),{"performance","arrangement",id},updatedView,live::EditImpact::timeline);
 }
+namespace {
+juce::Array<juce::File> liveDesktopFolders() {
+    juce::Array<juce::File> result;
+    result.addIfNotAlreadyThere(juce::File::getSpecialLocation(juce::File::userDesktopDirectory));
+#if JUCE_WINDOWS
+    // Ask Windows for the actual personal and common filesystem Desktop,
+    // including Known Folder redirection (e.g. OneDrive).
+    for(const int folder:{CSIDL_DESKTOPDIRECTORY,CSIDL_COMMON_DESKTOPDIRECTORY}){
+        wchar_t path[MAX_PATH]{};
+        if(SUCCEEDED(SHGetFolderPathW(nullptr,folder,nullptr,SHGFP_TYPE_CURRENT,path)))
+            result.addIfNotAlreadyThere(juce::File(juce::String(path)));
+    }
+#endif
+    return result;
+}
+}
+void Desktop::setLiveExecutable(const juce::File& executable) {
+    if(executable!=juce::File()&&!live::validLiveExecutable(executable))
+        throw std::runtime_error("Select an existing MR Live.exe");
+    view.liveExecutable=executable==juce::File()?juce::String():executable.getFullPathName();
+    saveSettings();
+}
 void Desktop::launchLive(const juce::File &file, bool create) {
     if (liveLaunchOverride) {
         liveLaunchOverride(file, create);
@@ -778,17 +804,49 @@ void Desktop::launchLive(const juce::File &file, bool create) {
     }
     if (standaloneLive)
         throw std::runtime_error("MR Live is already running");
-    if (app.recording())
-        throw std::runtime_error("Stop recording before launching MR Live");
-    // Resolve the user's stable desktop shortcut each time, so changing
-    // Studio's build location cannot silently select an older Live binary.
-    const auto shortcut=juce::File::getSpecialLocation(juce::File::userDesktopDirectory).getChildFile("MR Live.lnk");
-    if(!shortcut.existsAsFile())
-        throw std::runtime_error("Create the MR Live.lnk shortcut on your desktop, pointing to the desired MR Live.exe");
-    const auto target=shortcut.getNativeLinkedTarget();
-    const auto executable=juce::File::isAbsolutePath(target)?juce::File(target):shortcut.getLinkedTarget();
-    if(!executable.existsAsFile()||!executable.getFileName().equalsIgnoreCase("MR Live.exe"))
-        throw std::runtime_error("The desktop MR Live shortcut does not point to an existing MR Live.exe. Update the shortcut and retry.");
+    if (app.recording()||app.export_active())
+        throw std::runtime_error("Stop recording or export before launching MR Live");
+    const auto targets=live::liveLaunchTargets(view.liveExecutable,liveDesktopFolders());
+    if(targets.size()==1){
+        launchLiveExecutable(file,create,targets[0]);
+        return;
+    }
+    // Do not disconnect audio until the user chooses a verified executable.
+    juce::PopupMenu menu;menu.setLookAndFeel(&theme);
+    if(targets.isEmpty())
+        menu.addSectionHeader(view.liveExecutable.isNotEmpty()?"Saved MR Live path unavailable":"No valid MR Live desktop shortcut found");
+    else{
+        menu.addSectionHeader("Choose the MR Live installation");
+        for(int i=0;i<targets.size();++i)menu.addItem(i+1,targets[i].getFullPathName());
+        menu.addSeparator();
+    }
+    const auto browse=targets.size()+1;
+    menu.addItem(browse,"Choose MR Live.exe...");
+    juce::Component::SafePointer<Desktop> safe(this);
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this),
+        [safe,file,create,targets,browse](int selected){
+            if(!safe||selected==0)return;
+            safe->run([&]{
+                if(selected==browse){
+                    safe->choose(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles,
+                        [safe,file,create](const juce::File& executable){
+                            if(!safe)return;
+                            safe->setLiveExecutable(executable);
+                            safe->launchLiveExecutable(file,create,executable);
+                        },"*.exe");
+                }else if(selected>0&&selected<=targets.size()){
+                    const auto executable=targets[selected-1];
+                    safe->setLiveExecutable(executable);
+                    safe->launchLiveExecutable(file,create,executable);
+                }
+            });
+        });
+}
+void Desktop::launchLiveExecutable(const juce::File& file,bool create,const juce::File& executable) {
+    if(standaloneLive||app.recording()||app.export_active())
+        throw std::runtime_error("Stop recording or export before launching MR Live from Studio");
+    if(!live::validLiveExecutable(executable))
+        throw std::runtime_error("The selected MR Live.exe is no longer available. Choose it again.");
     const bool session = app.audio_name() != "Offline clock (no sound)" && app.audio_name() != "Disconnected";
     app.pause();
     app.disconnect();

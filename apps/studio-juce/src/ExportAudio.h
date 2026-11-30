@@ -1,6 +1,7 @@
 #pragma once
 #include "Desktop.h"
 #include "LiveStudioExportContext.h"
+#include "ObjectPalette.h"
 #include <algorithm>
 #include <cmath>
 #include <chrono>
@@ -20,11 +21,28 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
     const bool liveExport;
     juce::Component trackList;
     juce::Viewport trackViewport;
+    static juce::Colour stemTrackColour(const mrs::Track& track){
+        return juce::Colour(0xff000000|track.color.value_or(ObjectPalette::defaultClip));
+    }
+    class StemColourStrip final : public juce::Component {
+    public:
+        explicit StemColourStrip(juce::Colour c):colour(c){setInterceptsMouseClicks(false,false);}
+        void paint(juce::Graphics& g)override{g.fillAll(colour);}
+        const juce::Colour colour;
+    };
     struct StemRow {
         mrs::Id id;
         std::unique_ptr<juce::ToggleButton> toggle;
         bool eligible{};
+        std::unique_ptr<StemColourStrip> strip;
     };
+    void layoutStemRows(int rowHeight){
+        for(std::size_t i=0;i<stemRows.size();++i){
+            const auto y=static_cast<int>(i)*rowHeight;
+            stemRows[i].strip->setBounds(4,y+3,5,rowHeight-6);
+            stemRows[i].toggle->setBounds(14,y,std::max(1,trackList.getWidth()-18),rowHeight);
+        }
+    }
     std::vector<StemRow> stemRows;
     juce::Label trackHeading;
     juce::TextButton selectAll{"All"},selectNone{"None"};
@@ -382,8 +400,9 @@ public:
                 auto toggle=std::make_unique<juce::ToggleButton>(title);
                 toggle->setEnabled(eligible);
                 toggle->onClick=[this]{updateRange();};
-                trackList.addAndMakeVisible(*toggle);
-                stemRows.push_back({track.id,std::move(toggle),eligible});
+                auto strip=std::make_unique<StemColourStrip>(stemTrackColour(track));
+                trackList.addAndMakeVisible(*strip);trackList.addAndMakeVisible(*toggle);
+                stemRows.push_back({track.id,std::move(toggle),eligible,std::move(strip)});
             }
             selectAll.onClick=[this]{setAllTracks(true);};selectNone.onClick=[this]{setAllTracks(false);};
             start.setButtonText("Export Item");
@@ -508,8 +527,7 @@ public:
                 selectAll.setBounds(tracks.removeFromRight(64));trackHeading.setBounds(tracks);
                 trackViewport.setBounds(area.reduced(0,3));
                 trackList.setSize(std::max(1,trackViewport.getWidth()-18),std::max(1,static_cast<int>(stemRows.size())*26));
-                for(std::size_t i=0;i<stemRows.size();++i)
-                    stemRows[i].toggle->setBounds(4,static_cast<int>(i)*26,std::max(1,trackList.getWidth()-8),26);
+                layoutStemRows(26);
             }
             return;
         }
@@ -546,8 +564,7 @@ public:
             area.removeFromTop(4);
             trackViewport.setBounds(area.removeFromTop(std::max(0,area.getHeight()-124)));
             trackList.setSize(std::max(1,trackViewport.getWidth()-18),std::max(1,static_cast<int>(stemRows.size())*30));
-            for(std::size_t i=0;i<stemRows.size();++i)
-                stemRows[i].toggle->setBounds(4,static_cast<int>(i)*30,std::max(1,trackList.getWidth()-8),30);
+            layoutStemRows(30);
         }
         area.removeFromTop(6);operation.setBounds(area.removeFromTop(25));bar.setBounds(area.removeFromTop(15));metrics.setBounds(area.removeFromTop(25));detail.setBounds(area);
     }

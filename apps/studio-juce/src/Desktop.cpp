@@ -25,6 +25,7 @@
 #include "LiveWorkspace.h"
 #include "LiveLayout.h"
 #include "LiveMedia.h"
+#include "LiveLaunch.h"
 #include "WaveformView.h"
 #include <fstream>
 #include <charconv>
@@ -670,7 +671,11 @@ void Desktop::choose(int chooserOptions,std::function<void(const juce::File&)> c
     if(showFiles && (chooserOptions&juce::FileBrowserComponent::saveMode) && liveFile!=juce::File() &&
        liveFile.getParentDirectory().getFileName()==liveFile.getFileNameWithoutExtension())
         initial=liveFile.getParentDirectory().getParentDirectory();
-    chooser=std::make_unique<juce::FileChooser>(standaloneLive?"MR Live":"Moon River Studio",initial,pattern,true);
+    if(pattern=="*.exe"){
+        initial=juce::File::isAbsolutePath(view.liveExecutable)?juce::File(view.liveExecutable):juce::File::getSpecialLocation(juce::File::userDesktopDirectory);
+        if(!initial.exists())initial=juce::File::getSpecialLocation(juce::File::userDesktopDirectory);
+    }
+    chooser=std::make_unique<juce::FileChooser>(pattern=="*.exe"?"Choose MR Live.exe":standaloneLive?"MR Live":"Moon River Studio",initial,pattern,true);
     juce::Component::SafePointer<Desktop> safe(this);
     chooser->launchAsync(chooserOptions,[safe,callback=std::move(callback)](const juce::FileChooser& result){
         if(safe && result.getResult()!=juce::File())safe->run([&]{callback(result.getResult());});
@@ -2918,6 +2923,41 @@ void exportAudioSmoke(){
         ~TemporaryDirectory(){root.deleteRecursively();}
     } temp;
     check(temp.root.createDirectory().wasOk(),"create export smoke directory");
+    // Real Windows .lnk fixtures, independent of the machine's actual desktop.
+    {
+        const auto personal=temp.root.getChildFile("Personal Desktop");
+        const auto common=temp.root.getChildFile("Public Desktop");
+        const auto first=temp.root.getChildFile("First/MR Live.exe");
+        const auto second=temp.root.getChildFile("Second/MR Live.exe");
+        const auto wrong=temp.root.getChildFile("Other.exe");
+        check(personal.createDirectory().wasOk()&&common.createDirectory().wasOk()&&
+              first.getParentDirectory().createDirectory().wasOk()&&second.getParentDirectory().createDirectory().wasOk()&&
+              first.replaceWithText("fixture")&&second.replaceWithText("fixture")&&wrong.replaceWithText("fixture"),
+              "#439 Create shortcut target fixtures");
+        const juce::Array<juce::File> roots{personal,common};
+        check(live::liveLaunchTargets({},roots).isEmpty(),"#439 No shortcut requires manual selection");
+        check(first.createShortcut("",common.getChildFile("Concert application.lnk"))&&
+              wrong.createShortcut("",personal.getChildFile("MR Live.lnk")),
+              "#439 Create real shortcuts with arbitrary names");
+        auto targets=live::liveLaunchTargets({},roots);
+        check(targets.size()==1&&live::sameLiveExecutable(targets[0],first),"#439 Resolve public desktop link by executable, not shortcut name");
+        check(first.createShortcut("",personal.getChildFile("Alternate link.lnk")),
+              "#439 Create duplicate desktop shortcut");
+        check(live::liveLaunchTargets({},roots).size()==1,"#439 Duplicate links to same install are unambiguous");
+        check(second.createShortcut("",personal.getChildFile("Another version.lnk")),
+              "#439 Create second install shortcut");
+        check(live::liveLaunchTargets({},roots).size()==2,"#439 Multiple installs require selection");
+        targets=live::liveLaunchTargets(first.getFullPathName(),roots);
+        check(targets.size()==1&&targets[0]==first,"#439 Explicit launch preference wins");
+        ViewSettings settings;settings.liveExecutable=first.getFullPathName();
+        check(ViewSettings::decode(settings.encode()).liveExecutable==settings.liveExecutable,
+              "#439 MR Live path preference roundtrip");
+        check(first.deleteFile(),"#439 Remove target of stale shortcut");
+        check(live::liveLaunchTargets(settings.liveExecutable,roots).isEmpty(),
+              "#439 Stale explicit choice must not silently select another install");
+        targets=live::liveLaunchTargets({},roots);
+        check(targets.size()==1&&live::sameLiveExecutable(targets[0],second),"#439 Automatic discovery ignores missing targets");
+    }
     {
         mrs::Project musical;musical.sample_rate=48000;
         musical.time.tempos={{0,100.},{4*mrs::ppq,120.},{16*mrs::ppq,90.}};
@@ -2943,7 +2983,9 @@ void exportAudioSmoke(){
         writer.capture(tone.data()+first,1,static_cast<std::uint32_t>(std::min<std::size_t>(4096,tone.size()-first)),first);
      writer.finish();}
     Desktop d(true);
-    d.app.import_wav(sourcePath);d.refresh(true);d.showProjectHome(false);
+    d.app.import_wav(sourcePath);
+    d.app.set_track_color(d.project()->tracks.front().id,0x25a7cd);
+    d.refresh(true);d.showProjectHome(false);
     d.view.exportFormat=1;d.view.exportRange=1;
     d.action(Desktop::exportAudioAction);
     check(d.exportWindow&&d.exportWindow->isVisible(),"File menu opens export window");
@@ -2977,10 +3019,19 @@ void exportAudioSmoke(){
     check(d.exportWindow&&d.exportWindow->isVisible(),"File menu opens stem export window");
     auto* stems=dynamic_cast<ExportAudioPanel*>(d.exportWindow->getContentComponent());
     check(stems&&stems->liveExport&&stems->stemRows.size()==1&&stems->directMode(),"stem mode defaults to existing Show");
+    auto uncoloured=d.project()->tracks.front();uncoloured.color.reset();
+    check(ExportAudioPanel::stemTrackColour(uncoloured)==juce::Colour(0xff000000|ObjectPalette::defaultClip),
+          "#439 Uncoloured source uses the existing track palette default");
+    const auto& swatch=stems->stemRows.front();
+    check(swatch.strip->colour==juce::Colour(0xff25a7cd)&&swatch.strip->getWidth()==5&&
+          swatch.strip->getRight()<=swatch.toggle->getX()&&swatch.strip->getHeight()<swatch.toggle->getHeight(),
+          "#439 Stem colour matches source and is left of the checkbox");
     stems->liveDestination.setSelectedId(2,juce::sendNotificationSync);
     check(!stems->start.isEnabled(),"empty stem selection disables export");
     stems->selectAll.onClick();check(stems->selectedTracks().size()==1&&stems->start.isEnabled(),"All selects eligible tracks");
     stems->selectNone.onClick();check(stems->selectedTracks().empty()&&!stems->start.isEnabled(),"None clears selection");
+    check(swatch.strip->colour==juce::Colour(0xff25a7cd)&&swatch.strip->isVisible(),
+          "#439 Deselection keeps track colour visible");
     stems->selectAll.onClick();
     check(!stems->trackViewport.getBounds().isEmpty()&&!stems->stemRows[0].toggle->getBounds().isEmpty(),"stem list layout");
     stems->folder.setText(temp.root.getFullPathName(),false);
