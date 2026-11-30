@@ -64,6 +64,47 @@ inline void editProtocol() {
             case 2:++changed.mix;break;case 3:++changed.fold;break;case 4:++changed.playback;break;default:++changed.patch;break;}
         check(!budget.get(changed),"Every persisted edit domain invalidates a stale byte count");
     }
+    {
+        // JUCE 9 compares DynamicObjects/arrays by value in setProperty.
+        // Preparing a drop must not mutate the published Show or bypass Undo.
+        auto orderState=empty();
+        const auto firstItem=addItem(orderState,"A");
+        const auto lastItem=addItem(orderState,"Z");
+        insertEntry(orderState,firstItem);insertEntry(orderState,lastItem);
+        const auto listId=orderState["activeSetlist"].toString();
+        const auto originalOrder=orderState.clone();
+        const auto originalEntries=activeSetlist(orderState)["entries"];
+        const auto firstEntry=originalEntries[0]["id"].toString();
+        const auto lastEntry=originalEntries[1]["id"].toString();
+        const auto insertPatch=setlistDropPatch(orderState,listId,"item",{},lastItem,firstEntry,false);
+        check(insertPatch.changed()&&sameShowValue(orderState,originalOrder)&&originalEntries.size()==2,
+              "#438 preparing repeat insertion leaves the source untouched and creates an Undo patch");
+        const auto inserted=insertPatch.apply(orderState,true);
+        const auto insertedEntries=activeSetlist(inserted)["entries"];
+        check(insertedEntries.size()==3&&insertedEntries[0]["itemId"].toString()==lastItem&&
+              insertedEntries[0]["id"].toString()!=lastEntry&&insertedEntries[2]["id"].toString()==lastEntry,
+              "#438 repeated Item keeps distinct Setlist entry identities");
+        check(sameShowValue(insertPatch.apply(inserted,false),orderState)&&
+              sameShowValue(insertPatch.apply(insertPatch.apply(inserted,false),true),inserted),
+              "#438 repeated insertion supports Undo and Redo");
+        const auto reorderPatch=setlistDropPatch(orderState,listId,"entry",lastEntry,{},firstEntry,false);
+        check(reorderPatch.changed()&&sameShowValue(orderState,originalOrder),
+              "#438 preparing reorder must not mutate the source");
+        const auto reorderedList=reorderPatch.apply(orderState,true);
+        check(activeSetlist(reorderedList)["entries"][0]["id"].toString()==lastEntry&&
+              sameShowValue(reorderPatch.apply(reorderedList,false),orderState),
+              "#438 reorder preserves entry identity and is Undoable");
+        const auto browserPatches=browserMovePatches(orderState,lastItem,false,firstItem,BrowserDropMode::before);
+        check(!browserPatches.empty()&&sameShowValue(orderState,originalOrder),
+              "#438 Browser draft must detach equal row arrays before mutation");
+        auto reorderedBrowser=orderState;
+        for(const auto& change:browserPatches)reorderedBrowser=change.apply(reorderedBrowser,true);
+        check(browserSiblings(reorderedBrowser,{}).front().id==lastItem,
+              "#438 Browser patch places the Item in the requested slot");
+        for(auto it=browserPatches.rbegin();it!=browserPatches.rend();++it)
+            reorderedBrowser=it->apply(reorderedBrowser,false);
+        check(sameShowValue(reorderedBrowser,orderState),"#438 Browser order Undo restores the source");
+    }
     const auto containerPatch=valuePatch(state,{"performance","newContainer"},juce::JSON::parse("{\"value\":1}"));
     auto containerModel=containerPatch.apply(state,true);
     auto mutableLeaf=containerModel["performance"]["newContainer"];

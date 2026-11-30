@@ -871,6 +871,10 @@ class LiveTimeline final : public juce::Component, public juce::DragAndDropTarge
         PatchGesture subChooserTarget;
         void paint(juce::Graphics &g) override {
             parent.paintItems(g);
+            if(editing&&clipEditing&&clipDropY>=lanesTop){
+                g.setColour(liveReferenceTokens().colour(invalid?ColourRole::error:ColourRole::focus));
+                g.drawRect(juce::Rectangle<int>{editingItem.bounds.getX()+2,clipDropY+3,juce::jmax(1,editingItem.bounds.getWidth()-4),rowHeight-6},2);
+            }
             paintPatchSelection(g);
             paintPatchPreview(g);
             if(guideY>=0){g.setColour(liveReferenceTokens().colour(ColourRole::focus));g.drawVerticalLine(juce::roundToInt(guideX),static_cast<float>(guideY+4),static_cast<float>(guideY+rowHeight-4));}
@@ -1202,7 +1206,10 @@ class LiveTimeline final : public juce::Component, public juce::DragAndDropTarge
                 }
                 finishPatchEdit();return;
             }
-            if(editing)finishEdit();
+            if(editing){
+                if(clipEditing&&event.getDistanceFromDragStart()>3)previewEdit(event);
+                finishEdit();
+            }
         }
         bool patchHitTest(juce::Point<int> position, PatchGesture &out) const {
             if(position.y<lanesTop)return false;
@@ -1946,6 +1953,8 @@ class LiveTimeline final : public juce::Component, public juce::DragAndDropTarge
                 editingItem=item;dragStart=event.position.x;dragPosition=dragStart;dragScreenX=static_cast<float>(event.getScreenPosition().x);
                 const auto screenPoint=event.getScreenPosition().toFloat();
                 screenUnits=getLocalPoint(nullptr,screenPoint.translated(1.f,0.f)).x-getLocalPoint(nullptr,screenPoint).x;
+                clipOriginLaneY=lanesTop+((event.y-lanesTop)/rowHeight)*rowHeight;
+                clipDropY=-1;clipDropChannel.clear();
                 viewKey.clear();copy=false;invalid=false;clipEditing=true;editing=true;repaint();return true;
             }return false;
         }
@@ -1985,8 +1994,8 @@ class LiveTimeline final : public juce::Component, public juce::DragAndDropTarge
             hoveredPatchMode=PatchGesture::Mode::none;repaint();
         }
         bool scissors{},clipEditing{};
-        juce::String clipItem,clipStem,clipSelection;
-        double clipSourceBars{};int clipEdge{},guideY{-1};float guideX{};
+        juce::String clipItem,clipStem,clipSelection,clipDropChannel;
+        double clipSourceBars{};int clipEdge{},guideY{-1},clipOriginLaneY{-1},clipDropY{-1};float guideX{};
         bool beginEdit(const juce::MouseEvent &event) {
             for (const auto &item : parent.items) {
                 if(!item.bounds.contains(event.getPosition()) || (item.collapsed && event.y>=headerHeight))continue;
@@ -2054,6 +2063,24 @@ class LiveTimeline final : public juce::Component, public juce::DragAndDropTarge
                 parent.layout();parent.playhead.update();repaint();
                 return;
             }
+            // Vertical drag moves the entire WAV binding without a time shift.
+            if(clipEditing&&!clipEdge){
+                const int y=event.y>=lanesTop?lanesTop+((event.y-lanesTop)/rowHeight)*rowHeight:-1;
+                if(y!=clipOriginLaneY){
+                    clipDropChannel.clear();clipDropY=y;invalid=true;
+                    const auto* lane=parent.laneAt(event.y);
+                    if(lane&&!lane->container&&editingItem.bounds.contains(event.getPosition())){
+                        try{
+                            live::validatePlaybackLaneMove(originalState,clipItem,clipStem,lane->channel);
+                            clipDropChannel=lane->channel;invalid=false;
+                            setTooltip("Move stem and all its regions to this lane");
+                        }catch(const std::exception& error){setTooltip(juce::String::fromUTF8(error.what()));}
+                    }
+                    parent.state=originalState;
+                    parent.layout();parent.playhead.update();repaint();return;
+                }
+                clipDropChannel.clear();clipDropY=-1;
+            }
             const auto snappedMusicalDelta=live::barSnap(delta);
             if(!clipEditing && lastMusicalPreviewDelta &&
                *lastMusicalPreviewDelta==snappedMusicalDelta)return;
@@ -2090,7 +2117,7 @@ class LiveTimeline final : public juce::Component, public juce::DragAndDropTarge
             }catch(const std::exception &e){invalid=true;setTooltip(juce::String::fromUTF8(e.what()));repaint();}
         }
         void finishEdit() {
-            const bool changed=std::abs(dragPosition-dragStart)>=1.f && !invalid;
+            const bool changed=(std::abs(dragPosition-dragStart)>=1.f||(clipEditing&&clipDropChannel.isNotEmpty())) && !invalid;
             if(viewKey.isNotEmpty()) {
                 const double result=previewViewValue;
                 const double initial=viewKey=="lead"?editingItem.lead:viewKey=="start"?editingItem.start:editingItem.bars;
@@ -2127,7 +2154,10 @@ class LiveTimeline final : public juce::Component, public juce::DragAndDropTarge
             }
             parent.owner.run([&]{
                 if(clipEditing){
-                    parent.owner.setLivePlaybackRegions(clipItem,clipStem,
+                    if(clipDropChannel.isNotEmpty()){
+                        parent.owner.moveLivePlaybackLane(clipItem,clipStem,clipDropChannel);
+                        clipStem=live::playbackStemForChannel(parent.owner.liveDocument->interfaceState,clipItem,clipDropChannel);
+                    }else parent.owner.setLivePlaybackRegions(clipItem,clipStem,
                         live::playbackRegions(next,clipItem,live::playbackStem(next,clipItem,clipStem)),"Edit Playback region");
                 }else parent.owner.setLiveMusicalRows(selectedItem,selectedLane==live::MusicalLane::sections,
                                                       live::musicalRows(next,selectedItem,selectedLane));

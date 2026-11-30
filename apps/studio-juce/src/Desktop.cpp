@@ -25,6 +25,7 @@
 #include "LiveWorkspace.h"
 #include "LiveLayout.h"
 #include "LiveMedia.h"
+#include "LiveLaunch.h"
 #include "WaveformView.h"
 #include <fstream>
 #include <charconv>
@@ -511,10 +512,11 @@ void Desktop::reconnectDevice(bool session){if(testing||(!session&&!prefs.reconn
 #endif
 }
 void Desktop::openFile(const juce::File& f){if(!standaloneLive&&!testing&&f.hasFileExtension("mrlive")){launchLive(f,false);return;}if(standaloneLive&&!f.hasFileExtension("mrlive"))throw std::runtime_error("MR Live opens .mrlive show documents");mrs::diagnostics::event("project_open_begin "+f.getFullPathName().toStdString());const bool session=app.audio_name()!="Offline clock (no sound)"&&app.audio_name()!="Disconnected";closeEditors();cancelPreview();if(f.hasFileExtension("mrlive")){
+    auto nextLease=(!liveShowLease||!liveShowLease->matches(f))?std::make_unique<live::LiveShowLease>(f):nullptr;
     auto showState=LiveDocument::read(f);if(standaloneLive&&!showState.projects.empty())throw std::runtime_error("This development show uses obsolete Studio project references");
     if(showState.active>=0)app.open_project(path(showState.projects.at(static_cast<std::size_t>(showState.active))));else app.new_project(session?prefs.rate:48000);
-    livePlaybackItem.clear();livePlaybackFile.clear();liveDocument=std::move(showState);liveFile=f;prepareLiveInterface(true);app.workspace(mrs::desktop::Workspace::live);
-}else{const bool leavingLive=liveDocument.has_value()||app.workspace()==mrs::desktop::Workspace::live;app.open_project(path(f));liveDocument.reset();liveFile=juce::File();prepareLiveInterface(false);if(leavingLive)app.workspace(mrs::desktop::Workspace::arrange);}
+    livePlaybackItem.clear();livePlaybackFile.clear();liveDocument=std::move(showState);liveFile=f;if(nextLease)liveShowLease=std::move(nextLease);prepareLiveInterface(true);app.workspace(mrs::desktop::Workspace::live);
+}else{const bool leavingLive=liveDocument.has_value()||app.workspace()==mrs::desktop::Workspace::live;app.open_project(path(f));liveDocument.reset();liveFile=juce::File();liveShowLease.reset();prepareLiveInterface(false);if(leavingLive)app.workspace(mrs::desktop::Workspace::arrange);}
 resetDevice();selectedClip.reset();selectedTrack.reset();remember();refresh(true);arrangement->fit();showProjectHome(false);reconnectDevice(session);if(liveDocument&&liveDocument->active<0)liveEmptyRevision=std::pair{app.services().projects->state().revision,app.graphs()->state().revision};else liveEmptyRevision.reset();mrs::diagnostics::event("project_open_end");}
 bool Desktop::transientLiveRuntime() const{
     if(!standaloneLive || !liveDocument || !liveDocument->projects.empty())return false;
@@ -551,7 +553,9 @@ void Desktop::createLive(const juce::File& requested){
         throw std::runtime_error("Show destination exists; choose a new Show name");
     const auto media=root.getChildFile("Media");
     bool madeMedia=false;
+    std::unique_ptr<live::LiveShowLease> nextLease;
     try {
+        nextLease=std::make_unique<live::LiveShowLease>(file);
         madeMedia=std::filesystem::create_directory(path(media));
         if(!madeMedia)throw std::runtime_error("Cannot create Show Media directory");
         showState.write(file);
@@ -564,7 +568,7 @@ void Desktop::createLive(const juce::File& requested){
         throw;
     }
     const bool session=app.audio_name()!="Offline clock (no sound)"&&app.audio_name()!="Disconnected";
-    closeEditors();cancelPreview();app.new_project(session?prefs.rate:48000);liveDocument=std::move(showState);liveFile=file;prepareLiveInterface(true);
+    closeEditors();cancelPreview();app.new_project(session?prefs.rate:48000);liveDocument=std::move(showState);liveFile=file;liveShowLease=std::move(nextLease);prepareLiveInterface(true);
     resetDevice();app.workspace(mrs::desktop::Workspace::live);remember();refresh(true);showProjectHome(false);reconnectDevice(session);
     liveEmptyRevision=std::pair{app.services().projects->state().revision,app.graphs()->state().revision};
 }
@@ -604,6 +608,7 @@ void Desktop::saveFile(const juce::File& f) try {
         throw std::runtime_error("Cannot save audio changes in this development build");
     if(liveDocument){
         auto showState=liveDocument->clone();captureLiveInputs(showState.interfaceState);auto file=f.withFileExtension("mrlive");
+        auto nextLease=(!liveShowLease||!liveShowLease->matches(file))?std::make_unique<live::LiveShowLease>(file):nullptr;
         if(songDirty()&&!transientInputOnly){
             liveDirty=true; // Keep unsaved references pending if publishing the show fails.
             auto song=app.path();
@@ -622,7 +627,7 @@ void Desktop::saveFile(const juce::File& f) try {
             showState.projects.emplace_back(juce::String(app.path().wstring().c_str()));showState.active=static_cast<int>(showState.projects.size())-1;
             auto itemId=showState.interfaceState["currentItem"].toString();if(itemId.isEmpty()){itemId=live::addItem(showState.interfaceState,LiveDocument::projectLabel(juce::File(juce::String(app.path().wstring().c_str()))));live::insertEntry(showState.interfaceState,itemId);live::put(showState.interfaceState,"currentItem",itemId);}showState.itemProjects[itemId]=showState.active;
         }
-        const bool bindingsChanged=showState.itemProjects!=liveDocument->itemProjects;showState.write(file);if(bindingsChanged)liveUndo.clearUndoHistory();liveDocument=std::move(showState);liveFile=file;liveSavedSnapshot=liveDocument->savedComparisonSnapshot();liveSavedPluginEdits=app.plugin_edit_revision();updateLiveDirty();++liveUiRevision;remember();refresh();return;
+        const bool bindingsChanged=showState.itemProjects!=liveDocument->itemProjects;showState.write(file);if(bindingsChanged)liveUndo.clearUndoHistory();liveDocument=std::move(showState);liveFile=file;if(nextLease)liveShowLease=std::move(nextLease);liveSavedSnapshot=liveDocument->savedComparisonSnapshot();liveSavedPluginEdits=app.plugin_edit_revision();updateLiveDirty();++liveUiRevision;remember();refresh();return;
     }
     auto destination=path(f);if(destination!=app.path())destination=mrs::desktop::project_folder_file(destination);app.save_project(destination);remember();refresh();}
 catch(const std::exception& error){
@@ -666,7 +671,11 @@ void Desktop::choose(int chooserOptions,std::function<void(const juce::File&)> c
     if(showFiles && (chooserOptions&juce::FileBrowserComponent::saveMode) && liveFile!=juce::File() &&
        liveFile.getParentDirectory().getFileName()==liveFile.getFileNameWithoutExtension())
         initial=liveFile.getParentDirectory().getParentDirectory();
-    chooser=std::make_unique<juce::FileChooser>(standaloneLive?"MR Live":"Moon River Studio",initial,pattern,true);
+    if(pattern=="*.exe"){
+        initial=juce::File::isAbsolutePath(view.liveExecutable)?juce::File(view.liveExecutable):juce::File::getSpecialLocation(juce::File::userDesktopDirectory);
+        if(!initial.exists())initial=juce::File::getSpecialLocation(juce::File::userDesktopDirectory);
+    }
+    chooser=std::make_unique<juce::FileChooser>(pattern=="*.exe"?"Choose MR Live.exe":standaloneLive?"MR Live":"Moon River Studio",initial,pattern,true);
     juce::Component::SafePointer<Desktop> safe(this);
     chooser->launchAsync(chooserOptions,[safe,callback=std::move(callback)](const juce::FileChooser& result){
         if(safe && result.getResult()!=juce::File())safe->run([&]{callback(result.getResult());});
@@ -821,6 +830,59 @@ void Desktop::confirmDiscard(std::function<void()> nextAction,bool songOnly){if(
         if(n==2)nextAction();else if(n==1)safe->run([&]{if(safe->documentFile()!=juce::File()){safe->saveFile(safe->documentFile());nextAction();}
             else safe->choose(juce::FileBrowserComponent::saveMode|juce::FileBrowserComponent::canSelectFiles|juce::FileBrowserComponent::warnAboutOverwriting,[safe,nextAction](auto f){if(safe){if(safe->standaloneLive)safe->saveLiveAs(f);else safe->saveFile(f.withFileExtension(safe->liveDocument?"mrlive":"mrsproject"));nextAction();}},safe->liveDocument?"*.mrlive":"*.mrsproject");});
     }),true);
+}
+void Desktop::confirmDeleteLiveItem(const juce::String& id) {
+    if(!liveDocument||!live::find(liveDocument->interfaceState,"items",id).isObject())
+        throw std::runtime_error("Item no longer exists");
+    if(liveFile==juce::File()||documentDirty())
+        throw std::runtime_error("Save the Show first before permanently deleting an Item");
+    if(app.recording()||app.engine()->state().playback!=mrs::PlaybackState::stopped||
+       livePlaybackLoading||livePendingItem.isNotEmpty()||liveAutoToken)
+        throw std::runtime_error("Stop Playback and finish the Item switch before deleting");
+    const auto& state=liveDocument->interfaceState;
+    juce::StringArray affected;
+    for(const auto& list:*state["setlists"].getArray())
+        for(const auto& entry:*list["entries"].getArray())
+            if(entry["itemId"].toString()==id){affected.add(list["name"].toString());break;}
+    auto* alert=new StudioAlertWindow(*this,"Delete Item?",
+        live::find(state,"items",id)["name"].toString()+"\n\nDelete this Item, its saved version and unused owned stems.\nSetlists: "+
+        (affected.isEmpty()?juce::String("None"):affected.joinIntoString(", "))+
+        "\nThis saves the Show and clears its Undo history. Shared media is kept.",
+        juce::MessageBoxIconType::WarningIcon);
+    alert->addButton("Delete",1);alert->addButton("Cancel",0,juce::KeyPress(juce::KeyPress::escapeKey));
+    juce::Component::SafePointer<Desktop> safe(this);
+    const auto generation=liveDocumentGeneration,expectedUiRevision=liveUiRevision,mutation=liveEdits.mutation;
+    alert->enterModalState(true,juce::ModalCallbackFunction::create([safe,id,generation,expectedUiRevision,mutation](int result){
+        if(result==1&&safe&&safe->liveDocumentGeneration==generation&&safe->liveUiRevision==expectedUiRevision&&safe->liveEdits.mutation==mutation)
+            safe->run([&]{safe->deleteLiveItem(id);});
+    }),true);
+}
+void Desktop::deleteLiveItem(const juce::String& id) {
+    if(!liveDocument||!liveDocument->projects.empty()||!liveDocument->itemProjects.empty()||
+       liveFile==juce::File()||!liveShowLease||!liveShowLease->matches(liveFile))
+        throw std::runtime_error("Save a native Show before deleting an Item");
+    if(documentDirty())throw std::runtime_error("Save Show changes before deleting an Item");
+    if(app.recording()||app.engine()->state().playback!=mrs::PlaybackState::stopped||
+       livePlaybackLoading||livePendingItem.isNotEmpty()||liveAutoToken||busyGesture())
+        throw std::runtime_error("Stop Playback and finish pending edits before deleting an Item");
+    const auto media=live::deletedItemMedia(*liveDocument,liveFile,id);
+    auto candidate=liveDocument->clone();
+    live::eraseBrowserItem(candidate.interfaceState,id);
+    candidate.validate();
+    // Atomic JSON first; failure leaves current model, Undo and WAVs intact.
+    candidate.write(liveFile);
+    liveDocument=std::move(candidate);
+    liveUndo.clearUndoHistory();liveTypingLabel.clear();++liveDocumentGeneration;++liveSelectionRevision;
+    liveMixCleanBaseRevision.reset();
+    if(liveBrowserItem==id)liveBrowserItem.clear();
+    app.stop_library_preview();
+    invalidateLivePlayback(id);
+    liveSavedSnapshot=liveDocument->savedComparisonSnapshot();
+    liveSavedPluginEdits=app.plugin_edit_revision();
+    updateLiveDirty();++liveUiRevision;++liveTimelineFocusRevision;
+    syncLivePlayback();refresh(true);
+    message=live::retireDeletedItemMedia(liveFile,media);
+    repaint();
 }
 juce::StringArray Desktop::getMenuBarNames(){return {"File","Options","Edit","Track","Transport","AI: "+label(std::string(app.ai_permissions().enabled?mrs::ai::permission_name(app.ai_permissions().mode):std::string_view("OFF")))};}
 juce::PopupMenu Desktop::getMenuForIndex(int n,const juce::String&){juce::PopupMenu m;
@@ -1017,10 +1079,10 @@ void Desktop::action(int n){
         if(standaloneLive)confirmDiscard(createShow);else createShow();
         return;
     }
-    if(n==8){confirmDiscard([this]{run([&]{closeEditors();cancelPreview();app.pause();app.new_project();liveDocument.reset();liveFile=juce::File();prepareLiveInterface(false);app.workspace(mrs::desktop::Workspace::arrange);resetDevice();selectedTrack.reset();selectedClip.reset();selectedClips.clear();refresh(true);showProjectHome(true);projectSessionStarted=false;home->rescan();});});return;}
+    if(n==8){confirmDiscard([this]{run([&]{closeEditors();cancelPreview();app.pause();app.new_project();liveDocument.reset();liveFile=juce::File();liveShowLease.reset();prepareLiveInterface(false);app.workspace(mrs::desktop::Workspace::arrange);resetDevice();selectedTrack.reset();selectedClip.reset();selectedClips.clear();refresh(true);showProjectHome(true);projectSessionStarted=false;home->rescan();});});return;}
     if(n==6){app.pause();showProjectHome(true);home->rescan();return;}
     if(n>=1000){auto at=static_cast<std::size_t>(n-1000);if(at<prefs.recent_projects.size()){const auto f=juce::File(label(prefs.recent_projects[at]));confirmDiscard([this,f]{run([&]{openFile(f);});});}return;}
-    if(n==1 || n==2){confirmDiscard([this,n]{run([&]{if(n==1){const bool session=app.audio_name()!="Offline clock (no sound)"&&app.audio_name()!="Disconnected";closeEditors();const bool leavingLive=liveDocument.has_value()||app.workspace()==mrs::desktop::Workspace::live;app.new_project(session?prefs.rate:48000);liveDocument.reset();liveFile=juce::File();prepareLiveInterface(false);if(leavingLive)app.workspace(mrs::desktop::Workspace::arrange);resetDevice();selectedClip.reset();selectedTrack.reset();refresh(true);showProjectHome(false);reconnectDevice(session);}else choose(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles,[this](const auto& f){openFile(f);},"*.mrsproject;*.mrlive");});});}
+    if(n==1 || n==2){confirmDiscard([this,n]{run([&]{if(n==1){const bool session=app.audio_name()!="Offline clock (no sound)"&&app.audio_name()!="Disconnected";closeEditors();const bool leavingLive=liveDocument.has_value()||app.workspace()==mrs::desktop::Workspace::live;app.new_project(session?prefs.rate:48000);liveDocument.reset();liveFile=juce::File();liveShowLease.reset();prepareLiveInterface(false);if(leavingLive)app.workspace(mrs::desktop::Workspace::arrange);resetDevice();selectedClip.reset();selectedTrack.reset();refresh(true);showProjectHome(false);reconnectDevice(session);}else choose(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles,[this](const auto& f){openFile(f);},"*.mrsproject;*.mrlive");});});}
     else if(n==3){if(documentFile()==juce::File())action(4);else saveFile(documentFile());}
     else if(n==4)choose(juce::FileBrowserComponent::saveMode|juce::FileBrowserComponent::canSelectFiles|juce::FileBrowserComponent::warnAboutOverwriting,[this](const auto& f){if(standaloneLive)saveLiveAs(f);else saveFile(f.withFileExtension(liveDocument?"mrlive":"mrsproject"));},liveDocument?"*.mrlive":"*.mrsproject");
     else if(n==5)choose(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles,[this](const auto& f){importFiles({f.getFullPathName()});},"*.wav");
@@ -2861,6 +2923,41 @@ void exportAudioSmoke(){
         ~TemporaryDirectory(){root.deleteRecursively();}
     } temp;
     check(temp.root.createDirectory().wasOk(),"create export smoke directory");
+    // Real Windows .lnk fixtures, independent of the machine's actual desktop.
+    {
+        const auto personal=temp.root.getChildFile("Personal Desktop");
+        const auto common=temp.root.getChildFile("Public Desktop");
+        const auto first=temp.root.getChildFile("First/MR Live.exe");
+        const auto second=temp.root.getChildFile("Second/MR Live.exe");
+        const auto wrong=temp.root.getChildFile("Other.exe");
+        check(personal.createDirectory().wasOk()&&common.createDirectory().wasOk()&&
+              first.getParentDirectory().createDirectory().wasOk()&&second.getParentDirectory().createDirectory().wasOk()&&
+              first.replaceWithText("fixture")&&second.replaceWithText("fixture")&&wrong.replaceWithText("fixture"),
+              "#439 Create shortcut target fixtures");
+        const juce::Array<juce::File> roots{personal,common};
+        check(live::liveLaunchTargets({},roots).isEmpty(),"#439 No shortcut requires manual selection");
+        check(first.createShortcut("",common.getChildFile("Concert application.lnk"))&&
+              wrong.createShortcut("",personal.getChildFile("MR Live.lnk")),
+              "#439 Create real shortcuts with arbitrary names");
+        auto targets=live::liveLaunchTargets({},roots);
+        check(targets.size()==1&&live::sameLiveExecutable(targets[0],first),"#439 Resolve public desktop link by executable, not shortcut name");
+        check(first.createShortcut("",personal.getChildFile("Alternate link.lnk")),
+              "#439 Create duplicate desktop shortcut");
+        check(live::liveLaunchTargets({},roots).size()==1,"#439 Duplicate links to same install are unambiguous");
+        check(second.createShortcut("",personal.getChildFile("Another version.lnk")),
+              "#439 Create second install shortcut");
+        check(live::liveLaunchTargets({},roots).size()==2,"#439 Multiple installs require selection");
+        targets=live::liveLaunchTargets(first.getFullPathName(),roots);
+        check(targets.size()==1&&targets[0]==first,"#439 Explicit launch preference wins");
+        ViewSettings settings;settings.liveExecutable=first.getFullPathName();
+        check(ViewSettings::decode(settings.encode()).liveExecutable==settings.liveExecutable,
+              "#439 MR Live path preference roundtrip");
+        check(first.deleteFile(),"#439 Remove target of stale shortcut");
+        check(live::liveLaunchTargets(settings.liveExecutable,roots).isEmpty(),
+              "#439 Stale explicit choice must not silently select another install");
+        targets=live::liveLaunchTargets({},roots);
+        check(targets.size()==1&&live::sameLiveExecutable(targets[0],second),"#439 Automatic discovery ignores missing targets");
+    }
     {
         mrs::Project musical;musical.sample_rate=48000;
         musical.time.tempos={{0,100.},{4*mrs::ppq,120.},{16*mrs::ppq,90.}};
@@ -2886,7 +2983,9 @@ void exportAudioSmoke(){
         writer.capture(tone.data()+first,1,static_cast<std::uint32_t>(std::min<std::size_t>(4096,tone.size()-first)),first);
      writer.finish();}
     Desktop d(true);
-    d.app.import_wav(sourcePath);d.refresh(true);d.showProjectHome(false);
+    d.app.import_wav(sourcePath);
+    d.app.set_track_color(d.project()->tracks.front().id,0x25a7cd);
+    d.refresh(true);d.showProjectHome(false);
     d.view.exportFormat=1;d.view.exportRange=1;
     d.action(Desktop::exportAudioAction);
     check(d.exportWindow&&d.exportWindow->isVisible(),"File menu opens export window");
@@ -2919,10 +3018,20 @@ void exportAudioSmoke(){
     d.action(Desktop::exportToLiveAction);
     check(d.exportWindow&&d.exportWindow->isVisible(),"File menu opens stem export window");
     auto* stems=dynamic_cast<ExportAudioPanel*>(d.exportWindow->getContentComponent());
-    check(stems&&stems->liveExport&&stems->stemRows.size()==1,"stem mode reflects source tracks");
+    check(stems&&stems->liveExport&&stems->stemRows.size()==1&&stems->directMode(),"stem mode defaults to existing Show");
+    auto uncoloured=d.project()->tracks.front();uncoloured.color.reset();
+    check(ExportAudioPanel::stemTrackColour(uncoloured)==juce::Colour(0xff000000|ObjectPalette::defaultClip),
+          "#439 Uncoloured source uses the existing track palette default");
+    const auto& swatch=stems->stemRows.front();
+    check(swatch.strip->colour==juce::Colour(0xff25a7cd)&&swatch.strip->getWidth()==5&&
+          swatch.strip->getRight()<=swatch.toggle->getX()&&swatch.strip->getHeight()<swatch.toggle->getHeight(),
+          "#439 Stem colour matches source and is left of the checkbox");
+    stems->liveDestination.setSelectedId(2,juce::sendNotificationSync);
     check(!stems->start.isEnabled(),"empty stem selection disables export");
     stems->selectAll.onClick();check(stems->selectedTracks().size()==1&&stems->start.isEnabled(),"All selects eligible tracks");
     stems->selectNone.onClick();check(stems->selectedTracks().empty()&&!stems->start.isEnabled(),"None clears selection");
+    check(swatch.strip->colour==juce::Colour(0xff25a7cd)&&swatch.strip->isVisible(),
+          "#439 Deselection keeps track colour visible");
     stems->selectAll.onClick();
     check(!stems->trackViewport.getBounds().isEmpty()&&!stems->stemRows[0].toggle->getBounds().isEmpty(),"stem list layout");
     stems->folder.setText(temp.root.getFullPathName(),false);
@@ -2933,19 +3042,439 @@ void exportAudioSmoke(){
         stems->timerCallback();std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     if(stems->busy||!stems->finished||d.app.export_active())throw std::runtime_error("stem export did not complete: "+stems->detail.getText().toStdString());
-    const auto stemFile=temp.root.getChildFile("backing").getChildFile("stem-1.wav");
-    const auto stemInfo=mrs::audio::inspect_wav(std::filesystem::path(stemFile.getFullPathName().toWideCharPointer()));
+    const auto portableNames=live::studioPortableWavNames(*d.project(),stems->selectedTracks());
+    const auto portableStemFile=temp.root.getChildFile("backing").getChildFile(portableNames.front());
+    const auto stemInfo=mrs::audio::inspect_wav(live::mediaFsPath(portableStemFile));
+    const auto stemFile=temp.root.getChildFile("numbered-fixture").getChildFile("stem-1.wav");
+    check(stemFile.getParentDirectory().createDirectory().wasOk()&&portableStemFile.copyFileTo(stemFile),"stage numbered renderer fixture");
     check(stemInfo.sample_rate==48000&&stemInfo.bits==24&&stemInfo.channels==2&&stemInfo.frame_count==96000,"stem WAV produced through dialog");
     const auto liveFile=temp.root.getChildFile("backing").getChildFile("Item.mrlive");
     const auto exported=LiveDocument::read(liveFile);
     check(exported.interfaceState["items"].size()==1,"one native item exported");
     const auto item=exported.interfaceState["items"][0]["id"].toString();
     const auto rows=live::playbackRows(exported.interfaceState,item);
-    check(rows.size()==1&&rows[0]["file"].toString()==stemFile.getFullPathName(),"native item relinks exported WAV");
+    check(rows.size()==1&&rows[0]["file"].toString()==portableStemFile.getFullPathName(),"native item relinks exported WAV");
     check(rows[0]["exportedStemId"].toString()==juce::String::fromUTF8(stems->selectedTracks().front().value.c_str()),"export persists stable source track identity");
     const auto saved=juce::JSON::parse(exported.interfaceState["library"][juce::Identifier(item)].toString());
     check(live::playback(saved,item)["exportedStemId"]==rows[0]["exportedStemId"],"saved export version retains media identity");
     check(exported.interfaceState["setlists"][0]["entries"].size()==0,"export does not insert performance entry");
+    // Direct export preparation must preserve the target's existing contents
+    // and selection, including saved snapshots, while adding a distinct Item.
+    auto target=exported.clone();target.managedMedia=true;
+    live::insertEntry(target.interfaceState,item);
+    live::put(target.interfaceState,"currentItem",item);
+    const auto namedLane=live::playbackChannelId(target.interfaceState,rows[0]);
+    check(live::find(target.interfaceState,"channels",live::primaryPlaybackId(target.interfaceState))["name"].toString()=="Playback"&&
+          live::find(target.interfaceState,"channels",namedLane)["playbackParent"].toString()==live::primaryPlaybackId(target.interfaceState),
+          "#438 Portable Item uses a Playback container and named child");
+    live::saveItem(target.interfaceState,item);
+    const auto oldState=target.signature();
+    const auto oldItem=live::find(target.interfaceState,"items",item).clone();
+    const auto oldChannels=target.interfaceState["channels"].clone();
+    const auto oldLibrary=target.interfaceState["library"][juce::Identifier(item)];
+    const auto oldLists=target.interfaceState["setlists"].clone();
+    const auto prepared=live::appendStudioExportItem(target,*d.project(),0,96000,
+        "backing",stems->selectedTracks(),stemFile.getParentDirectory(),false,false);
+    check(target.signature()==oldState&&prepared.itemId!=item,"append creates detached Item with stable distinct identity");
+    const auto& appended=prepared.document.interfaceState;
+    check(appended["items"].size()==2&&appended["currentItem"].toString()==item&&
+          live::sameShowValue(appended["setlists"],oldLists)&&live::sameShowValue(appended["channels"],oldChannels)&&
+          live::sameShowValue(live::find(appended,"items",item),oldItem)&&
+          appended["library"][juce::Identifier(item)]==oldLibrary,
+          "direct export keeps existing Item, channel, Browser snapshot, Setlist and selection");
+    const auto appendedRows=live::playbackRows(appended,prepared.itemId);
+    check(appendedRows.size()==1&&appendedRows[0]["exportedStemId"]==rows[0]["exportedStemId"]&&
+          live::playbackChannelId(appended,appendedRows[0])==namedLane&&
+          live::find(appended,"items",prepared.itemId)["name"].toString()=="backing",
+          "new Item retains source identity without replacing a same-name Item");
+    bool rejected=false;
+    try{auto legacy=target.clone();legacy.managedMedia=false;
+        (void)live::appendStudioExportItem(legacy,*d.project(),0,96000,"backing",stems->selectedTracks(),stemFile.getParentDirectory());
+    }catch(const std::exception&){rejected=true;}
+    check(rejected&&target.signature()==oldState,"legacy target requires Save As before direct export");
+    const auto concert=live::writeManagedShowCopy(target,temp.root.getChildFile("Concert.mrlive"));
+    const auto beforeAppend=LiveDocument::read(concert);
+    const auto initialDigest=mrs::sha256_file(live::mediaFsPath(concert));
+    {
+        live::LiveShowLease open(concert);
+        rejected=false;
+        try{live::StudioShowExportTarget blocked(concert);}catch(const std::exception&){rejected=true;}
+        check(rejected&&mrs::sha256_file(live::mediaFsPath(concert))==initialDigest,"open Show rejects direct export");
+    }
+    juce::String newItem;
+    {
+        live::StudioShowExportTarget destination(concert);
+        std::stop_source cancel;cancel.request_stop();
+        check(!destination.publish(*d.project(),0,96000,"backing",stems->selectedTracks(),
+              stemFile.getParentDirectory(),false,false,cancel.get_token()),"cancelled direct export");
+        check(mrs::sha256_file(live::mediaFsPath(concert))==initialDigest,"cancel preserves target bytes");
+        const auto publishedItem=destination.publish(*d.project(),0,96000,"backing",stems->selectedTracks(),
+            stemFile.getParentDirectory(),false,false);
+        check(publishedItem.has_value(),"direct export publishes existing managed Show");
+        newItem=*publishedItem;
+    }
+    const auto reopened=LiveDocument::read(concert);
+    check(reopened.interfaceState["items"].size()==2&&newItem!=item&&
+          live::sameShowValue(reopened.interfaceState["setlists"],beforeAppend.interfaceState["setlists"])&&
+          live::sameShowValue(reopened.interfaceState["channels"],beforeAppend.interfaceState["channels"])&&
+          reopened.interfaceState["library"][juce::Identifier(item)]==beforeAppend.interfaceState["library"][juce::Identifier(item)],
+          "direct export Save/Reopen preserves existing concert data");
+    const auto directRows=live::playbackRows(reopened.interfaceState,newItem);
+    const auto originalRows=live::playbackRows(reopened.interfaceState,item);
+    check(directRows.size()==1&&directRows[0]["file"]==originalRows[0]["file"]&&
+          juce::File(directRows[0]["file"].toString()).existsAsFile(),"direct export reuses identical Show WAV");
+    {
+        live::StudioShowExportTarget destination(concert);
+        auto external=LiveDocument::read(concert);external.title="External edit";external.write(concert);
+        const auto externalDigest=mrs::sha256_file(live::mediaFsPath(concert));
+        rejected=false;
+        try{(void)destination.publish(*d.project(),0,96000,"backing",stems->selectedTracks(),
+            stemFile.getParentDirectory(),false,false);}catch(const std::exception&){rejected=true;}
+        check(rejected&&mrs::sha256_file(live::mediaFsPath(concert))==externalDigest,
+              "changed target rejected without overwriting external edit");
+    }
+    // #437 Audio-only Update Item: two independently authored concert
+    // snapshots and a shared original WAV must survive a selective replacement.
+    {
+        auto edit=LiveDocument::read(concert);
+        auto& editState=edit.interfaceState;
+        const auto secondaryLane=live::addChannel(editState,"Playback","Update fixture second stem");
+        live::put(live::require(editState,"channels",secondaryLane),"playbackParent",live::primaryPlaybackId(editState));
+        live::bindPlaybackSource(editState,newItem,secondaryLane,directRows[0]["file"].toString(),false);
+        auto otherStem=live::playbackStem(editState,newItem,live::playbackStemForChannel(editState,newItem,secondaryLane));
+        live::put(otherStem,"exportedStemId","update-fixture-other");
+        live::put(otherStem,"gain",-3.);
+        live::insertEntry(editState,newItem);
+        auto currentUpdateStem=live::playback(editState,newItem);
+        live::put(currentUpdateStem,"gain",-4.);
+        live::saveItem(editState,newItem);
+        live::put(currentUpdateStem,"gain",-7.);
+        edit.write(concert);
+        const auto baseline=LiveDocument::read(concert);
+        const auto beforeUpdate=mrs::sha256_file(live::mediaFsPath(concert));
+        const auto staging=temp.root.getChildFile("update-staging");
+        check(staging.createDirectory().wasOk(),"#437 update staging folder");
+        const auto replacement=staging.getChildFile("stem-1.wav");
+        juce::MemoryBlock changedSamples;
+        check(stemFile.loadFileAsData(changedSamples)&&changedSamples.getSize()>44,"#437 load synthetic PCM fixture");
+        static_cast<unsigned char*>(changedSamples.getData())[changedSamples.getSize()-1]^=1;
+        check(replacement.replaceWithData(changedSamples.getData(),changedSamples.getSize()),"#437 write different PCM fixture");
+        {
+            live::StudioShowExportTarget destination(concert);
+            std::stop_source stopped;stopped.request_stop();
+            check(!destination.publishUpdate(*d.project(),0,96000,newItem,stems->selectedTracks(),staging,stopped.get_token()),
+                  "#437 cancelled update");
+            rejected=false;
+            try{(void)destination.publishUpdate(*d.project(),0,96000,"missing-item",stems->selectedTracks(),staging);}
+            catch(const std::exception&){rejected=true;}
+            check(rejected&&mrs::sha256_file(live::mediaFsPath(concert))==beforeUpdate,
+                  "#437 missing target cannot create or overwrite an Item");
+            rejected=false;
+            try{(void)destination.publishUpdate(*d.project(),0,192000,newItem,stems->selectedTracks(),staging);}
+            catch(const std::exception&){rejected=true;}
+            check(rejected&&mrs::sha256_file(live::mediaFsPath(concert))==beforeUpdate,
+                  "#437 incompatible length cannot silently resize a Show");
+        }
+        // Fail on the second source after the first replacement was copied.
+        // A rolled-back copy must not accumulate an owned file.
+        auto updateProject=*d.project();
+        auto extra=updateProject.tracks.front();extra.id=mrs::Id{"update-fixture-other"};extra.name="Update fixture second stem";
+        updateProject.tracks.push_back(extra);
+        auto updateIds=stems->selectedTracks();updateIds.push_back(extra.id);
+        const auto mediaFolder=concert.getParentDirectory().getChildFile("Media");
+        const auto originalFileCount=mediaFolder.findChildFiles(juce::File::findFiles,true,"*.wav").size();
+        {
+            live::StudioShowExportTarget destination(concert);
+            rejected=false;
+            try{(void)destination.publishUpdate(updateProject,0,96000,newItem,updateIds,staging);}
+            catch(const std::exception&){rejected=true;}
+            check(rejected&&mrs::sha256_file(live::mediaFsPath(concert))==beforeUpdate&&
+                  mediaFolder.findChildFiles(juce::File::findFiles,true,"*.wav").size()==originalFileCount,
+                  "#437 missing second replacement rolls back WAV and document");
+        }
+        {
+            live::StudioShowExportTarget destination(concert);
+            check(destination.publishUpdate(*d.project(),0,96000,newItem,stems->selectedTracks(),staging)==std::optional<juce::String>(newItem),
+                  "#437 updates explicit Item identity");
+        }
+        const auto updated=LiveDocument::read(concert);
+        const auto updatedRows=live::playbackRows(updated.interfaceState,newItem);
+        const auto baselineRows=live::playbackRows(baseline.interfaceState,newItem);
+        const auto updatedSaved=juce::JSON::parse(updated.interfaceState["library"][juce::Identifier(newItem)].toString());
+        const auto baselineSaved=juce::JSON::parse(baseline.interfaceState["library"][juce::Identifier(newItem)].toString());
+        const auto newFile=juce::File(updatedRows[0]["file"].toString());
+        check(updatedRows.size()==2&&newFile!=juce::File(baselineRows[0]["file"].toString())&&
+              mrs::sha256_file(live::mediaFsPath(newFile))==mrs::sha256_file(live::mediaFsPath(replacement))&&
+              updatedRows[0]["gain"]==juce::var(-7.)&&live::playback(updatedSaved,newItem)["gain"]==juce::var(-4.)&&
+              live::playback(updatedSaved,newItem)["file"]==updatedRows[0]["file"]&&
+              live::sameShowValue(updatedRows[1],baselineRows[1])&&
+              live::sameShowValue(updated.interfaceState["items"],baseline.interfaceState["items"])&&
+              live::sameShowValue(updated.interfaceState["channels"],baseline.interfaceState["channels"])&&
+              live::sameShowValue(updated.interfaceState["setlists"],baseline.interfaceState["setlists"])&&
+              updated.interfaceState["library"][juce::Identifier(item)]==baseline.interfaceState["library"][juce::Identifier(item)]&&
+              live::playbackRows(updated.interfaceState,item)[0]["file"]==originalRows[0]["file"]&&
+              juce::File(originalRows[0]["file"].toString()).existsAsFile(),
+              "#437 selective update preserves other stems, shared media, IDs, channel mix and independent saved gain");
+        auto expectedSaved=baselineSaved.clone();
+        auto expectedUpdateStem=live::playback(expectedSaved,newItem);
+        live::put(expectedUpdateStem,"file",newFile.getFullPathName());
+        check(live::sameShowValue(expectedSaved,updatedSaved),"#437 only selected source path changes in saved version");
+
+        // Reuse a free named channel, but never overwrite a same-name occupied
+        // channel. New bindings must exist in the independent Browser snapshot.
+        auto expanded=updated.clone();
+        auto& expandedState=expanded.interfaceState;
+        const auto reusableLane=live::addChannel(expandedState,"Playback","Update fixture free lane");
+        live::put(live::require(expandedState,"channels",reusableLane),"playbackParent",live::primaryPlaybackId(expandedState));
+        expanded.write(concert); // saved version deliberately has no new lane
+        auto addedProject=*d.project();
+        auto newSource=addedProject.tracks.front();newSource.id=mrs::Id{"update-fixture-new"};
+        newSource.name="Update fixture free lane";addedProject.tracks.push_back(newSource);
+        auto collidingSource=newSource;collidingSource.id=mrs::Id{"update-fixture-collision"};
+        collidingSource.name="Update fixture second stem";addedProject.tracks.push_back(collidingSource);
+        const std::vector<mrs::Id> addedIds{newSource.id,collidingSource.id};
+        check(replacement.copyFileTo(staging.getChildFile("stem-2.wav")),"#437 stage second new source");
+        {
+            live::StudioShowExportTarget destination(concert);
+            check(destination.publishUpdate(addedProject,0,96000,newItem,addedIds,staging)==std::optional<juce::String>(newItem),
+                  "#437 new sources added to existing Item");
+        }
+        const auto expandedDoc=LiveDocument::read(concert);
+        const auto expandedRows=live::playbackRows(expandedDoc.interfaceState,newItem);
+        const auto expandedSaved=juce::JSON::parse(expandedDoc.interfaceState["library"][juce::Identifier(newItem)].toString());
+        const auto expandedSavedRows=live::playbackRows(expandedSaved,newItem);
+        check(expandedRows.size()==4&&expandedSavedRows.size()==4&&
+              expandedRows[2]["exportedStemId"].toString()=="update-fixture-new"&&
+              live::playbackChannelId(expandedDoc.interfaceState,expandedRows[2])==reusableLane&&
+              expandedRows[3]["exportedStemId"].toString()=="update-fixture-collision"&&
+              live::playbackChannelId(expandedDoc.interfaceState,expandedRows[3])!=secondaryLane&&
+              live::playbackChannelId(expandedSaved,expandedSavedRows[3])==live::playbackChannelId(expandedDoc.interfaceState,expandedRows[3])&&
+              expandedSavedRows[2]["file"]==expandedRows[2]["file"]&&
+              live::sameShowValue(expandedRows[1],updatedRows[1])&&
+              expandedRows[0]["file"]==updatedRows[0]["file"]&&
+              expandedRows[0]["gain"]==juce::var(-7.)&&expandedSavedRows[0]["gain"]==juce::var(-4.)&&
+              live::sameShowValue(expandedDoc.interfaceState["setlists"],updated.interfaceState["setlists"]),
+              "#437 named lane reuse, occupied-name collision, and saved version preserve concert mix and audio");
+        // Retire only now-unreferenced replacements; the additional
+        // stems deliberately share the first replacement and keep it alive.
+        const auto replacement2=staging.getChildFile("retirement").getChildFile("stem-1.wav");
+        check(replacement2.getParentDirectory().createDirectory().wasOk(),"#437 retirement stage");
+        static_cast<unsigned char*>(changedSamples.getData())[changedSamples.getSize()-1]^=2;
+        check(replacement2.replaceWithData(changedSamples.getData(),changedSamples.getSize()),"#437 write next PCM fixture");
+        const auto sharedBefore=LiveDocument::read(concert);
+        const auto sharedPath=juce::File(live::playbackRows(sharedBefore.interfaceState,newItem)[0]["file"].toString());
+        {
+            live::StudioShowExportTarget destination(concert);
+            check(destination.publishUpdate(*d.project(),0,96000,newItem,stems->selectedTracks(),replacement2.getParentDirectory()).has_value(),
+                  "#437 publish next replacement before retirement");
+        }
+        const auto retiredDoc=LiveDocument::read(concert);
+        const auto activePath=juce::File(live::playbackRows(retiredDoc.interfaceState,newItem)[0]["file"].toString());
+        check(sharedPath.existsAsFile()&&activePath.existsAsFile()&&activePath!=sharedPath&&
+              juce::File(originalRows[0]["file"].toString()).existsAsFile(),
+              "#437 shared old media survives replacement");
+        {
+            live::StudioShowExportTarget destination(concert);
+            check(destination.publishUpdate(*d.project(),0,96000,newItem,stems->selectedTracks(),staging).has_value(),
+                  "#437 restore prior identical content");
+        }
+        check(!activePath.existsAsFile()&&sharedPath.existsAsFile(),"#437 unreferenced superseded WAV retired after commit");
+        auto musicalUpdateProject=*d.project();
+        musicalUpdateProject.sections={{mrs::new_id(),"Intro",0,4*mrs::ppq}};
+        musicalUpdateProject.chords={{mrs::new_id(),"Dm7",0,4*mrs::ppq}};
+        {
+            live::StudioShowExportTarget destination(concert);
+            check(destination.publishUpdate(musicalUpdateProject,0,96000,newItem,stems->selectedTracks(),staging,{},true,false)==std::optional<juce::String>(newItem),
+                  "#437 update selected Sections only");
+        }
+        auto afterSections=LiveDocument::read(concert);
+        const auto sectionRows=live::musicalRows(afterSections.interfaceState,newItem,live::MusicalLane::sections);
+        const auto sectionId=sectionRows[0]["id"].toString();
+        check(sectionRows.size()==1&&sectionRows[0]["name"].toString()=="Intro"&&
+              live::sameShowValue(live::musicalRows(afterSections.interfaceState,newItem,live::MusicalLane::chords),
+                                  live::musicalRows(expandedDoc.interfaceState,newItem,live::MusicalLane::chords)),
+              "#437 unchecked Chords unchanged");
+        live::setPerformanceMode(afterSections.interfaceState,newItem,sectionId,mrs::PerformanceMode::loop);
+        afterSections.write(concert);
+        const auto protectedDigest=mrs::sha256_file(live::mediaFsPath(concert));
+        auto conflictingProject=musicalUpdateProject;
+        conflictingProject.sections.clear();
+        {
+            live::StudioShowExportTarget destination(concert);
+            rejected=false;
+            try{(void)destination.publishUpdate(conflictingProject,0,96000,newItem,stems->selectedTracks(),staging,{},true,false);}
+            catch(const std::exception&){rejected=true;}
+            check(rejected&&mrs::sha256_file(live::mediaFsPath(concert))==protectedDigest,
+                  "#437 removing performance-controlled section is atomic conflict");
+        }
+        {
+            live::StudioShowExportTarget destination(concert);
+            check(destination.publishUpdate(musicalUpdateProject,0,96000,newItem,stems->selectedTracks(),staging,{},false,true)==std::optional<juce::String>(newItem),
+                  "#437 update selected Chords only");
+        }
+        const auto afterChords=LiveDocument::read(concert);
+        const auto chordRows=live::musicalRows(afterChords.interfaceState,newItem,live::MusicalLane::chords);
+        const auto musicalSaved=juce::JSON::parse(afterChords.interfaceState["library"][juce::Identifier(newItem)].toString());
+        check(chordRows.size()==1&&chordRows[0]["symbol"].toString()=="Dm7"&&
+              live::sameShowValue(live::musicalRows(musicalSaved,newItem,live::MusicalLane::chords),chordRows)&&
+              live::sameShowValue(live::musicalRows(afterChords.interfaceState,newItem,live::MusicalLane::sections),sectionRows)&&
+              live::itemPerformanceMode(afterChords.interfaceState,sectionId)==mrs::PerformanceMode::loop,
+              "#437 selected Chords update both versions; existing section and mode retained");
+        // A changed meter/tempo at equal seconds, with ALL selected existing
+        // identities. Keep the protected section and concert settings.
+        auto timingProject=addedProject;
+        timingProject.tracks.push_back(extra);
+        timingProject.time.tempos={{0,90.}};
+        timingProject.time.meters={{1,3,4}};
+        auto timingIds=stems->selectedTracks();timingIds.push_back(extra.id);
+        timingIds.insert(timingIds.end(),addedIds.begin(),addedIds.end());
+        check(replacement.copyFileTo(staging.getChildFile("stem-3.wav"))&&
+              replacement.copyFileTo(staging.getChildFile("stem-4.wav")),"#437 stage all timing stems");
+        const auto timingDigest=mrs::sha256_file(live::mediaFsPath(concert));
+        {
+            live::StudioShowExportTarget destination(concert);
+            rejected=false;
+            try{(void)destination.publishUpdate(timingProject,0,96000,newItem,stems->selectedTracks(),staging,{},false,false,true);}
+            catch(const std::exception&){rejected=true;}
+            check(rejected&&mrs::sha256_file(live::mediaFsPath(concert))==timingDigest,
+                  "#437 partial timing update rejected atomically");
+        }
+        {
+            live::StudioShowExportTarget destination(concert);
+            check(destination.publishUpdate(timingProject,0,96000,newItem,timingIds,staging,{},false,false,true).has_value(),
+                  "#437 compatible timing update published");
+        }
+        const auto timingDoc=LiveDocument::read(concert);
+        const auto timingSaved=juce::JSON::parse(timingDoc.interfaceState["library"][juce::Identifier(newItem)].toString());
+        check(live::find(timingDoc.interfaceState,"items",newItem)["meter"].toString()=="3/4"&&
+              live::find(timingSaved,"items",newItem)["tempo"]==juce::var(90.)&&
+              live::sameShowValue(live::musicalRows(timingDoc.interfaceState,newItem,live::MusicalLane::sections),sectionRows)&&
+              live::itemPerformanceMode(timingDoc.interfaceState,sectionId)==mrs::PerformanceMode::loop&&
+              live::sameShowValue(timingDoc.interfaceState["setlists"],afterChords.interfaceState["setlists"]),
+              "#437 timing updates both versions without altering unselected musical data or setlist");
+    }
+    // A missing second staged stem fails after copying the first new WAV.
+    // MediaCopy must roll back the owned file and leave the original JSON.
+    LiveDocument blank;blank.ensureInterface();blank.managedMedia=true;
+    const auto rollbackShow=live::writeManagedShowCopy(blank,temp.root.getChildFile("Rollback.mrlive"));
+    const auto rollbackDigest=mrs::sha256_file(live::mediaFsPath(rollbackShow));
+    auto twoTracks=*d.project();
+    auto second=twoTracks.tracks.front();second.id=mrs::Id{"direct-export-missing-stem"};second.name="Missing stem";
+    twoTracks.tracks.push_back(second);
+    auto twoIds=stems->selectedTracks();twoIds.push_back(second.id);
+    {
+        live::StudioShowExportTarget destination(rollbackShow);
+        rejected=false;
+        try{(void)destination.publish(twoTracks,0,96000,"New Item",twoIds,
+            stemFile.getParentDirectory(),false,false);}catch(const std::exception&){rejected=true;}
+        check(rejected&&mrs::sha256_file(live::mediaFsPath(rollbackShow))==rollbackDigest,
+              "failed multi-stem publication leaves Show JSON intact");
+    }
+    check(rollbackShow.getParentDirectory().getChildFile("Media").findChildFiles(juce::File::findFiles,true,"*.wav").isEmpty(),
+          "failed multi-stem publication removes newly copied WAV");
+    // Exercise the direct destination through the actual renderer/UI worker.
+    stems->liveDestination.setSelectedId(1,juce::sendNotificationSync);
+    stems->showFile=rollbackShow.getFullPathName();
+    stems->folder.setText(stems->showFile,false);
+    stems->name.setText("Direct Item",false);
+    stems->transferSections.setToggleState(false,juce::dontSendNotification);
+    stems->transferChords.setToggleState(false,juce::dontSendNotification);
+    stems->updateRange();check(stems->start.isEnabled(),"direct Show selection enables export");
+    stems->start.onClick();check(stems->busy,"direct export worker started");
+    const auto directLimit=std::chrono::steady_clock::now()+std::chrono::seconds(15);
+    while(stems->busy&&std::chrono::steady_clock::now()<directLimit){
+        stems->timerCallback();std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    if(stems->busy||!stems->finished||d.app.export_active())
+        throw std::runtime_error("direct export did not complete: "+stems->detail.getText().toStdString());
+    const auto directDoc=LiveDocument::read(rollbackShow);
+    check(directDoc.interfaceState["items"].size()==1&&directDoc.interfaceState["setlists"][0]["entries"].size()==0,
+          "direct dialog creates Browser Item only");
+    const auto directId=directDoc.interfaceState["items"][0]["id"].toString();
+    const auto publishedRows=live::playbackRows(directDoc.interfaceState,directId);
+    check(publishedRows.size()==1&&live::playbackChannelId(directDoc.interfaceState,publishedRows.front())!=live::primaryPlaybackId(directDoc.interfaceState)&&
+          live::find(directDoc.interfaceState,"channels",live::playbackChannelId(directDoc.interfaceState,publishedRows.front()))["name"].toString()==juce::String::fromUTF8(d.project()->tracks.front().name.c_str()),
+          "#437 Missing named child is created for first exported stem");
+    check(stems->barValue==1.&&stems->metrics.getText().contains("Remaining  00:00"),
+          "#437 Publication completes progress and remaining time");
+    const auto directFile=juce::File(publishedRows[0]["file"].toString());
+    const auto expectedName=live::mediaPathLabel(juce::String::fromUTF8(d.project()->tracks.front().name.c_str()),"Stem")+".wav";
+    check(directFile.existsAsFile()&&directFile.getFileName()==expectedName&&
+          directFile.getParentDirectory().getFileName()=="Direct Item","direct dialog publishes readable owned WAV");
+    // Update through the actual Studio modal and renderer. Never infer
+    // the target from a same-name Item or auto-select the first entry.
+    stems->liveDestination.setSelectedId(3,juce::sendNotificationSync);
+    check(stems->updateMode()&&stems->updateItem.getNumItems()==1&&!stems->start.isEnabled()&&
+          stems->transferSections.isVisible()&&stems->transferChords.isVisible()&&
+          !stems->transferSections.getToggleState()&&!stems->transferChords.getToggleState()&&
+          stems->transferTiming.isVisible()&&!stems->transferTiming.getToggleState(),
+          "#437 Update mode requires an explicit target; musical data and timing opt-in");
+    stems->updateItem.setSelectedId(1,juce::sendNotificationSync);
+    check(stems->selectedUpdateId()==directId&&stems->start.isEnabled(),"#437 selected Item ID enables Update");
+    const auto previewDigest=stems->updateDigest;
+    {
+        auto externallyChanged=LiveDocument::read(rollbackShow);
+        externallyChanged.title="Changed after Item selection";
+        externallyChanged.write(rollbackShow);
+        live::StudioShowExportTarget destination(rollbackShow);
+        rejected=false;
+        try{destination.requirePreviewDigest(previewDigest);}catch(const std::exception&){rejected=true;}
+        check(rejected,"#437 stale Item selection rejected before render");
+    }
+    stems->refreshUpdateItems();stems->updateRange();
+    check(!stems->start.isEnabled(),"#437 refreshed preview requires explicit selection");
+    stems->updateItem.setSelectedId(1,juce::sendNotificationSync);
+    stems->start.onClick();check(stems->busy,"#437 Update worker started");
+    const auto updateLimit=std::chrono::steady_clock::now()+std::chrono::seconds(15);
+    while(stems->busy&&std::chrono::steady_clock::now()<updateLimit){
+        stems->timerCallback();std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    if(stems->busy||!stems->finished||d.app.export_active())
+        throw std::runtime_error("Update export did not complete: "+stems->detail.getText().toStdString());
+    const auto updatedDirect=LiveDocument::read(rollbackShow);
+    check(updatedDirect.interfaceState["items"].size()==1&&
+          updatedDirect.interfaceState["items"][0]["id"].toString()==directId&&
+          updatedDirect.interfaceState["setlists"][0]["entries"].size()==0&&
+          live::playbackRows(updatedDirect.interfaceState,directId)[0]["file"]==directFile.getFullPathName()&&
+          !stems->start.isEnabled(),"#437 modal Update preserves Item identity and deduplicates identical WAV");
+    stems->liveRenderMode.setSelectedId(2,juce::sendNotificationSync);
+    check(stems->updateItem.getNumItems()==0&&!stems->start.isEnabled()&&!stems->trackViewport.isVisible(),
+          "#438 Stereo Mix cannot update a multitrack Item");
+    stems->liveDestination.setSelectedId(2,juce::sendNotificationSync);
+    stems->folder.setText(temp.root.getFullPathName(),false);
+    stems->name.setText("Stereo package",false);stems->updateRange();
+    const auto renderLiveMix=[&]{
+        check(stems->start.isEnabled(),"#438 Stereo Mix export enabled");
+        stems->start.onClick();check(stems->busy,"#438 Stereo Mix worker started");
+        const auto limit=std::chrono::steady_clock::now()+std::chrono::seconds(15);
+        while(stems->busy&&std::chrono::steady_clock::now()<limit){
+            stems->timerCallback();std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        if(stems->busy||!stems->finished||d.app.export_active())
+            throw std::runtime_error("#438 Stereo Mix failed: "+stems->detail.getText().toStdString());
+    };
+    renderLiveMix();
+    const auto mixPackage=temp.root.getChildFile("Stereo package");
+    const auto mixDoc=LiveDocument::read(mixPackage.getChildFile("Item.mrlive"));
+    const auto mixRows=live::playbackRows(mixDoc.interfaceState,mixDoc.interfaceState["items"][0]["id"].toString());
+    const auto mixIdentity=juce::String::fromUTF8(live::studioStereoMixId(*d.project()).value.c_str());
+    check(mixRows.size()==1&&mixRows.front()["exportedStemId"].toString()==mixIdentity&&
+          mixPackage.getChildFile("Stereo Mix.wav").existsAsFile(),"#438 Portable Stereo Mix uses stable identity and named WAV");
+    stems->liveDestination.setSelectedId(1,juce::sendNotificationSync);
+    stems->folder.setText(rollbackShow.getFullPathName(),false);
+    stems->name.setText("Stereo Item",false);stems->updateRange();renderLiveMix();
+    const auto directMixDoc=LiveDocument::read(rollbackShow);
+    check(directMixDoc.interfaceState["items"].size()==2,"#438 Stereo Mix adds separate Browser Item");
+    stems->liveDestination.setSelectedId(3,juce::sendNotificationSync);
+    check(stems->updateItem.getNumItems()==1,"#438 Only compatible Stereo Mix target offered");
+    stems->updateItem.setSelectedId(1,juce::sendNotificationSync);
+    const auto directMixId=stems->selectedUpdateId();
+    renderLiveMix();
+    const auto updatedMix=LiveDocument::read(rollbackShow);
+    check(updatedMix.interfaceState["items"].size()==2&&
+          live::playbackRows(updatedMix.interfaceState,directMixId).size()==1&&
+          live::playbackRows(updatedMix.interfaceState,directMixId).front()["exportedStemId"].toString()==mixIdentity,
+          "#438 Stereo Mix update preserves stable Item and source identity");
     check(d.app.services().projects->state().project==before.project,"stem export preserves project");
     d.exportWindow->closeButtonPressed();
 }
@@ -2959,7 +3488,7 @@ void ui::Desktop::showExportAudio(bool forLive){
     exportWindow.reset();
     auto* content=new ExportAudioPanel(*this,forLive);
     exportWindow=std::make_unique<EditorWindow>(forLive?"Export to MR Live":"Export Audio",content,false);
-    exportWindow->setLookAndFeel(&theme);exportWindow->setResizable(true,false);exportWindow->setResizeLimits(forLive?600:520,forLive?740:570,1000,900);
+    exportWindow->setLookAndFeel(&theme);exportWindow->setResizable(true,false);exportWindow->setResizeLimits(forLive?600:520,forLive?610:570,1000,900);
     exportWindow->setOwner(*this);exportWindow->getProperties().set("mrs-hide-on-close",false);
     exportWindow->onClose=[content]{content->requestClose();};
     exportWindow->setVisible(true);applyGraphiteWindowCaption(*exportWindow);exportWindow->enterModalState(true,nullptr,false);

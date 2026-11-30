@@ -6,6 +6,7 @@
 #include "Settings.h"
 #include "Playhead.h"
 #include "LiveDocument.h"
+#include "LiveShowLease.h"
 #include "LiveEditProtocol.h"
 #if defined(MRS_PROJECT_IMPORT_UI)
 #include "ProjectImportCommit.h"
@@ -98,6 +99,8 @@ public:
     void editClipStretch(mrs::Id);
     void renameClips(std::vector<mrs::Id>);
     void confirmDiscard(std::function<void()>,bool songOnly=false);
+    void confirmDeleteLiveItem(const juce::String& item);
+    void deleteLiveItem(const juce::String& item);
     void openFile(const juce::File&);
     void saveFile(const juce::File&);
     void saveLiveAs(const juce::File&);
@@ -105,6 +108,8 @@ public:
     void newLiveShow();
     void createLive(const juce::File&);
     void launchLive(const juce::File&,bool create);
+    void launchLiveExecutable(const juce::File&,bool create,const juce::File&);
+    void setLiveExecutable(const juce::File&);
     bool standaloneLive{};
     std::function<void(const juce::File&,bool)> liveLaunchOverride;
     void selectLiveProject(int);
@@ -318,6 +323,7 @@ public:
     void setLiveMusicalRows(const juce::String&,bool section,const juce::var&);
     void setLivePerformanceMode(const juce::String& item,const juce::String& target,mrs::PerformanceMode);
     void setLivePlaybackRegions(const juce::String& item,const juce::String& stem,const juce::var&,const juce::String& label);
+    void moveLivePlaybackLane(const juce::String& item,const juce::String& stem,const juce::String& target);
     void setLiveItemExtent(const juce::String&,double start,double end);
     void setLiveChannelOutputs(const juce::String&,const std::vector<int>&);
     void performLiveValuePatches(const juce::String&,std::vector<live::ValuePatch>,live::EditImpact);
@@ -369,6 +375,8 @@ public:
     bool transientLiveRuntime() const;
     bool documentDirty() const{return liveDirty||songDirty()||(liveDocument&&!liveChannelTracks.empty()&&liveSavedPluginEdits!=app.plugin_edit_revision());}
     std::optional<std::pair<std::uint64_t,std::uint64_t>> liveEmptyRevision;
+    // Held for the entire named Show session, including unsaved edits.
+    std::unique_ptr<live::LiveShowLease> liveShowLease;
     std::optional<LiveDocument> liveDocument;
     juce::File liveFile;
     bool liveDirty{},liveLayoutActive{};

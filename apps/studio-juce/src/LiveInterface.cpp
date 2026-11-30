@@ -7,6 +7,32 @@
 #include "LivePerformanceEdit.h"
 #include "LiveClipEdit.h"
 #include "LiveMedia.h"
+#include "LiveLaunch.h"
+#include <vector>
+#if JUCE_WINDOWS
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <shlobj.h>
+#endif
+
+namespace ui::live {
+// Keep Windows SDK macros out of shared UI headers.
+juce::String expandLiveLinkTarget(juce::String value) {
+#if JUCE_WINDOWS
+    if(value.containsChar('%')){
+        const auto required=ExpandEnvironmentStringsW(value.toWideCharPointer(),nullptr,0);
+        if(required>0&&required<=32768){
+            std::vector<wchar_t> expanded(required);
+            const auto written=ExpandEnvironmentStringsW(value.toWideCharPointer(),expanded.data(),required);
+            if(written>0&&written<=required)value=juce::String(expanded.data());
+        }
+    }
+#endif
+    return value;
+}
+} // namespace ui::live
 
 namespace {
 // B1: switch-phase timings for the local diagnostic journal. UI thread only.
@@ -685,6 +711,15 @@ void Desktop::setLivePlaybackRegions(const juce::String& item,const juce::String
         live::EditImpact::metadata|live::EditImpact::timeline|live::EditImpact::regions);
     syncLivePlayback();
 }
+void Desktop::moveLivePlaybackLane(const juce::String& item,const juce::String& stem,const juce::String& target) {
+    if(!liveDocument)throw std::runtime_error("Open a MR Live show first");
+    if(app.recording()||app.engine()->state().playback==mrs::PlaybackState::playing)
+        throw std::runtime_error("Stop Playback before moving stems");
+    editLiveInterface("Move Playback stem",[&](auto& draft){live::movePlaybackLane(draft,item,stem,target);});
+    livePlaybackStem=live::playbackStemForChannel(liveDocument->interfaceState,item,target);
+    livePlaybackSelectedChannel=live::playbackGroupForChannel(liveDocument->interfaceState,item,target);
+    syncLivePlayback();
+}
 void Desktop::setLiveMusicalName(const juce::String& itemId,const juce::String& eventId,
                                  bool section,const juce::String& proposedName) {
     if(!liveDocument||!live::find(liveDocument->interfaceState,"items",itemId).isObject())
@@ -762,6 +797,28 @@ void Desktop::editLiveItemView(const juce::String &id, const juce::Identifier &k
     if (live::sameShowValue(prior, updatedView)) return;
     performLiveValuePatch("Item "+key.toString(),{"performance","arrangement",id},updatedView,live::EditImpact::timeline);
 }
+namespace {
+juce::Array<juce::File> liveDesktopFolders() {
+    juce::Array<juce::File> result;
+    result.addIfNotAlreadyThere(juce::File::getSpecialLocation(juce::File::userDesktopDirectory));
+#if JUCE_WINDOWS
+    // Ask Windows for the actual personal and common filesystem Desktop,
+    // including Known Folder redirection (e.g. OneDrive).
+    for(const int folder:{CSIDL_DESKTOPDIRECTORY,CSIDL_COMMON_DESKTOPDIRECTORY}){
+        wchar_t path[MAX_PATH]{};
+        if(SUCCEEDED(SHGetFolderPathW(nullptr,folder,nullptr,SHGFP_TYPE_CURRENT,path)))
+            result.addIfNotAlreadyThere(juce::File(juce::String(path)));
+    }
+#endif
+    return result;
+}
+}
+void Desktop::setLiveExecutable(const juce::File& executable) {
+    if(executable!=juce::File()&&!live::validLiveExecutable(executable))
+        throw std::runtime_error("Select an existing MR Live.exe");
+    view.liveExecutable=executable==juce::File()?juce::String():executable.getFullPathName();
+    saveSettings();
+}
 void Desktop::launchLive(const juce::File &file, bool create) {
     if (liveLaunchOverride) {
         liveLaunchOverride(file, create);
@@ -769,12 +826,49 @@ void Desktop::launchLive(const juce::File &file, bool create) {
     }
     if (standaloneLive)
         throw std::runtime_error("MR Live is already running");
-    if (app.recording())
-        throw std::runtime_error("Stop recording before launching MR Live");
-    const auto executable =
-        juce::File::getSpecialLocation(juce::File::currentExecutableFile).getSiblingFile("MR Live.exe");
-    if (!executable.existsAsFile())
-        throw std::runtime_error("MR Live is installed separately; place its runtime beside Studio to use this launcher");
+    if (app.recording()||app.export_active())
+        throw std::runtime_error("Stop recording or export before launching MR Live");
+    const auto targets=live::liveLaunchTargets(view.liveExecutable,liveDesktopFolders());
+    if(targets.size()==1){
+        launchLiveExecutable(file,create,targets[0]);
+        return;
+    }
+    // Do not disconnect audio until the user chooses a verified executable.
+    juce::PopupMenu launchMenu;launchMenu.setLookAndFeel(&theme);
+    if(targets.isEmpty())
+        launchMenu.addSectionHeader(view.liveExecutable.isNotEmpty()?"Saved MR Live path unavailable":"No valid MR Live desktop shortcut found");
+    else{
+        launchMenu.addSectionHeader("Choose the MR Live installation");
+        for(int i=0;i<targets.size();++i)launchMenu.addItem(i+1,targets[i].getFullPathName());
+        launchMenu.addSeparator();
+    }
+    const auto browse=targets.size()+1;
+    launchMenu.addItem(browse,"Choose MR Live.exe...");
+    juce::Component::SafePointer<Desktop> safe(this);
+    launchMenu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this),
+        [safe,file,create,targets,browse](int selected){
+            if(!safe||selected==0)return;
+            safe->run([&]{
+                if(selected==browse){
+                    safe->choose(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles,
+                        [safe,file,create](const juce::File& executable){
+                            if(!safe)return;
+                            safe->setLiveExecutable(executable);
+                            safe->launchLiveExecutable(file,create,executable);
+                        },"*.exe");
+                }else if(selected>0&&selected<=targets.size()){
+                    const auto executable=targets[selected-1];
+                    safe->setLiveExecutable(executable);
+                    safe->launchLiveExecutable(file,create,executable);
+                }
+            });
+        });
+}
+void Desktop::launchLiveExecutable(const juce::File& file,bool create,const juce::File& executable) {
+    if(standaloneLive||app.recording()||app.export_active())
+        throw std::runtime_error("Stop recording or export before launching MR Live from Studio");
+    if(!live::validLiveExecutable(executable))
+        throw std::runtime_error("The selected MR Live.exe is no longer available. Choose it again.");
     const bool session = app.audio_name() != "Offline clock (no sound)" && app.audio_name() != "Disconnected";
     app.pause();
     app.disconnect();
@@ -797,6 +891,7 @@ void Desktop::newLiveShow() {
     app.new_project(session ? prefs.rate : 48000);
     liveDocument.emplace();
     liveFile = juce::File();
+    liveShowLease.reset();
     prepareLiveInterface(true); // Clean untitled document; first edit enables Save/close confirmation.
     selectedTrack.reset();
     selectedClip.reset();
@@ -973,6 +1068,7 @@ void Desktop::importLiveShow(const juce::File &file) {
     resetDevice();
     liveDocument = std::move(imported);
     liveFile = juce::File();
+    liveShowLease.reset();
     app.workspace(mrs::desktop::Workspace::live);
     prepareLiveInterface(false);
     selectedTrack.reset();
@@ -1146,7 +1242,7 @@ void Desktop::addLivePlaybackStems(const juce::String &id,const juce::Array<juce
             // A primary lane cannot become a child of a separate Playback group.
             if(target==primary && selected!=primary && used.contains(selected))
                 throw std::runtime_error("Invalid Playback group channel");
-            const auto owned=media?media->own(file):file;
+            const auto owned=media?media->own(file,state,id):file;
             live::bindPlaybackSource(state,id,target,owned.getFullPathName(),false);
             used.insert(target);
         }
@@ -1173,7 +1269,7 @@ void Desktop::attachLivePlayback(const juce::String &id,const juce::File &file,
             throw std::runtime_error("Playback channel was removed");
         selected=requested.isNotEmpty()?requested:primary;
         live::ensureIndependentPlaybackTarget(state,id,selected);
-        const auto owned=media?media->own(file):file;
+        const auto owned=media?media->own(file,state,id):file;
         auto existing=live::playbackStem(state,id,live::playbackStemForChannel(state,id,selected));
         if(existing.isObject()&&live::playbackChannelId(state,existing)==selected&&
            live::named(existing["exportedStemId"]))
@@ -1208,7 +1304,7 @@ void Desktop::commitLiveRelink(const juce::String& item,const juce::String& stem
     auto media=live::beginOwnedMedia(*liveDocument,liveFile);
     editLiveInterface("Relink Playback WAV",[&](auto& state){auto row=live::playbackStem(state,item,stem);
         if(!row.isObject())throw std::runtime_error("Playback source was removed");
-        const auto owned=media?media->own(file):file;
+        const auto owned=media?media->own(file,state,item):file;
         if(live::named(row["exportedStemId"]))live::replaceExportedStemFile(state,item,row,owned);
         else live::put(row,"file",owned.getFullPathName());
     });
@@ -1491,6 +1587,12 @@ void Desktop::setLiveChannelOutputs(const juce::String& requested,const std::vec
 }
 namespace {
 void applyLocalRuntime(Desktop& owner,const juce::var& next,live::EditImpact impact) {
+    if(live::affects(impact,live::EditImpact::setlistOrder)&&owner.liveAutoToken&&
+       live::nextPerformanceEntry(next,owner.liveCurrentEntry)["id"].toString()!=owner.liveAutoEntry){
+        if(!owner.app.cancel_staged_playback()||owner.app.playback_token()==owner.liveAutoToken)
+            throw std::runtime_error("Item transition in progress; retry the Setlist edit after it completes");
+        owner.liveAutoKey.clear();owner.liveAutoToken=0;
+    }
     if(live::affects(impact,live::EditImpact::regions))validatePlaybackEdit(owner,next);
     if(live::affects(impact,live::EditImpact::performance)){
         const auto& before=owner.liveDocument->interfaceState;

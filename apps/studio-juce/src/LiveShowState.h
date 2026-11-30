@@ -2141,6 +2141,34 @@ inline juce::String addItem(juce::var &state, const juce::String &name, const ju
     saveItem(state, id);
     return id;
 }
+// Delete the Browser Item and every occurrence, on a detached candidate.
+inline void eraseBrowserItem(juce::var& state,const juce::String& id) {
+    const auto item=find(state,"items",id);
+    if(!item.isObject())throw std::runtime_error("Item no longer exists");
+    std::set<juce::String> tracks,records,modes{id};
+    if(const auto* rows=item["tracks"].getArray())for(const auto& row:*rows){
+        tracks.insert(row["id"].toString());
+        if(row["recordTrack"].isObject())records.insert(row["recordTrack"]["id"].toString());
+    }
+    if(const auto* rows=item["sections"].getArray())for(const auto& row:*rows)modes.insert(row["id"].toString());
+    const auto removeKey=[](juce::var value,const juce::String& key){
+        if(auto* obj=value.getDynamicObject())obj->removeProperty(juce::Identifier(key));
+    };
+    auto perf=state["performance"];
+    for(const auto* key:{"nativePlayback","chords","itemColors","itemWorkflow","itemTasks","arrangement"})
+        removeKey(perf[key],id);
+    for(const auto& track:tracks)removeKey(perf["clips"],track);
+    for(const auto& record:records)removeKey(perf["takes"],record);
+    for(const auto& mode:modes)removeKey(perf["modes"],mode);
+    removeKey(state["library"],id);removeKey(state["mediaFolders"],id);
+    for(auto& list:array(state,"setlists")){
+        auto& entries=array(list,"entries");
+        for(int i=entries.size();--i>=0;)if(entries[i]["itemId"].toString()==id)entries.remove(i);
+    }
+    auto& items=array(state,"items");
+    for(int i=items.size();--i>=0;)if(items[i]["id"].toString()==id)items.remove(i);
+    if(state["currentItem"].toString()==id)put(state,"currentItem",{});
+}
 inline void setWorkflow(juce::var &state, const juce::String &id, const juce::String &itemStatus,
                         const juce::String &priority, int percent) {
     auto value = workflow(state, id);

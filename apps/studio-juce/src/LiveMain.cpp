@@ -11,6 +11,11 @@
 #error "MR Live must not inherit the Studio-only ARA2 host"
 #endif
 
+// Test entry only: the Live binary shares the Studio Desktop implementation
+// with ARA disabled, so targeted CI can execute the same export smoke without
+// building a second GUI executable or packaging a release.
+namespace ui { void exportAudioSmoke(); }
+
 namespace {
 bool applyRequest(ui::Desktop &desktop, const juce::String &args) {
     const auto tokens = juce::StringArray::fromTokens(args, true);
@@ -162,6 +167,17 @@ class LiveApplication final : public juce::JUCEApplication {
     }
     bool moreThanOneInstanceAllowed() override { return false; }
     void initialise(const juce::String &args) override {
+        if (args.contains("--shared-export-audio-smoke")) {
+            try {
+                ui::exportAudioSmoke();
+                setApplicationReturnValue(0);
+            } catch (const std::exception& error) {
+                juce::File::getCurrentWorkingDirectory().getChildFile("export-audio-failure.txt")
+                    .replaceWithText(juce::String::fromUTF8(error.what()));
+                setApplicationReturnValue(1);
+            }
+            quit();return;
+        }
         if (args.contains("--live-entry-smoke")) {
             try {
                 const auto tokens = juce::StringArray::fromTokens(args, true);
@@ -258,6 +274,22 @@ class LiveApplication final : public juce::JUCEApplication {
                 check(live.view.lastLiveShow == saved.getFullPathName(),
                       "Successful save/open remembers the last Live show");
                 ui::Desktop direct(true, false, true);
+                // Opening an already-owned Show must fail without taking over
+                // either session. Release it through the normal lifecycle
+                // before exercising the independent startup paths below.
+                const auto lockedBytes = saved.loadFileAsString();
+                bool competingOpenRejected = false;
+                try { startLive(direct, saved.getFullPathName().quoted()); }
+                catch (const std::exception& error) {
+                    competingOpenRejected = juce::String::fromUTF8(error.what()).contains("Show is open or being exported");
+                }
+                check(competingOpenRejected && direct.documentFile() == juce::File() &&
+                          !direct.documentDirty() && live.documentFile() == saved &&
+                          !live.documentDirty() && saved.loadFileAsString() == lockedBytes,
+                      "A competing Show open is rejected without changing either session or the file");
+                live.newLiveShow();
+                check(live.documentFile() == juce::File() && !live.documentDirty(),
+                      "Closing the owning Show returns to a clean untitled session");
                 startLive(direct, saved.getFullPathName().quoted());
                 check(direct.documentFile() == saved && direct.liveDocument->interfaceState["items"].size() == 3 &&
                           !direct.projectHomeVisible(),
