@@ -340,20 +340,22 @@ void mixed_device_pcm_edit(){
     };
     auto moved=voice;moved.start=24000;
     stage(moved);await(reference_level,baseline);
-    check(engine->stopped_graph().voices.front().start==24000,"mixed PCM move was not committed");
+    // The heard-output assertion above verifies the move while both owners run.
+    // stopped_graph() is intentionally unavailable until the renderer joins.
     stage(voice);await(baseline,reference_level); // restore original location
     // Moving between owners must not briefly double or drop the voice.
     auto deviceVoice=voice;deviceVoice.mixer_track=0;
     stage(deviceVoice);await(baseline,baseline);
-    check(engine->stopped_graph().voices.front().mixer_track==0,"mixed PCM cross-owner move not committed");
     stage(voice);
     pump(); // first plan has been acquired, but its cutover is still ahead
     successor=engine->prepare_clip_transition(std::vector<audio::Voice>{deviceVoice,reference},{},prepared);
     check(bool(successor)&&engine->stage_transition(successor,prepared),"rapid PCM successor was rejected");
     await(baseline,baseline);
     prepared=successor;await(baseline,baseline);
-    check(engine->stopped_graph().voices.front().mixer_track==0,"rapid PCM edit lost the latest mapping");
     renderer.stop();
+    const auto committed=engine->stopped_graph();
+    check(committed.voices.size()==2&&committed.voices.front().mixer_track==0&&committed.voices.front().start==voice.start,
+          "rapid PCM edit lost the latest mapping");
 }
 void midi_schedule_continuity(){
     using processing::MidiKind;
