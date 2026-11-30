@@ -29,7 +29,7 @@ Recorder::Recorder(std::filesystem::path destination, std::uint32_t rate, Sample
     if (selectors_.empty() || selectors_.size() > 2 || (selectors_.size() == 2 && selectors_[0] == selectors_[1]) ||
         std::any_of(selectors_.begin(),selectors_.end(),[](auto c) { return c >= max_channels; })) throw std::invalid_argument("invalid recording selectors");
     if (loop_ && (loop_->start < start_ || loop_->end <= loop_->start || loop_->end > max_sample ||
-                  static_cast<std::uint64_t>(loop_->end-start_) > maximum_frames/selectors_.size()))
+                  static_cast<std::uint64_t>(loop_->end-start_)+static_cast<std::uint64_t>(loop_->end-loop_->start) > maximum_frames/selectors_.size()))
         throw std::invalid_argument("invalid audio recording loop");
     temporary_ += "."+new_id().value+".partial";
     if (std::filesystem::exists(destination_) || std::filesystem::exists(temporary_))
@@ -90,12 +90,12 @@ std::optional<RecordPreview> Recorder::preview() const {
     }
     return {};
 }
-void Recorder::update_preview(std::uint64_t first_sample,std::size_t count) noexcept {
+void Recorder::update_preview(std::uint64_t read,std::uint64_t target,std::size_t count) noexcept {
     preview_version_.fetch_add(1);
     auto width=preview_bin_frames_.load();const auto channels=selectors_.size();
     // Disk writer owns aggregation. Ring cells remain owned until read_ release.
     for(std::size_t n=0;n<count;++n){
-        const auto sample=first_sample+n,frame=sample/channels,channel=sample%channels;
+        const auto sample=target+n,frame=sample/channels,channel=sample%channels;
         if(frame>=width*preview_bins){
             for(std::size_t bin=0;bin<preview_bins/2;++bin)for(std::size_t c=0;c<channels;++c){
                 const auto a=unpacked_peak(preview_peaks_[(bin*2)*channels+c].load()),b=unpacked_peak(preview_peaks_[(bin*2+1)*channels+c].load());
@@ -104,12 +104,12 @@ void Recorder::update_preview(std::uint64_t first_sample,std::size_t count) noex
             width*=2;preview_bin_frames_.store(width);
         }
         const auto index=static_cast<std::size_t>(frame/width)*channels+channel;
-        const float value=ring_[static_cast<std::size_t>(sample%capacity)];
+        const float value=ring_[static_cast<std::size_t>((read+n)%capacity)];
         const auto previous=unpacked_peak(preview_peaks_[index].load());
         const bool first=frame%width==0 || (loop_ && frame==static_cast<std::uint64_t>(loop_->start-start_));
         preview_peaks_[index].store(packed_peak(first?Peak{value,value}:Peak{std::min(previous.minimum,value),std::max(previous.maximum,value)}));
     }
-    preview_frames_.store(std::max(preview_frames_.load(),(first_sample+count)/channels));preview_version_.fetch_add(1);
+    preview_frames_.store(std::max(preview_frames_.load(),(target+count)/channels));preview_version_.fetch_add(1);
 }
 void Recorder::run() noexcept {
     // Worker staging/encoding storage never belongs to the callback.
@@ -120,12 +120,17 @@ void Recorder::run() noexcept {
             const auto read = read_.load(std::memory_order_relaxed);
             const auto write = write_.load(std::memory_order_acquire);
             auto count = std::min<std::uint64_t>(8192,write-read);
-            auto target = read;
+            auto target = read, preview_target = read;
             if (loop_) {
                 const auto first = static_cast<std::uint64_t>(loop_->start-start_)*channels();
                 const auto end = static_cast<std::uint64_t>(loop_->end-start_)*channels();
-                if (read >= end) target = first+(read-first)%(end-first);
-                count = std::min(count,end-target);
+                if (read >= end) {
+                    const auto width=end-first;
+                    const auto elapsed=read-first;
+                    preview_target=first+elapsed%width;
+                    target=preview_target+((elapsed/width)%2)*width;
+                }
+                count = std::min(count,end-preview_target);
             }
             if (!count) {
                 if (quit_.load()) break;
@@ -138,7 +143,7 @@ void Recorder::run() noexcept {
             if (target != file_cursor) output_.seekp(static_cast<std::streamoff>(44+target*4));
             output_.write(reinterpret_cast<const char*>(bytes.data()),static_cast<std::streamsize>(count*4));
             if (!output_) { fault_ = static_cast<int>(RecordFault::disk); return; }
-            update_preview(target,static_cast<std::size_t>(count));
+            update_preview(read,preview_target,static_cast<std::size_t>(count));
             file_cursor = target+count;
             written_ = std::max(written_,file_cursor);
             read_.store(read+count,std::memory_order_release);
@@ -153,7 +158,7 @@ RecordedFile Recorder::finish() {
     header(static_cast<std::uint32_t>(written_)); output_.flush();
     if (!output_) { output_.close(); throw std::runtime_error("cannot finalize recording header; partial file: "+temporary_.string()); }
     output_.close();
-    if (!written_) { std::filesystem::remove(temporary_); return {{},0,state}; }
+    if (!written_) { std::filesystem::remove(temporary_); return {{},0,state,{}}; }
     if (std::filesystem::exists(destination_)) throw std::runtime_error("recording destination appeared; partial file retained");
 #ifdef _WIN32
     // Atomic publication without overwriting an existing take.
@@ -163,6 +168,20 @@ RecordedFile Recorder::finish() {
     std::filesystem::create_hard_link(temporary_,destination_);
     std::filesystem::remove(temporary_);
 #endif
-    return {destination_,static_cast<Sample>(written_/selectors_.size()),state};
+    RecordedFile result{destination_,static_cast<Sample>(written_/selectors_.size()),state,{}};
+    if (loop_) {
+        const auto prefix=loop_->start-start_;
+        const auto length=loop_->end-loop_->start;
+        const auto visible=static_cast<Sample>(read_.load()/channels())-prefix;
+        if (visible>0) {
+            // With an exact wrap, the just-completed pass is still the visible one.
+            const auto pass=(visible-1)/length;
+            const auto offset=prefix+(pass%2)*length;
+            const auto captured=visible-pass*length;
+            result.loop=RecordedFile::LoopPasses{offset,captured,{}};
+            if (pass && captured<length) result.loop->previous=prefix+((pass-1)%2)*length;
+        }
+    }
+    return result;
 }
 }

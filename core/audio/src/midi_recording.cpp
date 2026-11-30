@@ -12,6 +12,10 @@ MidiRecorder::MidiRecorder(Sample start,std::size_t note_limit,std::size_t event
                            std::optional<LoopRange> loop):start_(start),loop_(loop),end_(start),entries_(capacity),note_limit_(note_limit),event_limit_(event_limit){
     if (loop_ && (loop_->start < start_ || loop_->end <= loop_->start || loop_->end > max_sample))
         throw std::invalid_argument("invalid MIDI recording loop");
+    if (loop_) {
+        replay_.reserve(capacity);
+        replay_note_origin_.fill(-1);
+    }
     std::sort(existing_keys.begin(),existing_keys.end());existing_keys.erase(std::unique(existing_keys.begin(),existing_keys.end()),existing_keys.end());if(existing_keys.size()>keys_.size()||!note_limit||note_limit>4096||event_limit>8176)throw std::invalid_argument("no MIDI recording capacity");key_count_=existing_keys.size();std::copy(existing_keys.begin(),existing_keys.end(),keys_.begin());
 }
 void MidiRecorder::capture(Sample sample,processing::MidiEvent event) noexcept {
@@ -21,7 +25,60 @@ void MidiRecorder::capture(Sample sample,processing::MidiEvent event) noexcept {
     else if(event.kind!=processing::MidiKind::note_off){if(event_count_>=event_limit_){fail();return;}const auto key=static_cast<std::uint16_t>((static_cast<int>(event.kind)*16+event.channel)*128+((event.kind==processing::MidiKind::cc||event.kind==processing::MidiKind::poly_pressure)?event.data1:0));const auto end=keys_.begin()+static_cast<std::ptrdiff_t>(key_count_);if(std::find(keys_.begin(),end,key)==end){if(key_count_==keys_.size()){fail();return;}keys_[key_count_++]=key;}++event_count_;}
     if(event.kind==processing::MidiKind::note_off){auto& held=held_[static_cast<std::size_t>(event.channel)*128+event.data1];if(held){held=false;--held_count_;}}
     if(event.kind==processing::MidiKind::cc&&(event.data1==120||event.data1==123))for(std::size_t n=0;n<128;++n){auto& held=held_[event.channel*128+n];if(held){held=false;--held_count_;}}
+    if (loop_ && sample>=loop_->start) schedule_replay(sample,event);
     entries_[count_++]={std::max(start_,sample),event,false};published_.store(count_,std::memory_order_release);
+}
+void MidiRecorder::schedule_replay(Sample sample,processing::MidiEvent event) noexcept {
+    using processing::MidiKind;
+    const auto width=loop_->end-loop_->start;
+    const auto pass=(sample-loop_->start)/width;
+    const auto key=static_cast<std::size_t>(event.channel)*128+event.data1;
+    if (event.kind==MidiKind::note_on) replay_note_origin_[key]=pass;
+    if (event.kind==MidiKind::note_off) {
+        const bool paired=replay_note_origin_[key]==pass;
+        replay_note_origin_[key]=-1;
+        if (!paired) return;
+    }
+    // Each captured event first plays on the following pass. Its next
+    // occurrence lives in a fixed-capacity heap ordered by the capture clock.
+    replay_.push_back({sample+width,count_,event});
+    std::push_heap(replay_.begin(),replay_.end());
+}
+bool MidiRecorder::replay(Sample position,std::uint32_t frames,bool wrap,processing::MidiBuffer& out) noexcept {
+    using processing::MidiKind;
+    const auto width=loop_->end-loop_->start;
+    const auto end=position+frames;
+    bool ok=true;
+    while (!replay_.empty() && replay_.front().next<end && ok) {
+        std::pop_heap(replay_.begin(),replay_.end());
+        auto& item=replay_.back();
+        if (item.next<position) item.next+=((position-item.next+width-1)/width)*width;
+        if (item.next>=end) {
+            std::push_heap(replay_.begin(),replay_.end());
+            continue;
+        }
+        auto event=item.event;
+        event.offset=static_cast<std::uint32_t>(item.next-position);
+        ok=out.push(event);
+        const auto key=static_cast<std::size_t>(event.channel)*128+event.data1;
+        if (event.kind==MidiKind::note_on) replay_held_.set(key);
+        if (event.kind==MidiKind::note_off) replay_held_.reset(key);
+        if (event.kind==MidiKind::cc && event.data1==64) replay_sustain_.set(event.channel,event.data2>=64);
+        item.next+=width;
+        std::push_heap(replay_.begin(),replay_.end());
+    }
+    // Close notes which the performer held across the seam, just as the
+    // finalized clip does. Never send a channel-wide panic on ordinary wraps.
+    if (wrap && replay_held_.any())
+        for (std::size_t key=0;key<replay_held_.size()&&ok;++key)
+            if (replay_held_.test(key))
+                ok=out.push({frames-1,MidiKind::note_off,static_cast<std::uint8_t>(key/128),static_cast<std::uint8_t>(key%128),0});
+    if (wrap && replay_sustain_.any())
+        for (std::uint8_t channel=0;channel<16&&ok;++channel)
+            if (replay_sustain_.test(channel)) ok=out.push({frames-1,MidiKind::cc,channel,64,0});
+    if (wrap || !ok) { replay_held_.reset(); replay_sustain_.reset(); }
+    if (!ok) replay_.clear();
+    return ok;
 }
 void MidiRecorder::cut(Sample sample) noexcept {if(count_==entries_.size()){fail();return;}if(event_count_+16>event_limit_){fail();return;}event_count_+=16;held_.fill(false);held_count_=0;entries_[count_++]={std::max(start_,sample),{},true};published_.store(count_,std::memory_order_release);}
 MidiClip MidiRecorder::finish(const Timeline& time) const {return materialize(time,count_,end());}

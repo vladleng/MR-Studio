@@ -9,7 +9,15 @@ struct RecordStatus {
     std::uint64_t frames{}, dropped_blocks{}, missing_blocks{}, discontinuities{}, nonfinite_samples{};
     RecordFault fault{};
 };
-struct RecordedFile { std::filesystem::path path; Sample frames{}; RecordStatus status; };
+struct RecordedFile {
+    std::filesystem::path path;
+    Sample frames{};
+    RecordStatus status;
+    // Source offsets in the WAV for the visible last pass and, if partial,
+    // the full previous pass. The arrangement trims only the previous view.
+    struct LoopPasses { Sample source{}, length{}; std::optional<Sample> previous; };
+    std::optional<LoopPasses> loop;
+};
 struct RecordPreview {
     Sample frames{}, bin_frames{};
     std::uint32_t channels{};
@@ -57,6 +65,6 @@ private:
     static constexpr std::size_t preview_bins=2048;
     std::array<std::atomic<std::uint64_t>,preview_bins*2> preview_peaks_{};
     std::atomic<std::uint64_t> preview_version_{},preview_frames_{},preview_bin_frames_{256};
-    void update_preview(std::uint64_t first_sample,std::size_t count) noexcept; // disk worker only
+    void update_preview(std::uint64_t read,std::uint64_t target,std::size_t count) noexcept; // disk worker only
 };
 }

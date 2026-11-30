@@ -6,6 +6,7 @@
 #include <mrs/device.hpp>
 #include <mrs/read_ahead.hpp>
 #include <mrs/recording.hpp>
+#include <mrs/midi_recording.hpp>
 #include <mrs/waveform.hpp>
 #include <algorithm>
 #include <bit>
@@ -369,7 +370,60 @@ void streaming() {
 }
 
 
+void loop_midi_recording() {
+    using namespace mrs::processing;
+    struct DrumHits final : IProcessor {
+        std::vector<ParameterInfo> parameters() const override {return {};}
+        void prepare(ProcessConfig) override {}
+        void restore(const PluginState&) override {}
+        PluginState capture() const override {return {};}
+        bool set_parameter(std::uint32_t,float) noexcept override {return false;}
+        std::optional<float> parameter_value(std::uint32_t) const noexcept override {return {};}
+        std::uint32_t latency() const noexcept override {return 0;}
+        bool live_safe() const noexcept override {return true;}
+        void warm() override {}
+        void reset() noexcept override {}
+        void process(ProcessBlock block) noexcept override {
+            for(const auto& hit:block.midi)
+                if(hit.kind==MidiKind::note_on)block.audio[hit.offset]+=hit.data1==36?.25f:.125f;
+        }
+    };
+    auto synth=demo_graph();
+    synth.nodes.front().parameters.clear();
+    const auto state=std::make_shared<const GraphState>(synth);
+    const auto instrument=std::make_shared<PreparedGraph>(GraphSnapshot{state,0,false,false},
+        ProcessConfig{48000,1,128,128,true},[](const auto&){return std::make_unique<DrumHits>();});
+    const LoopRange loop{1000,1256};
+    const auto take=std::make_shared<MidiRecorder>(loop.start,4096,8144,std::vector<std::uint16_t>{},loop);
+    RenderGraph graph;
+    graph.mixer.resize(1);
+    graph.inserts={instrument};
+    graph.live_midi={true};
+    graph.midi_recordings={{0,take}};
+    AudioEngine engine;
+    engine.prepare({48000,0,1,128,128},std::move(graph),{PlaybackState::paused,loop.start,loop});
+    CHECK(engine.enqueue({ControlKind::play}));
+    std::array<float,128> output{};
+    const auto pump=[&](float first) {
+        const auto allocs=allocation_check::count.load(),frees=allocation_check::frees.load();
+        allocation_check::enabled=true;
+        engine.process(nullptr,output.data(),128);
+        allocation_check::enabled=false;
+        CHECK(allocation_check::count.load()==allocs&&allocation_check::frees.load()==frees);
+        CHECK(output.front()==first);
+    };
+    const auto hit=[&](MidiKind kind,std::uint8_t pitch) {
+        CHECK(engine.enqueue_live_midi({engine.midi_generation(),0,{0,kind,9,pitch,100}}));
+    };
+    hit(MidiKind::note_on,36);pump(.25f);
+    hit(MidiKind::note_off,36);pump(0.f);
+    hit(MidiKind::note_on,38);pump(.375f);
+    hit(MidiKind::note_off,38);pump(0.f);
+    pump(.375f);
+    CHECK(take->finish(Timeline{TimeMap{},48000}).notes.size()==2);
+}
 void recording() {
+    loop_midi_recording();
     TempFile file;
     auto recorder = std::make_shared<Recorder>(file.path,48000,100);
     const auto emptyPreview=recorder->preview();CHECK(emptyPreview&&emptyPreview->frames==0&&emptyPreview->peaks.empty());
@@ -424,9 +478,10 @@ void recording() {
         CHECK(allocation_check::count.load()==allocations&&allocation_check::frees.load()==frees);
         CHECK(engine->state().sample==102&&take->status().frames==6);
         engine->prepare({48000,0,2,8},{});
-        CHECK(take->finish().frames==6);
+        const auto finished=take->finish();
+        CHECK(finished.frames==8&&finished.loop&&finished.loop->source==6&&finished.loop->length==2&&finished.loop->previous==0);
         const auto recorded=load_wav(loop_file.path);
-        const std::vector<float> expected{.375f,-.375f,.5f,-.5f,.375f,-.375f,.5f,-.5f,.125f,-.125f,.25f,-.25f};
+        const std::vector<float> expected{.125f,-.125f,.25f,-.25f,.375f,-.375f,.5f,-.5f,.125f,-.125f,.25f,-.25f,.375f,-.375f,.5f,-.5f};
         CHECK(recorded.channels==2&&recorded.samples==expected);
     }
     for (const auto flag : {1U,2U}) {

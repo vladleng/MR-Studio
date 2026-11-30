@@ -1,6 +1,7 @@
 #pragma once
 #include <mrs/processing.hpp>
 #include <atomic>
+#include <bitset>
 namespace mrs::audio {
 std::uint64_t midi_clock_ns() noexcept;
 // Maps input arrival time to the current transport anchor, never before take start.
@@ -13,6 +14,7 @@ public:
                           std::optional<LoopRange> loop={});
     void capture(Sample,processing::MidiEvent) noexcept;
     void cut(Sample sample) noexcept;
+    bool replay(Sample position,std::uint32_t frames,bool wrap,processing::MidiBuffer&) noexcept;
     void advance(Sample end) noexcept {end_.store(end);}
     void fail() noexcept {fault_=true;}
     bool fault() const noexcept {return fault_.load();}
@@ -33,6 +35,19 @@ private:
     std::size_t count_{},note_count_{},event_count_{},key_count_{};
     std::array<std::uint16_t,64> keys_{};
     std::array<bool,2048> held_{};std::size_t held_count_{},note_limit_{4096},event_limit_{8144};
+    struct ReplayEvent {
+        Sample next{};
+        std::size_t order{};
+        processing::MidiEvent event;
+        bool operator<(const ReplayEvent& other) const noexcept {
+            return next>other.next || (next==other.next && order>other.order);
+        }
+    };
+    void schedule_replay(Sample,processing::MidiEvent) noexcept;
+    std::vector<ReplayEvent> replay_;
+    std::array<Sample,2048> replay_note_origin_{};
+    std::bitset<2048> replay_held_;
+    std::bitset<16> replay_sustain_;
     std::atomic<bool> fault_{};
 };
 }

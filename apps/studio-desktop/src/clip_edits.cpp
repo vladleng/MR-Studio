@@ -59,7 +59,7 @@ bool Application::edit_clip_state(const Project& candidate,const ICommand* comma
         if(playing&&workspace_==Workspace::live)return false;
         const auto metrics=engine_->metrics();
         const bool prepare_midi=midi_changed||(prior&&(!metrics.anticipation_active||metrics.mixed_anticipation));
-        asynchronous=(prior||playing||!device_config_->process_buffer_frames||(midi_changed&&metrics.mixed_anticipation))&&
+        asynchronous=(prior||playing||!device_config_->process_buffer_frames||metrics.anticipation_active)&&
             engine_->async_clip_transition_available(audio_changed,prepare_midi);
         if(!asynchronous){
             if(playing||midi_changed)return false;

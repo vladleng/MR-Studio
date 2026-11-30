@@ -3253,7 +3253,10 @@ void Application::start_recording(const std::filesystem::path& destination) {
         require(!std::filesystem::exists(take.path),"recording destination exists; choose a new take name");
         bytes+=8*8192*inputs.size()*sizeof(float); pending.push_back(std::move(take));
     }
-    require(disk+pending.size() <= 32 && bytes <= 256*1024*1024,"no disk voice capacity for recording");
+    const bool looping=engine_->state().loop.has_value();
+    const auto audio_voices=pending.size()*(looping?2:1);
+    require(p->clips.size()+audio_voices+midi_pending.size()<=audio::max_voices,"no free clip capacity for recording");
+    require(disk+audio_voices <= 32 && bytes <= 256*1024*1024,"no disk voice capacity for recording");
     device_->stop(); auto position=engine_->state();if(position.playback==PlaybackState::playing)position.playback=PlaybackState::paused;
     try {
         recording_error_.clear(); last_take_.clear(); last_takes_.clear(); last_recording_status_={};
@@ -3305,7 +3308,20 @@ bool Application::stop_recording() {
                 const auto hidden=recording_visible_start_-capture.recorder->start();
                 if (result.frames<=hidden) continue;
                 last_takes_.push_back(result.path); if (last_take_.empty()) last_take_=result.path;
-                command.clips.push_back({new_id(),capture.track,utf8(result.path.stem()),recording_visible_start_,result.frames-hidden,hidden,utf8(result.path)});
+                const auto append=[&](Sample start,Sample length,Sample source_offset) {
+                    command.clips.push_back({new_id(),capture.track,utf8(result.path.stem()),
+                        start,length,source_offset,utf8(result.path)});
+                };
+                if (result.loop) {
+                    const auto& pass=*result.loop;
+                    append(recording_visible_start_,pass.length,pass.source);
+                    if (pass.previous) {
+                        const auto tail=capture.recorder->loop()->end-recording_visible_start_-pass.length;
+                        append(recording_visible_start_+pass.length,tail,*pass.previous+pass.length);
+                    }
+                } else {
+                    append(recording_visible_start_,result.frames-hidden,hidden);
+                }
             } catch (const std::exception& e) { failure=e.what(); }
         }
         const auto project=services_.projects->state().project;const Timeline time(project->time,project->sample_rate);

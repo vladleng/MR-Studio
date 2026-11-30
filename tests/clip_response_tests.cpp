@@ -58,13 +58,19 @@ void check(bool ok,const char* text){if(!ok)throw std::runtime_error(text);}
 struct Counts{unsigned stops{},starts{};bool fail{};};
 class Device final:public audio::IAudioDevice{
     Counts& n;audio::DevicePhase phase{audio::DevicePhase::closed};
-public:explicit Device(Counts& counts):n(counts){}
+    bool run_ahead{};
+    std::unique_ptr<audio::AheadRenderer> ahead;
+public:explicit Device(Counts& counts,bool run=false):n(counts),run_ahead(run){}
     std::vector<audio::DeviceInfo> enumerate()override{return {{0,"Clip response fixture",{}, {"L","R"},32,2048,128,-1}};}
     void control_panel(int)override{}
-    void open(const audio::DeviceConfig&,std::shared_ptr<audio::AudioEngine>)override{phase=audio::DevicePhase::open;}
-    void start()override{if(n.fail){n.fail=false;throw std::runtime_error("Injected restart failure");}++n.starts;phase=audio::DevicePhase::running;}
-    void stop()override{++n.stops;phase=audio::DevicePhase::stopped;}
-    void close()noexcept override{phase=audio::DevicePhase::closed;}
+    void open(const audio::DeviceConfig& config,std::shared_ptr<audio::AudioEngine> engine)override{
+        if(run_ahead)ahead=std::make_unique<audio::AheadRenderer>(engine,config.buffer_frames,config.process_buffer_frames);
+        phase=audio::DevicePhase::open;
+    }
+    void start()override{if(n.fail){n.fail=false;throw std::runtime_error("Injected restart failure");}if(ahead)ahead->start();++n.starts;phase=audio::DevicePhase::running;}
+    void stop()override{if(ahead)ahead->stop();++n.stops;phase=audio::DevicePhase::stopped;}
+    void close()noexcept override{if(ahead)ahead->stop();phase=audio::DevicePhase::closed;}
+    void pump(float* out){ahead->process(nullptr,out,128);}
     audio::DeviceStatus status()override{return {phase,48000,0,0,0,{}};}
 };
 void callback(audio::AudioEngine& engine,std::span<float> out){
@@ -379,6 +385,38 @@ void midi_schedule_continuity(){
     check(events.events[1]==processing::MidiEvent{0,MidiKind::cc,0,64,0},"removed sustain not reset");
     check(events.events[2]==processing::MidiEvent{64,MidiKind::note_on,0,64,100},"added note not scheduled");
 }
+void stopped_buffered_move(const std::filesystem::path& file) {
+    Counts counts;
+    Application app;
+    app.new_project();
+    app.import_wav(file);
+    const auto clip=app.services().projects->state().project->clips.front();
+    auto device=std::make_unique<Device>(counts,true);
+    auto* fixture=device.get();
+    app.connect(std::move(device),{0,48000,128,{}, {0,1},2,2048});
+    const auto engine=app.engine();
+    check(engine->metrics().anticipation_active,"stopped edit fixture requires active Process Buffer");
+    check(engine->state().playback==PlaybackState::stopped,"stopped edit fixture started playing");
+    const auto stops=counts.stops,starts=counts.starts;
+    const auto move=[&](Sample expected) {
+        std::array<float,256> output{};
+        for(int block=0;block<24;++block) {
+            fixture->pump(output.data());
+            app.poll();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        check(app.services().projects->state().project->clips.front().start==expected,"stopped clip edit did not update the project");
+        check(counts.stops==stops&&counts.starts==starts,"stopped clip edit restarted the buffered device, interrupting the effect tail");
+    };
+    app.move_clip(clip.id,clip.track,1024);
+    move(1024);
+    check(app.undo(),"Undo stopped Move");
+    move(0);
+    check(app.redo(),"Redo stopped Move");
+    move(1024);
+    fixture->stop();
+    check(engine->stopped_graph().voices.front().start==1024,"stopped clip edit did not publish PCM");
+}
 void application_edits(const std::filesystem::path& file,bool buffered){
     Counts counts;Application app;app.new_project();app.import_wav(file);
     const auto id=app.services().projects->state().project->clips.front().id,track=app.services().projects->state().project->clips.front().track;
@@ -417,6 +455,6 @@ void application_edits(const std::filesystem::path& file,bool buffered){
 }
 int main(){try{shared_state();voice_publication();publication_race();auto directory=std::filesystem::temp_directory_path()/("mrs-clip-response-"+mrs::new_id().value);std::filesystem::create_directory(directory);
     struct Cleanup{std::filesystem::path path;~Cleanup(){std::error_code e;std::filesystem::remove_all(path,e);}}cleanup{directory};
-    auto file=directory/"fixture.wav";wav(file);application_edits(file,false);application_edits(file,true);playback_edits(file);mixed_device_midi_edit();mixed_device_pcm_edit();midi_schedule_continuity();midi_move_stream_budget(directory);
+    auto file=directory/"fixture.wav";wav(file);stopped_buffered_move(file);application_edits(file,false);application_edits(file,true);playback_edits(file);mixed_device_midi_edit();mixed_device_pcm_edit();midi_schedule_continuity();midi_move_stream_budget(directory);
     std::cout<<"PASS immutable opaque snapshots, value serialization, callback no alloc/free, PCM handoff/cancel, clip edits/Undo, plugin retention, queued Play, buffered restart rollback\n";
 }catch(const std::exception& e){std::cerr<<"FAIL: "<<e.what()<<'\n';return 1;}}
