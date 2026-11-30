@@ -342,6 +342,15 @@ void trackFolderSmoke(){
         for(const auto& clipId:clipIds)check(storedClip(clipId).midi->start==0,"one Undo restores the folder group");
         d.action(11);
         for(const auto& clipId:clipIds)check(storedClip(clipId).midi->start==commonStart,"one Redo moves the folder group");
+        const juce::KeyPress muteKey('M',juce::ModifierKeys(juce::ModifierKeys::shiftModifier),0);
+        d.activateClip(clipIds[0]);
+        check(d.keyPressed(muteKey),"Shift+M mutes the selected clip");
+        check(storedClip(clipIds[0]).muted&&!storedClip(clipIds[1]).muted,"Shortcut mutes only the focused clip");
+        for(const auto& clipId:clipIds)d.selectedClips.insert(clipId.value);
+        check(d.keyPressed(muteKey),"Shift+M mutes mixed selection");
+        for(const auto& clipId:clipIds)check(storedClip(clipId).muted,"all selected clips are muted");
+        check(d.keyPressed(muteKey),"Shift+M unmutes mixed selection");
+        for(const auto& clipId:clipIds)check(!storedClip(clipId).muted,"all selected clips are unmuted");
     }
 }
 void arrangeAudioSmoke(){

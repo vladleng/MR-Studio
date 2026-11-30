@@ -223,6 +223,7 @@ public:
     Id split_clip(const Id&, Sample position);
     std::vector<Id> split_clips(std::vector<Id>,Sample position);
     void trim_clips(const std::vector<Clip>& expected,Sample delta,bool left);
+    void toggle_clip_mute(std::vector<Id>);
     void set_clip_colors(std::vector<Id>,std::optional<std::uint32_t>);
     void rename_clips(std::vector<Id>,std::string base);
     void set_clip_fades(const Clip& expected,Sample fade_in,Sample fade_out);

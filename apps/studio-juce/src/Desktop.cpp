@@ -1355,7 +1355,17 @@ bool Desktop::keyPressed(const juce::KeyPress& k){if(workspaceShortcut(k))return
 #endif
     if(homeVisible){if(k.getModifiers().isCtrlDown()&&k.getKeyCode()=='O'){action(2);return true;}if(k.getModifiers().isCtrlDown()&&k.getKeyCode()=='N'){action(1);return true;}return false;}
     auto c=k.getKeyCode();if(k.getModifiers().isAltDown())return false;if(k.getModifiers().isCtrlDown()){if(c=='D'&&(arrangement->sections->hasSelection()||arrangement->chords->hasSelection()||arrangement->markers->hasSelection())){action(45);return true;}if(c=='E'&&!standaloneLive){action(exportAudioAction);return true;}if(c=='Z'){action(10);return true;}if(c=='Y'){action(11);return true;}if(c=='S'){action(3);return true;}if(c=='O'){action(2);return true;}if(c=='N'){action(1);return true;}return false;}
-    if(k.getModifiers().isShiftDown())return false;
+    if(k.getModifiers().isShiftDown()){
+        if(c!='M'||k.getModifiers().isCommandDown()||standaloneLive||
+           app.workspace()==mrs::desktop::Workspace::live||app.recording())return false;
+        std::vector<mrs::Id> clips;
+        for(const auto& clip:project()->clips)
+            if(selectedClips.contains(clip.id.value)||(selectedClips.empty()&&selectedClip==clip.id))
+                clips.push_back(clip.id);
+        if(clips.empty())return false;
+        run([&]{app.toggle_clip_mute(std::move(clips));});
+        return true;
+    }
     if(c=='1'){setKnifeMode(false);return true;}if(c=='3'){setKnifeMode(true);return true;}if(c=='D'){action(45);return true;}if(c=='G'){action(52);return true;}if(c=='S'){action(24);return true;}if(c=='R'){action(33);return true;}if(c==juce::KeyPress::backspaceKey||c==juce::KeyPress::deleteKey){action(25);return true;}return c==juce::KeyPress::spaceKey;
 }
 bool Desktop::keyStateChanged(bool){
@@ -2268,6 +2278,21 @@ void Arrangement::paintGrid(juce::Graphics& g,float top,float bottom,bool labels
     const auto spacing=std::max(mrs::Tick{1},static_cast<mrs::Tick>(std::ceil(displaySpacing()*2.4)));
     visitDisplayGrid(p->time,first,last,spacing,[&](mrs::Tick tick,mrs::MusicalPosition pos){const int x=left+juce::roundToInt(static_cast<double>(time.to_samples(tick))/p->sample_rate*pixelsPerSecond-horizontal);if(x<left)return;g.setColour(juce::Colour(pos.tick==0&&pos.beat==1?outline:separatorColour).withAlpha(pos.tick==0?1.f:.35f));g.drawVerticalLine(x,top,bottom);if(labels&&pos.tick==0&&x-lastLabel>=60){g.setColour(juce::Colours::lightgrey);g.drawText(juce::String(pos.bar)+":"+juce::String(pos.beat),x+2,0,58,20,juce::Justification::left);lastLabel=x;}});
 }
+namespace {
+void drawClipMute(juce::Graphics& g,juce::Rectangle<float> bounds,juce::Colour ink){
+    const auto size=std::min({12.f,bounds.getWidth()-2.f,bounds.getHeight()-2.f});
+    if(size<6.f)return;
+    const auto x=bounds.getRight()-size-2.f,y=bounds.getBottom()-size-2.f;
+    juce::Path speaker;
+    speaker.startNewSubPath(.08f,.38f);
+    speaker.lineTo(.29f,.38f);speaker.lineTo(.56f,.17f);speaker.lineTo(.56f,.83f);
+    speaker.lineTo(.29f,.62f);speaker.lineTo(.08f,.62f);speaker.closeSubPath();
+    g.setColour(ink);
+    g.fillPath(speaker,juce::AffineTransform::scale(size).translated(x,y));
+    g.drawLine(x+.63f*size,y+.34f*size,x+.96f*size,y+.66f*size,1.2f);
+    g.drawLine(x+.96f*size,y+.34f*size,x+.63f*size,y+.66f*size,1.2f);
+}
+}
 void Arrangement::paint(juce::Graphics& g){g.fillAll(juce::Colour(arrangementCanvas));g.setColour(juce::Colour(surface));g.fillRect(0,0,left,getHeight());g.setFont(Theme::detailFont());g.setColour(juce::Colours::lightgrey);
     const auto p=owner.project();mrs::Timeline time(p->time,p->sample_rate);
     g.drawText("Tracks",8,0,90,20,juce::Justification::left);
@@ -2317,17 +2342,21 @@ void Arrangement::paint(juce::Graphics& g){g.fillAll(juce::Colour(arrangementCan
         const auto midi=c.midi?c.midi:stored.midi;
         const auto defaultColor=owner.assetSkin()?ObjectPalette::defaultClip:((c.id==owner.selectedClip||owner.selectedClips.contains(c.id.value))?0x3266ac:0x294d7e);
         auto r=clipRect(c);if(!r.intersects(getLocalBounds().toFloat()))continue;
+        const bool selected=c.id==owner.selectedClip||owner.selectedClips.contains(c.id.value);
+        const auto mutedColor=juce::Colour(0xff63676b);
+        const auto clipOutline=c.muted?(selected?juce::Colour(primaryText):juce::Colour(secondaryText))
+                                      :(selected?owner.selectionColour():juce::Colour(outline));
         if(clipInCollapsedFolder(c)){
             const auto track=std::find_if(p->tracks.begin(),p->tracks.end(),[&](const auto& item){return item.id==c.track;});
-            const bool selected=c.id==owner.selectedClip||owner.selectedClips.contains(c.id.value);
             const auto color=c.color.value_or(track->color.value_or(ObjectPalette::defaultClip));
-            g.setColour(juce::Colour(0xff000000|color).withAlpha(selected?.85f:.55f));g.fillRoundedRectangle(r,2.f);
-            g.setColour(selected?owner.selectionColour():juce::Colour(outline).withAlpha(.65f));
+            g.setColour((c.muted?mutedColor:juce::Colour(0xff000000|color)).withAlpha(selected?.85f:.55f));g.fillRoundedRectangle(r,2.f);
+            g.setColour(clipOutline.withAlpha(selected?1.f:.65f));
             g.drawRoundedRectangle(r.reduced(.25f),2.f,selected?1.f:.5f);
+            if(c.muted)drawClipMute(g,r,juce::Colour(primaryText));
             continue;
         }
-        g.setColour(juce::Colour(0xff000000|c.color.value_or(defaultColor)).withAlpha(arrangeClipFillAlpha));g.fillRoundedRectangle(r,cornerRadius);if(c.id==owner.selectedClip||owner.selectedClips.contains(c.id.value)){g.setColour(owner.selectionColour().withAlpha(.10f));g.fillRoundedRectangle(r,cornerRadius);}g.setColour((c.id==owner.selectedClip||owner.selectedClips.contains(c.id.value))?owner.selectionColour():juce::Colour(outline));g.drawRoundedRectangle(r.reduced(.5f),cornerRadius,borderWidth);g.setColour(juce::Colour(primaryText));
-        const auto clipInk=owner.assetSkin()?ObjectPalette::ink(c.color.value_or(defaultColor),arrangeClipFillAlpha,arrangementCanvas):c.color&&juce::Colour(0xff000000|*c.color).getPerceivedBrightness()>.65f?juce::Colour(0xff16212a):juce::Colour(primaryText);g.setColour(clipInk);
+        g.setColour((c.muted?mutedColor:juce::Colour(0xff000000|c.color.value_or(defaultColor))).withAlpha(arrangeClipFillAlpha));g.fillRoundedRectangle(r,cornerRadius);if(selected){g.setColour((c.muted?juce::Colours::white:owner.selectionColour()).withAlpha(.10f));g.fillRoundedRectangle(r,cornerRadius);}g.setColour(clipOutline);g.drawRoundedRectangle(r.reduced(.5f),cornerRadius,borderWidth);g.setColour(juce::Colour(primaryText));
+        const auto clipInk=c.muted?juce::Colour(primaryText):owner.assetSkin()?ObjectPalette::ink(c.color.value_or(defaultColor),arrangeClipFillAlpha,arrangementCanvas):c.color&&juce::Colour(0xff000000|*c.color).getPerceivedBrightness()>.65f?juce::Colour(0xff16212a):juce::Colour(primaryText);g.setColour(clipInk);
         if(owner.assetSkin()){
             juce::Graphics::ScopedSaveState clipScope(g);g.reduceClipRegion(r.toNearestInt().reduced(1));
             const auto clipHeader=r.withHeight(20);g.setColour(clipInk.withAlpha(.08f));g.fillRect(clipHeader);
@@ -2340,7 +2369,7 @@ void Arrangement::paint(juce::Graphics& g){g.fillAll(juce::Colour(arrangementCan
             if(title.getWidth()>12){g.setColour(clipInk);g.drawText(label(c.name)+(ghost?" [Copy]":""),title,juce::Justification::centredLeft,true);}
         }else g.drawText(label(c.name)+(ghost?" [Copy]":""),r.toNearestInt().withHeight(20).reduced(5,0),juce::Justification::left);
         if(ghost){g.setColour(juce::Colours::white);g.drawRoundedRectangle(r.reduced(1.f),cornerRadius,1.5f);g.setColour(juce::Colour(0xff8ac3ff));}
-        if(midi){g.saveState();g.reduceClipRegion(r.toNearestInt().reduced(1));for(const auto& n:midi->notes){const auto begin=std::max(n.start,midi->source_offset),end=std::min(n.start+n.length,midi->source_offset+midi->length);if(begin>=end)continue;const double total=static_cast<double>(time.to_samples(midi->start+midi->length)-time.to_samples(midi->start));const float x=r.getX()+static_cast<float>((time.to_samples(midi->start+begin-midi->source_offset)-time.to_samples(midi->start))/juce::jmax(1.,total)*r.getWidth());const float w=static_cast<float>((time.to_samples(midi->start+end-midi->source_offset)-time.to_samples(midi->start+begin-midi->source_offset))/juce::jmax(1.,total)*r.getWidth());const float y=r.getY()+25+(127-n.pitch)/127.f*juce::jmax(1.f,r.getHeight()-32);g.setColour(ObjectPalette::midiVelocityColour(n.velocity));g.fillRect(x,y,juce::jmax(2.f,w),3.f);}g.restoreState();continue;}
+        if(midi){g.saveState();g.reduceClipRegion(r.toNearestInt().reduced(1));for(const auto& n:midi->notes){const auto begin=std::max(n.start,midi->source_offset),end=std::min(n.start+n.length,midi->source_offset+midi->length);if(begin>=end)continue;const double total=static_cast<double>(time.to_samples(midi->start+midi->length)-time.to_samples(midi->start));const float x=r.getX()+static_cast<float>((time.to_samples(midi->start+begin-midi->source_offset)-time.to_samples(midi->start))/juce::jmax(1.,total)*r.getWidth());const float w=static_cast<float>((time.to_samples(midi->start+end-midi->source_offset)-time.to_samples(midi->start+begin-midi->source_offset))/juce::jmax(1.,total)*r.getWidth());const float y=r.getY()+25+(127-n.pitch)/127.f*juce::jmax(1.f,r.getHeight()-32);g.setColour(c.muted?juce::Colour(secondaryText):ObjectPalette::midiVelocityColour(n.velocity));g.fillRect(x,y,juce::jmax(2.f,w),3.f);}g.restoreState();if(c.muted)drawClipMute(g,r,clipInk);continue;}
         const auto& waveClip=stretching?stretchDrag->original:c;
         const auto* wave=owner.app.clip_waveform(waveClip);
         const bool pending=!wave&&waveClip.stretch&&!mrs::stretch::neutral(waveClip.stretch->parameters);
@@ -2354,7 +2383,7 @@ void Arrangement::paint(juce::Graphics& g){g.fillAll(juce::Colour(arrangementCan
             framesPerPixel/=waveClip.stretch->parameters.duration_ratio;
         }
         if(wave){
-            const auto waveInk=ObjectPalette::ink(c.color.value_or(defaultColor),1.f,arrangementCanvas);
+            const auto waveInk=c.muted?juce::Colour(primaryText):ObjectPalette::ink(c.color.value_or(defaultColor),1.f,arrangementCanvas);
             g.setColour(waveInk.withAlpha(pending?arrangeClipFillAlpha*.55f:arrangeClipFillAlpha));
             drawWaveform(g,*wave,r.withTrimmedTop(22),waveOffset,framesPerPixel);
         }
@@ -2368,6 +2397,7 @@ void Arrangement::paint(juce::Graphics& g){g.fillAll(juce::Colour(arrangementCan
             if(c.fade_in)g.drawLine(r.getX(),r.getBottom()-2,r.getX()+inWidth,r.getY()+26,1.f);if(c.fade_out)g.drawLine(r.getRight()-outWidth,r.getY()+26,r.getRight(),r.getBottom()-2,1.f);
             if(c.id==owner.selectedClip||owner.selectedClips.contains(c.id.value)){const auto maxWidth=juce::jmax(6.f,width-6);g.fillRect(r.getX()+juce::jlimit(6.f,maxWidth,inWidth)-3,r.getY()+23,6.f,6.f);g.fillRect(r.getRight()-juce::jlimit(6.f,maxWidth,outWidth)-3,r.getY()+23,6.f,6.f);}}
 
+        if(c.muted)drawClipMute(g,r,clipInk);
     }
     if(selectedAudioRange&&selectedAudioRange->revision==owner.app.services().projects->state().revision)for(const auto& c:p->clips)if(c.id==selectedAudioRange->clip){auto r=clipRect(c);r.setX(r.getX()+static_cast<float>(selectedAudioRange->offset/static_cast<double>(p->sample_rate)*pixelsPerSecond));r.setWidth(static_cast<float>(selectedAudioRange->length/static_cast<double>(p->sample_rate)*pixelsPerSecond));g.setColour(owner.selectionColour().withAlpha(.24f));g.fillRect(r);}
     if(transcriptionDrop&&drag&&dragTrack){auto preview=*drag;preview.track=*dragTrack;preview.start=dragStart;const auto placement=transcriptionRange(drag->id);preview.length=placement.range_length.value_or(drag->length);const auto r=clipRect(preview);g.setColour(owner.selectionColour().withAlpha(.18f));g.fillRoundedRectangle(r,4);g.setColour(owner.selectionColour());g.drawRoundedRectangle(r,4,1.5f);g.drawText(juce::String::fromUTF8("MIDI · Convert stem"),r.toNearestInt().reduced(8),juce::Justification::centredLeft);}

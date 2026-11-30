@@ -27,7 +27,7 @@ std::vector<audio::Voice> Application::prepare_clip_voices(const Project& projec
         const auto track=std::find(tracks.begin(),tracks.end(),clip.track);
         if(track==tracks.end())throw std::invalid_argument("Missing audio channel");
         audio::Voice voice{data,clip.start,clip_playback_offset(clip),clip.length,{}};
-        voice.fade_in=clip.fade_in;voice.fade_out=clip.fade_out;voice.mixer_track=static_cast<std::size_t>(track-tracks.begin());
+        voice.fade_in=clip.fade_in;voice.fade_out=clip.fade_out;voice.muted=clip.muted;voice.mixer_track=static_cast<std::size_t>(track-tracks.begin());
         const auto gain=clip.source=="mrs:demo-tone"?.15f:1.f;
         const auto outputs=std::min<std::uint32_t>(2,channels);
         if(data->channels==1){for(std::uint32_t out=0;out<outputs;++out)voice.routes.push_back({0,out,gain});}

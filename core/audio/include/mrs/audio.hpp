@@ -93,6 +93,7 @@ struct Voice {
     std::size_t mixer_track{no_mixer_track};
     Sample fade_in{},fade_out{};
     std::shared_ptr<VoiceRenderer> renderer{}; // replaces this voice's asset, never sums a second path
+    bool muted{};
     float envelope(Sample relative) const noexcept {
         float gain=1;
         if(fade_in&&relative<fade_in)gain=fade_in==1?0.f:static_cast<float>(static_cast<double>(relative)/static_cast<double>(fade_in-1));

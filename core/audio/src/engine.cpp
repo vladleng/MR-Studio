@@ -1732,7 +1732,7 @@ void AudioEngine::process_block(const float* input, float* output, std::uint32_t
             }
         }
         for(auto& block:track_block_)std::fill_n(block.begin(),static_cast<std::size_t>(count)*config_.output_channels,0.f);
-        if(playing)for(const auto& voice:graph_.voices)if(owns_voice(voice)&&voice.renderer&&position<voice.start+voice.length&&position+count>voice.start){
+        if(playing)for(const auto& voice:graph_.voices)if(!voice.muted&&owns_voice(voice)&&voice.renderer&&position<voice.start+voice.length&&position+count>voice.start){
             if(!voice.renderer->render(position,count,tempo.bpm,tempo.quarter,meter,rt_.loop))processing_fault_=true;
         }
         for(std::uint32_t local=0;local<count;++local){
@@ -1753,7 +1753,7 @@ void AudioEngine::process_block(const float* input, float* output, std::uint32_t
             if (rt_.loop && rt_.sample >= rt_.loop->end)
                 rt_.sample = rt_.loop->start + (rt_.sample - rt_.loop->start) % (rt_.loop->end - rt_.loop->start);
             for (const auto& voice : graph_.voices) {
-                if(!owns_voice(voice))continue;
+                if(voice.muted||!owns_voice(voice))continue;
                 if (rt_.sample < voice.start || rt_.sample - voice.start >= voice.length) continue;
                 const auto relative=rt_.sample-voice.start;const auto envelope=voice.envelope(relative);
                 const auto source_frame = relative + voice.source_offset;

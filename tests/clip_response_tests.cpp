@@ -187,6 +187,67 @@ void midi_move_stream_budget(const std::filesystem::path& directory){
     verify();check(app.undo()&&*app.services().projects->state().project==before,"group MIDI move undo");verify();
     check(app.redo()&&midi(two).midi->start==3*ppq,"group MIDI move redo");verify();
 }
+void clip_mute(const std::filesystem::path& file,const std::filesystem::path& directory) {
+    Counts counts;
+    Application app;
+    app.import_wav(file);
+    const auto wave=app.services().projects->state().project->clips.front();
+    const auto instrument=app.add_instrument_track("Clip mute MIDI");
+    const auto midi=app.create_midi_clip(instrument,0,ppq);
+    app.set_midi_notes(midi,{{new_id(),0,ppq,60,100,0}});
+    app.set_midi_events(midi,{{new_id(),0,2,0,1,64}});
+    app.connect(std::make_unique<Device>(counts),{0,48000,128,{}, {0,1}});
+    const auto stops=counts.stops;
+    const auto legacy=serialize(*app.services().projects->state().project);
+    check(!legacy.starts_with("MRS_CORE_SNAPSHOT 39\n"),"unmuted project requires new snapshot version");
+    const auto defaults=deserialize(legacy);
+    check(std::none_of(defaults.clips.begin(),defaults.clips.end(),[](const auto& clip){return clip.muted;}),
+          "legacy project loaded a muted clip");
+    auto& engine=*app.engine();
+    std::array<float,256> out{};
+    const auto pump=[&](bool audible){
+        callback(engine,out);app.poll();
+        check((std::abs(out[128])>.01f)==audible,"audio clip mute did not reach the output");
+    };
+    app.play();
+    pump(true);
+    app.toggle_clip_mute({wave.id});
+    pump(false);
+    auto project=app.services().projects->state().project;
+    check(project->clips.front().muted&&!project->clips.back().muted,"single clip mute changed another clip");
+    app.toggle_clip_mute({wave.id,midi});
+    pump(false);
+    const auto muted=*app.services().projects->state().project;
+    check(muted.clips.front().muted&&muted.clips.back().muted,"mixed selection did not mute as one group");
+    const auto snapshot=serialize(muted);
+    check(snapshot.starts_with("MRS_CORE_SNAPSHOT 39\n")&&deserialize(snapshot)==muted,
+          "muted project lost state or uses the wrong snapshot version");
+    check(engine.stopped_graph().midi_notes.back().empty()&&engine.stopped_graph().midi_events.back().empty(),
+          "muted MIDI clip still schedules notes or controllers");
+    check(app.undo(),"Undo group mute");
+    pump(false);
+    check(!engine.stopped_graph().midi_notes.back().empty(),"Undo did not restore MIDI");
+    check(app.redo(),"Redo group mute");
+    pump(false);
+    app.toggle_clip_mute({wave.id,midi});
+    pump(true);
+    check(!engine.stopped_graph().midi_events.back().empty(),"unmute did not restore MIDI controllers");
+    check(app.undo(),"Undo group unmute");
+    pump(false);
+    check(counts.stops==stops,"clip mute stopped the device during playback");
+
+    app.stop();callback(engine,out);app.poll();
+    const auto document=directory/"clip-mute.mrsproject";
+    app.save_project(document);
+    app.open_project(document);
+    const auto restored=app.services().projects->state().project;
+    check(restored->clips.front().muted&&restored->clips.back().muted,"Save/Open lost clip mute flags");
+    check(!deserialize(serialize(*project)).clips.back().muted,"unmuted MIDI clip changed on round-trip");
+    const auto exported=app.export_master(0,128,{[](std::span<const float> block){
+        check(std::all_of(block.begin(),block.end(),[](float sample){return sample==0.f;}),"export contains muted audio");
+    }});
+    check(exported.completed&&exported.frames_written==128,"muted project export did not complete");
+}
 void playback_edits(const std::filesystem::path& file){
     Counts counts;
     Application app;
@@ -455,6 +516,6 @@ void application_edits(const std::filesystem::path& file,bool buffered){
 }
 int main(){try{shared_state();voice_publication();publication_race();auto directory=std::filesystem::temp_directory_path()/("mrs-clip-response-"+mrs::new_id().value);std::filesystem::create_directory(directory);
     struct Cleanup{std::filesystem::path path;~Cleanup(){std::error_code e;std::filesystem::remove_all(path,e);}}cleanup{directory};
-    auto file=directory/"fixture.wav";wav(file);stopped_buffered_move(file);application_edits(file,false);application_edits(file,true);playback_edits(file);mixed_device_midi_edit();mixed_device_pcm_edit();midi_schedule_continuity();midi_move_stream_budget(directory);
+    auto file=directory/"fixture.wav";wav(file);stopped_buffered_move(file);application_edits(file,false);application_edits(file,true);clip_mute(file,directory);playback_edits(file);mixed_device_midi_edit();mixed_device_pcm_edit();midi_schedule_continuity();midi_move_stream_budget(directory);
     std::cout<<"PASS immutable opaque snapshots, value serialization, callback no alloc/free, PCM handoff/cancel, clip edits/Undo, plugin retention, queued Play, buffered restart rollback\n";
 }catch(const std::exception& e){std::cerr<<"FAIL: "<<e.what()<<'\n';return 1;}}

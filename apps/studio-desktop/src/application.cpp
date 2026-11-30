@@ -46,7 +46,7 @@ bool same_metadata(const Project& a,const Project& b){
     if(base(a)!=base(b)||a.tracks.size()!=b.tracks.size()||a.clips.size()!=b.clips.size())return false;
     const auto track=[](const Track& t){return std::tie(t.id,t.kind,t.mix,t.output,t.sends,t.input,t.input_stereo,t.input_monitor,t.hardware_outputs,t.inserts,t.midi_input,t.midi_channel,t.midi_monitor,t.midi_output,t.midi_output_channel,t.stretch_backend,t.fx_channel);};
     for(std::size_t i=0;i<a.tracks.size();++i)if(track(a.tracks[i])!=track(b.tracks[i]))return false;
-    const auto clip=[](const Clip& c){return std::tie(c.id,c.track,c.start,c.length,c.source_offset,c.source,c.midi,c.fade_in,c.fade_out,c.stretch);};
+    const auto clip=[](const Clip& c){return std::tie(c.id,c.track,c.start,c.length,c.source_offset,c.source,c.midi,c.fade_in,c.fade_out,c.stretch,c.muted);};
     for(std::size_t i=0;i<a.clips.size();++i)if(clip(a.clips[i])!=clip(b.clips[i]))return false;
     return true;
 }
@@ -2340,6 +2340,22 @@ void Application::set_clip_fades(const Clip& expected,Sample fade_in,Sample fade
 }
 void Application::split_sections(const std::vector<ArrangerSection>& expected,Tick tick){auto values=expected;bool changed=false;for(std::size_t i=0;i<expected.size();++i)if(expected[i].start<tick&&tick<expected[i].end){values[i].end=tick;auto right=expected[i];right.id=new_id();right.start=tick;values.push_back(right);changed=true;}require(changed,"Split point must be inside a selected section");edit_metadata(EditSectionGroup{expected,std::move(values)});}
 void Application::split_chords(const std::vector<Chord>& expected,Tick tick){auto values=expected;bool changed=false;for(std::size_t i=0;i<expected.size();++i)if(expected[i].start<tick&&tick<expected[i].end){values[i].end=tick;auto right=expected[i];right.id=new_id();right.start=tick;values.push_back(right);changed=true;}require(changed,"Split point must be inside a selected chord");edit_metadata(EditChordGroup{expected,std::move(values)});}
+void Application::toggle_clip_mute(std::vector<Id> ids) {
+    if(ids.empty())return;
+    struct ToggleMute final : ICommand {
+        std::set<std::string> ids;
+        std::string_view name() const override {return "Toggle clip mute";}
+        void apply(Project& project) const override {
+            std::vector<Clip*> selected;
+            for(auto& clip:project.clips)if(ids.contains(clip.id.value))selected.push_back(&clip);
+            require(selected.size()==ids.size(),"Unknown clip mute target");
+            const bool mute=std::any_of(selected.begin(),selected.end(),[](const auto* clip){return !clip->muted;});
+            for(auto* clip:selected)clip->muted=mute;
+        }
+    } command;
+    for(const auto& id:ids)command.ids.insert(id.value);
+    edit_clip_command(command);
+}
 void Application::remove_clip(const Id& id) {edit_clip_command(RemoveClip{id});}
 void Application::move_clips(std::vector<Id> ids,Sample delta,int track_delta){
     struct MoveClips final:ICommand{std::vector<Id> ids;Sample delta;int track_delta;std::string_view name()const override{return "Move selected clips";}void apply(Project& p)const override{const Timeline time(p.time,p.sample_rate);for(const auto& id:ids){const auto c=std::find_if(p.clips.begin(),p.clips.end(),[&](const auto& clip){return clip.id==id;});require(c!=p.clips.end(),"unknown selected clip");const auto t=std::find_if(p.tracks.begin(),p.tracks.end(),[&](const auto& track){return track.id==c->track;});const auto index=static_cast<int>(t-p.tracks.begin())+track_delta;require(index>=0&&index<static_cast<int>(p.tracks.size()),"group exceeds track range");const auto start=clip_start(*c,time);require(delta>=-start&&delta<=max_sample-start,"group exceeds timeline range");if(c->midi)MoveMidiClip{id,p.tracks[static_cast<std::size_t>(index)].id,time.to_ticks(start+delta)}.apply(p);else MoveAudioClip{id,p.tracks[static_cast<std::size_t>(index)].id,start+delta}.apply(p);}}} command;require(!ids.empty(),"Select clips to move");command.ids=std::move(ids);command.delta=delta;command.track_delta=track_delta;if(!delta&&!track_delta)return;
@@ -2901,7 +2917,7 @@ audio::RenderGraph Application::render(const audio::DeviceConfig& c,bool retain_
         require(asset_data->sample_rate == c.sample_rate,"WAV/project sample-rate mismatch");
         asset_data=clip_audio(clip,std::move(asset_data));
         if(!asset_data){pending_stretch_clips.insert(clip.id.value);continue;} // No wrong-speed PCM fallback.
-        audio::Voice voice{asset_data,clip.start,clip_playback_offset(clip),clip.length,{}};voice.fade_in=clip.fade_in;voice.fade_out=clip.fade_out;
+        audio::Voice voice{asset_data,clip.start,clip_playback_offset(clip),clip.length,{}};voice.fade_in=clip.fade_in;voice.fade_out=clip.fade_out;voice.muted=clip.muted;
         const auto track = std::find(mixer_tracks_.begin(),mixer_tracks_.end(),clip.track);
         require(track != mixer_tracks_.end(),"audio clip requires an audio track");
         voice.mixer_track = static_cast<std::size_t>(track-mixer_tracks_.begin());
