@@ -1,7 +1,7 @@
 # Primer Octicons — MR UDS
 
 Upstream: https://github.com/primer/octicons/tree/35b70b19ae02abf88ae6d91af1e523ac44b9d9eb
-Pinned commit: `35b70b19ae02abf88ae6d91af1e523ac44b9d9eb`. Original, unmodified SVGs, MIT license (see LICENSE). The initial subset is not the full library. The lock lists 733 eligible 16/24 px files after excluding obvious product marks and brand-specific icons.
+Pinned commit: `35b70b19ae02abf88ae6d91af1e523ac44b9d9eb`. Original, unmodified SVGs, MIT license (see LICENSE). The lock lists 733 eligible 16/24 px files. Excluded are GitHub, Copilot, Codespaces, Dependabot, Hubot, Gist, VS Code, Markdown, MCP, Node, Ruby and Android marks, Octocat (squirrel), and variants containing the Copilot agent mark. The 38 excluded upstream icon files are identifiable by these names; test fixtures are outside the icons directory.
 
 To finish the import from the repository root:
 `python assets/ui/mr-uds/import_octicons.py --import-all`

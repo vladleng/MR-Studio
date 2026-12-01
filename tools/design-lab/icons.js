@@ -6,7 +6,7 @@ const valid=a=>a&&typeof a.id==='string'&&typeof a.file==='string'&&/^svg\/[a-z0
 function render(){
  const q=$('query').value.trim().toLowerCase(),lib=$('library').value,native=$('native').value;
  document.documentElement.style.setProperty('--size',$('size').value+'px');document.documentElement.style.setProperty('--tint',$('tint').value);
- const filtered=icons.filter(a=>(lib==='all'||(lib==='octicons')===isOct(a))&&(native==='all'||(a.size?.[0]===Number(native)&&a.size?.[1]===Number(native)))&&(a.id.toLowerCase().includes(q)||a.file.toLowerCase().includes(q)));
+ const filtered=icons.filter(a=>(lib==='all'||(lib==='octicons')===isOct(a))&&(native==='all'||(isOct(a)?a.file.endsWith('-'+native+'.svg'):(a.size?.[0]===Number(native)&&a.size?.[1]===Number(native))))&&(a.id.toLowerCase().includes(q)||a.file.toLowerCase().includes(q)));
  const frag=document.createDocumentFragment();
  for(const a of filtered){const b=document.createElement('button');b.type='button';b.className='card';b.title=a.id;b.setAttribute('aria-label','Копировать путь '+a.id);
  const glyph=document.createElement('span');glyph.className='glyph';glyph.setAttribute('aria-hidden','true');glyph.style.setProperty('--glyph','url("'+new URL(a.file,ROOT).href+'")');
