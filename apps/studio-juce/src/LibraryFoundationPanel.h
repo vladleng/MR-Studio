@@ -17,6 +17,7 @@ public:
     void resized() override;
     void paint(juce::Graphics&) override;
     void refresh();
+    void stopAudition();
     juce::StringArray selectedLibrarySamples() const;
 private:
     int getNumRows() override;

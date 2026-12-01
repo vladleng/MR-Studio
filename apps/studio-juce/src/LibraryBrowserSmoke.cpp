@@ -37,12 +37,26 @@ void libraryBrowserSmoke(){
     for(int i=1;i<4;++i){auto source=tiles->sources.front();source.id+=i;source.root=root/("Pack "+std::to_string(i));tiles->sources.push_back(source);}
     browser.setSize(600,640);browser.setSnapshot(tiles);
     check(browser.cardColumns()==4&&browser.cardRows()==browser.cardRowSpan(),"Normal-width folder grid fits four large cards across");
-    const auto cell=browser.results.getWidth()/browser.cardColumns();
-    check(browser.cardIndex(browser.cardRowSpan()-1,3*cell+10)==3&&browser.assetIndex(browser.cardRowSpan()-1,3*cell+10)<0,"Lower part of fourth cover opens the fourth folder and cannot drag a WAV");
+    const auto checkTile=[&](int column){
+        const int cell=browser.results.getVisibleRowWidth()/browser.cardColumns();
+        const auto tile=browser.largeCardLayout(cell,column);
+        check(tile.bounds.getWidth()==tile.bounds.getHeight()&&tile.bounds.getWidth()>0,"Folder and pack covers are square");
+        check(tile.bounds.contains(tile.caption)&&tile.caption.getX()<tile.menu.getX()
+              &&tile.caption.getBottom()<tile.title.getY(),"Pack information sits at the upper left of the cover");
+        check(tile.bounds.contains(tile.title)&&tile.title.getBottom()==tile.bounds.getBottom()&&tile.title.getHeight()==36,
+              "Two-line title ends at the bottom of the cover");
+        const auto point=tile.title.getCentre();
+        const int height=browser.results.getRowHeight();
+        check(browser.cardIndex(point.y/height,{point.x,point.y%height})==column
+              &&browser.assetIndex(point.y/height,point.x)<0,"The title opens its folder or pack and cannot drag a WAV");
+        check(browser.cardIndex(0,{tile.bounds.getCentreX(),0})<0,"Spacing outside the cover is not a card");
+    };
+    checkTile(3);
     snapshot("folders-600");
     browser.setSnapshot(actualSources);
     browser.section=LibraryBrowserView::Section::tags;browser.tagPath="Pack";browser.refreshControls();
     check(browser.cards.size()==1&&browser.cards.front().label=="samples"&&browser.cards.front().artSource==actualSources->sources.front().id&&browser.largeCards(),"Pack cards represent added sources and inherit their cover source");
+    checkTile(0);
     snapshot("packs-600");
     browser.section=LibraryBrowserView::Section::folders;browser.tagPath.clear();browser.refreshControls();browser.setSize(260,640);
     browser.openCard(browser.cards.front());pump([&](const auto& snap){return snap.query==browser.query&&snap.phase==mrs::library::Phase::idle;});
@@ -139,6 +153,32 @@ void libraryBrowserSmoke(){
     browser.listBoxItemClicked(0,click);check(!playing&&!browser.keyboardAudition&&browser.activePreviewId==0,"Inline Stop stops and disarms arrow audition");
     browser.setSize(260,640);snapshot("samples-260");
     check(!browser.browserKey(juce::KeyPress('A')),"Unrelated browser keys remain unhandled");
+
+    browser.setVisible(true);
+    browser.setSize(440,330);
+    browser.results.selectRow(1);
+    const auto selectedBeforeClose=browser.selectedAssets();
+    const auto queryBeforeClose=browser.query;
+    browser.results.keyPressed(juce::KeyPress(juce::KeyPress::spaceKey));
+    check(playing,"Browser reopen fixture starts audition");
+    auto* viewport=browser.results.getViewport();
+    viewport->setViewPosition(0,20);
+    const int scrollBeforeClose=viewport->getViewPositionY();
+    check(scrollBeforeClose>0&&!selectedBeforeClose.empty(),"Browser reopen fixture has a vertical scroll position and selected sample");
+    browser.setVisible(false);
+    check(!playing&&!browser.keyboardAudition,"Hiding the library stops audition");
+    auto otherQuery=std::make_shared<mrs::library::Snapshot>(*browser.view);
+    otherQuery->revision+=100;otherQuery->query.search="Edit Tags search";
+    browser.setSnapshot(otherQuery);
+    check(browser.query==queryBeforeClose,"An editor query cannot overwrite the hidden library");
+    const auto beforeReopen=browser.revision;
+    browser.setVisible(true);
+    pump([&](const auto& snap){return snap.revision>beforeReopen&&snap.query==queryBeforeClose;});
+    check(browser.selectedAssets()==selectedBeforeClose&&viewport->getViewPositionY()==scrollBeforeClose,
+          "Reopening the library restores the sample selection and scroll position");
+    check(!playing&&!browser.keyboardAudition,"Reopening the library does not restart audition");
+    browser.setSize(260,640);
+
     browser.query.search="jazz brushes";browser.rootMode=false;browser.sendQuery();
     pump([&](const auto& snap){return snap.query==browser.query&&snap.phase==mrs::library::Phase::idle;});
     check(browser.view->visible_assets==1,"Library text query must combine filename and tags");

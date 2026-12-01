@@ -4,7 +4,7 @@ namespace ui {
 void Desktop::setShellDesign(bool enabled) {
     if (enabled == (shellTheme != nullptr)) return;
     if (enabled) {
-        shellTheme = std::make_unique<Theme>();
+        shellTheme = std::make_unique<Theme>(!standaloneLive);
         shellTheme->applyPreview(DesignTokens::slate());
     }
     // Keep the Desktop parent, command callbacks, focus order and native owners.

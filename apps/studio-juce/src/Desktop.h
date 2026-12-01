@@ -877,6 +877,9 @@ public:
     void applyAssetDesign();
     juce::TreeView tree;
 private:
+    friend void wavDrop263Smoke();
+    juce::PopupMenu bookmarkMenu();
+    void visibilityChanged() override;
     void selectionChanged() override;
     void fileClicked(const juce::File&,const juce::MouseEvent&) override {}
     void fileDoubleClicked(const juce::File& file) override {if(file.isDirectory())navigate(file);}
@@ -891,7 +894,7 @@ private:
     juce::TextButton scanButton{"Scan VST3..."};
     juce::TextEditor search;
     juce::TextButton vstTab{"VST3"},filesTab{"Files"},parentFolder{"Up"},chooseFolder{"Folder..."};
-    juce::TextButton aiTab{"AI"},libraryTab{"Lib"};
+    juce::TextButton aiTab{"AI"},libraryTab{"Lib"},bookmarksButton{"Bookmarks"};
     std::unique_ptr<LibraryFoundationPanel> libraryPanel;
     bool libraryVisible{};
     std::unique_ptr<juce::Component> assistant;

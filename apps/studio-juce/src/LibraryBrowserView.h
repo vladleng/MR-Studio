@@ -28,6 +28,7 @@ public:
     ~LibraryBrowserView() override;
     void setSnapshot(std::shared_ptr<const mrs::library::Snapshot>);
     void invalidatePreview();
+    void stopAudition();
     juce::StringArray selectedWavFiles() const;
     void resized() override;
     void paint(juce::Graphics&) override;
@@ -60,7 +61,9 @@ private:
     bool largeCards() const;
     int cardColumns() const;
     int cardRowSpan() const;
-    int cardIndex(int row,int x) const;
+    struct CardLayout {juce::Rectangle<int> bounds,caption,title,menu;};
+    CardLayout largeCardLayout(int cellWidth,int column) const;
+    int cardIndex(int row,juce::Point<int> point) const;
     int cardRows() const;
     int assetIndex(int row,int x) const;
     juce::Image cachedImage(const juce::File&);

@@ -42,6 +42,10 @@ struct HomeDesign {
     static juce::Font ui(float pointHeight)          { return font(Role::ui, pointHeight, false); }
     static juce::Font uiSemibold(float pointHeight)  { return font(Role::ui, pointHeight, true); }
     static juce::Font mono(float pointHeight)        { return font(Role::mono, pointHeight, false); }
+    static juce::Font projectPathFont(float pointHeight=11.f) {
+        return juce::Font(juce::FontOptions().withName("Segoe UI").withStyleFlags(juce::Font::plain)
+                          .withPointHeight(pointHeight));
+    }
     static juce::Font monoSmallCaps(float pointHeight){
         return font(Role::mono, pointHeight, true).withExtraKerningFactor(0.13f);
     }

@@ -76,7 +76,7 @@ LibraryBrowserView::LibraryBrowserView(
     previousSound.setTooltip("Previous sample");nextSound.setTooltip("Next sample");playPause.setTooltip("Play / pause sample preview");
     for(auto* button:{&previousSound,&nextSound,&playPause,&stopPreview})button->getProperties().set("mrSmallToolbarIcon",true);
     previousSound.onClick=[this]{stepPreview(-1);};nextSound.onClick=[this]{stepPreview(1);};playPause.onClick=[this]{stepPreview(0);};
-    stopPreview.onClick=[this]{if(previewStop)previewStop();activePreviewId=0;keyboardAudition=false;results.repaint();};
+    stopPreview.onClick=[this]{stopAudition();};
     for(const auto* name:{"track_drums_compact","track_bass_compact","track_piano_compact","track_guitar_compact","track_synth","wave","folder","sample_one_shot"}){
         int size{};const auto* bytes=MRConceptAssets::getNamedResource((juce::String(name)+"_svg").toRawUTF8(),size);
         if(bytes)instrumentArt[name]=juce::Drawable::createFromImageData(bytes,size);
@@ -177,10 +177,10 @@ void LibraryBrowserView::sendQuery(){
     pendingQuery=true;counter.setText("Searching...",juce::dontSendNotification);results.setEnabled(false);dragPayload.clear();library.browse(query);
 }
 void LibraryBrowserView::setSnapshot(std::shared_ptr<const mrs::library::Snapshot> next){
-    if(!next||revision==next->revision)return;
-    if(pendingQuery&&next->query!=query)return;
+    if(!next||revision==next->revision||next->query!=query)return;
     const bool preserveSelection=!pendingQuery&&view&&next->query==view->query;
     const auto selected=preserveSelection?selectedAssets():std::vector<std::int64_t>{};
+    const auto scroll=results.getViewport()->getViewPosition();
     const bool resetScroll=pendingQuery;pendingQuery=false;results.setEnabled(true);
     view=std::move(next);revision=view->revision;
     pageNameWidth=0;
@@ -198,11 +198,21 @@ void LibraryBrowserView::setSnapshot(std::shared_ptr<const mrs::library::Snapsho
     refreshControls();
     gridSelected=-1;hoveredAsset=-1;
     results.updateContent();
-    if(preserveSelection&&!rootMode)for(std::size_t i=0;i<view->assets.size();++i)if(std::find(selected.begin(),selected.end(),view->assets[i].id)!=selected.end()){
-        if(gridView)gridSelected=static_cast<int>(i);
-        results.selectRow(cardRows()+static_cast<int>(i)/(gridView?columns():1),true,false);
+    juce::SparseSet<int> rows;
+    if(preserveSelection&&!rootMode){
+        const int firstAssetRow=cardRows(),assetsPerRow=gridView?columns():1;
+        for(std::size_t i=0;i<view->assets.size();++i){
+            if(std::find(selected.begin(),selected.end(),view->assets[i].id)==selected.end())continue;
+            if(gridView)gridSelected=static_cast<int>(i);
+            const int row=firstAssetRow+static_cast<int>(i)/assetsPerRow;
+            rows.addRange({row,row+1});
+        }
     }
-    if(resetScroll)results.scrollToEnsureRowIsOnscreen(0);results.repaint();
+    results.setSelectedRows(rows,juce::dontSendNotification);
+    updateDetails();
+    if(resetScroll)results.getViewport()->setViewPosition(0,0);
+    else if(preserveSelection)results.getViewport()->setViewPosition(scroll);
+    results.repaint();
 }
 void LibraryBrowserView::refreshControls(){
     if(!view)return;
@@ -263,14 +273,16 @@ void LibraryBrowserView::paint(juce::Graphics& g){
     if(view&&getNumRows()==0){g.setColour(muted());g.drawFittedText(rootMode?"No folders or collections yet":"No matching WAV files",results.getBounds(),juce::Justification::centred,2);}
 }
 void LibraryBrowserView::visibilityChanged(){
-    if(isShowing()){if(view)sendQuery();return;}
-    if(!isShowing()){
-        keyboardAudition=false;
-        pendingQuery=true; // Edit Tags uses the same catalogue; retain this browser query until shown again.
-        if(previewStop)previewStop();
-        activePreviewId=0;
-        results.repaint();
-    }
+    if(!isVisible()){stopAudition();return;}
+    // Edit Tags shares the catalogue worker. Restore the browser query without
+    // treating the return as a new search and resetting its result position.
+    if(view)library.browse(query);
+}
+void LibraryBrowserView::stopAudition(){
+    keyboardAudition=false;
+    if(previewStop)previewStop();
+    activePreviewId=0;
+    results.repaint();
 }
 std::vector<std::int64_t> LibraryBrowserView::selectedAssets() const {
     std::vector<std::int64_t> ids;
@@ -291,16 +303,29 @@ int LibraryBrowserView::columns() const{return results.getWidth()>=380?2:1;}
 bool LibraryBrowserView::largeCards() const{return section==Section::folders||(section==Section::tags&&tagPath=="Pack");}
 int LibraryBrowserView::cardColumns() const{return largeCards()?std::clamp(results.getWidth()/128,1,4):columns();}
 int LibraryBrowserView::cardRowSpan() const{
-    // Navigation cards span ListBox rows so sample rows can retain their compact
-    // height when folders and WAVs appear together in the same scrolling list.
-    const auto rowHeight=results.getRowHeight();
-    return largeCards()?std::max(1,(results.getWidth()/cardColumns()+56+rowHeight-1)/rowHeight):1;
+    // Reserve scrollbar width so the card geometry can stay stable as it appears.
+    const int available=results.getWidth()-results.getViewport()->getScrollBarThickness();
+    return largeCards()?std::max(1,available/cardColumns()/results.getRowHeight()):1;
 }
-int LibraryBrowserView::cardIndex(int row,int x) const{
+LibraryBrowserView::CardLayout LibraryBrowserView::largeCardLayout(int cellWidth,int column) const{
+    const int side=std::max(0,std::min(cellWidth,cardRowSpan()*results.getRowHeight())-4);
+    const juce::Rectangle<int> bounds{column*cellWidth+(cellWidth-side)/2,2,side,side};
+    auto header=bounds.reduced(6).removeFromTop(24);
+    const auto menu=header.removeFromRight(24);
+    header.removeFromRight(4);
+    return {bounds,header.withSizeKeepingCentre(header.getWidth(),18),
+            bounds.withTrimmedTop(std::max(0,side-36)),menu};
+}
+int LibraryBrowserView::cardIndex(int row,juce::Point<int> point) const{
     if(row<0||row>=cardRows())return -1;
-    const auto cols=cardColumns(),cell=std::max(1,results.getWidth()/cols);
-    const auto index=(row/cardRowSpan())*cols+std::clamp(x/cell,0,cols-1);
-    return index<static_cast<int>(cards.size())?index:-1;
+    const int cols=cardColumns(),span=cardRowSpan();
+    const int rowWidth=largeCards()?results.getVisibleRowWidth():results.getWidth();
+    const int cell=std::max(1,rowWidth/cols);
+    const int column=std::clamp(point.x/cell,0,cols-1);
+    const int index=(row/span)*cols+column;
+    if(index>=static_cast<int>(cards.size()))return -1;
+    if(largeCards()&&!largeCardLayout(cell,column).bounds.contains(point.translated(0,(row%span)*results.getRowHeight())))return -1;
+    return index;
 }
 int LibraryBrowserView::cardRows() const{return static_cast<int>((cards.size()+static_cast<std::size_t>(cardColumns())-1)/static_cast<std::size_t>(cardColumns()))*cardRowSpan();}
 int LibraryBrowserView::assetIndex(int row,int x) const {
@@ -343,24 +368,61 @@ void LibraryBrowserView::paintListBoxItem(int row,juce::Graphics& g,int width,in
     if(!view)return;
     if(row<cardRows()){
         const int cols=cardColumns(),cell=width/cols,span=cardRowSpan();
-        const int top=-(row%span)*height,cardHeight=span*height;
-        for(int col=0;col<cols;++col){const auto index=(row/span)*cols+col;if(index>=static_cast<int>(cards.size()))break;
-            const auto& card=cards[static_cast<std::size_t>(index)];const int x=col*cell;
-            g.setColour(juce::Colour(0xff222b38));g.fillRoundedRectangle(static_cast<float>(x+2),static_cast<float>(top+2),static_cast<float>(cell-5),static_cast<float>(cardHeight-4),4.f);
+        const int top=-(row%span)*height;
+        const bool large=largeCards();
+        for(int col=0;col<cols;++col){
+            const int index=(row/span)*cols+col;
+            if(index>=static_cast<int>(cards.size()))break;
+            const auto& card=cards[static_cast<std::size_t>(index)];
+            const int x=col*cell;
+            const auto caption=card.kind=="group"?juce::String("Browse tags"):card.kind=="folder"&&!card.key.empty()?juce::String("Open folder"):juce::String(static_cast<juce::int64>(card.count))+" WAV";
+            const auto layout=largeCardLayout(cell,col);
+            const auto coverArea=large?layout.bounds.translated(0,top):juce::Rectangle<int>{x+6,top+8,50,50};
+            if(!coverArea.intersects(juce::Rectangle<int>{0,0,width,height}))continue;
             mrs::library::AudioAsset art;art.source_id=card.artSource?card.artSource:card.owner;art.relative_path=(card.group=="Pack"?std::string{}:card.key)+"/item.wav";art.artwork_path=card.cover;
             auto cover=coverFor(card);juce::Image bitmap;
             if(cover.starts_with("managed:"))bitmap=cachedImage(juce::File(pathText(view->artwork_root)).getChildFile(uiText(cover.substr(8))));
             else if(card.kind=="folder"||card.group=="Pack")bitmap=thumbnail(art);
-            const bool large=largeCards();const int side=large?std::max(1,cell-16):50;
-            const juce::Rectangle<int> coverArea{x+(large?8:6),top+8,side,side};
-            if(bitmap.isValid())g.drawImageWithin(bitmap,coverArea.getX(),coverArea.getY(),side,side,juce::RectanglePlacement::centred|juce::RectanglePlacement::fillDestination,false);
-            else if(const auto icon=instrumentArt.find("folder");icon!=instrumentArt.end()&&icon->second)icon->second->drawWithin(g,coverArea.toFloat().reduced(large?side*.16f:7.f),juce::RectanglePlacement::centred,1.f);
-            g.setColour(juce::Colours::whitesmoke);g.setFont(large?Theme::detailFont().withHeight(14.f).boldened():Theme::detailFont());
-            g.drawFittedText(uiText(card.label),x+(large?8:62),top+(large?side+12:6),std::max(1,cell-(large?16:84)),large?36:28,large?juce::Justification::centredTop:juce::Justification::centredLeft,2,large?1.f:.7f);
-            g.setColour(muted());g.setFont(juce::Font(juce::FontOptions(10.f)));
-            const auto caption=card.kind=="group"?juce::String("Browse tags"):card.kind=="folder"&&!card.key.empty()?juce::String("Open folder"):juce::String(static_cast<juce::int64>(card.count))+" WAV";
-            g.drawFittedText(caption,x+(large?8:62),top+(large?cardHeight-20:36),std::max(1,cell-(large?16:68)),16,large?juce::Justification::centred:juce::Justification::centredLeft,1);
-            g.drawText("...",x+(large?cell-28:40),top+6,20,20,juce::Justification::centred);
+            juce::Graphics::ScopedSaveState save(g);
+            g.setColour(juce::Colour(0xff222b38));
+            if(large){
+                juce::Path clip;
+                clip.addRoundedRectangle(coverArea.toFloat(),4.f);
+                g.reduceClipRegion(clip);
+                g.fillRect(coverArea);
+            }else{
+                g.fillRoundedRectangle(static_cast<float>(x+2),static_cast<float>(top+2),static_cast<float>(cell-5),static_cast<float>(height-4),4.f);
+            }
+            if(bitmap.isValid()){
+                juce::Graphics::ScopedSaveState imageState(g);
+                g.reduceClipRegion(coverArea);
+                g.drawImageWithin(bitmap,coverArea.getX(),coverArea.getY(),coverArea.getWidth(),coverArea.getHeight(),juce::RectanglePlacement::centred|juce::RectanglePlacement::fillDestination,false);
+            }else if(const auto icon=instrumentArt.find("folder");icon!=instrumentArt.end()&&icon->second){
+                icon->second->drawWithin(g,coverArea.toFloat().reduced(large?static_cast<float>(coverArea.getWidth())*.22f:7.f),juce::RectanglePlacement::centred,1.f);
+            }
+            if(large){
+                auto badge=layout.caption.translated(0,top);
+                const auto font=Theme::detailFont().withHeight(11.f);
+                badge.setWidth(std::min(badge.getWidth(),juce::GlyphArrangement::getStringWidthInt(font,caption)+10));
+                const auto title=layout.title.translated(0,top);
+                const auto menu=layout.menu.translated(0,top);
+                g.setColour(juce::Colour(0xd9131923));
+                g.fillRoundedRectangle(badge.toFloat(),3.f);
+                g.fillRoundedRectangle(menu.toFloat(),3.f);
+                g.fillRect(title);
+                g.setColour(juce::Colours::whitesmoke);
+                g.setFont(font);
+                g.drawFittedText(caption,badge.reduced(5,0),juce::Justification::centredLeft,1);
+                g.drawText("...",menu,juce::Justification::centred);
+                g.setFont(Theme::detailFont().withHeight(13.f).boldened());
+                g.drawFittedText(uiText(card.label),title.reduced(6,3),juce::Justification::centredLeft,2,1.f);
+            }else{
+                g.setColour(juce::Colours::whitesmoke);g.setFont(Theme::detailFont());
+                g.drawFittedText(uiText(card.label),x+62,top+6,std::max(1,cell-84),28,juce::Justification::centredLeft,2,.7f);
+                g.setColour(muted());g.setFont(juce::Font(juce::FontOptions(10.f)));
+                g.drawFittedText(caption,x+62,top+36,std::max(1,cell-68),16,juce::Justification::centredLeft,1);
+                g.drawText("...",x+40,top+6,20,20,juce::Justification::centred);
+            }
         }return;
     }
     if(rootMode)return;
@@ -507,11 +569,19 @@ void LibraryBrowserView::listBoxItemClicked(int row,const juce::MouseEvent& even
     if(!view)return;
     if(results.isShowing())results.grabKeyboardFocus();
     if(row<cardRows()){
-        const int cell=std::max(1,results.getWidth()/cardColumns()),index=cardIndex(row,event.x);
+        const auto point=event.getPosition();
+        const int index=cardIndex(row,point);
         if(index<0)return;
-        if(index>=static_cast<int>(cards.size()))return;const auto card=cards[static_cast<std::size_t>(index)];
-        const auto menuX=largeCards()?cell-30:38;
-        if(event.mods.isPopupMenu()||(event.x%cell>=menuX&&event.x%cell<=menuX+24&&(row%cardRowSpan())*results.getRowHeight()+event.y<30))coverMenu(card,&results,event.getScreenPosition());else openCard(card);return;
+        const auto card=cards[static_cast<std::size_t>(index)];
+        const int cols=cardColumns();
+        const int rowWidth=largeCards()?results.getVisibleRowWidth():results.getWidth();
+        const int cell=std::max(1,rowWidth/cols);
+        const bool menuHit=largeCards()
+            ?largeCardLayout(cell,index%cols).menu.contains(point.translated(0,(row%cardRowSpan())*results.getRowHeight()))
+            :event.x%cell>=38&&event.x%cell<=62&&event.y<30;
+        if(event.mods.isPopupMenu()||menuHit)coverMenu(card,&results,event.getScreenPosition());
+        else openCard(card);
+        return;
     }
     const int index=assetIndex(row,event.x);if(index<0||index>=static_cast<int>(view->assets.size()))return;
     if(gridView)gridSelected=index;

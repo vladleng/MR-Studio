@@ -6,10 +6,17 @@
 namespace ui {
 class PresetMenuTheme final : public juce::LookAndFeel_V4 {
 public:
-    PresetMenuTheme(){configurePopupColours(*this);}
-    void drawPopupMenuBackground(juce::Graphics& g,int width,int height) override {drawPopupSurface(g,width,height);}
-    juce::Font getPopupMenuFont() override {return Theme::browserFont();}
-    void getIdealPopupMenuItemSize(const juce::String& text,bool separator,int height,int& width,int& resultHeight) override {juce::LookAndFeel_V4::getIdealPopupMenuItemSize(text,separator,separator?height:juce::jmax(22,height),width,resultHeight);}
+    explicit PresetMenuTheme(bool studioMenus=true):studioMenus_(studioMenus){configurePopupColours(*this,opacity());}
+    void drawPopupMenuBackground(juce::Graphics& g,int width,int height) override {
+        drawPopupSurface(g,width,height,opacity(),juce::Colour(surface),juce::Colour(menuBorder),
+                         studioMenus_?studioPopupCornerRadius:legacyPopupCornerRadius);
+    }
+    juce::Font getPopupMenuFont() override {return studioMenus_?Theme::studioMenuFont():Theme::browserFont();}
+    int getPopupMenuBorderSize() override {return studioMenus_?studioPopupInset:juce::LookAndFeel_V4::getPopupMenuBorderSize();}
+    void getIdealPopupMenuItemSize(const juce::String& text,bool separator,int height,int& width,int& resultHeight) override {juce::LookAndFeel_V4::getIdealPopupMenuItemSize(text,separator,separator?height:juce::jmax(studioMenus_?studioPopupRowHeight:22,height),width,resultHeight);}
+private:
+    float opacity() const {return studioMenus_?popupFillAlpha:legacyPopupFillAlpha;}
+    const bool studioMenus_;
 };
 inline juce::File presetFolder(const mrs::NativeInsert& effect,const juce::File& root=juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("MR Studio/Presets/Plugins")) {
     juce::String name=effect.kind==mrs::InsertKind::vst3?juce::String::fromUTF8(effect.plugin_name.c_str()):"Native-"+juce::String(static_cast<int>(effect.kind));

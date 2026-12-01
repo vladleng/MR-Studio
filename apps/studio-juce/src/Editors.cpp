@@ -31,8 +31,8 @@ std::filesystem::path path(const juce::File& f){return std::filesystem::path(f.g
 }
 class PresetSelector final : public juce::ComboBox {
 public:
-    PresetSelector(Desktop& desktop,std::optional<mrs::Id> track,mrs::Id id,juce::File libraryRoot={}):owner(desktop),target(track),slot(id),overrideFolder(std::move(libraryRoot)) {
-        if(owner.assetSkin()){auto theme=std::make_shared<Theme>();theme->applyPreview(DesignTokens::target());menuTheme=std::move(theme);}
+    PresetSelector(Desktop& desktop,std::optional<mrs::Id> track,mrs::Id id,juce::File libraryRoot={}):menuTheme(std::make_shared<PresetMenuTheme>(!desktop.standaloneLive)),owner(desktop),target(track),slot(id),overrideFolder(std::move(libraryRoot)) {
+        if(owner.assetSkin()){auto theme=std::make_shared<Theme>(!owner.standaloneLive);theme->applyPreview(DesignTokens::target());menuTheme=std::move(theme);}
         setTitle("Current MR Studio preset / preset library");setComponentID("preset-library");setTextWhenNothingSelected("Preset: none");refresh();
     }
     void refresh(){const auto snapshot=owner.project();const std::vector<mrs::NativeInsert>* chain=&snapshot->master_inserts;if(target){const auto t=std::find_if(snapshot->tracks.begin(),snapshot->tracks.end(),[&](const auto& track){return track.id==target;});if(t==snapshot->tracks.end())return;chain=&t->inserts;}for(const auto& effect:*chain)if(effect.id==slot){selected=juce::String::fromUTF8(effect.preset_name.c_str());setText(selected.isEmpty()?"Preset: none":selected,juce::dontSendNotification);setTooltip(selected.isEmpty()?"No MR Studio preset selected":"Last MR Studio preset: "+selected+" (plugin edits may change its sound)");}}
@@ -53,14 +53,14 @@ private:
         if(overrideFolder!=juce::File())getProperties().set("mrs-popup-count",static_cast<int>(getProperties()["mrs-popup-count"])+1);
         menu.setLookAndFeel(menuTheme.get());menu.addSeparator();menu.addItem(10001,"New folder...");menu.addItem(10002,"Load file...");
         juce::Component::SafePointer<PresetSelector> safe(this);
-        auto options=juce::PopupMenu::Options().withTargetComponent(this).withMinimumWidth(280).withStandardItemHeight(22).withMaximumNumColumns(1);if(overrideFolder!=juce::File())options=options.withParentComponent(&owner);
+        auto options=juce::PopupMenu::Options().withTargetComponent(this).withMinimumWidth(280).withStandardItemHeight(owner.standaloneLive?22:studioPopupRowHeight).withMaximumNumColumns(1);if(overrideFolder!=juce::File())options=options.withParentComponent(&owner);
         menu.showMenuAsync(options,[safe,found,root,theme=menuTheme](int id){if(!safe)return;safe->hidePopup();if(!id)return;
             if(id==10002){safe->owner.loadPreset(safe->target,safe->slot);return;}
             if(id==10001){safe->owner.textDialog("New preset folder (relative path)","Folder",[safe,root](auto name){if(!safe)return;auto directory=presetChild(root,name,false);if(directory.existsAsFile()||directory.createDirectory().failed())throw std::runtime_error("Cannot create preset folder");});return;}
             if(id>0&&id<=found.size())safe->owner.loadPresetFile(safe->target,safe->slot,found[id-1]);
         });
     }
-    std::shared_ptr<juce::LookAndFeel> menuTheme{std::make_shared<PresetMenuTheme>()};
+    std::shared_ptr<juce::LookAndFeel> menuTheme;
     Desktop& owner;std::optional<mrs::Id> target;mrs::Id slot;juce::File folder,overrideFolder;juce::String selected;bool scanning{};
 };
 void presetSelectorSmoke(Desktop& owner,mrs::Id target,mrs::Id slot,const juce::File& folder){

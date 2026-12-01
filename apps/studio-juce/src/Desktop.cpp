@@ -391,7 +391,7 @@ private:
     std::vector<mrs::Id> sendDestinations;
 };
 
-Desktop::Desktop(bool test,bool startAtHome,bool liveApplication):standaloneLive(liveApplication),testing(test){
+Desktop::Desktop(bool test,bool startAtHome,bool liveApplication):standaloneLive(liveApplication),theme(!liveApplication),testing(test){
 #ifdef MRS_HAS_ARA
     juce::Component::SafePointer<Desktop> araOwner(this);
     app.set_ai_ara_editor_handler([araOwner](mrs::Id id){if(!araOwner)throw std::runtime_error("Editor owner closed");const auto p=araOwner->project();const auto c=std::find_if(p->clips.begin(),p->clips.end(),[&](const auto& clip){return clip.id==id;});if(c==p->clips.end())throw std::runtime_error("ARA target changed");araOwner->selectedClip=id;araOwner->selectedTrack=c->track;araOwner->openAra(id);araOwner->refresh();},[araOwner](mrs::Id id){if(araOwner){const auto p=araOwner->project();const auto c=std::find_if(p->clips.begin(),p->clips.end(),[&](const auto& clip){return clip.id==id;});if(c!=p->clips.end())araOwner->closeAra(c->source);}});
@@ -2916,6 +2916,10 @@ Browser::Browser(Desktop& d):owner(d){
     vstTab.onClick=[this]{showFiles(false);};filesTab.onClick=[this]{showFiles(true);};
     parentFolder.onClick=[this]{navigate(directory.getDirectory().getParentDirectory());};
     juce::Component::SafePointer<Browser> safe(this);chooseFolder.onClick=[safe]{if(safe)safe->owner.choose(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectDirectories,[safe](const auto& file){if(safe)safe->navigate(file);});};
+    addChildComponent(bookmarksButton);
+    bookmarksButton.setComponentID("browser-bookmarks");
+    bookmarksButton.setTooltip("Save and open bookmarked folders");
+    bookmarksButton.onClick=[this]{bookmarkMenu().showMenuAsync(popup(&bookmarksButton));};
     folderPath.setFont(Theme::browserFont());folderPath.setTitle("Computer folder path");folderPath.onReturnKey=[this]{owner.run([&]{navigate(juce::File(folderPath.getText()));});};
     fileTree.setColour(juce::TreeView::selectedItemBackgroundColourId,juce::Colour(0xff375a80));
     fileTree.setColour(juce::DirectoryContentsDisplayComponent::highlightColourId,juce::Colour(0xff375a80));fileTree.setColour(juce::DirectoryContentsDisplayComponent::highlightedTextColourId,juce::Colours::white);
@@ -2932,6 +2936,42 @@ void Browser::navigate(const juce::File& folder){if(!folder.isDirectory())throw 
         button->setLookAndFeel(owner.assetLookAndFeel());juce::Component::SafePointer<Browser> safe(this);button->onClick=[safe,file]{juce::MessageManager::callAsync([safe,file]{if(safe)safe->owner.run([&]{safe->navigate(file);});});};breadcrumbBody.addAndMakeVisible(*button);crumbs.push_back(std::move(button));}
     breadcrumbBody.setSize(x,24);breadcrumbView.setViewPosition(juce::jmax(0,x-breadcrumbView.getWidth()),0);
 }
+juce::PopupMenu Browser::bookmarkMenu(){
+    juce::PopupMenu menu;
+    menu.setLookAndFeel(owner.assetLookAndFeel());
+    const auto folder=directory.getDirectory();
+    const auto currentPath=folder.getFullPathName();
+    const auto& bookmarks=owner.view.fileBrowserBookmarks;
+    const bool ignoreCase=!juce::File::areFileNamesCaseSensitive();
+    juce::Component::SafePointer<Browser> safe(this);
+    menu.addItem("Add current folder",folder.isDirectory()&&!bookmarks.contains(currentPath,ignoreCase),false,
+        [safe,folder,ignoreCase]{
+            if(!safe||!folder.isDirectory())return;
+            auto& saved=safe->owner.view.fileBrowserBookmarks;
+            const auto savedPath=folder.getFullPathName();
+            if(saved.contains(savedPath,ignoreCase))return;
+            saved.add(savedPath);
+            safe->owner.saveSettings();
+        });
+    if(bookmarks.isEmpty())return menu;
+
+    menu.addSeparator();
+    juce::PopupMenu removal;
+    for(const auto& savedPath:bookmarks){
+        const juce::File savedFolder(savedPath);
+        menu.addItem(savedPath,true,savedFolder==folder,[safe,savedFolder]{
+            if(safe)safe->owner.run([&]{safe->navigate(savedFolder);});
+        });
+        removal.addItem(savedPath,[safe,savedPath,ignoreCase]{
+            if(!safe)return;
+            safe->owner.view.fileBrowserBookmarks.removeString(savedPath,ignoreCase);
+            safe->owner.saveSettings();
+        });
+    }
+    menu.addSeparator();
+    menu.addSubMenu("Remove bookmark",removal);
+    return menu;
+}
 void Browser::selectionChanged(){const auto files=selectedSamples();wantedFile=files.isEmpty()?juce::File():juce::File(files[0]);if(wantedFile==juce::File()){preview={};repaint();}}
 void Browser::timerCallback(){
     const auto selected=selectedSamples();wantedFile=selected.isEmpty()?juce::File():juce::File(selected[0]);
@@ -2942,9 +2982,12 @@ void Browser::timerCallback(){
     }catch(const std::exception& e){result.info=label(e.what());}return result;});
 }
 
-void Browser::showFiles(bool files){if(libraryVisible)owner.app.stop_library_preview();filesVisible=files;libraryVisible=false;
+void Browser::visibilityChanged(){
+    if(!isVisible()&&libraryVisible&&libraryPanel)libraryPanel->stopAudition();
+}
+void Browser::showFiles(bool files){if(libraryVisible&&libraryPanel)libraryPanel->stopAudition();filesVisible=files;libraryVisible=false;
     if(libraryPanel)libraryPanel->setVisible(false);
-    libraryTab.setToggleState(false,juce::dontSendNotification);locations.setVisible(files);breadcrumbView.setVisible(files);for(auto* component:{static_cast<juce::Component*>(&fileTree),static_cast<juce::Component*>(&folderPath),static_cast<juce::Component*>(&parentFolder),static_cast<juce::Component*>(&chooseFolder)})component->setVisible(files);
+    libraryTab.setToggleState(false,juce::dontSendNotification);bookmarksButton.setVisible(files&&!owner.standaloneLive);locations.setVisible(files);breadcrumbView.setVisible(files);for(auto* component:{static_cast<juce::Component*>(&fileTree),static_cast<juce::Component*>(&folderPath),static_cast<juce::Component*>(&parentFolder),static_cast<juce::Component*>(&chooseFolder)})component->setVisible(files);
     assistantVisible=false;if(assistant)assistant->setVisible(false);aiTab.setToggleState(false,juce::dontSendNotification);
     tree.setVisible(!files);scanButton.setVisible(!files);search.setVisible(!files);vstTab.setToggleState(!files,juce::dontSendNotification);filesTab.setToggleState(files,juce::dontSendNotification);repaint();}
 juce::StringArray Browser::selectedSamples() const {juce::StringArray files;for(int i=0;i<fileTree.getNumSelectedFiles();++i){auto file=fileTree.getSelectedFile(i);if(file.existsAsFile()&&file.hasFileExtension("wav;mid;midi"))files.add(file.getFullPathName());}return files;}
@@ -2977,7 +3020,13 @@ void Browser::showLibrary(){
 }
 void Browser::showAssistant(){showFiles(false);assistantVisible=true;if(!assistant){assistant=makeAiAssistant(owner);addChildComponent(assistant.get());}assistant->setVisible(true);tree.setVisible(false);scanButton.setVisible(false);search.setVisible(false);vstTab.setToggleState(false,juce::dontSendNotification);aiTab.setToggleState(true,juce::dontSendNotification);resized();repaint();}
 void Browser::resized(){vstTab.setBounds(8,0,32,28);filesTab.setBounds(42,0,32,28);aiTab.setBounds(76,0,32,28);libraryTab.setBounds(110,0,44,28);if(libraryPanel)libraryPanel->setBounds(4,30,getWidth()-8,getHeight()-34);if(assistant)assistant->setBounds(4,30,getWidth()-8,getHeight()-34);scanButton.setBounds(8,32,getWidth()-16,26);search.setBounds(8,64,getWidth()-16,26);tree.setBounds(8,98,getWidth()-16,getHeight()-122);
-    locations.setBounds(8,32,getWidth()-132,26);parentFolder.setBounds(getWidth()-118,32,44,26);chooseFolder.setBounds(getWidth()-68,32,60,26);chooseFolder.setButtonText("...");folderPath.setBounds(8,64,getWidth()-16,26);breadcrumbView.setBounds(8,98,getWidth()-16,24);fileTree.setBounds(4,126,getWidth()-8,juce::jmax(30,getHeight()-278));}
+    locations.setBounds(8,32,getWidth()-132,26);parentFolder.setBounds(getWidth()-118,32,44,26);chooseFolder.setBounds(getWidth()-68,32,60,26);chooseFolder.setButtonText("...");
+    auto pathRow=getLocalBounds().withY(64).withHeight(26).reduced(8,0);
+    if(!owner.standaloneLive){
+        bookmarksButton.setBounds(pathRow.removeFromRight(88));
+        pathRow.removeFromRight(4);
+    }
+    folderPath.setBounds(pathRow);breadcrumbView.setBounds(8,98,getWidth()-16,24);fileTree.setBounds(4,126,getWidth()-8,juce::jmax(30,getHeight()-278));}
 void Browser::paint(juce::Graphics& g){drawCard(g,getLocalBounds().toFloat(),owner.assetSkin()?juce::Colour(surface):juce::Colour(panel));g.setColour(juce::Colours::whitesmoke);g.setFont(Theme::browserFont());
     if(filesVisible){auto area=juce::Rectangle<int>(0,getHeight()-148,getWidth(),124);g.setColour(owner.assetSkin()?juce::Colour(surface):juce::Colour(panel));g.fillRect(area);g.setColour(juce::Colours::whitesmoke);g.drawText(preview.file==juce::File()?"Select an audio or MIDI file":preview.file.getFileNameWithoutExtension(),area.removeFromTop(28).reduced(8,0),juce::Justification::left);
         {auto information=area.removeFromTop(42).reduced(8,0);const auto lines=juce::StringArray::fromLines(preview.info);for(int line=0;line<juce::jmin(2,lines.size());++line)g.drawText(lines[line],information.removeFromTop(21),juce::Justification::centredLeft,true);}auto wave=area.reduced(8,4).toFloat();g.setColour(juce::Colour(0xff929ba4));for(int x=0;x<static_cast<int>(wave.getWidth());++x){const auto index=static_cast<std::size_t>(x*256/juce::jmax(1,static_cast<int>(wave.getWidth())));const auto height=juce::jlimit(1.f,wave.getHeight(),preview.levels[index]*wave.getHeight());g.drawVerticalLine(static_cast<int>(wave.getX())+x,wave.getCentreY()-height/2,wave.getCentreY()+height/2);}

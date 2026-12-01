@@ -7,6 +7,7 @@
 #include <optional>
 #include <functional>
 #include "DesignTokens.h"
+#include "HomeDesign.h"
 #include "ConceptSkin.h"
 #include "ObjectPalette.h"
 namespace ui {
@@ -35,25 +36,34 @@ inline juce::Colour onAccent(const juce::Colour& fill) {
 constexpr float clipFillAlpha = .72f;
 constexpr auto accent = 0xff6fa9ff;
 constexpr auto menuBorder = outline;
-constexpr float popupFillAlpha = .85f; // 15% background transparency; text stays opaque.
-inline void configurePopupColours(juce::LookAndFeel& theme){
-    theme.setColour(juce::PopupMenu::backgroundColourId,juce::Colour(surface).withAlpha(popupFillAlpha));
+constexpr float popupFillAlpha = .95f;
+constexpr float legacyPopupFillAlpha = .85f;
+constexpr float studioPopupCornerRadius = 12.f;
+constexpr float legacyPopupCornerRadius = 4.f;
+constexpr int studioPopupRowHeight = 32;
+constexpr int studioPopupInset = 6;
+inline void configurePopupColours(juce::LookAndFeel& theme,float opacity=popupFillAlpha){
+    theme.setColour(juce::PopupMenu::backgroundColourId,juce::Colour(surface).withAlpha(opacity));
     theme.setColour(juce::PopupMenu::textColourId,juce::Colours::whitesmoke);
     theme.setColour(juce::PopupMenu::highlightedBackgroundColourId,juce::Colour(accent));
     theme.setColour(juce::PopupMenu::highlightedTextColourId,onAccent(juce::Colour(accent)));
 }
-inline void drawPopupSurface(juce::Graphics& g,int width,int height,float alpha=popupFillAlpha,juce::Colour fill=juce::Colour(surface),juce::Colour border=juce::Colour(menuBorder)){
-    g.setColour(fill.withAlpha(alpha));g.fillRoundedRectangle(0,0,static_cast<float>(width),static_cast<float>(height),4.f);g.setColour(border);g.drawRoundedRectangle(.5f,.5f,width-1.f,height-1.f,4.f,1.f);
+inline void drawPopupSurface(juce::Graphics& g,int width,int height,float alpha=popupFillAlpha,juce::Colour fill=juce::Colour(surface),juce::Colour border=juce::Colour(menuBorder),float corner=legacyPopupCornerRadius){
+    const juce::Rectangle<float> bounds{0.f,0.f,static_cast<float>(width),static_cast<float>(height)};
+    g.setColour(fill.withAlpha(alpha));
+    g.fillRoundedRectangle(bounds,corner);
+    g.setColour(border);
+    g.drawRoundedRectangle(bounds.reduced(.5f),corner,1.f);
 }
 
 // Snapshot only our own UI, once when a menu opens. Never capture the desktop,
 // vendor windows or audio data. A menu outside an MR window uses plain alpha.
 class PopupBackdrop final:public juce::Component {
-    juce::Image image;juce::Colour fill;float opacity{popupFillAlpha};
+    juce::Image image;juce::Colour fill;float opacity,cornerRadius;
     static juce::Component* findRoot(juce::Component& c){if(static_cast<bool>(c.getProperties()["mrPopupRoot"]))return &c;for(auto* child:c.getChildren())if(auto* root=findRoot(*child))return root;return nullptr;}
 public:
     juce::Component::SafePointer<juce::Component> owner;
-    PopupBackdrop(juce::Component& menu,juce::Colour colour,float alpha=popupFillAlpha):fill(colour),opacity(alpha),owner(&menu){
+    PopupBackdrop(juce::Component& menu,juce::Colour colour,float alpha,float corner):fill(colour),opacity(alpha),cornerRadius(corner),owner(&menu){
         setInterceptsMouseClicks(false,false);setAccessible(false);setBounds(menu.getLocalBounds());
         auto& desktop=juce::Desktop::getInstance();const auto area=menu.getScreenBounds();
         for(int i=desktop.getNumComponents();--i>=0;){auto* root=findRoot(*desktop.getComponent(i));if(!root||!root->isVisible())continue;
@@ -62,13 +72,14 @@ public:
             if(snapshot.isValid()){juce::ImageConvolutionKernel kernel(7);kernel.createGaussianBlur(3.f);auto blurred=snapshot.createCopy();kernel.applyToImage(blurred,snapshot,snapshot.getBounds());image=juce::Image(juce::Image::ARGB,getWidth(),getHeight(),true);juce::Graphics graphics(image);graphics.drawImage(blurred,intersection.translated(-area.getX(),-area.getY()).toFloat());}break;
         }
     }
-    void paint(juce::Graphics& g)override{juce::Graphics::ScopedSaveState saved(g);juce::Path shape;shape.addRoundedRectangle(getLocalBounds().toFloat(),4.f);g.reduceClipRegion(shape);if(image.isValid())g.drawImageAt(image,0,0);g.setColour(fill.withAlpha(opacity));g.fillAll();g.setColour(juce::Colour(menuBorder));g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(.5f),4.f,1.f);}
+    void paint(juce::Graphics& g)override{juce::Graphics::ScopedSaveState saved(g);juce::Path shape;shape.addRoundedRectangle(getLocalBounds().toFloat(),cornerRadius);g.reduceClipRegion(shape);if(image.isValid())g.drawImageAt(image,0,0);g.setColour(fill.withAlpha(opacity));g.fillAll();g.setColour(juce::Colour(menuBorder));g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(.5f),cornerRadius,1.f);}
 };
 
 class Theme final : public juce::LookAndFeel_V4 {
 public:
-    Theme() : face(juce::Typeface::createSystemTypefaceFor(BinaryData::NotoSans_ttf,
-                                                         BinaryData::NotoSans_ttfSize)) {
+    explicit Theme(bool studioMenus=true)
+        : studioMenus_(studioMenus),popupOpacity_(studioMenus?popupFillAlpha:legacyPopupFillAlpha),
+          face(juce::Typeface::createSystemTypefaceFor(BinaryData::NotoSans_ttf,BinaryData::NotoSans_ttfSize)) {
         const auto add=[&](const char* label,const char* data,int size){auto icon=juce::Drawable::createFromImageData(data,static_cast<std::size_t>(size));if(!icon)throw std::runtime_error("Invalid transport SVG");transport[label]=std::move(icon);transportColours[label]=juce::Colours::white;};
         add("Play",BinaryData::play_svg,BinaryData::play_svgSize);add("Pause",BinaryData::pause_svg,BinaryData::pause_svgSize);add("Stop",BinaryData::stop_svg,BinaryData::stop_svgSize);add("Record (R)",BinaryData::record_svg,BinaryData::record_svgSize);
         add("< Section",BinaryData::previous_svg,BinaryData::previous_svgSize);add("Section >",BinaryData::next_svg,BinaryData::next_svgSize);add("Loop section",BinaryData::loop_svg,BinaryData::loop_svgSize);
@@ -78,7 +89,7 @@ public:
         for(const auto* name:{"action_undo","action_redo","action_zoom_in","action_zoom_out","action_fit","action_snap","count_off","assistant","metronome"}){int size{};const auto* data=MRConceptAssets::getNamedResource((juce::String(name)+"_svg").toRawUTF8(),size);if(!data)throw std::runtime_error("Missing action SVG");const auto key=std::string("host-")+name;add(key.c_str(),data,size);transportColours[key]=juce::Colour(0xffdae5f4);}
         add("host-action_duplicate",MRConceptAssets::duplicate_svg,MRConceptAssets::duplicate_svgSize);add("host-browser_fx",MRConceptAssets::plugin_fx_svg,MRConceptAssets::plugin_fx_svgSize);add("host-browser_folder",MRConceptAssets::folder_svg,MRConceptAssets::folder_svgSize);for(const auto* key:{"host-action_duplicate","host-browser_fx","host-browser_folder"})transportColours[key]=juce::Colour(0xffa9bfdc);transportColours["host-metronome"]=juce::Colours::white;
         setColour(juce::TextButton::buttonColourId, juce::Colour(raised));
-        configurePopupColours(*this);
+        configurePopupColours(*this,popupOpacity_);
         setColour(juce::TextButton::buttonOnColourId, juce::Colour(accent));
         setColour(juce::TextButton::textColourOnId, onAccent(juce::Colour(accent)));
         setColour(juce::TextButton::textColourOffId, role(ColourRole::text,primaryText));
@@ -97,7 +108,7 @@ public:
         setColour(juce::Label::textColourId,c(ColourRole::text));setColour(juce::ComboBox::textColourId,c(ColourRole::text));
         setColour(juce::ComboBox::backgroundColourId,c(ColourRole::deep));setColour(juce::ComboBox::outlineColourId,c(ColourRole::border));
         setColour(juce::TextEditor::textColourId,c(ColourRole::text));setColour(juce::TextEditor::backgroundColourId,c(ColourRole::deep));setColour(juce::TextEditor::outlineColourId,c(ColourRole::border));
-        setColour(juce::PopupMenu::backgroundColourId,c(ColourRole::window).withAlpha(popupFillAlpha));setColour(juce::PopupMenu::textColourId,c(ColourRole::text));setColour(juce::PopupMenu::highlightedBackgroundColourId,c(ColourRole::focus));setColour(juce::PopupMenu::highlightedTextColourId,c(ColourRole::window));
+        setColour(juce::PopupMenu::backgroundColourId,c(ColourRole::window).withAlpha(popupOpacity_));setColour(juce::PopupMenu::textColourId,c(ColourRole::text));setColour(juce::PopupMenu::highlightedBackgroundColourId,c(ColourRole::focus));setColour(juce::PopupMenu::highlightedTextColourId,c(ColourRole::window));
         setColour(juce::Slider::trackColourId,c(ColourRole::focus));setColour(juce::Slider::thumbColourId,c(ColourRole::focus));setColour(juce::Slider::backgroundColourId,c(ColourRole::deep));
         setColour(juce::Slider::textBoxTextColourId,c(ColourRole::text));setColour(juce::Slider::textBoxBackgroundColourId,c(ColourRole::deep));setColour(juce::Slider::textBoxOutlineColourId,c(ColourRole::border));
     }
@@ -197,11 +208,18 @@ public:
         if(liveContext_ && static_cast<bool>(editor.getProperties()["liveTableCell"])) { if(editor.hasKeyboardFocus(true)){g.setColour(role(ColourRole::focus,accent));g.drawHorizontalLine(height-1,0.f,static_cast<float>(width));} return; }
         g.setColour(editor.hasKeyboardFocus(true)?role(ColourRole::focus,0xff87ceeb):role(ColourRole::border,outline));g.drawRoundedRectangle(juce::Rectangle<float>(0,0,static_cast<float>(width),static_cast<float>(height)).reduced(.5f),radius(),stroke());
     }
-    juce::Font getMenuBarFont(juce::MenuBarComponent&, int, const juce::String&) override { return font(13); }
-    juce::Font getPopupMenuFont() override { return preview_?roleFont(3):browserFont(); }
+    static juce::Font studioMenuFont() {return HomeDesign::projectPathFont();}
+    juce::Font getMenuBarFont(juce::MenuBarComponent&, int, const juce::String&) override {
+        return usesStudioMenuStyle()?studioMenuFont():font(13);
+    }
+    juce::Font getPopupMenuFont() override {
+        if(usesStudioMenuStyle())return studioMenuFont();
+        return preview_?roleFont(3):browserFont();
+    }
+    int getPopupMenuBorderSize() override {return usesStudioMenuStyle()?studioPopupInset:juce::LookAndFeel_V4::getPopupMenuBorderSize();}
     void getIdealPopupMenuItemSize(const juce::String& text,bool separator,int height,int& width,int& resultHeight) override {
-        // V4 reduces the glyph height after removing 2px from its item bounds.
-        juce::LookAndFeel_V4::getIdealPopupMenuItemSize(text,separator,separator?height:juce::jmax(liveContext_?30:22,height),width,resultHeight);
+        const int minimum=usesStudioMenuStyle()?studioPopupRowHeight:liveContext_?30:22;
+        juce::LookAndFeel_V4::getIdealPopupMenuItemSize(text,separator,separator?height:juce::jmax(minimum,height),width,resultHeight);
     }
     void drawPopupMenuItem(juce::Graphics& g,const juce::Rectangle<int>& area,bool separator,bool active,
                            bool highlighted,bool ticked,bool sub,const juce::String& text,
@@ -220,9 +238,9 @@ public:
         if(!liveContext_){juce::LookAndFeel_V4::drawCallOutBoxBackground(box,g,path,cache);return;}
         drawPopupSurface(g,box.getWidth(),box.getHeight(),popupOpacity_,role(ColourRole::window,surface),role(ColourRole::border,menuBorder));
     }
-    void drawPopupMenuBackground(juce::Graphics& g,int width,int height) override {drawPopupSurface(g,width,height,popupOpacity_,role(ColourRole::window,surface),role(ColourRole::border,menuBorder));}
+    void drawPopupMenuBackground(juce::Graphics& g,int width,int height) override {drawPopupSurface(g,width,height,popupOpacity_,role(ColourRole::window,surface),role(ColourRole::border,menuBorder),popupCornerRadius());}
     void drawPopupMenuBackgroundWithOptions(juce::Graphics& g,int width,int height,const juce::PopupMenu::Options& options)override{PopupBackdrop* best{};double distance=1.e20;const auto target=options.getTargetScreenArea().getCentre();for(auto& candidate:popupBackdrops)if(candidate->owner&&candidate->getWidth()==width&&candidate->getHeight()==height){const auto bounds=candidate->owner->getScreenBounds();const auto centre=bounds.getCentre();const auto dx=static_cast<double>(centre.x)-target.x,dy=static_cast<double>(centre.y)-target.y;const auto score=dx*dx+dy*dy+(bounds.contains(target)?1.e12:0.);if(score<=distance){distance=score;best=candidate.get();}}if(best)best->paint(g);else drawPopupMenuBackground(g,width,height);}
-    void preparePopupMenuWindow(juce::Component& window)override{juce::LookAndFeel_V4::preparePopupMenuWindow(window);std::erase_if(popupBackdrops,[](const auto& c){return !c->owner;});popupBackdrops.push_back(std::make_unique<PopupBackdrop>(window,role(ColourRole::window,surface),popupOpacity_));}
+    void preparePopupMenuWindow(juce::Component& window)override{juce::LookAndFeel_V4::preparePopupMenuWindow(window);std::erase_if(popupBackdrops,[](const auto& c){return !c->owner;});popupBackdrops.push_back(std::make_unique<PopupBackdrop>(window,role(ColourRole::window,surface),popupOpacity_,popupCornerRadius()));}
     juce::Font getComboBoxFont(juce::ComboBox&) override {return preview_?roleFont(3):browserFont();}
     void drawComboBox(juce::Graphics& g,int width,int height,bool,int,int,int,int,juce::ComboBox& box) override {
         if(preview_){auto r=box.getLocalBounds().toFloat().reduced(.5f);g.setColour(box.findColour(juce::ComboBox::backgroundColourId));g.fillRoundedRectangle(r,radius());g.setColour(preview_->colour(ColourRole::border));g.drawRoundedRectangle(r,radius(),stroke());}else drawCard(g,{0.f,0.f,static_cast<float>(width),static_cast<float>(height)},box.findColour(juce::ComboBox::backgroundColourId));
@@ -273,8 +291,11 @@ public:
         g.drawRoundedRectangle(b.getLocalBounds().reduced(1).toFloat(),radius(),stroke());
     }
 private:
+    bool usesStudioMenuStyle() const {return studioMenus_&&!liveContext_;}
+    float popupCornerRadius() const {return usesStudioMenuStyle()?studioPopupCornerRadius:legacyPopupCornerRadius;}
     bool liveContext_{};
-    float popupOpacity_{popupFillAlpha};
+    const bool studioMenus_;
+    float popupOpacity_;
     std::vector<std::unique_ptr<PopupBackdrop>> popupBackdrops;
     std::unique_ptr<ConceptSkin> concept_;
     std::optional<DesignTokens> preview_;

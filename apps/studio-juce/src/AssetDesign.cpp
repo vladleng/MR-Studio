@@ -10,7 +10,7 @@ void Desktop::setAssetDesign(bool enabled){
     if(enabled==(assetTheme!=nullptr))return;
     if(enabled){
         setShellDesign(true);
-        assetTheme=std::make_unique<Theme>();
+        assetTheme=std::make_unique<Theme>(!standaloneLive);
         // Accepted neutral surfaces/metrics, retaining the UDS semantic accents.
         auto tokens=DesignTokens::target();const DesignTokens accepted;
         for(const auto role:{ColourRole::canvas,ColourRole::window,ColourRole::panel,ColourRole::raised,ColourRole::deep,ColourRole::border})
