@@ -200,7 +200,7 @@ public:
         if(liveContext_ && static_cast<bool>(editor.getProperties()["liveTableCell"])) { if(editor.hasKeyboardFocus(true)){g.setColour(role(ColourRole::focus,accent));g.drawHorizontalLine(height-1,0.f,static_cast<float>(width));} return; }
         g.setColour(editor.hasKeyboardFocus(true)?role(ColourRole::focus,0xff87ceeb):role(ColourRole::border,outline));g.drawRoundedRectangle(juce::Rectangle<float>(0,0,static_cast<float>(width),static_cast<float>(height)).reduced(.5f),radius(),stroke());
     }
-    static juce::Font studioMenuFont(float pointHeight=11.f) {return HomeDesign::mono(pointHeight);}
+    static juce::Font studioMenuFont() {return HomeDesign::projectPathFont();}
     juce::Font getMenuBarFont(juce::MenuBarComponent&, int, const juce::String&) override {
         return studioMenus_&&!liveContext_?studioMenuFont():font(13);
     }

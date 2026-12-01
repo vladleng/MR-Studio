@@ -624,7 +624,9 @@ void noteGridChecks(MidiClipPanel& editor,Desktop& d){
 void noteGridSmoke(){
     const auto check=[](bool ok,const char* text){if(!ok)throw std::runtime_error(text);};
     Desktop d(true);d.app.new_project();
-    const auto pathFont=HomeDesign::mono(11.f);
+    const auto pathFont=HomeDesign::projectPathFont();
+    check(pathFont.getTypefaceName()=="Onest"&&pathFont.getHeightInPoints()==11.f,
+          "Home loads the bundled Onest font at the existing 11-point size");
     juce::MenuBarComponent menuBar(&d);
     check(d.theme.getMenuBarFont(menuBar,0,"File")==pathFont,"Studio menu bar uses the Home project-path typeface");
     check(d.theme.getPopupMenuFont()==pathFont,"Studio popup uses the Home project-path typeface");

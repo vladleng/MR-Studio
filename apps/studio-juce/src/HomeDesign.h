@@ -1,5 +1,6 @@
 #pragma once
 #include "DesignTokens.h"
+#include <BinaryData.h>
 #include <map>
 #include <vector>
 
@@ -42,6 +43,11 @@ struct HomeDesign {
     static juce::Font ui(float pointHeight)          { return font(Role::ui, pointHeight, false); }
     static juce::Font uiSemibold(float pointHeight)  { return font(Role::ui, pointHeight, true); }
     static juce::Font mono(float pointHeight)        { return font(Role::mono, pointHeight, false); }
+    static juce::Font projectPathFont(float pointHeight=11.f) {
+        static const auto face=juce::Typeface::createSystemTypefaceFor(BinaryData::Onest_ttf,BinaryData::Onest_ttfSize);
+        return face?juce::Font(juce::FontOptions().withTypeface(face).withPointHeight(pointHeight))
+                   :mono(pointHeight);
+    }
     static juce::Font monoSmallCaps(float pointHeight){
         return font(Role::mono, pointHeight, true).withExtraKerningFactor(0.13f);
     }

@@ -3,6 +3,7 @@ function Get-PackageInputs([string]$Build, [bool]$LiveOnly, [bool]$StudioOnly, [
     if($LiveOnly -and ($StudioOnly -or $Ara)){throw 'Invalid package scope/ARA'}
     $inputs=[ordered]@{
         'OFL.txt'='apps/studio-juce/assets/OFL.txt'
+        'Onest-OFL.txt'='apps/studio-juce/assets/Onest-OFL.txt'
         'Signalsmith-Stretch-LICENSE.txt'='third_party/signalsmith-stretch/LICENSE.txt'
         'Signalsmith-Linear-LICENSE.txt'='third_party/signalsmith-linear/LICENSE.txt'
     }

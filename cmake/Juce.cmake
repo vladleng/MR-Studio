@@ -19,7 +19,7 @@ if(MRS_BUILD_ARA)
   # JUCE_PLUGINHOST_ARA here or introduce a second VST3 hosting engine.
 endif()
 file(GLOB transport_icons CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/assets/ui/icons/transport/*.svg")
-juce_add_binary_data(mrs_juce_assets SOURCES "${PROJECT_SOURCE_DIR}/apps/studio-juce/assets/NotoSans.ttf" ${transport_icons} "${PROJECT_SOURCE_DIR}/assets/ui/mr-uds/svg/rig/combo_amp.svg")
+juce_add_binary_data(mrs_juce_assets SOURCES "${PROJECT_SOURCE_DIR}/apps/studio-juce/assets/NotoSans.ttf" "${PROJECT_SOURCE_DIR}/apps/studio-juce/assets/Onest.ttf" ${transport_icons} "${PROJECT_SOURCE_DIR}/assets/ui/mr-uds/svg/rig/combo_amp.svg")
 file(GLOB concept_icons CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/assets/ui/mr-uds/svg/icons/concept_pack/*.svg")
 set(concept_controls)
 foreach(name value_capsule_default value_capsule_focus button_mute_off button_mute_on button_solo_off button_solo_on button_record_off button_record_on)

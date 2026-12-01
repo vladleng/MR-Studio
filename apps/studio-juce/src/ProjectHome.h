@@ -338,7 +338,7 @@ private:
         g.fillRect(bounds);
         g.setColour(HomeDesign::line().withAlpha(.55f));g.fillRect(0,height-1,width,1);
         if(selected){g.setColour(HomeDesign::accent());g.fillRoundedRectangle(0.f,8.f,2.f,static_cast<float>(height-16),1.f);}
-        g.setColour(HomeDesign::muted());g.setFont(HomeDesign::mono(11.f));
+        g.setColour(HomeDesign::muted());g.setFont(HomeDesign::projectPathFont());
         g.drawText(item.relative,16,34,width-260,16,juce::Justification::centredLeft,true);
         g.setFont(HomeDesign::mono(12.f));g.drawText(modifiedText(item),width-236,24,130,16,juce::Justification::centredLeft,false);
         g.drawText(humanSize(item.file.getSize()),width-100,24,84,16,juce::Justification::centredLeft,false);
