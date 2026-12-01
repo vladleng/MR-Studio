@@ -223,9 +223,10 @@ public:
     Id split_clip(const Id&, Sample position);
     std::vector<Id> split_clips(std::vector<Id>,Sample position);
     void trim_clips(const std::vector<Clip>& expected,Sample delta,bool left);
+    void toggle_clip_mute(std::vector<Id>);
     void set_clip_colors(std::vector<Id>,std::optional<std::uint32_t>);
     void rename_clips(std::vector<Id>,std::string base);
-    void set_clip_fades(const Clip& expected,Sample fade_in,Sample fade_out);
+    void set_clip_fades(const Clip& expected,Sample fade_in,Sample fade_out,std::optional<FadeCurves> curves={});
     void split_sections(const std::vector<ArrangerSection>&,Tick);
     void split_chords(const std::vector<Chord>&,Tick);
     void remove_clip(const Id&);
@@ -608,6 +609,7 @@ private:
     std::shared_ptr<const audio::AudioData> asset(const std::string&);
     void cache_asset(std::string, std::shared_ptr<const audio::AudioData>);
     void edit(const ICommand&,std::optional<Id> authoritative={},bool retain_inserts=false,bool force_graph_rebuild=false);
+    void edit_clip_command(const ICommand&);
     bool edit_clip_state(const Project&,const ICommand*,std::optional<bool> history={});
     bool edit_midi_velocities(const Project&,const Project&,const ICommand*,std::optional<bool> history={});
     bool refresh_clip_audio(const Project&);

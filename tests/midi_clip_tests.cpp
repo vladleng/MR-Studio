@@ -181,8 +181,47 @@ void application(const std::filesystem::path& fixture,bool velocityOnly=false){D
         CHECK(history.history_preserves_plugins(false)&&history.insert_generation()==generation);CHECK(history.undo()&&history.services().projects->state().project->clips.front().midi->notes==original&&history.history_preserves_plugins(true));CHECK(history.redo()&&history.services().projects->state().project->clips.front().midi->notes==next&&history.insert_generation()==generation);
         const auto saved=history.snapshot();CHECK(deserialize(serialize(saved.project))==saved.project);
     }
-    Application a;a.new_project();auto track=a.add_instrument_track("Keys");a.set_inserts(track,{fx});a.connect(std::make_unique<ManualDevice>(),{0,48000,128,{}, {0,1},2});auto clip=a.create_midi_clip(track,0,4*ppq);a.set_midi_notes(clip,{{new_id(),0,ppq,60,127,0}});auto time=a.services().projects->state().project->time;time.tempos={{0,60}};a.set_time_map(time);CHECK(a.services().projects->state().project->clips.front().midi->length==4*ppq);CHECK(a.undo());CHECK(a.redo());CHECK(a.undo());a.play();std::array<float,256> out{};a.engine()->process(nullptr,out.data(),128);CHECK(out.back()>.2f);rejects([&]{a.remove_clip(clip);});a.pause();a.engine()->process(nullptr,out.data(),128);a.poll();CHECK(out.back()==0);a.seek(24000);a.engine()->process(nullptr,out.data(),128);a.poll();const auto stable=*a.services().projects->state().project;
-    auto device=std::make_unique<ManualDevice>();auto* driver=device.get();a.connect(std::move(device),{0,48000,128,{}, {0,1},2});
+    Application a;
+    a.new_project();
+    const auto track=a.add_instrument_track("Keys");
+    a.set_inserts(track,{fx});
+    a.connect(std::make_unique<ManualDevice>(),{0,48000,128,{}, {0,1},2});
+    const auto clip=a.create_midi_clip(track,0,4*ppq);
+    a.set_midi_notes(clip,{{new_id(),0,ppq,60,127,0}});
+    auto time=a.services().projects->state().project->time;
+    time.tempos={{0,60}};
+    a.set_time_map(time);
+    CHECK(a.services().projects->state().project->clips.front().midi->length==4*ppq);
+    CHECK(a.undo());CHECK(a.redo());CHECK(a.undo());
+
+    a.play();
+    std::array<float,256> out{};
+    a.engine()->process(nullptr,out.data(),128);
+    CHECK(out.back()>.2f);
+    const auto playing_generation=a.engine()->midi_generation();
+    a.remove_clip(clip);
+    a.engine()->process(nullptr,out.data(),128);
+    CHECK(out.back()==0&&a.engine()->state().playback==PlaybackState::playing);
+    CHECK(a.undo());
+    a.engine()->process(nullptr,out.data(),128);
+    CHECK(out.back()>.2f&&a.engine()->state().playback==PlaybackState::playing);
+    CHECK(a.engine()->midi_generation()==playing_generation);
+    a.pause();
+    a.engine()->process(nullptr,out.data(),128);
+    a.poll();
+    CHECK(out.back()==0);
+    a.seek(24000);
+    a.engine()->process(nullptr,out.data(),128);
+    a.poll();
+    const auto stable=*a.services().projects->state().project;
+
+    auto device=std::make_unique<ManualDevice>();
+    auto* driver=device.get();
+    DeviceConfig rollback_config{0,48000,128,{}, {0,1},2};
+    // A stopped edit with Process Buffer configured exercises device restart
+    // and rollback. Ordinary edits now commit at the render boundary.
+    rollback_config.process_buffer_frames=2048;
+    a.connect(std::move(device),rollback_config);
     const auto retained=a.insert_generation(),retainedMidi=a.engine()->midi_generation();
     a.services().transport->set_loop(LoopRange{0,96000});a.engine()->process(nullptr,out.data(),128);
     driver->fail=true;rejects([&]{a.split_clip(clip,24000);});CHECK(*a.services().projects->state().project==stable);

@@ -83,6 +83,7 @@ bool MixedRenderer::start() {
         if(ahead_channels_[t]&&!device_->graph_.inserts.empty()&&device_->graph_.inserts[t]&&!device_->graph_.inserts[t]->anticipation_safe())return false;
     device_->consume_controls();MixerUpdate mix;for(int n=0;n<7&&device_->mixer_controls_.pop(mix);++n)device_->set_mix(mix,true);
     sequence_=0;read_=0;write_=0;latest_=0;quit_=false;
+    clip_active_=nullptr;clip_request_=nullptr;clip_device_applied_=false;clip_producer_done_=false;
     contexts_[0].context={device_->rt_,device_->mix_head(),device_->control_revision(),0,device_->last_mix_update_};
     std::unique_ptr<ChannelWorkers> callback_workers;
     if(device_->workers_&&device_->workers_->count()>1)
@@ -100,13 +101,55 @@ void MixedRenderer::stop() noexcept {
     quit_=true;signals_->wake.post();if(producer_.joinable())producer_.join();
     if(active_){
         ahead_->quiesce();device_->quiesce();
+        finish_clip_transition();
         ahead_->rebase_head(device_->rt_);ahead_->restore_mix(device_->mix_head());
         device_->mixed_owner_=nullptr;device_->domain_input_=nullptr;device_->domain_owned_.fill(true);
         device_->reset_compensation();device_->anticipation_active_=false;device_->ahead_buffered_frames_=0;
         device_->mixed_anticipation_=false;
+        if(!device_->graph_.performance&&device_->pending_transition_.load(std::memory_order_acquire))
+            device_->adopt_voice_transition();
         device_->workers_.reset();device_->workers_=std::move(saved_workers_);
     }
     active_=false;
+}
+void MixedRenderer::adopt_clip_transition() noexcept {
+    if(auto* plan=clip_active_.load(std::memory_order_relaxed)){
+        if(!clip_device_applied_.load(std::memory_order_relaxed)&&sequence_>=clip_cutover_){
+            device_->apply_voice_transition(plan);
+            clip_device_applied_.store(true,std::memory_order_release);
+            signals_->wake.post();
+        }
+        if(!clip_producer_done_.load(std::memory_order_acquire))return;
+        device_->complete_voice_transition(plan);
+        clip_active_.store(nullptr,std::memory_order_release);
+    }
+    auto* plan=device_->acquire_voice_transition();
+    if(!plan)return;
+    if(!AudioEngine::has_ahead_voice_transition(plan)){
+        device_->apply_voice_transition(plan);
+        device_->complete_voice_transition(plan);
+        return;
+    }
+    // Queue capacity is rounded up to whole producer blocks. Schedule beyond
+    // the existing queue and one in-flight block; do not invalidate its PCM.
+    clip_cutover_=sequence_+static_cast<std::uint64_t>(window_)+frames_+device_->config_.max_block;
+    clip_device_applied_.store(false,std::memory_order_relaxed);
+    clip_producer_done_.store(false,std::memory_order_relaxed);
+    clip_active_.store(plan,std::memory_order_release);
+    clip_request_.store(plan,std::memory_order_release);
+    signals_->wake.post();
+}
+std::uint32_t MixedRenderer::clip_boundary(std::uint32_t frames) const noexcept {
+    if(!clip_active_.load(std::memory_order_relaxed)||clip_device_applied_.load(std::memory_order_relaxed)||
+       clip_cutover_<=sequence_)return frames;
+    return static_cast<std::uint32_t>(std::min<std::uint64_t>(frames,clip_cutover_-sequence_));
+}
+void MixedRenderer::finish_clip_transition() noexcept {
+    clip_request_.store(nullptr,std::memory_order_relaxed);
+    if(auto* plan=clip_active_.exchange(nullptr,std::memory_order_acq_rel)){
+        if(!clip_device_applied_.load(std::memory_order_relaxed))device_->apply_voice_transition(plan);
+        device_->complete_voice_transition(plan);
+    }
 }
 bool MixedRenderer::read_context(Context& result) noexcept {
     for(unsigned attempt=0;attempt<3;++attempt){const auto i=latest_.load(std::memory_order_acquire);int free=0;
@@ -126,6 +169,9 @@ void MixedRenderer::run() noexcept {
     DWORD task{};HANDLE audio=AvSetMmThreadCharacteristicsW(L"Pro Audio",&task);
 #endif
     Context head;std::uint64_t revision=~std::uint64_t{},sequence=0,reported_disk=0,mix_serial=~std::uint64_t{};bool primed=false;
+    AudioEngine::PreparedTransition* clip=nullptr;
+    std::uint64_t cutover{};
+    bool clip_applied=false;
     while(!quit_.load(std::memory_order_acquire)) {
         if(ahead_->processing_fault_.load(std::memory_order_acquire)||!ahead_->anticipation_safe()){
             device_->processing_fault_=true;signals_->wake.wait();continue;}
@@ -140,18 +186,54 @@ void MixedRenderer::run() noexcept {
             revision = head.revision;
             mix_serial=head.targets.serial;
         }
+        // A seek/loop control can invalidate speculative packets and rebase
+        // before the cutover. Keep the old voice mapping until the device
+        // has crossed the boundary; both vectors remain plan-owned.
+        if(!clip){
+            clip=clip_request_.exchange(nullptr,std::memory_order_acq_rel);
+            if(clip){cutover=clip_cutover_;clip_applied=false;}
+        }
+        if(clip&&clip_applied&&sequence<cutover&&!clip_device_applied_.load(std::memory_order_acquire)){
+            AudioEngine::swap_ahead_voice_transition(clip,*ahead_);clip_applied=false;
+        }
+        if(clip&&clip_applied&&clip_device_applied_.load(std::memory_order_acquire)){
+            clip=nullptr; // never touch the plan again after signalling completion
+            clip_producer_done_.store(true,std::memory_order_release);
+        }
         // Continue from the producer's current ramp; a fader gesture is not a seek.
         if(head.targets.serial!=mix_serial){ahead_->set_mix(head.targets,true);mix_serial=head.targets.serial;}
         const auto w=write_.load(std::memory_order_relaxed),next=(w+1)%static_cast<unsigned>(packets_.size());
         if(next==read_.load(std::memory_order_acquire)){signals_->wake.wait();continue;}
         auto& packet=packets_[w];const auto started=std::chrono::steady_clock::now();
-        ahead_->domain_output_=packet.pcm.data();ahead_->process(nullptr,output_.data(),frames_);
+        const auto render=[&](std::uint32_t offset,std::uint32_t count){
+            const auto skip=static_cast<std::size_t>(offset)*device_->config_.output_channels;
+            ahead_->domain_output_=packet.pcm.data()+skip;
+            ahead_->process(nullptr,output_.data()+skip,count);
+        };
+        if(clip&&!clip_applied&&sequence>=cutover){
+            AudioEngine::swap_ahead_voice_transition(clip,*ahead_);clip_applied=true;
+        }
+        if(clip&&!clip_applied&&cutover>sequence&&cutover-sequence<frames_){
+            const auto first=static_cast<std::uint32_t>(cutover-sequence);
+            render(0,first);
+            packet.meters=ahead_->last_render_meters_;
+            if(ahead_->processing_fault_.load(std::memory_order_acquire)){device_->processing_fault_=true;continue;}
+            AudioEngine::swap_ahead_voice_transition(clip,*ahead_);clip_applied=true;
+            render(first,frames_-first);
+            const auto merge=[](StereoPeak& a,const StereoPeak& b){a.left=std::max(a.left,b.left);a.right=std::max(a.right,b.right);};
+            for(std::size_t i=0;i<packet.meters.tracks.size();++i)merge(packet.meters.tracks[i],ahead_->last_render_meters_.tracks[i]);
+            merge(packet.meters.master,ahead_->last_render_meters_.master);
+        }else{
+            render(0,frames_);
+            packet.meters=ahead_->last_render_meters_;
+        }
+        if(ahead_->processing_fault_.load(std::memory_order_acquire)){device_->processing_fault_=true;continue;}
         const auto disk=ahead_->disk_underruns_.load(std::memory_order_relaxed);
         device_->disk_underruns_.fetch_add(disk-reported_disk,std::memory_order_relaxed);reported_disk=disk;
         const auto ns=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-started).count());
         device_->ahead_max_process_ns_.store(std::max(ns,device_->ahead_max_process_ns_.load(std::memory_order_relaxed)),std::memory_order_relaxed);
         if(device_->control_revision()!=revision){signals_->wake.wait();continue;}
-        packet.sequence=sequence;packet.revision=revision;packet.meters=ahead_->last_render_meters_;
+        packet.sequence=sequence;packet.revision=revision;
         sequence+=frames_;write_.store(next,std::memory_order_release);
         if(!primed){signals_->ready.post();primed=true;}
     }

@@ -449,10 +449,17 @@ void serialization() {
     }
     {auto faded=mrs::demo_project();auto& audio=faded.clips.front();audio.fade_in=64;audio.fade_out=128;CHECK(mrs::deserialize(mrs::serialize(faded))==faded);
         auto bad=faded;bad.clips.front().fade_in=bad.clips.front().length+1;rejects([&]{bad.validate();});
+        CHECK(mrs::serialize(faded).starts_with("MRS_CORE_SNAPSHOT 32\n"));
+        audio.fade_curves={100,-70};
+        auto curved=mrs::serialize(faded);
+        CHECK(curved.starts_with("MRS_CORE_SNAPSHOT 40\n")&&mrs::deserialize(curved)==faded);
+        const auto shape=curved.find("FADECURVES 100 -70");
+        CHECK(shape!=std::string::npos);curved.replace(shape,std::string_view("FADECURVES 100 -70").size(),"FADECURVES 101 -70");
+        rejects([&]{(void)mrs::deserialize(curved);});
         auto legacy=mrs::serialize(mrs::demo_project());for(auto at=legacy.find("TRACKCOLOR ");at!=std::string::npos;at=legacy.find("TRACKCOLOR "))legacy.erase(at,legacy.find('\n',at)-at+1);for(auto at=legacy.find("AUDIOFADE ");at!=std::string::npos;at=legacy.find("AUDIOFADE "))legacy.erase(at,legacy.find('\n',at)-at+1);
         legacy.replace(0,std::string("MRS_CORE_SNAPSHOT 26").size(),"MRS_CORE_SNAPSHOT 25");CHECK(mrs::deserialize(without_stretch_modes(legacy))==mrs::demo_project());
         const auto id=audio.id;const auto length=audio.length;mrs::TrimAudioClip{id,audio.start,audio.start+32,audio.source_offset+length}.apply(faded);CHECK(faded.clips.front().fade_in==32&&faded.clips.front().fade_out==32);faded.validate();
-        faded=mrs::demo_project();faded.clips.front().fade_in=64;faded.clips.front().fade_out=128;const auto right=mrs::new_id();mrs::SplitAudioClip{id,faded.clips.front().start+faded.clips.front().length/2,right}.apply(faded);CHECK(faded.clips.front().fade_in==64&&faded.clips.front().fade_out==0&&faded.clips[1].fade_in==0&&faded.clips[1].fade_out==128);faded.validate();
+        faded=mrs::demo_project();faded.clips.front().fade_in=64;faded.clips.front().fade_out=128;faded.clips.front().fade_curves={100,-70};const auto right=mrs::new_id();mrs::SplitAudioClip{id,faded.clips.front().start+faded.clips.front().length/2,right}.apply(faded);CHECK(faded.clips.front().fade_in==64&&faded.clips.front().fade_out==0&&faded.clips[1].fade_in==0&&faded.clips[1].fade_out==128);CHECK(faded.clips.front().fade_curves==(mrs::FadeCurves{100,0})&&faded.clips[1].fade_curves==(mrs::FadeCurves{0,-70}));faded.validate();
     }
 
     auto project = mrs::demo_project();

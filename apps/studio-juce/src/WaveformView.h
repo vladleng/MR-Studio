@@ -29,8 +29,18 @@ inline void drawPeakEnvelope(juce::Graphics& g,std::uint32_t channels,Query quer
     g.restoreState();
 }
 inline void drawWaveform(juce::Graphics& g,const mrs::audio::Waveform& wave,
-                         juce::Rectangle<float> area,double offset,double samplesPerPixel) {
-    drawPeakEnvelope(g,wave.channels(),[&](double a,double b,std::uint32_t c){return wave.display(a,b,c);},area,offset,samplesPerPixel);
+                         juce::Rectangle<float> area,double offset,double samplesPerPixel,const mrs::Clip* faded=nullptr) {
+    drawPeakEnvelope(g,wave.channels(),[&](double a,double b,std::uint32_t c){
+        auto peak=wave.display(a,b,c);
+        if(faded&&(faded->fade_in||faded->fade_out)){
+            const auto fraction=std::clamp(((a+b)*.5-offset)/(samplesPerPixel*area.getWidth()),0.,1.);
+            const auto frame=(std::min)(faded->length-1,static_cast<mrs::Sample>(fraction*static_cast<double>(faded->length)));
+            const auto gain=mrs::audio_fade_gain(frame,faded->length,faded->fade_in,faded->fade_out,faded->fade_curves);
+            peak.minimum*=gain;
+            peak.maximum*=gain;
+        }
+        return peak;
+    },area,offset,samplesPerPixel);
 }
 inline void drawRecordingWaveform(juce::Graphics& g,const mrs::audio::RecordPreview& wave,
                                   juce::Rectangle<float> area,double samplesPerPixel,double sourceOffset=0) {

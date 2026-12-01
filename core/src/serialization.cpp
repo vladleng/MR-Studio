@@ -95,7 +95,11 @@ std::string serialize(const Project& p) {
     const auto drum_maps = std::count_if(p.tracks.begin(), p.tracks.end(), [](const auto& t) { return t.drum_map.has_value(); });
     const auto drum_views = std::count_if(p.tracks.begin(), p.tracks.end(), [](const auto& t) { return t.midi_drum_mode; });
     const auto note_color_views = std::count_if(p.tracks.begin(), p.tracks.end(), [](const auto& t) { return t.midi_note_color_mode != MidiNoteColorMode::velocity; });
-    out << "MRS_CORE_SNAPSHOT " << (note_color_views ? 38 : drum_views ? 37 : drum_maps ? 36 : !p.transcription_results.empty()?35:p.separation_results.empty()?32:std::all_of(p.separation_results.begin(),p.separation_results.end(),legacy_separation)?33:34) << '\n';
+    const bool clip_mute = std::any_of(p.clips.begin(),p.clips.end(),[](const auto& clip){return clip.muted;});
+    const auto has_curve=[](const auto& item){return item.fade_curves!=FadeCurves{};};
+    const bool fade_curves=std::any_of(p.clips.begin(),p.clips.end(),has_curve)||
+        std::any_of(p.separation_results.begin(),p.separation_results.end(),has_curve);
+    out << "MRS_CORE_SNAPSHOT " << (fade_curves ? 40 : clip_mute ? 39 : note_color_views ? 38 : drum_views ? 37 : drum_maps ? 36 : !p.transcription_results.empty()?35:p.separation_results.empty()?32:std::all_of(p.separation_results.begin(),p.separation_results.end(),legacy_separation)?33:34) << '\n';
     out << "PROJECT " << std::quoted(p.id.value) << ' ' << std::quoted(p.title) << ' '
         << std::quoted(p.artist) << ' ' << p.sample_rate << '\n';
     section(out, "TEMPOS", p.time.tempos);
@@ -134,6 +138,8 @@ std::string serialize(const Project& p) {
         out<<"MIDIEVENTS "<<(clip.midi?clip.midi->events.size():0)<<'\n';if(clip.midi)for(const auto& e:clip.midi->events)out<<std::quoted(e.id.value)<<' '<<e.start<<' '<<e.kind<<' '<<e.channel<<' '<<e.data1<<' '<<e.data2<<'\n';
         out<<"CLIPCOLOR "<<(clip.color?1:0)<<' '<<clip.color.value_or(0)<<'\n';
         out<<"AUDIOFADE "<<clip.fade_in<<' '<<clip.fade_out<<'\n';
+        if(clip_mute||fade_curves)out<<"CLIPMUTE "<<clip.muted<<'\n';
+        if(fade_curves)out<<"FADECURVES "<<clip.fade_curves.in<<' '<<clip.fade_curves.out<<'\n';
     }
     section(out, "MARKERS", p.markers);
     for (const auto& marker : p.markers)
@@ -167,6 +173,7 @@ std::string serialize(const Project& p) {
         for(const auto& r:p.separation_results){
             out<<std::quoted(r.id.value)<<' '<<std::quoted(r.source_clip.value)<<' '<<std::quoted(r.source)<<' '<<std::quoted(r.source_sha256)<<' '<<std::quoted(r.model)<<' '<<std::quoted(r.model_version)<<' '<<std::quoted(r.provenance)<<'\n';
             out<<r.source_offset<<' '<<r.source_frames<<' '<<r.start<<' '<<r.frames<<' '<<r.fade_in<<' '<<r.fade_out<<' '<<r.source_rate<<' '<<r.sample_rate<<' '<<r.stems.size()<<'\n';
+            if(fade_curves)out<<"FADECURVES "<<r.fade_curves.in<<' '<<r.fade_curves.out<<'\n';
             file(r.manifest);for(const auto& f:r.stems)file(f);
         }
     }
@@ -309,6 +316,8 @@ Project deserialize(std::string_view bytes) {
         if(input_version>=13){tag(in,"MIDIEVENTS");const auto events=count(in);if(events>8192||(!clip.midi&&events))throw std::invalid_argument("invalid MIDI event count");for(std::size_t j=0;j<events;++j){MidiChannelEvent e;e.id={quoted(in)};in>>e.start>>e.kind>>e.channel>>e.data1>>e.data2;check_stream(in);clip.midi->events.push_back(std::move(e));}}
         if(input_version>=22){tag(in,"CLIPCOLOR");int present{};std::uint32_t color{};in>>present>>color;check_stream(in);if((present!=0&&present!=1)||color>0xFFFFFF||(!present&&color))throw std::invalid_argument("invalid clip color");if(present)clip.color=color;}
         if(input_version>=26){tag(in,"AUDIOFADE");in>>clip.fade_in>>clip.fade_out;check_stream(in);}
+        if(input_version>=39){tag(in,"CLIPMUTE");int value{};in>>value;check_stream(in);if(value!=0&&value!=1)throw std::invalid_argument("invalid clip mute flag");clip.muted=value!=0;}
+        if(input_version>=40){tag(in,"FADECURVES");in>>clip.fade_curves.in>>clip.fade_curves.out;check_stream(in);}
         p.clips.push_back(std::move(clip));
     }
     tag(in, "MARKERS");
@@ -380,6 +389,7 @@ Project deserialize(std::string_view bytes) {
         const auto file=[&]{SeparationFile f;f.role=quoted(in);f.source=quoted(in);f.sha256=quoted(in);in>>f.bytes;check_stream(in);return f;};
         for(std::size_t i=0;i<total;++i){SeparationResult r;r.id={quoted(in)};r.source_clip={quoted(in)};r.source=quoted(in);r.source_sha256=quoted(in);r.model=quoted(in);r.model_version=quoted(in);r.provenance=quoted(in);
             in>>r.source_offset>>r.source_frames>>r.start>>r.frames>>r.fade_in>>r.fade_out>>r.source_rate>>r.sample_rate;const auto stems=count(in);if(stems==0||stems>53||(input_version<=33&&stems!=2&&stems!=4&&stems!=6))throw std::invalid_argument("Unsupported separation stems");
+            if(input_version>=40){tag(in,"FADECURVES");in>>r.fade_curves.in>>r.fade_curves.out;check_stream(in);}
             r.manifest=file();for(std::size_t j=0;j<stems;++j)r.stems.push_back(file());if(input_version<=33&&!legacy_separation(r))throw std::invalid_argument("Unsupported legacy separation roles");p.separation_results.push_back(std::move(r));}
         in>>ending;check_stream(in);
     }

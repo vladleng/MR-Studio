@@ -93,11 +93,10 @@ struct Voice {
     std::size_t mixer_track{no_mixer_track};
     Sample fade_in{},fade_out{};
     std::shared_ptr<VoiceRenderer> renderer{}; // replaces this voice's asset, never sums a second path
+    bool muted{};
+    FadeCurves fade_curves{};
     float envelope(Sample relative) const noexcept {
-        float gain=1;
-        if(fade_in&&relative<fade_in)gain=fade_in==1?0.f:static_cast<float>(static_cast<double>(relative)/static_cast<double>(fade_in-1));
-        if(fade_out&&length-relative<=fade_out)gain*=fade_out==1?0.f:static_cast<float>(static_cast<double>(length-1-relative)/static_cast<double>(fade_out-1));
-        return gain;
+        return audio_fade_gain(relative,length,fade_in,fade_out,fade_curves);
     }
 };
 struct MonitorRoute { std::uint32_t input_channel{}, output_channel{}; float gain{1}; std::size_t mixer_track{no_mixer_track}; };
@@ -342,7 +341,7 @@ public:
     // Clip-only publication: preserves DSP, PDC, mixer, MIDI and transport.
     // All allocation/stream priming is done by the control owner beforehand.
     std::shared_ptr<PreparedTransition> prepare_voice_transition(std::vector<Voice>);
-    bool async_voice_transition_available() const noexcept;
+    bool async_clip_transition_available(bool edits_audio, bool edits_midi) const noexcept;
     void swap_voice_transition_stopped(const std::shared_ptr<PreparedTransition>&); // device/producers joined
     void rollback_voice_transition_stopped(const std::shared_ptr<PreparedTransition>&); // failed restart
     // #375: one channel's complete insert chain is replaced at the next device
@@ -360,7 +359,8 @@ public:
     bool cancel_insert_switch(const std::shared_ptr<PreparedInsertSwitch>&) noexcept;
     TransitionPhase insert_switch_phase(const std::shared_ptr<PreparedInsertSwitch>&) const noexcept;
     bool acknowledge_insert_switch(const std::shared_ptr<PreparedInsertSwitch>&);
-    bool stage_transition(const std::shared_ptr<PreparedTransition>&);
+    bool stage_transition(const std::shared_ptr<PreparedTransition>&,
+                          const std::shared_ptr<PreparedTransition>& supersede = {});
     bool cancel_transition(const std::shared_ptr<PreparedTransition>&) noexcept;
     TransitionPhase transition_phase(const std::shared_ptr<PreparedTransition>&) const noexcept;
     bool acknowledge_transition(const std::shared_ptr<PreparedTransition>&);
@@ -379,6 +379,10 @@ public:
         std::optional<std::vector<Voice>> voices; // optional stopped PCM replacement; swap also rolls back
     };
     TimingPlan prepare_timing(const Project&,std::span<const Id>,bool capture_voices=false) const; // control thread; no mutation
+    std::shared_ptr<PreparedTransition> prepare_clip_transition(
+        std::optional<std::vector<Voice>>, std::optional<TimingPlan>,
+        const std::shared_ptr<PreparedTransition>& prior = {});
+
     void swap_timing(TimingPlan&,bool midi_only=false); // stopped/joined; MIDI-only retains timing/loop
     // Control thread, only for velocity-only model diffs with unchanged event geometry.
     void publish_midi_velocities(TimingPlan&&);
@@ -429,6 +433,7 @@ private:
     ClickSettings click_;
     bool count_started_{};
     std::uint64_t record_start_ns_{};
+    Sample loop_capture_frames_{}; // device-owned; never wrapped with the playhead
     std::atomic<Sample> published_count_{};
     SpscQueue<LiveMidi,1024> live_midi_queue_;
     SpscQueue<LiveMidi,128> audition_midi_queue_;
@@ -476,6 +481,12 @@ private:
     std::atomic<PreparedInsertSwitch*> pending_insert_switch_{};
     void adopt_insert_switch() noexcept;
     void adopt_voice_transition() noexcept;
+    PreparedTransition* acquire_voice_transition() noexcept;
+    static bool has_ahead_voice_transition(const PreparedTransition*) noexcept;
+    static void swap_ahead_voice_transition(PreparedTransition*,AudioEngine&) noexcept;
+    void apply_voice_transition(PreparedTransition*) noexcept;
+    static void complete_voice_transition(PreparedTransition*) noexcept;
+    void process_span(const float*,float*,std::uint32_t,std::uint32_t) noexcept;
     std::atomic<std::uint64_t> published_performance_token_{},published_manual_revision_{},published_end_serial_{};
     std::atomic<int> published_performance_action_{};
     std::atomic<bool> published_performance_stalled_{};

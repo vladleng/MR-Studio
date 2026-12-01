@@ -166,7 +166,7 @@ void SplitAudioClip::apply(Project& p) const {
         it->stretch->window_end=boundary;right.stretch->window_begin=boundary;
     }else right.source_offset += left_length;
     it->length = left_length;
-    it->fade_out=0;it->fade_in=std::min(it->fade_in,it->length);right.fade_in=0;right.fade_out=std::min(right.fade_out,right.length);
+    it->fade_out=0;it->fade_curves.out=0;it->fade_in=std::min(it->fade_in,it->length);right.fade_in=0;right.fade_curves.in=0;right.fade_out=std::min(right.fade_out,right.length);
     p.clips.insert(it+1,std::move(right));
 }
 void RemoveAudioClip::apply(Project& p) const { p.clips.erase(audio_clip(p,id_)); }

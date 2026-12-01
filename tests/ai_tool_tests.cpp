@@ -149,7 +149,15 @@ void drafts(){
     CHECK(!decode_tool_call(envelope("midi_draft",json.substr(0,json.size()-2))).value);
     Directory dir;desktop::Application app;app.new_project();const auto track=app.add_instrument_track("Bass");auto time=app.snapshot().project.time;time.tempos={{0,120},{2*ppq,90}};time.meters={{1,4,4},{2,3,4}};app.set_time_map(time);auto policy=app.ai_permissions();policy.mode=PermissionMode::edit;app.set_ai_permissions(policy);
     struct Device final:audio::IAudioDevice{bool fail{};audio::DevicePhase phase{audio::DevicePhase::closed};std::vector<audio::DeviceInfo> enumerate()override{return {{0,"Draft fixture",{}, {"L","R"},16,8192,128,1}};}void control_panel(int)override{}void open(const audio::DeviceConfig&,std::shared_ptr<audio::AudioEngine>)override{phase=audio::DevicePhase::open;}void start()override{if(fail){fail=false;throw std::runtime_error("Draft restart failure");}phase=audio::DevicePhase::running;}void stop()override{phase=audio::DevicePhase::stopped;}void close()noexcept override{phase=audio::DevicePhase::closed;}audio::DeviceStatus status()override{return {phase,48000,0,0,0,{}};}};
-    auto device=std::make_unique<Device>();auto* driver=device.get();app.connect(std::move(device),{0,48000,128,{}, {0,1}});const auto generation=app.insert_generation(),midiGeneration=app.engine()->midi_generation();unsigned published{};auto observer=app.services().projects->subscribe([&](const auto&){++published;});
+    auto device=std::make_unique<Device>();
+    auto* driver=device.get();
+    audio::DeviceConfig rollback_config{0,48000,128,{}, {0,1}};
+    // Keep exercising the stopped device restart and rollback for deletion.
+    rollback_config.process_buffer_frames=2048;
+    app.connect(std::move(device),rollback_config);
+    const auto generation=app.insert_generation(),midiGeneration=app.engine()->midi_generation();
+    unsigned published{};
+    auto observer=app.services().projects->subscribe([&](const auto&){++published;});
     MidiDraftArgs args;args.track=track;args.name="Bass";args.start=ppq;args.end=5*ppq;args.notes={{{},0,ppq,36,100,0},{{},ppq,ppq,43,80,0},{{},2*ppq,ppq,48,90,0}};args.cc={{{},0,11,80,0}};
     int counter{};auto prepare=[&](const MidiDraftArgs& value){auto [snapshot,request]=issue(app);ToolCall call{1,request,"draft-"+std::to_string(++counter),snapshot->context.key,ToolKind::midi_draft,value};return app.ai_propose(call,snapshot);};
     const auto before=app.services().projects->state();auto plan=prepare(args);CHECK(plan.value);auto [groupSnapshot,groupRequest]=issue(app);auto markerPlan=app.ai_propose({1,groupRequest,"draft-marker",groupSnapshot->context.key,ToolKind::add_marker,MarkerAddArgs{"Bass start",ppq}},groupSnapshot);auto preview=app.ai_preview({plan.value,markerPlan.value});CHECK(preview.value&&preview.value->changes.size()==7&&app.snapshot().project==*before.project);driver->fail=true;CHECK(app.ai_accept_preview(preview.value).error==Error::backend_failure);CHECK(app.services().projects->state().project==before.project&&app.services().projects->state().revision==before.revision&&published==0&&driver->phase==audio::DevicePhase::running);
