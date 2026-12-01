@@ -129,7 +129,7 @@ async function loadAssets(){
     if(!manifestResponse.ok)throw Error('HTTP '+manifestResponse.status);
     const manifest=await manifestResponse.json();
     if(!Array.isArray(manifest.assets))throw Error('В manifest нет массива assets');
-    assetList=manifest.assets.filter(a=>a && typeof a.id==='string' && validAssetPath(a.file));
+    assetList=manifest.assets.filter(a=>a && typeof a.id==='string' && validAssetPath(a.file) && a.pack!=='octicons');
     assetMap=new Map(assetList.map(a=>[a.id,a]));
     $('asset-source').textContent='Подключено: assets/ui/mr-uds';
     $('asset-count').textContent=String(assetList.length);
