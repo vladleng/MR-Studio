@@ -378,7 +378,7 @@ void LibraryBrowserView::paintListBoxItem(int row,juce::Graphics& g,int width,in
             const auto caption=card.kind=="group"?juce::String("Browse tags"):card.kind=="folder"&&!card.key.empty()?juce::String("Open folder"):juce::String(static_cast<juce::int64>(card.count))+" WAV";
             const auto layout=largeCardLayout(cell,col);
             const auto coverArea=large?layout.bounds.translated(0,top):juce::Rectangle<int>{x+6,top+8,50,50};
-            if(!coverArea.intersects({0,0,width,height}))continue;
+            if(!coverArea.intersects(juce::Rectangle<int>{0,0,width,height}))continue;
             mrs::library::AudioAsset art;art.source_id=card.artSource?card.artSource:card.owner;art.relative_path=(card.group=="Pack"?std::string{}:card.key)+"/item.wav";art.artwork_path=card.cover;
             auto cover=coverFor(card);juce::Image bitmap;
             if(cover.starts_with("managed:"))bitmap=cachedImage(juce::File(pathText(view->artwork_root)).getChildFile(uiText(cover.substr(8))));
