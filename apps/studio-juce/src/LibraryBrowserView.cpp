@@ -76,7 +76,7 @@ LibraryBrowserView::LibraryBrowserView(
     previousSound.setTooltip("Previous sample");nextSound.setTooltip("Next sample");playPause.setTooltip("Play / pause sample preview");
     for(auto* button:{&previousSound,&nextSound,&playPause,&stopPreview})button->getProperties().set("mrSmallToolbarIcon",true);
     previousSound.onClick=[this]{stepPreview(-1);};nextSound.onClick=[this]{stepPreview(1);};playPause.onClick=[this]{stepPreview(0);};
-    stopPreview.onClick=[this]{if(previewStop)previewStop();activePreviewId=0;keyboardAudition=false;results.repaint();};
+    stopPreview.onClick=[this]{stopAudition();};
     for(const auto* name:{"track_drums_compact","track_bass_compact","track_piano_compact","track_guitar_compact","track_synth","wave","folder","sample_one_shot"}){
         int size{};const auto* bytes=MRConceptAssets::getNamedResource((juce::String(name)+"_svg").toRawUTF8(),size);
         if(bytes)instrumentArt[name]=juce::Drawable::createFromImageData(bytes,size);
@@ -177,10 +177,10 @@ void LibraryBrowserView::sendQuery(){
     pendingQuery=true;counter.setText("Searching...",juce::dontSendNotification);results.setEnabled(false);dragPayload.clear();library.browse(query);
 }
 void LibraryBrowserView::setSnapshot(std::shared_ptr<const mrs::library::Snapshot> next){
-    if(!next||revision==next->revision)return;
-    if(pendingQuery&&next->query!=query)return;
+    if(!next||revision==next->revision||next->query!=query)return;
     const bool preserveSelection=!pendingQuery&&view&&next->query==view->query;
     const auto selected=preserveSelection?selectedAssets():std::vector<std::int64_t>{};
+    const auto scroll=results.getViewport()->getViewPosition();
     const bool resetScroll=pendingQuery;pendingQuery=false;results.setEnabled(true);
     view=std::move(next);revision=view->revision;
     pageNameWidth=0;
@@ -198,11 +198,21 @@ void LibraryBrowserView::setSnapshot(std::shared_ptr<const mrs::library::Snapsho
     refreshControls();
     gridSelected=-1;hoveredAsset=-1;
     results.updateContent();
-    if(preserveSelection&&!rootMode)for(std::size_t i=0;i<view->assets.size();++i)if(std::find(selected.begin(),selected.end(),view->assets[i].id)!=selected.end()){
-        if(gridView)gridSelected=static_cast<int>(i);
-        results.selectRow(cardRows()+static_cast<int>(i)/(gridView?columns():1),true,false);
+    juce::SparseSet<int> rows;
+    if(preserveSelection&&!rootMode){
+        const int firstAssetRow=cardRows(),assetsPerRow=gridView?columns():1;
+        for(std::size_t i=0;i<view->assets.size();++i){
+            if(std::find(selected.begin(),selected.end(),view->assets[i].id)==selected.end())continue;
+            if(gridView)gridSelected=static_cast<int>(i);
+            const int row=firstAssetRow+static_cast<int>(i)/assetsPerRow;
+            rows.addRange({row,row+1});
+        }
     }
-    if(resetScroll)results.scrollToEnsureRowIsOnscreen(0);results.repaint();
+    results.setSelectedRows(rows,juce::dontSendNotification);
+    updateDetails();
+    if(resetScroll)results.getViewport()->setViewPosition(0,0);
+    else if(preserveSelection)results.getViewport()->setViewPosition(scroll);
+    results.repaint();
 }
 void LibraryBrowserView::refreshControls(){
     if(!view)return;
@@ -263,14 +273,16 @@ void LibraryBrowserView::paint(juce::Graphics& g){
     if(view&&getNumRows()==0){g.setColour(muted());g.drawFittedText(rootMode?"No folders or collections yet":"No matching WAV files",results.getBounds(),juce::Justification::centred,2);}
 }
 void LibraryBrowserView::visibilityChanged(){
-    if(isShowing()){if(view)sendQuery();return;}
-    if(!isShowing()){
-        keyboardAudition=false;
-        pendingQuery=true; // Edit Tags uses the same catalogue; retain this browser query until shown again.
-        if(previewStop)previewStop();
-        activePreviewId=0;
-        results.repaint();
-    }
+    if(!isVisible()){stopAudition();return;}
+    // Edit Tags shares the catalogue worker. Restore the browser query without
+    // treating the return as a new search and resetting its result position.
+    if(view)library.browse(query);
+}
+void LibraryBrowserView::stopAudition(){
+    keyboardAudition=false;
+    if(previewStop)previewStop();
+    activePreviewId=0;
+    results.repaint();
 }
 std::vector<std::int64_t> LibraryBrowserView::selectedAssets() const {
     std::vector<std::int64_t> ids;

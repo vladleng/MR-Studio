@@ -313,6 +313,9 @@ void LibraryFoundationPanel::updateMode(){
 juce::StringArray LibraryFoundationPanel::selectedLibrarySamples() const {
     return browserView?browserView->selectedWavFiles():juce::StringArray{};
 }
+void LibraryFoundationPanel::stopAudition(){
+    if(browserView)browserView->stopAudition();
+}
 void LibraryFoundationPanel::timerCallback() { refresh(); }
 void LibraryFoundationPanel::refresh() {
     auto next=library.snapshot();

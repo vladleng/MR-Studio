@@ -626,6 +626,14 @@ void wavDrop263Smoke(){
     const auto root=juce::File::getSpecialLocation(juce::File::tempDirectory).getNonexistentChildFile("mrs-wav263","",false);
     check(root.createDirectory().wasOk(),"WAV drag fixture directory");
     struct Clean{juce::File file;~Clean(){file.deleteRecursively();}}clean{root};
+    d.browser->showFiles(true);
+    d.browser->navigate(root);
+    const auto toggleBrowser=juce::KeyPress(juce::KeyPress::F5Key);
+    check(d.keyPressed(toggleBrowser)&&!d.browser->isVisible(),"F5 closes the Studio browser");
+    check(d.keyPressed(toggleBrowser)&&d.browser->isVisible(),"F5 reopens the Studio browser");
+    auto* folder=dynamic_cast<juce::TextEditor*>(d.browser->findChildWithID("browser-folder-path"));
+    check(folder&&folder->isVisible()&&folder->getText()==root.getFullPathName(),
+          "Reopening the Studio browser preserves the Files tab and folder");
     juce::StringArray files;
     for(const auto* name:{"A.wav","B.wav"}){
         const auto file=root.getChildFile(name);files.add(file.getFullPathName());

@@ -877,6 +877,7 @@ public:
     void applyAssetDesign();
     juce::TreeView tree;
 private:
+    void visibilityChanged() override;
     void selectionChanged() override;
     void fileClicked(const juce::File&,const juce::MouseEvent&) override {}
     void fileDoubleClicked(const juce::File& file) override {if(file.isDirectory())navigate(file);}

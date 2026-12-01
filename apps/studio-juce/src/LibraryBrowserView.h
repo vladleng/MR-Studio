@@ -28,6 +28,7 @@ public:
     ~LibraryBrowserView() override;
     void setSnapshot(std::shared_ptr<const mrs::library::Snapshot>);
     void invalidatePreview();
+    void stopAudition();
     juce::StringArray selectedWavFiles() const;
     void resized() override;
     void paint(juce::Graphics&) override;

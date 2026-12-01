@@ -139,6 +139,32 @@ void libraryBrowserSmoke(){
     browser.listBoxItemClicked(0,click);check(!playing&&!browser.keyboardAudition&&browser.activePreviewId==0,"Inline Stop stops and disarms arrow audition");
     browser.setSize(260,640);snapshot("samples-260");
     check(!browser.browserKey(juce::KeyPress('A')),"Unrelated browser keys remain unhandled");
+
+    browser.setVisible(true);
+    browser.setSize(440,330);
+    browser.results.selectRow(1);
+    const auto selectedBeforeClose=browser.selectedAssets();
+    const auto queryBeforeClose=browser.query;
+    browser.results.keyPressed(juce::KeyPress(juce::KeyPress::spaceKey));
+    check(playing,"Browser reopen fixture starts audition");
+    auto* viewport=browser.results.getViewport();
+    viewport->setViewPosition(0,20);
+    const int scrollBeforeClose=viewport->getViewPositionY();
+    check(scrollBeforeClose>0&&!selectedBeforeClose.empty(),"Browser reopen fixture has a vertical scroll position and selected sample");
+    browser.setVisible(false);
+    check(!playing&&!browser.keyboardAudition,"Hiding the library stops audition");
+    auto otherQuery=std::make_shared<mrs::library::Snapshot>(*browser.view);
+    otherQuery->revision+=100;otherQuery->query.search="Edit Tags search";
+    browser.setSnapshot(otherQuery);
+    check(browser.query==queryBeforeClose,"An editor query cannot overwrite the hidden library");
+    const auto beforeReopen=browser.revision;
+    browser.setVisible(true);
+    pump([&](const auto& snap){return snap.revision>beforeReopen&&snap.query==queryBeforeClose;});
+    check(browser.selectedAssets()==selectedBeforeClose&&viewport->getViewPositionY()==scrollBeforeClose,
+          "Reopening the library restores the sample selection and scroll position");
+    check(!playing&&!browser.keyboardAudition,"Reopening the library does not restart audition");
+    browser.setSize(260,640);
+
     browser.query.search="jazz brushes";browser.rootMode=false;browser.sendQuery();
     pump([&](const auto& snap){return snap.query==browser.query&&snap.phase==mrs::library::Phase::idle;});
     check(browser.view->visible_assets==1,"Library text query must combine filename and tags");
