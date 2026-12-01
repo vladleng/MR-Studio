@@ -37,12 +37,26 @@ void libraryBrowserSmoke(){
     for(int i=1;i<4;++i){auto source=tiles->sources.front();source.id+=i;source.root=root/("Pack "+std::to_string(i));tiles->sources.push_back(source);}
     browser.setSize(600,640);browser.setSnapshot(tiles);
     check(browser.cardColumns()==4&&browser.cardRows()==browser.cardRowSpan(),"Normal-width folder grid fits four large cards across");
-    const auto cell=browser.results.getWidth()/browser.cardColumns();
-    check(browser.cardIndex(browser.cardRowSpan()-1,3*cell+10)==3&&browser.assetIndex(browser.cardRowSpan()-1,3*cell+10)<0,"Lower part of fourth cover opens the fourth folder and cannot drag a WAV");
+    const auto checkTile=[&](int column){
+        const int cell=browser.results.getVisibleRowWidth()/browser.cardColumns();
+        const auto tile=browser.largeCardLayout(cell,column);
+        check(tile.bounds.getWidth()==tile.bounds.getHeight()&&tile.bounds.getWidth()>0,"Folder and pack covers are square");
+        check(tile.bounds.contains(tile.caption)&&tile.caption.getX()<tile.menu.getX()
+              &&tile.caption.getBottom()<tile.title.getY(),"Pack information sits at the upper left of the cover");
+        check(tile.bounds.contains(tile.title)&&tile.title.getBottom()==tile.bounds.getBottom()&&tile.title.getHeight()==36,
+              "Two-line title ends at the bottom of the cover");
+        const auto point=tile.title.getCentre();
+        const int height=browser.results.getRowHeight();
+        check(browser.cardIndex(point.y/height,{point.x,point.y%height})==column
+              &&browser.assetIndex(point.y/height,point.x)<0,"The title opens its folder or pack and cannot drag a WAV");
+        check(browser.cardIndex(0,{tile.bounds.getCentreX(),0})<0,"Spacing outside the cover is not a card");
+    };
+    checkTile(3);
     snapshot("folders-600");
     browser.setSnapshot(actualSources);
     browser.section=LibraryBrowserView::Section::tags;browser.tagPath="Pack";browser.refreshControls();
     check(browser.cards.size()==1&&browser.cards.front().label=="samples"&&browser.cards.front().artSource==actualSources->sources.front().id&&browser.largeCards(),"Pack cards represent added sources and inherit their cover source");
+    checkTile(0);
     snapshot("packs-600");
     browser.section=LibraryBrowserView::Section::folders;browser.tagPath.clear();browser.refreshControls();browser.setSize(260,640);
     browser.openCard(browser.cards.front());pump([&](const auto& snap){return snap.query==browser.query&&snap.phase==mrs::library::Phase::idle;});
