@@ -741,7 +741,7 @@ public:
     bool isInterestedInDragSource(const SourceDetails&) override;
     void itemDropped(const SourceDetails&) override;
     void zoom(double);void fit();
-    void wheel(float,juce::ModifierKeys,float);
+    void wheel(float,juce::ModifierKeys,float,float);
     juce::Rectangle<float> clipRect(const mrs::Clip&) const;
     bool clipInCollapsedFolder(const mrs::Clip&) const;
     mrs::Tick displaySpacing() const;

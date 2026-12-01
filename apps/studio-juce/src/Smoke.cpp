@@ -351,6 +351,38 @@ void trackFolderSmoke(){
         for(const auto& clipId:clipIds)check(storedClip(clipId).muted,"all selected clips are muted");
         check(d.keyPressed(muteKey),"Shift+M unmutes mixed selection");
         for(const auto& clipId:clipIds)check(!storedClip(clipId).muted,"all selected clips are unmuted");
+
+        view.setSize(1000,520);
+        view.trackHeight=360;
+        view.resized();
+        const auto zoomAt=[&](float y,float delta){
+            const juce::Point<float> cursor{500.f,y};
+            juce::MouseWheelDetails details{};
+            details.deltaY=delta;
+            view.mouseWheelMove(mouse(cursor,cursor,juce::ModifierKeys::ctrlModifier),details);
+        };
+        const float folderCursor=static_cast<float>(view.headerHeight()+view.folderRows[1].y+9);
+        zoomAt(folderCursor,-1.f);
+        check(view.trackHeight==264&&std::abs(view.headerHeight()+view.folderRows[1].y+9-view.vertical-folderCursor)<.01f,
+            "vertical zoom keeps a fixed-height collapsed folder under the cursor");
+        zoomAt(folderCursor,1.f);
+
+        view.wheel(-100.f,{},500.f,400.f);
+        const float bottomY=static_cast<float>(view.headerHeight()+view.contentHeight)-view.vertical;
+        check(std::abs(bottomY-view.getHeight())<.01f,"scroll to the end of the track list");
+        const float trackCursor=static_cast<float>(view.headerHeight()+40);
+        const int anchorTrack=view.trackAt(trackCursor);
+        check(anchorTrack>=0&&anchorTrack<static_cast<int>(view.rows.size()),"zoom cursor is on a regular track");
+        const float trackFraction=(trackCursor-view.headerHeight()+view.vertical-view.trackY(anchorTrack))/view.trackHeight;
+        zoomAt(trackCursor,-1.f);
+        const float newCursor=view.headerHeight()+view.trackY(anchorTrack)+trackFraction*view.trackHeight-view.vertical;
+        check(std::abs(newCursor-trackCursor)<.01f&&view.trackAt(trackCursor)==anchorTrack,
+            "vertical zoom keeps the same point in the track under the cursor");
+        check(view.headerHeight()+view.contentHeight-view.vertical<view.getHeight()-20,
+            "zooming out at the bottom leaves space after the last track");
+        const float zoomScroll=view.vertical;
+        view.wheel(.25f,{},500.f,400.f);
+        check(std::abs(view.vertical-(zoomScroll-32.f))<.01f,"scrolling up from zoom preserves a continuous offset");
     }
 }
 void arrangeAudioSmoke(){
@@ -1019,11 +1051,11 @@ void j2Smoke(Desktop& d,const juce::File& fixture){
     check(d.app.services().projects->state().revision==initial.revision,"mixer preview history");fader.mouseUp(event(point.translated(0,10),0));
     check(d.app.services().projects->state().revision==initial.revision+1,"mixer one undo");d.action(10);
     check(d.project()->tracks[1].mix==initial.project->tracks[1].mix,"shared strip undo");
-    auto beforeHeight=d.arrangement->trackHeight;d.arrangement->wheel(.25f,juce::ModifierKeys(juce::ModifierKeys::ctrlModifier),500);
+    auto beforeHeight=d.arrangement->trackHeight;d.arrangement->wheel(.25f,juce::ModifierKeys(juce::ModifierKeys::ctrlModifier),500,300);
     check(d.arrangement->trackHeight>beforeHeight,"vertical zoom");
-    const double scale=d.arrangement->pixelsPerSecond;d.arrangement->wheel(.25f,juce::ModifierKeys(juce::ModifierKeys::ctrlModifier|juce::ModifierKeys::shiftModifier),500);
+    const double scale=d.arrangement->pixelsPerSecond;d.arrangement->wheel(.25f,juce::ModifierKeys(juce::ModifierKeys::ctrlModifier|juce::ModifierKeys::shiftModifier),500,300);
     check(d.arrangement->pixelsPerSecond>scale,"horizontal zoom");
-    d.arrangement->wheel(-.25f,juce::ModifierKeys(juce::ModifierKeys::shiftModifier),500);check(d.arrangement->horizontal>0,"horizontal scroll");
+    d.arrangement->wheel(-.25f,juce::ModifierKeys(juce::ModifierKeys::shiftModifier),500,300);check(d.arrangement->horizontal>0,"horizontal scroll");
     d.setWorkspace(mrs::desktop::Workspace::arrange);check(!d.master->isVisible(),"arrange hides docked mixer");
     d.setWorkspace(mrs::desktop::Workspace::mix);check(d.master->isVisible(),"mix shows docked mixer");
     d.sidebar=false;d.resized();int width=d.arrangeArea.getWidth();d.sidebar=true;d.resized();check(d.arrangeArea.getWidth()<width,"browser resizes arrangement");
@@ -1470,7 +1502,7 @@ void clipCopySmoke(){
         const mrs::Timeline time(d.project()->time,d.project()->sample_rate);for(mrs::Tick tick=0;tick<12*mrs::ppq;tick+=137){const auto target=a.snapTick(tick);check(target%step==0,"Smart Snap only visible grid ticks");const auto sample=time.to_samples(tick);const auto x=static_cast<float>(Arrangement::left+static_cast<double>(sample)/d.project()->sample_rate*zoom);check(time.to_ticks(a.sampleAt(x))%step==0&&time.to_ticks(a.seekSampleAt(x))%step==0,"clips/drops/ruler share visible grid");}
         if(zoom==60.||zoom==30.||zoom==24.||zoom==12.||zoom==7.||zoom==6.){d.refresh();referencePreview(a,"smart-grid-"+juce::String(static_cast<int>(zoom)));}}
     a.pixelsPerSecond=12.;a.horizontal=37.25;const float zoomCursor=497.f;const auto anchorSeconds=(zoomCursor-Arrangement::left+a.horizontal)/a.pixelsPerSecond;
-    a.wheel(1.f,juce::ModifierKeys(juce::ModifierKeys::ctrlModifier|juce::ModifierKeys::shiftModifier),zoomCursor);check(std::abs((zoomCursor-Arrangement::left+a.horizontal)/a.pixelsPerSecond-anchorSeconds)<1./d.project()->sample_rate,"Smart zoom preserves raw cursor anchor when resolution changes");
+    a.wheel(1.f,juce::ModifierKeys(juce::ModifierKeys::ctrlModifier|juce::ModifierKeys::shiftModifier),zoomCursor,300);check(std::abs((zoomCursor-Arrangement::left+a.horizontal)/a.pixelsPerSecond-anchorSeconds)<1./d.project()->sample_rate,"Smart zoom preserves raw cursor anchor when resolution changes");
     check(a.snapTick(-1)==0&&a.snapTick(mrs::max_tick+1)<=mrs::max_tick,"Smart Snap clamps outside project tick limits");
     map.tempos={{0,80},{3*mrs::ppq,140}};map.meters={{1,7,8},{4,3,4},{8,5,16}};d.app.set_time_map(map);a.pixelsPerSecond=15.;
     std::vector<mrs::Tick> painted;visitDisplayGrid(map,0,50*mrs::ppq,a.displaySpacing(),[&](auto tick,auto){painted.push_back(tick);});

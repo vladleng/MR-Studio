@@ -2093,7 +2093,7 @@ Arrangement::Arrangement(Desktop& d):owner(d),playhead([this]{const float x=stat
 }
 Arrangement::~Arrangement(){dropWorker.request_stop();dropWake.notify_all();if(dropWorker.joinable())dropWorker.join();}
 void Arrangement::rebuild(){fileDragExit({});std::vector<std::unique_ptr<Strip>> next;for(const auto& t:owner.project()->tracks){auto at=std::find_if(rows.begin(),rows.end(),[&](const auto& row){return row&&row->target==t.id;});if(at!=rows.end())next.push_back(std::move(*at));else{auto row=std::make_unique<Strip>(owner,t.id,true);rowsBody.addAndMakeVisible(*row);next.push_back(std::move(row));}}rows=std::move(next);rebuildFolderLayout();syncFolderChannels();resized();}
-void Arrangement::resized(){if(layoutTrackHeight!=trackHeight)rebuildFolderLayout();vertical=juce::jlimit(0.f,static_cast<float>(juce::jmax(0,contentHeight-(getHeight()-headerHeight()))),vertical);
+void Arrangement::resized(){if(layoutTrackHeight!=trackHeight)rebuildFolderLayout();vertical=juce::jlimit(0.f,static_cast<float>(juce::jmax(0,contentHeight-1)),vertical);
     const std::array<juce::Component*,5> lanes{markers.get(),sections.get(),chords.get(),tempos.get(),meters.get()};
     constexpr std::array<int,5> heights{24,33,24,32,32};int laneY=20;
     for(int i=0;i<5;++i){const bool visible=laneVisible(i);lanes[i]->setVisible(visible);lanes[i]->setBounds(0,laneY,getWidth(),visible?heights[i]:0);if(visible)laneY+=heights[i];laneButtons[i]->setBounds(112+i*26,0,24,20);laneButtons[i]->setToggleState(visible,juce::dontSendNotification);}
@@ -2615,11 +2615,47 @@ if(owner.separationJob)owner.separationJob->cancel();
 cancelGesture();return true;}
 void Arrangement::cancelGesture(){rulerLoop.reset();stretchDrag.reset();transcriptionDrop=false;selectingAudioRange=false;rulerSeeking=false;fadeOriginal.reset();fadeStore.reset();shiftRemove=false;setMouseCursor(juce::MouseCursor::NormalCursor);drag.reset();dragTrack.reset();dragGroup.clear();copyDrag=false;dragMoved=false;selecting=false;selectionBox={};repaint();}
 void Arrangement::focusLost(FocusChangeType){cancelGesture();}
-void Arrangement::wheel(float delta,juce::ModifierKeys mods,float x){if(rulerLoop||stretchDrag)return;if(mods.isCtrlDown()){if(mods.isShiftDown()){const auto before=static_cast<mrs::Sample>(std::clamp((x-left+horizontal)/pixelsPerSecond*owner.project()->sample_rate,0.,static_cast<double>(mrs::max_sample)));pixelsPerSecond=juce::jlimit(.1,2400.,pixelsPerSecond*std::pow(1.25,delta*4));horizontal=juce::jmax(0.,static_cast<double>(before)/owner.project()->sample_rate*pixelsPerSecond-(x-left));}
-    else {const float before=(vertical+getHeight()/2.f-headerHeight())/trackHeight;trackHeight=juce::jlimit(40,360,trackHeight+static_cast<int>(delta*96));vertical=juce::jmax(0.f,before*trackHeight-(getHeight()/2.f-headerHeight()));rebuildFolderLayout();}}
-    else if(mods.isShiftDown())horizontal=juce::jmax(0.,horizontal-delta*160);else vertical=juce::jmax(0.f,vertical-delta*128);
-    resized();repaint();}
-void Arrangement::mouseWheelMove(const juce::MouseEvent& e,const juce::MouseWheelDetails& w){wheel(w.deltaY,e.mods,e.position.x);}
+void Arrangement::wheel(float delta,juce::ModifierKeys mods,float x,float y){
+    if(rulerLoop||stretchDrag)return;
+    if(mods.isCtrlDown()&&mods.isShiftDown()){
+        const auto before=static_cast<mrs::Sample>(std::clamp((x-left+horizontal)/pixelsPerSecond*owner.project()->sample_rate,0.,static_cast<double>(mrs::max_sample)));
+        pixelsPerSecond=juce::jlimit(.1,2400.,pixelsPerSecond*std::pow(1.25,delta*4));
+        horizontal=juce::jmax(0.,static_cast<double>(before)/owner.project()->sample_rate*pixelsPerSecond-(x-left));
+    }else if(mods.isCtrlDown()){
+        const int nextHeight=juce::jlimit(40,360,trackHeight+static_cast<int>(delta*96));
+        if(nextHeight==trackHeight)return;
+
+        const float cursorY=juce::jlimit(0.f,static_cast<float>(juce::jmax(0,getHeight()-headerHeight()-1)),y-headerHeight());
+        const float anchor=vertical+cursorY;
+        // Folder rows can be fixed-height headers or taller than a track.
+        // Capture the offset within the actual row before rebuilding the layout.
+        const auto folder=std::find_if(folderRows.begin(),folderRows.end(),[anchor](const auto& row){
+            return anchor>=row.y&&anchor<row.y+row.height;
+        });
+        const auto folderIndex=static_cast<std::size_t>(folder-folderRows.begin());
+        const bool inFolder=folder!=folderRows.end();
+        const int track=inFolder?-1:trackAt(cursorY+headerHeight());
+        const bool inTrack=track>=0&&track<static_cast<int>(trackPositions.size());
+        const int rowTop=inFolder?folder->y:inTrack?trackY(track):contentHeight;
+        const int rowHeight=inFolder?folder->height:inTrack?trackHeight:1;
+        const float offset=(anchor-rowTop)/rowHeight;
+
+        trackHeight=nextHeight;
+        rebuildFolderLayout();
+        const int nextTop=inFolder?folderRows[folderIndex].y:inTrack?trackY(track):contentHeight;
+        const int nextRowHeight=inFolder?folderRows[folderIndex].height:inTrack?trackHeight:1;
+        vertical=nextTop+offset*nextRowHeight-cursorY;
+    }else if(mods.isShiftDown()){
+        horizontal=juce::jmax(0.,horizontal-delta*160);
+    }else{
+        // A zoom can leave space after the last row. Regular scrolling can
+        // move back from there without snapping or adding more empty space.
+        const auto bottom=static_cast<float>(juce::jmax(0,contentHeight-juce::jmax(0,getHeight()-headerHeight())));
+        vertical=juce::jlimit(0.f,juce::jmax(bottom,vertical),vertical-delta*128);
+    }
+    resized();repaint();
+}
+void Arrangement::mouseWheelMove(const juce::MouseEvent& e,const juce::MouseWheelDetails& w){wheel(w.deltaY,e.mods,e.position.x,e.position.y);}
 void Arrangement::mouseDoubleClick(const juce::MouseEvent& e){
     if(stretchDrag||owner.knifeMode||!e.mods.isLeftButtonDown())return;
     drag.reset();dragTrack.reset();dragGroup.clear();
