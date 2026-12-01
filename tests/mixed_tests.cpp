@@ -75,7 +75,7 @@ std::shared_ptr<AudioEngine> engine(RenderGraph graph,unsigned workers=4,Realtim
 void equivalence(){
     for(auto device:{64U,128U,256U,512U})for(auto workers:{2U,4U}){
         Traces a,b;const RealtimeState initial{PlaybackState::paused,0,LoopRange{0,97}};
-        auto serialGraph=graph(a),aheadGraph=graph(b);for(auto* candidate:{&serialGraph,&aheadGraph})for(auto& voice:candidate->voices){voice.length=97;voice.fade_in=31;voice.fade_out=63;}
+        auto serialGraph=graph(a),aheadGraph=graph(b);for(auto* candidate:{&serialGraph,&aheadGraph})for(auto& voice:candidate->voices){voice.length=97;voice.fade_in=31;voice.fade_out=63;voice.fade_curves={73,-100};}
         auto direct=engine(std::move(serialGraph),1,initial),mixed=engine(std::move(aheadGraph),workers,initial);
         check(direct->enqueue({ControlKind::play})&&mixed->enqueue({ControlKind::play}),"play queues");
         mixed->set_profiling(true);

@@ -442,16 +442,21 @@ private:
         const auto now = juce::Time::getMillisecondCounterHiRes();
         if (current != liveActivity) { liveActivity = current; liveKey = current && isShowing() ? static_cast<int>(current & 2047) : -1; liveUntil = now + 600; }
         if (now >= liveUntil || !isShowing()) liveKey = -1;
-        mrs::audio::RealtimeState state;if(gesture&&(owner.app.recording()||!owner.app.engine()->try_state(state)||state.playback==mrs::PlaybackState::playing))cancel();repaint();if(!gesture){const auto previous=notes;const auto previousRows=rowProject;sync();if(isEnabled()&&(notes!=previous||(drums&&rowProject!=previousRows))&&changed)changed();}}
+        mrs::audio::RealtimeState state;if(gesture&&(owner.app.recording()||!owner.app.engine()->try_state(state)||(owner.standaloneLive&&state.playback==mrs::PlaybackState::playing)))cancel();repaint();if(!gesture){const auto previous=notes;const auto previousRows=rowProject;sync();if(isEnabled()&&(notes!=previous||(drums&&rowProject!=previousRows))&&changed)changed();}}
     void report(const juce::String& text){if(error)error(text);}
-    bool editable(){mrs::audio::RealtimeState state;if(!owner.app.engine()->try_state(state)){report("Audio state updating; try again");return false;}if(owner.app.recording()||state.playback==mrs::PlaybackState::playing){report("Pause or stop before editing / auditioning notes");return false;}return isEnabled();}
+    bool editable(){mrs::audio::RealtimeState state;if(!owner.app.engine()->try_state(state)){report("Audio state updating; try again");return false;}if(owner.app.recording()){report("End recording before editing notes");return false;}if(owner.standaloneLive&&state.playback==mrs::PlaybackState::playing){report("Pause or stop before editing notes");return false;}return isEnabled();}
     mrs::Tick position(float x) const{auto tick=static_cast<mrs::Tick>(std::llround((x-railWidth())/beatWidth*mrs::ppq));if(snapGrid)tick=gridSpec.snap(tick);return clip.source_offset+std::clamp(tick-clip.start,mrs::Tick{0},std::max(mrs::Tick{0},clip.length-1));}
     int scrollX() const{if(auto* viewport=findParentComponentOfClass<juce::Viewport>())return viewport->getViewPositionX();return 0;}
     int scrollY() const{if(auto* viewport=findParentComponentOfClass<juce::Viewport>())return viewport->getViewPositionY();return 0;}
     bool insideActive(float x) const{return x>=railWidth()+static_cast<double>(clip.start)/mrs::ppq*beatWidth&&x<railWidth()+static_cast<double>(clip.start+clip.length)/mrs::ppq*beatWidth;}
     int hitNote(juce::Point<float> p,bool includeFolded=false) const{if(!insideActive(p.x))return -1;if(p.x<scrollX()+railWidth()||p.y<scrollY()+ruler)return -1;for(std::size_t i=notes.size();i>0;--i)if((includeFolded?displayedNoteRect(notes[i-1]):noteRect(notes[i-1])).contains(p))return static_cast<int>(i-1);return -1;}
     void submit(std::vector<mrs::MidiNote> next){try{releaseNote();if(next==notes)return;mrs::diagnostics::event("midi_note_commit_begin clip="+id.value+" count="+std::to_string(next.size()));owner.app.set_midi_notes(id,std::move(next));owner.refresh();sync();if(changed)changed();mrs::diagnostics::event("midi_note_commit_end");}catch(const std::exception& e){mrs::diagnostics::event(std::string("midi_note_error ")+e.what());report(juce::String::fromUTF8(e.what()));sync();}}
-    void audition(int pitch,int velocity,int channel){if(owner.app.audition_note(track,pitch,velocity,channel)){sounding=pitch;soundChannel=channel;}}
+    void audition(int pitch,int velocity,int channel){
+        mrs::audio::RealtimeState state;
+        // A preview Note Off must not release an identical playback key.
+        if(!owner.app.engine()->try_state(state)||state.playback==mrs::PlaybackState::playing)return;
+        if(owner.app.audition_note(track,pitch,velocity,channel)){sounding=pitch;soundChannel=channel;}
+    }
     void releaseNote(unsigned releaseMs=0){if(sounding>=0){owner.app.audition_note(track,sounding,100,soundChannel,false,releaseMs);sounding=-1;}}
 };
 }

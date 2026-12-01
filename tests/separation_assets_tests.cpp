@@ -23,7 +23,7 @@ struct EditClip final:ICommand{Clip clip;explicit EditClip(Clip c):clip(std::mov
 SeparationResult result(const fs::path& root,const Clip& clip,int stems=2){
     fs::create_directories(root);wav(root/"vocals.wav",4800);wav(root/"instrumental.wav",4800);write(root/"manifest.json","{\"fixture\":true}");
     SeparationResult r;r.id=new_id();r.source_clip=clip.id;r.source=clip.source;r.source_sha256=sha256_file(fs::path(std::u8string(clip.source.begin(),clip.source.end())));r.model="official-htdemucs-derived-2-v1";r.model_version="955717e8";r.provenance="{\"fixture\":true}";
-    r.source_offset=clip.source_offset;r.source_frames=clip.length;r.start=clip.start;r.frames=clip.length;r.fade_in=clip.fade_in;r.fade_out=clip.fade_out;r.source_rate=r.sample_rate=48000;
+    r.source_offset=clip.source_offset;r.source_frames=clip.length;r.start=clip.start;r.frames=clip.length;r.fade_in=clip.fade_in;r.fade_out=clip.fade_out;r.fade_curves=clip.fade_curves;r.source_rate=r.sample_rate=48000;
     const auto f=[&](const char* role,const char* name){const auto path=root/name;return SeparationFile{role,text(path),sha256_file(path),fs::file_size(path)};};
     r.manifest=f("manifest","manifest.json");r.stems={f("Vocals","vocals.wav"),f("Instrumental","instrumental.wav")};
     if(stems>2){r.stems.clear();for(const auto* label:{"Vocals","Drums","Bass","Other","Guitar","Piano"}){if(stems==4&&(std::string(label)=="Guitar"||std::string(label)=="Piano"))continue;auto name=std::string(label);std::transform(name.begin(),name.end(),name.begin(),[](unsigned char c){return static_cast<char>(std::tolower(c));});name+=".wav";wav(root/name,4800);r.stems.push_back(f(label,name.c_str()));}}
@@ -39,7 +39,7 @@ void hashes(){
 }
 void lifecycle(int stems){
     Temp temp;const auto original=temp.root/"original.wav";wav(original,9600);const auto originalHash=sha256_file(original);
-    desktop::Application app;app.import_wav(original);auto clip=app.services().projects->state().project->clips.front();clip.start=12345;clip.source_offset=1200;clip.length=4800;clip.fade_in=48;clip.fade_out=96;app.services().projects->execute(EditClip{clip});
+    desktop::Application app;app.import_wav(original);auto clip=app.services().projects->state().project->clips.front();clip.start=12345;clip.source_offset=1200;clip.length=4800;clip.fade_in=48;clip.fade_out=96;if(stems==3)clip.fade_curves={100,-60};app.services().projects->execute(EditClip{clip});
     const auto r=result(temp.root/"job",clip,stems);app.rename_track(clip.track,"Unrelated track edit while processing");const auto initial=*app.services().projects->state().project;
     auto changed=clip;changed.start++;rejects([&]{RegisterSeparation{changed,r}.apply(*std::make_shared<Project>(initial));});
     auto rate=initial;rate.sample_rate=44100;rejects([&]{RegisterSeparation{clip,r}.apply(rate);});
@@ -47,14 +47,14 @@ void lifecycle(int stems){
     check(app.services().projects->state().project->separation_results.size()==1,"Keep result");
     check(app.undo()&&app.services().projects->state().project->separation_results.empty(),"Undo hidden registration");
     check(app.redo()&&app.services().projects->state().project->separation_results.front()==r,"Redo preserves manifest and IDs");
-    check(serialize(initial).starts_with("MRS_CORE_SNAPSHOT 32\n"),"Plain projects retain previous wire version");
-    check(serialize(*app.services().projects->state().project).starts_with(stems==1||stems==3||stems==53?"MRS_CORE_SNAPSHOT 34\n":"MRS_CORE_SNAPSHOT 33\n"),"Selected outputs use schema34; legacy complete sets retain33");
+    check(serialize(initial).starts_with(stems==3?"MRS_CORE_SNAPSHOT 40\n":"MRS_CORE_SNAPSHOT 32\n"),"Plain projects retain previous wire version");
+    check(serialize(*app.services().projects->state().project).starts_with(stems==3?"MRS_CORE_SNAPSHOT 40\n":stems==1||stems==53?"MRS_CORE_SNAPSHOT 34\n":"MRS_CORE_SNAPSHOT 33\n"),"Selected outputs use schema34; legacy complete sets retain33");
     auto round=deserialize(serialize(*app.services().projects->state().project));check(round==*app.services().projects->state().project,"Core separation roundtrip");
-    auto legacy=serialize(initial);const auto header=legacy.find('\n');legacy.replace(0,header,"MRS_CORE_SNAPSHOT 32");check(deserialize(legacy).separation_results.empty(),"Old schema migration");
+    auto old=initial;old.clips.front().fade_curves={};auto legacy=serialize(old);const auto header=legacy.find('\n');legacy.replace(0,header,"MRS_CORE_SNAPSHOT 32");check(deserialize(legacy).separation_results.empty(),"Old schema migration");
     if(stems==53){const auto before=*app.services().projects->state().project;rejects([&]{app.place_separation(r,prepare(app,r));});check(*app.services().projects->state().project==before,"Existing32voice limit must reject before project publication");app.save_project(temp.root/"saved"/"many.mrsproject");app.save_project(temp.root/"moved"/"many.mrsproject");fs::remove_all(temp.root/"saved");fs::remove_all(temp.root/"job");desktop::Application reopened;reopened.open_project(temp.root/"moved"/"many.mrsproject");const auto& saved=reopened.services().projects->state().project->separation_results.front();check(saved.stems.size()==53&&reopened.services().projects->state().project->clips.size()==1,"53hidden categories persist without53tracks");for(const auto& stem:saved.stems)check(sha256_file(reopened.source_file(stem.source))==stem.sha256,"53category assets verified after relocation");return;}
     app.place_separation(r,prepare(app,r));const auto placed=*app.services().projects->state().project;
     check(placed.tracks.size()==initial.tracks.size()+static_cast<std::size_t>(stems)&&placed.clips.size()==initial.clips.size()+static_cast<std::size_t>(stems),"Place requested stems");
-    for(std::size_t i=1;i<placed.clips.size();++i)check(placed.clips[i].start==clip.start&&placed.clips[i].length==clip.length&&placed.clips[i].source_offset==0&&placed.clips[i].fade_in==48&&placed.clips[i].fade_out==96,"Stem alignment/fades");
+    for(std::size_t i=1;i<placed.clips.size();++i)check(placed.clips[i].start==clip.start&&placed.clips[i].length==clip.length&&placed.clips[i].source_offset==0&&placed.clips[i].fade_in==48&&placed.clips[i].fade_out==96&&placed.clips[i].fade_curves==clip.fade_curves,"Stem alignment/fades");
     check(placed.clips.front()==clip,"Source clip modified");check(app.undo()&&app.services().projects->state().project->clips==initial.clips,"Placement is one Undo");
     check(app.redo()&&app.services().projects->state().project->clips==placed.clips,"Placement Redo stable IDs");
     const auto project=temp.root/"saved"/"song.mrsproject";app.save_project(project);

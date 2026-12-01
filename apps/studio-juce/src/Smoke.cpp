@@ -278,6 +278,169 @@ void trackFolderSmoke(){
         auto bandOutput=juce::File::getCurrentWorkingDirectory().getChildFile("arrange-folder-band.png").createOutputStream();
         check(bandOutput&&bandOutput->setPosition(0)&&bandOutput->truncate().wasOk()&&juce::PNGImageFormat().writeImageToStream(image,*bandOutput),"collapsed band preview export");
     }
+    {
+        d.app.new_project();d.setWorkspace(mrs::desktop::Workspace::arrange);
+        d.setSize(1400,1100);d.snap=false;
+        const auto closedTrack=d.app.add_instrument_track("Closed A");
+        const auto secondClosedTrack=d.app.add_instrument_track("Closed B");
+        const auto openTrack=d.app.add_instrument_track("Open member");
+        const auto outsideTrack=d.app.add_instrument_track("Outside");
+        const auto firstFolder=d.app.create_track_folder("First collapsed",{closedTrack});
+        const auto secondFolder=d.app.create_track_folder("Second collapsed",{secondClosedTrack});
+        d.app.create_track_folder("Expanded",{openTrack});
+        d.app.update_track_folder(firstFolder,"First collapsed",true);
+        d.app.update_track_folder(secondFolder,"Second collapsed",true);
+        const std::array clipIds{
+            d.app.create_midi_clip(closedTrack,0),d.app.create_midi_clip(secondClosedTrack,0),
+            d.app.create_midi_clip(openTrack,0),d.app.create_midi_clip(outsideTrack,0)};
+        d.refresh(true);
+        view.horizontal=0;
+        view.vertical=0;
+        view.resized();
+        const auto storedClip=[&](const mrs::Id& clipId) {
+            const auto snapshot=d.project();
+            return *std::find_if(snapshot->clips.begin(),snapshot->clips.end(),[&](const auto& item){return item.id==clipId;});
+        };
+        const auto mouse=[&](juce::Point<float> position,juce::Point<float> origin,int mods) {
+            const auto eventTime=juce::Time::getCurrentTime();
+            return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),position,juce::ModifierKeys(mods),
+                1,0,0,0,0,&view,&view,eventTime,origin,eventTime,1,position!=origin);
+        };
+        constexpr auto button=juce::ModifierKeys::leftButtonModifier;
+        const auto first=view.clipRect(storedClip(clipIds[0])).getCentre();
+        const auto last=view.clipRect(storedClip(clipIds[3])).getCentre();
+        check(view.clipAt(first)==clipIds[0]&&view.clipAt(last)==clipIds[3],
+            "collapsed band shares clip hit testing with regular lanes");
+        const auto move=[&](juce::Point<float> origin) {
+            const auto destination=origin.translated(48.f,0.f);
+            view.mouseDown(mouse(origin,origin,button));
+            view.mouseDrag(mouse(destination,origin,button));
+            view.mouseUp(mouse(destination,origin,0));
+        };
+        move(first);
+        check(storedClip(clipIds[0]).midi->start>0&&storedClip(clipIds[0]).track==closedTrack
+            &&storedClip(clipIds[1]).midi->start==0,"move one clip in a collapsed folder preserves its track");
+        d.action(10);
+        check(storedClip(clipIds[0]).midi->start==0,"Undo single collapsed clip move");
+
+        const juce::Point<float> from{static_cast<float>(view.left+1),view.clipRect(storedClip(clipIds[0])).getY()-1};
+        const auto to=last.translated(20.f,1.f);
+        view.mouseDown(mouse(from,from,button));
+        view.mouseDrag(mouse(to,from,button));
+        view.mouseUp(mouse(to,from,0));
+        check(d.selectedClips.size()==clipIds.size(),"one marquee selects collapsed folders, open folder and outside clip");
+        for(const auto& clipId:clipIds)check(d.selectedClips.contains(clipId.value),"mixed marquee retains every clip id");
+        move(first);
+        const auto commonStart=storedClip(clipIds[0]).midi->start;
+        const std::array trackIds{closedTrack,secondClosedTrack,openTrack,outsideTrack};
+        check(commonStart>0,"mixed group moves from a collapsed clip");
+        for(std::size_t k=0;k<clipIds.size();++k){
+            const auto member=storedClip(clipIds[k]);
+            check(member.track==trackIds[k]&&member.midi->start==commonStart,"group move retains tracks and distance");
+        }
+        d.action(10);
+        for(const auto& clipId:clipIds)check(storedClip(clipId).midi->start==0,"one Undo restores the folder group");
+        d.action(11);
+        for(const auto& clipId:clipIds)check(storedClip(clipId).midi->start==commonStart,"one Redo moves the folder group");
+        const juce::KeyPress muteKey('M',juce::ModifierKeys(juce::ModifierKeys::shiftModifier),0);
+        d.activateClip(clipIds[0]);
+        check(d.keyPressed(muteKey),"Shift+M mutes the selected clip");
+        check(storedClip(clipIds[0]).muted&&!storedClip(clipIds[1]).muted,"Shortcut mutes only the focused clip");
+        for(const auto& clipId:clipIds)d.selectedClips.insert(clipId.value);
+        check(d.keyPressed(muteKey),"Shift+M mutes mixed selection");
+        for(const auto& clipId:clipIds)check(storedClip(clipId).muted,"all selected clips are muted");
+        check(d.keyPressed(muteKey),"Shift+M unmutes mixed selection");
+        for(const auto& clipId:clipIds)check(!storedClip(clipId).muted,"all selected clips are unmuted");
+
+        view.setSize(1000,520);
+        view.trackHeight=360;
+        view.resized();
+        const auto zoomAt=[&](float y,float delta){
+            const juce::Point<float> cursor{500.f,y};
+            juce::MouseWheelDetails details{};
+            details.deltaY=delta;
+            view.mouseWheelMove(mouse(cursor,cursor,juce::ModifierKeys::ctrlModifier),details);
+        };
+        const float folderCursor=static_cast<float>(view.headerHeight()+view.folderRows[1].y+9);
+        zoomAt(folderCursor,-1.f);
+        check(view.trackHeight==264&&std::abs(view.headerHeight()+view.folderRows[1].y+9-view.vertical-folderCursor)<.01f,
+            "vertical zoom keeps a fixed-height collapsed folder under the cursor");
+        zoomAt(folderCursor,1.f);
+
+        view.wheel(-100.f,{},500.f,400.f);
+        const float bottomY=static_cast<float>(view.headerHeight()+view.contentHeight)-view.vertical;
+        check(std::abs(bottomY-view.getHeight())<.01f,"scroll to the end of the track list");
+        const float trackCursor=static_cast<float>(view.headerHeight()+40);
+        const int anchorTrack=view.trackAt(trackCursor);
+        check(anchorTrack>=0&&anchorTrack<static_cast<int>(view.rows.size()),"zoom cursor is on a regular track");
+        const float trackFraction=(trackCursor-view.headerHeight()+view.vertical-view.trackY(anchorTrack))/view.trackHeight;
+        zoomAt(trackCursor,-1.f);
+        const float newCursor=view.headerHeight()+view.trackY(anchorTrack)+trackFraction*view.trackHeight-view.vertical;
+        check(std::abs(newCursor-trackCursor)<.01f&&view.trackAt(trackCursor)==anchorTrack,
+            "vertical zoom keeps the same point in the track under the cursor");
+        check(view.headerHeight()+view.contentHeight-view.vertical<view.getHeight()-20,
+            "zooming out at the bottom leaves space after the last track");
+        const float zoomScroll=view.vertical;
+        view.wheel(.25f,{},500.f,400.f);
+        check(std::abs(view.vertical-(zoomScroll-32.f))<.01f,"scrolling up from zoom preserves a continuous offset");
+    }
+}
+void clipFadeSmoke(){
+    const auto check=[](bool pass,const char* message){if(!pass)throw std::runtime_error(message);};
+    Desktop d(true);
+    d.app.disconnect();
+    d.app.demo();
+    d.setSize(1400,800);
+    d.setWorkspace(mrs::desktop::Workspace::arrange);
+    d.refresh(true);
+    auto& view=*d.arrangement;
+    view.pixelsPerSecond=18.;
+    const auto stored=[&]{return d.project()->clips.front();};
+    const auto original=stored();
+    const auto rect=view.clipRect(original);
+    check(rect.getWidth()>300.f&&rect.getRight()<view.getWidth(),"visible audio fade fixture");
+    const auto mouse=[&](juce::Point<float> position,juce::Point<float> origin,int modifiers){
+        const auto time=juce::Time::getCurrentTime();
+        return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),position,juce::ModifierKeys(modifiers),
+            1,0,0,0,0,&view,&view,time,origin,time,1,position!=origin);
+    };
+    constexpr auto down=juce::ModifierKeys::leftButtonModifier;
+    for(const bool right:{false,true}){
+        const auto edge=right?rect.getRight():rect.getX();
+        const auto direction=right?-1.f:1.f;
+        const juce::Point<float> start{edge+direction*6.f,rect.getY()+26.f},end{edge+direction*120.f,start.y};
+        view.mouseDown(mouse(start,start,down));
+        view.mouseDrag(mouse(end,start,down));
+        view.mouseUp(mouse(end,start,0));
+    }
+    const auto sine=stored();
+    check(sine.fade_in>0&&sine.fade_out>0&&sine.fade_curves==(mrs::FadeCurves{100,100}),"new fades use sine at both edges");
+    const auto width=static_cast<float>(static_cast<double>(sine.fade_in)/sine.length*rect.getWidth());
+    const juce::Point<float> knob{rect.getX()+width*.5f,rect.getBottom()-2.f-(rect.getHeight()-28.f)*.70710678f};
+    const auto target=knob.translated(0.f,25.f);
+    view.mouseDown(mouse(knob,knob,down));
+    view.mouseDrag(mouse(target,knob,down));
+    check(stored()==sine,"curve drag previews without history");
+    view.mouseUp(mouse(target,knob,0));
+    const auto changed=stored();
+    check(changed.fade_curves.in<sine.fade_curves.in&&changed.fade_curves.out==sine.fade_curves.out&&
+          changed.fade_in==sine.fade_in&&changed.fade_out==sine.fade_out,"curve drag leaves durations and other edge intact");
+    d.action(10);check(stored()==sine,"fade curve one-step Undo");
+    d.action(11);check(stored()==changed,"fade curve Redo");
+
+    std::vector<float> pcm(256,1.f);
+    for(std::size_t i=0;i<pcm.size();i+=2)pcm[i]=-1.f;
+    mrs::audio::Waveform peaks(mrs::audio::AudioData{48000,1,std::move(pcm)});
+    mrs::Clip envelope;envelope.length=256;envelope.fade_in=128;envelope.fade_curves.in=100;
+    const auto capture=[&](const mrs::Clip* faded){
+        juce::Image picture(juce::Image::RGB,128,80,true,juce::SoftwareImageType{});
+        juce::Graphics graphics(picture);graphics.fillAll(juce::Colours::black);graphics.setColour(juce::Colours::white);
+        drawWaveform(graphics,peaks,{0,0,128,80},0.,2.,faded);
+        return picture;
+    };
+    const auto raw=capture(nullptr),painted=capture(&envelope);
+    check(raw.getPixelAt(16,10)==juce::Colours::white&&painted.getPixelAt(16,10)==juce::Colours::black&&
+          painted.getPixelAt(96,10)==raw.getPixelAt(96,10),"waveform amplitude follows fade only in the affected span");
 }
 void arrangeAudioSmoke(){
     const auto check=[](bool ok,const char* text){if(!ok)throw std::runtime_error(text);};
@@ -497,6 +660,63 @@ void wavDrop263Smoke(){
     check(a.pendingWavDropRects().empty()&&*d.project()==beforeCancel&&d.app.wav_import_status().message.starts_with("WAV import failed:"),"Failed import removes loading clips and preserves the project");
     a.filesDropped(files,x,y);d.app.new_project();
     check(a.pendingWavDropRects().empty()&&d.project()->clips.empty(),"Pending import cannot enter another project");
+}
+
+void midiGrooveDropSmoke(const juce::File& fixture){
+    const auto check=[](bool ok,const char* why){if(!ok)throw std::runtime_error(why);};
+    check(fixture.existsAsFile(),"Missing VST3 fixture");
+    const auto folder=juce::File::getSpecialLocation(juce::File::tempDirectory).getNonexistentChildFile("mrs-groove-drop","",false);
+    check(folder.createDirectory().wasOk(),"Cannot create groove drop fixture directory");
+    struct Cleanup{juce::File folder;~Cleanup(){folder.deleteRecursively();}} cleanup{folder};
+    const auto plugin=folder.getChildFile("instrument.vst3");
+    check(fixture.copyFileTo(plugin),"Cannot copy instrument fixture");
+    const auto groove=folder.getChildFile("Groove.mid");
+    const unsigned char midi[]{0x4d,0x54,0x68,0x64,0,0,0,6,0,0,0,1,1,0xe0,0x4d,0x54,0x72,0x6b,0,0,0,13,0,0x99,36,100,0x83,0x60,0x89,36,0,0,0xff,0x2f,0};
+    check(groove.replaceWithData(midi,sizeof(midi)),"Cannot write MIDI groove");
+    Desktop owner(true);
+    owner.app.new_project();
+    const auto track=owner.app.add_instrument_track("Groove source");
+    const auto descriptors=mrs::processing::probe_vst3(plugin.getFullPathName().toStdString());
+    check(!descriptors.empty(),"Cannot probe instrument fixture");
+    mrs::NativeInsert instrument;
+    instrument.id=mrs::new_id();instrument.kind=mrs::InsertKind::vst3;
+    instrument.plugin_path=descriptors.front().path;instrument.class_id=descriptors.front().class_id;
+    instrument.plugin_name=descriptors.front().name;
+    owner.app.set_inserts(track,{instrument});
+    owner.app.connect(std::make_unique<ManualDevice>(),{0,48000,128,{}, {0,1},2});
+    owner.setSize(1200,850);owner.addToDesktop(0);owner.setVisible(true);owner.refresh(true);
+    owner.openInsert(track,instrument.id);
+    check(owner.message.isEmpty()&&!owner.windows.empty(),"Cannot open source plug-in editor");
+    juce::Component::SafePointer<EditorWindow> editor(owner.windows.back().get());
+    check(editor&&editor->isVisible()&&editor->getPeer()&&static_cast<bool>(editor->getProperties()["mrs-native-editor"]),
+          "Fixture did not open a native VST3 editor");
+    const auto peer=editor->getPeer()->getNativeHandle();
+    const auto bounds=editor->getBounds();
+    const auto generation=owner.app.insert_generation();
+    const auto remainsOpen=[&]{
+        check(editor&&editor->isVisible()&&editor->getPeer()&&editor->getPeer()->getNativeHandle()==peer
+              &&editor->getBounds()==bounds&&owner.app.insert_generation()==generation,
+              "MIDI drop closed or recreated the source plug-in editor");
+    };
+    auto& arrange=*owner.arrangement;
+    const auto firstY=arrange.headerHeight()+20;
+    arrange.filesDropped({groove.getFullPathName()},500,firstY);
+    check(owner.message.isEmpty()&&owner.project()->clips.size()==1&&owner.project()->clips.front().track==track,
+          "MIDI drop did not add the groove to the instrument track");
+    remainsOpen();
+    const auto below=arrange.headerHeight()+arrange.contentHeight+20;
+    arrange.filesDropped({groove.getFullPathName()},500,below);
+    check(owner.message.isEmpty()&&owner.project()->tracks.size()==2&&owner.project()->clips.size()==2,
+          "MIDI drop into empty space did not append an instrument track");
+    remainsOpen();
+    const auto invalid=folder.getChildFile("Invalid.mid");
+    check(invalid.replaceWithText("not MIDI"),"Cannot write malformed MIDI fixture");
+    arrange.filesDropped({invalid.getFullPathName()},500,firstY);
+    check(owner.message.isNotEmpty()&&owner.project()->clips.size()==2,"Malformed MIDI should preserve the project");
+    remainsOpen();
+    owner.closeEditors();
+    owner.app.disconnect();
+    owner.removeFromDesktop();
 }
 
 void midiImport149Smoke(){
@@ -888,11 +1108,11 @@ void j2Smoke(Desktop& d,const juce::File& fixture){
     check(d.app.services().projects->state().revision==initial.revision,"mixer preview history");fader.mouseUp(event(point.translated(0,10),0));
     check(d.app.services().projects->state().revision==initial.revision+1,"mixer one undo");d.action(10);
     check(d.project()->tracks[1].mix==initial.project->tracks[1].mix,"shared strip undo");
-    auto beforeHeight=d.arrangement->trackHeight;d.arrangement->wheel(.25f,juce::ModifierKeys(juce::ModifierKeys::ctrlModifier),500);
+    auto beforeHeight=d.arrangement->trackHeight;d.arrangement->wheel(.25f,juce::ModifierKeys(juce::ModifierKeys::ctrlModifier),500,300);
     check(d.arrangement->trackHeight>beforeHeight,"vertical zoom");
-    const double scale=d.arrangement->pixelsPerSecond;d.arrangement->wheel(.25f,juce::ModifierKeys(juce::ModifierKeys::ctrlModifier|juce::ModifierKeys::shiftModifier),500);
+    const double scale=d.arrangement->pixelsPerSecond;d.arrangement->wheel(.25f,juce::ModifierKeys(juce::ModifierKeys::ctrlModifier|juce::ModifierKeys::shiftModifier),500,300);
     check(d.arrangement->pixelsPerSecond>scale,"horizontal zoom");
-    d.arrangement->wheel(-.25f,juce::ModifierKeys(juce::ModifierKeys::shiftModifier),500);check(d.arrangement->horizontal>0,"horizontal scroll");
+    d.arrangement->wheel(-.25f,juce::ModifierKeys(juce::ModifierKeys::shiftModifier),500,300);check(d.arrangement->horizontal>0,"horizontal scroll");
     d.setWorkspace(mrs::desktop::Workspace::arrange);check(!d.master->isVisible(),"arrange hides docked mixer");
     d.setWorkspace(mrs::desktop::Workspace::mix);check(d.master->isVisible(),"mix shows docked mixer");
     d.sidebar=false;d.resized();int width=d.arrangeArea.getWidth();d.sidebar=true;d.resized();check(d.arrangeArea.getWidth()<width,"browser resizes arrangement");
@@ -1339,7 +1559,7 @@ void clipCopySmoke(){
         const mrs::Timeline time(d.project()->time,d.project()->sample_rate);for(mrs::Tick tick=0;tick<12*mrs::ppq;tick+=137){const auto target=a.snapTick(tick);check(target%step==0,"Smart Snap only visible grid ticks");const auto sample=time.to_samples(tick);const auto x=static_cast<float>(Arrangement::left+static_cast<double>(sample)/d.project()->sample_rate*zoom);check(time.to_ticks(a.sampleAt(x))%step==0&&time.to_ticks(a.seekSampleAt(x))%step==0,"clips/drops/ruler share visible grid");}
         if(zoom==60.||zoom==30.||zoom==24.||zoom==12.||zoom==7.||zoom==6.){d.refresh();referencePreview(a,"smart-grid-"+juce::String(static_cast<int>(zoom)));}}
     a.pixelsPerSecond=12.;a.horizontal=37.25;const float zoomCursor=497.f;const auto anchorSeconds=(zoomCursor-Arrangement::left+a.horizontal)/a.pixelsPerSecond;
-    a.wheel(1.f,juce::ModifierKeys(juce::ModifierKeys::ctrlModifier|juce::ModifierKeys::shiftModifier),zoomCursor);check(std::abs((zoomCursor-Arrangement::left+a.horizontal)/a.pixelsPerSecond-anchorSeconds)<1./d.project()->sample_rate,"Smart zoom preserves raw cursor anchor when resolution changes");
+    a.wheel(1.f,juce::ModifierKeys(juce::ModifierKeys::ctrlModifier|juce::ModifierKeys::shiftModifier),zoomCursor,300);check(std::abs((zoomCursor-Arrangement::left+a.horizontal)/a.pixelsPerSecond-anchorSeconds)<1./d.project()->sample_rate,"Smart zoom preserves raw cursor anchor when resolution changes");
     check(a.snapTick(-1)==0&&a.snapTick(mrs::max_tick+1)<=mrs::max_tick,"Smart Snap clamps outside project tick limits");
     map.tempos={{0,80},{3*mrs::ppq,140}};map.meters={{1,7,8},{4,3,4},{8,5,16}};d.app.set_time_map(map);a.pixelsPerSecond=15.;
     std::vector<mrs::Tick> painted;visitDisplayGrid(map,0,50*mrs::ppq,a.displaySpacing(),[&](auto tick,auto){painted.push_back(tick);});

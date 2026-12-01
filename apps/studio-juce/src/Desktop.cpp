@@ -1259,7 +1259,7 @@ void Desktop::flushAraDockResize(){
 }
 void Desktop::mouseDrag(const juce::MouseEvent& e){const auto local=e.getEventRelativeTo(this);if(resizingBrowser)resizeBrowser(getWidth()-local.x);if(resizingMixer){const int height=mixerDragHeight+mixerDragY-local.y;if(resizingAraDock)pendingAraDockHeight=height;else resizeMixer(height);}}
 void Desktop::mouseUp(const juce::MouseEvent&){flushAraDockResize();araDockResizeFrame={};pendingAraDockHeight.reset();resizingAraDock=nullptr;if(resizingBrowser||resizingMixer)saveSettings();resizingBrowser=resizingMixer=false;}
-void Desktop::refresh(bool force){
+void Desktop::refresh(bool force,bool preserveEditorsOnTrackAppend){
     // Native Live owns its own visible UI via LiveWorkspace (15 Hz). Updating
     // the hidden Studio arrange/mixer tree on every Live click or 30 Hz tick
     // can trigger expensive UI rebuilds unrelated to the performed gesture.
@@ -1275,7 +1275,10 @@ void Desktop::refresh(bool force){
     std::vector<mrs::Id> current;for(const auto& t:p->tracks)current.push_back(t.id);
     const bool replaced=displayedStore!=app.services().projects;
     if(replaced){selectedTracks.clear();displayedStore=app.services().projects;visualTransport.reset();revision=~0ULL;peaks={};masterPeak={};arrangement->horizontal=0;arrangement->vertical=0;mixerViewport.setViewPosition(0,0);}
-    if(replaced||current!=ids){auto oldIds=ids,newIds=current;const auto byId=[](const auto& a,const auto& b){return a.value<b.value;};std::sort(oldIds.begin(),oldIds.end(),byId);std::sort(newIds.begin(),newIds.end(),byId);const bool reorder=!replaced&&oldIds==newIds;if(!reorder)closeEditors();cancelPreview();ids=current;if(reorder){std::vector<std::unique_ptr<Strip>> ordered;for(const auto& id:current){auto at=std::find_if(mixer.begin(),mixer.end(),[&](const auto& s){return s&&s->target==id;});ordered.push_back(std::move(*at));}mixer=std::move(ordered);arrangement->rebuild();resized();}else{mixer.clear();for(const auto& t:p->tracks){auto s=std::make_unique<Strip>(*this,t.id);mixerBody.addAndMakeVisible(*s);mixer.push_back(std::move(s));}
+    if(replaced||current!=ids){auto oldIds=ids,newIds=current;const auto byId=[](const auto& a,const auto& b){return a.value<b.value;};std::sort(oldIds.begin(),oldIds.end(),byId);std::sort(newIds.begin(),newIds.end(),byId);const bool reorder=!replaced&&oldIds==newIds;
+        const bool appendWithRetainedInserts=preserveEditorsOnTrackAppend&&!replaced&&editorGeneration==app.insert_generation()
+            &&current.size()>ids.size()&&std::equal(ids.begin(),ids.end(),current.begin());
+        if(!reorder&&!appendWithRetainedInserts)closeEditors();cancelPreview();ids=current;if(reorder){std::vector<std::unique_ptr<Strip>> ordered;for(const auto& id:current){auto at=std::find_if(mixer.begin(),mixer.end(),[&](const auto& s){return s&&s->target==id;});ordered.push_back(std::move(*at));}mixer=std::move(ordered);arrangement->rebuild();resized();}else{mixer.clear();for(const auto& t:p->tracks){auto s=std::make_unique<Strip>(*this,t.id);mixerBody.addAndMakeVisible(*s);mixer.push_back(std::move(s));}
         master=std::make_unique<Strip>(*this,std::nullopt);addAndMakeVisible(*master);arrangement->rows.clear();arrangement->rebuild();resized();}}
     const bool projectChanged=force||revision!=state.revision;
     if(projectChanged){
@@ -1355,7 +1358,17 @@ bool Desktop::keyPressed(const juce::KeyPress& k){if(workspaceShortcut(k))return
 #endif
     if(homeVisible){if(k.getModifiers().isCtrlDown()&&k.getKeyCode()=='O'){action(2);return true;}if(k.getModifiers().isCtrlDown()&&k.getKeyCode()=='N'){action(1);return true;}return false;}
     auto c=k.getKeyCode();if(k.getModifiers().isAltDown())return false;if(k.getModifiers().isCtrlDown()){if(c=='D'&&(arrangement->sections->hasSelection()||arrangement->chords->hasSelection()||arrangement->markers->hasSelection())){action(45);return true;}if(c=='E'&&!standaloneLive){action(exportAudioAction);return true;}if(c=='Z'){action(10);return true;}if(c=='Y'){action(11);return true;}if(c=='S'){action(3);return true;}if(c=='O'){action(2);return true;}if(c=='N'){action(1);return true;}return false;}
-    if(k.getModifiers().isShiftDown())return false;
+    if(k.getModifiers().isShiftDown()){
+        if(c!='M'||k.getModifiers().isCommandDown()||standaloneLive||
+           app.workspace()==mrs::desktop::Workspace::live||app.recording())return false;
+        std::vector<mrs::Id> clips;
+        for(const auto& clip:project()->clips)
+            if(selectedClips.contains(clip.id.value)||(selectedClips.empty()&&selectedClip==clip.id))
+                clips.push_back(clip.id);
+        if(clips.empty())return false;
+        run([&]{app.toggle_clip_mute(std::move(clips));});
+        return true;
+    }
     if(c=='1'){setKnifeMode(false);return true;}if(c=='3'){setKnifeMode(true);return true;}if(c=='D'){action(45);return true;}if(c=='G'){action(52);return true;}if(c=='S'){action(24);return true;}if(c=='R'){action(33);return true;}if(c==juce::KeyPress::backspaceKey||c==juce::KeyPress::deleteKey){action(25);return true;}return c==juce::KeyPress::spaceKey;
 }
 bool Desktop::keyStateChanged(bool){
@@ -1980,7 +1993,7 @@ public:
     bool keyPressed(const juce::KeyPress& k) override{if(k==juce::KeyPress::returnKey||k==juce::KeyPress::spaceKey){toggle();return true;}return false;}
 };
 void Arrangement::rebuildFolderLayout(){
-    const auto p=owner.project();trackPositions.assign(p->tracks.size(),-1);folderRows.clear();folderHeaders.clear();folderMembers.clear();contentHeight=0;layoutTrackHeight=trackHeight;
+    const auto p=owner.project();trackPositions.assign(p->tracks.size(),-1);collapsedClipBands.assign(p->tracks.size(),{});folderRows.clear();folderHeaders.clear();folderMembers.clear();contentHeight=0;layoutTrackHeight=trackHeight;
     // A Bus linked to a folder is that folder's channel, so it never becomes a
     // second row at the end of the track list.
     std::set<std::string> linked;
@@ -1999,14 +2012,29 @@ void Arrangement::rebuildFolderLayout(){
         FolderRow row;row.folder=*f;row.y=contentHeight;row.depth=task.depth;row.height=36;
         if(f->bus){const auto at=std::find_if(p->tracks.begin(),p->tracks.end(),[&](const auto& t){return t.id==*f->bus&&t.kind==mrs::TrackKind::bus;});
             if(at!=p->tracks.end()){row.channel=static_cast<int>(at-p->tracks.begin());row.height=trackHeight;trackPositions[static_cast<std::size_t>(row.channel)]=contentHeight;}}
+        auto& members=folderMembers.emplace_back();
+        for(std::size_t t=0;t<p->tracks.size();++t){
+            auto parent=p->tracks[t].folder;
+            for(std::size_t n=0;parent&&n<p->folders.size();++n){
+                if(*parent==f->id){members.push_back(t);break;}
+                const auto ancestor=std::find_if(p->folders.begin(),p->folders.end(),[&](const auto& item){return item.id==*parent;});
+                if(ancestor==p->folders.end())break;
+                parent=ancestor->parent;
+            }
+        }
+        if(f->collapsed&&!members.empty()){
+            // Keep each member separately hittable, even in a dense folder.
+            const auto count=static_cast<int>(members.size());
+            row.height=std::max(row.height,6+count*3);
+            const auto usable=row.height-6;
+            for(int member=0;member<count;++member){
+                const auto top=row.y+3+member*usable/count;
+                const auto bottom=row.y+3+(member+1)*usable/count-1;
+                collapsedClipBands[members[static_cast<std::size_t>(member)]]={top,bottom};
+            }
+        }
         folderRows.push_back(row);contentHeight+=row.height;
         if(!f->collapsed){const auto next=children(f->id,task.depth+1);tasks.insert(tasks.end(),next.rbegin(),next.rend());}}
-    // Descendant tracks per folder row, for the collapsed aggregate preview.
-    folderMembers.resize(folderRows.size());
-    for(std::size_t i=0;i<folderRows.size();++i){const auto id=folderRows[i].folder.id;
-        for(std::size_t t=0;t<p->tracks.size();++t){auto parent=p->tracks[t].folder;
-            for(std::size_t n=0;parent&&n<p->folders.size();++n){if(*parent==id){folderMembers[i].push_back(t);break;}
-                const auto f=std::find_if(p->folders.begin(),p->folders.end(),[&](const auto& v){return v.id==*parent;});if(f==p->folders.end())break;parent=f->parent;}}}
     for(std::size_t i=0;i<folderRows.size();++i){if(folderRows[i].channel>=0)continue;auto component=std::make_unique<TrackFolderHeader>(*this,owner,folderRows[i]);rowsBody.addAndMakeVisible(*component);folderRows[i].header=static_cast<int>(folderHeaders.size());folderHeaders.push_back(std::move(component));}
 }
 void Arrangement::syncFolderChannels(){
@@ -2065,7 +2093,7 @@ Arrangement::Arrangement(Desktop& d):owner(d),playhead([this]{const float x=stat
 }
 Arrangement::~Arrangement(){dropWorker.request_stop();dropWake.notify_all();if(dropWorker.joinable())dropWorker.join();}
 void Arrangement::rebuild(){fileDragExit({});std::vector<std::unique_ptr<Strip>> next;for(const auto& t:owner.project()->tracks){auto at=std::find_if(rows.begin(),rows.end(),[&](const auto& row){return row&&row->target==t.id;});if(at!=rows.end())next.push_back(std::move(*at));else{auto row=std::make_unique<Strip>(owner,t.id,true);rowsBody.addAndMakeVisible(*row);next.push_back(std::move(row));}}rows=std::move(next);rebuildFolderLayout();syncFolderChannels();resized();}
-void Arrangement::resized(){if(layoutTrackHeight!=trackHeight)rebuildFolderLayout();vertical=juce::jlimit(0.f,static_cast<float>(juce::jmax(0,contentHeight-(getHeight()-headerHeight()))),vertical);
+void Arrangement::resized(){if(layoutTrackHeight!=trackHeight)rebuildFolderLayout();vertical=juce::jlimit(0.f,static_cast<float>(juce::jmax(0,contentHeight-1)),vertical);
     const std::array<juce::Component*,5> lanes{markers.get(),sections.get(),chords.get(),tempos.get(),meters.get()};
     constexpr std::array<int,5> heights{24,33,24,32,32};int laneY=20;
     for(int i=0;i<5;++i){const bool visible=laneVisible(i);lanes[i]->setVisible(visible);lanes[i]->setBounds(0,laneY,getWidth(),visible?heights[i]:0);if(visible)laneY+=heights[i];laneButtons[i]->setBounds(112+i*26,0,24,20);laneButtons[i]->setToggleState(visible,juce::dontSendNotification);}
@@ -2094,7 +2122,7 @@ juce::MouseCursor bracketCursor(bool right,bool stretch=false){
 }
 juce::MouseCursor noteTrimCursor(bool right){return bracketCursor(right);}
 int Arrangement::edgeAt(const mrs::Clip& c,juce::Point<float> point) const{
-    const auto r=clipRect(c);if(!r.contains(point))return 0;
+    const auto r=clipRect(c);if(clipInCollapsedFolder(c)||!r.contains(point))return 0;
     const auto l=point.x-r.getX(),right=r.getRight()-point.x;
     return std::min(l,right)<7.f?(l<=right?-1:1):0;
 }
@@ -2104,6 +2132,43 @@ std::optional<mrs::Id> Arrangement::clipAt(juce::Point<float> point) const{
     // Match paint order: selected clips on top, then reverse insertion order.
     for(bool selected:{true,false})for(auto i=p->clips.rbegin();i!=p->clips.rend();++i){const bool active=i->id==owner.selectedClip||owner.selectedClips.contains(i->id.value);if(active==selected&&clipRect(*i).contains(point))return i->id;}
     return {};
+}
+namespace {
+struct FadeGeometry {
+    juce::Rectangle<float> bounds;
+    float width;
+    int curve;
+    bool right;
+
+    FadeGeometry(const mrs::Clip& clip,juce::Rectangle<float> rect,bool fadeOut)
+        :bounds(rect),width(static_cast<float>(static_cast<double>(fadeOut?clip.fade_out:clip.fade_in)/clip.length*rect.getWidth())),
+         curve(fadeOut?clip.fade_curves.out:clip.fade_curves.in),right(fadeOut){}
+
+    float x(float offset) const {return right?bounds.getRight()-offset:bounds.getX()+offset;}
+    float height() const {return bounds.getHeight()-28.f;}
+    juce::Point<float> point(float progress) const {
+        return {x(progress*width),bounds.getBottom()-2.f-height()*mrs::fade_curve_gain(progress,curve)};
+    }
+    juce::Point<float> lengthHandle() const {
+        return {x(juce::jlimit(6.f,juce::jmax(6.f,bounds.getWidth()-6.f),width)),bounds.getY()+26.f};
+    }
+    bool shapeVisible() const {return width>=24.f&&height()>=18.f;}
+};
+struct FadeHit {bool right{},shape{};};
+std::optional<FadeHit> fadeHit(const mrs::Clip& clip,juce::Rectangle<float> rect,juce::Point<float> pointer,bool showShape){
+    if(rect.getWidth()<24.f)return {};
+    const FadeGeometry in(clip,rect,false),out(clip,rect,true);
+    const auto lengthIn=pointer-in.lengthHandle(),lengthOut=pointer-out.lengthHandle();
+    const bool hitIn=std::abs(lengthIn.x)<=5.f&&std::abs(lengthIn.y)<=5.f;
+    const bool hitOut=std::abs(lengthOut.x)<=5.f&&std::abs(lengthOut.y)<=5.f;
+    if(hitIn||hitOut)return FadeHit{hitOut&&(!hitIn||std::abs(lengthOut.x)<std::abs(lengthIn.x)),false};
+    if(showShape){
+        const auto shapeIn=in.shapeVisible()?pointer.getDistanceFrom(in.point(.5f)):100.f;
+        const auto shapeOut=out.shapeVisible()?pointer.getDistanceFrom(out.point(.5f)):100.f;
+        if(std::min(shapeIn,shapeOut)<=6.f)return FadeHit{shapeOut<shapeIn,true};
+    }
+    return {};
+}
 }
 void Arrangement::mouseMove(const juce::MouseEvent& e){
     if(!owner.standaloneLive&&e.x>=left&&e.y>=0&&e.y<20){
@@ -2117,6 +2182,16 @@ void Arrangement::mouseMove(const juce::MouseEvent& e){
     if(owner.app.recording()){setMouseCursor(juce::MouseCursor::NormalCursor);return;}
     if(const auto id=clipAt(e.position)){
         const auto p=owner.project();const auto c=std::find_if(p->clips.begin(),p->clips.end(),[&](const auto& clip){return clip.id==*id;});
+        if(!c->midi&&!clipInCollapsedFolder(*c)&&!e.mods.isAnyModifierKeyDown()&&
+           (!owner.standaloneLive||owner.app.engine()->state().playback!=mrs::PlaybackState::playing)){
+            const bool selected=c->id==owner.selectedClip||owner.selectedClips.contains(c->id.value);
+            const auto target=fadeHit(*c,clipRect(*c),e.position,selected&&!owner.standaloneLive);
+            if(target){
+                setTooltip(target->shape?"Drag up or down to change the fade curve":"Drag left or right to set the fade length");
+                setMouseCursor(target->shape?juce::MouseCursor::UpDownResizeCursor:juce::MouseCursor::LeftRightResizeCursor);
+                return;
+            }
+        }
         const auto edge=edgeAt(*c,e.position);
         // JUCE also sends a mouse move at the current position on modifier changes.
         const bool stretch=edge&&e.mods.isAltDown()&&!e.mods.isCtrlDown()&&!c->midi&&!owner.standaloneLive
@@ -2210,8 +2285,32 @@ mrs::Sample Arrangement::seekSampleAt(float x) const{
     if(captured)return *captured;
     return raw;
 }
-juce::Rectangle<float> Arrangement::clipRect(const mrs::Clip& c) const{int index=0;for(const auto& t:owner.project()->tracks){if(t.id==c.track)break;++index;}
-    const auto p=owner.project();const mrs::Timeline t(p->time,p->sample_rate);const double rate=p->sample_rate;const auto start=mrs::clip_start(c,t),end=mrs::clip_end(c,t);return {static_cast<float>(left+start/rate*pixelsPerSecond-horizontal),static_cast<float>(headerHeight()+trackY(index)-vertical+1),juce::jmax(2.f,static_cast<float>((end-start)/rate*pixelsPerSecond)),static_cast<float>(trackHeight-2)};}
+bool Arrangement::clipInCollapsedFolder(const mrs::Clip& clip) const {
+    const auto p=owner.project();
+    const auto track=std::find_if(p->tracks.begin(),p->tracks.end(),[&](const auto& row){return row.id==clip.track;});
+    const auto index=static_cast<std::size_t>(track-p->tracks.begin());
+    return track!=p->tracks.end()&&index<collapsedClipBands.size()&&!collapsedClipBands[index].isEmpty();
+}
+juce::Rectangle<float> Arrangement::clipRect(const mrs::Clip& clip) const {
+    const auto p=owner.project();
+    const auto track=std::find_if(p->tracks.begin(),p->tracks.end(),[&](const auto& row){return row.id==clip.track;});
+    const auto index=static_cast<std::size_t>(track-p->tracks.begin());
+    if(track==p->tracks.end()||index>=trackPositions.size())return {};
+    auto y=trackPositions[index]+1;
+    auto height=trackHeight-2;
+    if(trackPositions[index]<0){
+        const auto band=collapsedClipBands[index];
+        if(band.isEmpty())return {};
+        y=band.getStart();
+        height=band.getLength();
+    }
+    const mrs::Timeline time(p->time,p->sample_rate);
+    const double rate=p->sample_rate;
+    const auto start=mrs::clip_start(clip,time),end=mrs::clip_end(clip,time);
+    return {static_cast<float>(left+start/rate*pixelsPerSecond-horizontal),
+        headerHeight()+y-vertical,juce::jmax(2.f,static_cast<float>((end-start)/rate*pixelsPerSecond)),
+        static_cast<float>(height)};
+}
 std::optional<mrs::LoopRange> Arrangement::rememberedLoop() const {
     return loopProject.lock()==owner.app.services().projects?customLoop:std::nullopt;
 }
@@ -2228,6 +2327,21 @@ void Arrangement::paintGrid(juce::Graphics& g,float top,float bottom,bool labels
     const auto first=rawTick(left),last=rawTick(getWidth());int lastLabel=left-70;
     const auto spacing=std::max(mrs::Tick{1},static_cast<mrs::Tick>(std::ceil(displaySpacing()*2.4)));
     visitDisplayGrid(p->time,first,last,spacing,[&](mrs::Tick tick,mrs::MusicalPosition pos){const int x=left+juce::roundToInt(static_cast<double>(time.to_samples(tick))/p->sample_rate*pixelsPerSecond-horizontal);if(x<left)return;g.setColour(juce::Colour(pos.tick==0&&pos.beat==1?outline:separatorColour).withAlpha(pos.tick==0?1.f:.35f));g.drawVerticalLine(x,top,bottom);if(labels&&pos.tick==0&&x-lastLabel>=60){g.setColour(juce::Colours::lightgrey);g.drawText(juce::String(pos.bar)+":"+juce::String(pos.beat),x+2,0,58,20,juce::Justification::left);lastLabel=x;}});
+}
+namespace {
+void drawClipMute(juce::Graphics& g,juce::Rectangle<float> bounds,juce::Colour ink){
+    const auto size=std::min({12.f,bounds.getWidth()-2.f,bounds.getHeight()-2.f});
+    if(size<6.f)return;
+    const auto x=bounds.getRight()-size-2.f,y=bounds.getBottom()-size-2.f;
+    juce::Path speaker;
+    speaker.startNewSubPath(.08f,.38f);
+    speaker.lineTo(.29f,.38f);speaker.lineTo(.56f,.17f);speaker.lineTo(.56f,.83f);
+    speaker.lineTo(.29f,.62f);speaker.lineTo(.08f,.62f);speaker.closeSubPath();
+    g.setColour(ink);
+    g.fillPath(speaker,juce::AffineTransform::scale(size).translated(x,y));
+    g.drawLine(x+.63f*size,y+.34f*size,x+.96f*size,y+.66f*size,1.2f);
+    g.drawLine(x+.96f*size,y+.34f*size,x+.63f*size,y+.66f*size,1.2f);
+}
 }
 void Arrangement::paint(juce::Graphics& g){g.fillAll(juce::Colour(arrangementCanvas));g.setColour(juce::Colour(surface));g.fillRect(0,0,left,getHeight());g.setFont(Theme::detailFont());g.setColour(juce::Colours::lightgrey);
     const auto p=owner.project();mrs::Timeline time(p->time,p->sample_rate);
@@ -2255,20 +2369,8 @@ void Arrangement::paint(juce::Graphics& g){g.fillAll(juce::Colour(arrangementCan
     for(std::size_t i=0;i<folderRows.size();++i){const auto& row=folderRows[i];const int y=headerHeight()+row.y-static_cast<int>(vertical);const int height=row.height;
         g.setColour(row.channel<0?juce::Colour(panel):juce::Colour(surface).withAlpha(.45f));g.fillRect(left,y,getWidth()-left,height-1);
         g.setColour(juce::Colour(outline));g.drawHorizontalLine(y+height-1,static_cast<float>(left),static_cast<float>(getWidth()));
-        // Collapsed folder: its members stay audible and visible as compressed
-        // bands. This is presentation only, so clips remain non-interactive.
-        if(!row.folder.collapsed||i>=folderMembers.size()||folderMembers[i].empty())continue;
-        const auto& members=folderMembers[i];const int usable=juce::jmax(4,height-6);
-        const int bands=juce::jmax(1,juce::jmin(static_cast<int>(members.size()),usable/4));
-        const int bandHeight=juce::jmax(2,usable/bands-1);
-        for(std::size_t m=0;m<members.size();++m){const auto& track=p->tracks[members[m]];
-            const int band=static_cast<int>(m*static_cast<std::size_t>(bands)/members.size());
-            const int bandTop=y+3+band*(usable/bands);
-            if(bandTop+bandHeight>y+height-2)continue;
-            for(const auto& c:p->clips){if(c.track!=track.id)continue;const auto r=clipRect(c);if(r.getRight()<left||r.getX()>static_cast<float>(getWidth()))continue;
-                const juce::Rectangle<float> bar{r.getX(),static_cast<float>(bandTop),r.getWidth(),static_cast<float>(bandHeight)};
-                g.setColour(juce::Colour(0xff000000|c.color.value_or(track.color.value_or(ObjectPalette::defaultClip))).withAlpha(.55f));g.fillRoundedRectangle(bar,2.f);
-                g.setColour(juce::Colour(outline).withAlpha(.65f));g.drawRoundedRectangle(bar.reduced(.25f),2.f,.5f);}}
+        if(!row.folder.collapsed||folderMembers[i].empty())continue;
+        const auto& members=folderMembers[i];
         if(height>=24){const auto caption=juce::String(static_cast<int>(members.size()))+(members.size()==1?" track":" tracks");
             const auto chip=juce::Rectangle<float>(static_cast<float>(getWidth()-66),static_cast<float>(y+3),60.f,static_cast<float>(juce::jmin(16,height-8)));
             g.setColour(juce::Colour(panel).withAlpha(.88f));g.fillRoundedRectangle(chip,2.f);
@@ -2279,7 +2381,7 @@ void Arrangement::paint(juce::Graphics& g){g.fillAll(juce::Colour(arrangementCan
     constexpr float arrangeClipFillAlpha=.50f;
     auto paintedClips=p->clips;std::stable_partition(paintedClips.begin(),paintedClips.end(),[&](const auto& c){return c.id!=owner.selectedClip&&!owner.selectedClips.contains(c.id.value);});
     const auto originalCount=paintedClips.size();if(copyDrag&&dragMoved)paintedClips.insert(paintedClips.end(),dragGroup.begin(),dragGroup.end());
-    for(std::size_t painted=0;painted<paintedClips.size();++painted){const auto& stored=paintedClips[painted];auto c=stored;if(fadeOriginal&&fadeOriginal->id==c.id){c.fade_in=fadeInPreview;c.fade_out=fadeOutPreview;}const bool ghost=painted>=originalCount;
+    for(std::size_t painted=0;painted<paintedClips.size();++painted){const auto& stored=paintedClips[painted];auto c=stored;if(fadeDrag&&fadeDrag->original.id==c.id){c.fade_in=fadeDrag->in;c.fade_out=fadeDrag->out;c.fade_curves=fadeDrag->curves;}const bool ghost=painted>=originalCount;
         if(drag&&!transcriptionDrop&&(!copyDrag||ghost)&&(drag->id==c.id||std::any_of(dragGroup.begin(),dragGroup.end(),[&](const auto& item){return item.id==c.id;}))){
             if(trim){
                 const auto at=std::find_if(trimPreviews.begin(),trimPreviews.end(),[&](const auto& item){return item.id==c.id;});if(at!=trimPreviews.end())c=*at;
@@ -2289,8 +2391,22 @@ void Arrangement::paint(juce::Graphics& g){g.fillAll(juce::Colour(arrangementCan
         if(stretching)c=stretchDrag->preview;
         const auto midi=c.midi?c.midi:stored.midi;
         const auto defaultColor=owner.assetSkin()?ObjectPalette::defaultClip:((c.id==owner.selectedClip||owner.selectedClips.contains(c.id.value))?0x3266ac:0x294d7e);
-        auto r=clipRect(c);if(!r.intersects(getLocalBounds().toFloat()))continue;g.setColour(juce::Colour(0xff000000|c.color.value_or(defaultColor)).withAlpha(arrangeClipFillAlpha));g.fillRoundedRectangle(r,cornerRadius);if(c.id==owner.selectedClip||owner.selectedClips.contains(c.id.value)){g.setColour(owner.selectionColour().withAlpha(.10f));g.fillRoundedRectangle(r,cornerRadius);}g.setColour((c.id==owner.selectedClip||owner.selectedClips.contains(c.id.value))?owner.selectionColour():juce::Colour(outline));g.drawRoundedRectangle(r.reduced(.5f),cornerRadius,borderWidth);g.setColour(juce::Colour(primaryText));
-        const auto clipInk=owner.assetSkin()?ObjectPalette::ink(c.color.value_or(defaultColor),arrangeClipFillAlpha,arrangementCanvas):c.color&&juce::Colour(0xff000000|*c.color).getPerceivedBrightness()>.65f?juce::Colour(0xff16212a):juce::Colour(primaryText);g.setColour(clipInk);
+        auto r=clipRect(c);if(!r.intersects(getLocalBounds().toFloat()))continue;
+        const bool selected=c.id==owner.selectedClip||owner.selectedClips.contains(c.id.value);
+        const auto mutedColor=juce::Colour(0xff63676b);
+        const auto clipOutline=c.muted?(selected?juce::Colour(primaryText):juce::Colour(secondaryText))
+                                      :(selected?owner.selectionColour():juce::Colour(outline));
+        if(clipInCollapsedFolder(c)){
+            const auto track=std::find_if(p->tracks.begin(),p->tracks.end(),[&](const auto& item){return item.id==c.track;});
+            const auto color=c.color.value_or(track->color.value_or(ObjectPalette::defaultClip));
+            g.setColour((c.muted?mutedColor:juce::Colour(0xff000000|color)).withAlpha(selected?.85f:.55f));g.fillRoundedRectangle(r,2.f);
+            g.setColour(clipOutline.withAlpha(selected?1.f:.65f));
+            g.drawRoundedRectangle(r.reduced(.25f),2.f,selected?1.f:.5f);
+            if(c.muted)drawClipMute(g,r,juce::Colour(primaryText));
+            continue;
+        }
+        g.setColour((c.muted?mutedColor:juce::Colour(0xff000000|c.color.value_or(defaultColor))).withAlpha(arrangeClipFillAlpha));g.fillRoundedRectangle(r,cornerRadius);if(selected){g.setColour((c.muted?juce::Colours::white:owner.selectionColour()).withAlpha(.10f));g.fillRoundedRectangle(r,cornerRadius);}g.setColour(clipOutline);g.drawRoundedRectangle(r.reduced(.5f),cornerRadius,borderWidth);g.setColour(juce::Colour(primaryText));
+        const auto clipInk=c.muted?juce::Colour(primaryText):owner.assetSkin()?ObjectPalette::ink(c.color.value_or(defaultColor),arrangeClipFillAlpha,arrangementCanvas):c.color&&juce::Colour(0xff000000|*c.color).getPerceivedBrightness()>.65f?juce::Colour(0xff16212a):juce::Colour(primaryText);g.setColour(clipInk);
         if(owner.assetSkin()){
             juce::Graphics::ScopedSaveState clipScope(g);g.reduceClipRegion(r.toNearestInt().reduced(1));
             const auto clipHeader=r.withHeight(20);g.setColour(clipInk.withAlpha(.08f));g.fillRect(clipHeader);
@@ -2303,7 +2419,7 @@ void Arrangement::paint(juce::Graphics& g){g.fillAll(juce::Colour(arrangementCan
             if(title.getWidth()>12){g.setColour(clipInk);g.drawText(label(c.name)+(ghost?" [Copy]":""),title,juce::Justification::centredLeft,true);}
         }else g.drawText(label(c.name)+(ghost?" [Copy]":""),r.toNearestInt().withHeight(20).reduced(5,0),juce::Justification::left);
         if(ghost){g.setColour(juce::Colours::white);g.drawRoundedRectangle(r.reduced(1.f),cornerRadius,1.5f);g.setColour(juce::Colour(0xff8ac3ff));}
-        if(midi){g.saveState();g.reduceClipRegion(r.toNearestInt().reduced(1));for(const auto& n:midi->notes){const auto begin=std::max(n.start,midi->source_offset),end=std::min(n.start+n.length,midi->source_offset+midi->length);if(begin>=end)continue;const double total=static_cast<double>(time.to_samples(midi->start+midi->length)-time.to_samples(midi->start));const float x=r.getX()+static_cast<float>((time.to_samples(midi->start+begin-midi->source_offset)-time.to_samples(midi->start))/juce::jmax(1.,total)*r.getWidth());const float w=static_cast<float>((time.to_samples(midi->start+end-midi->source_offset)-time.to_samples(midi->start+begin-midi->source_offset))/juce::jmax(1.,total)*r.getWidth());const float y=r.getY()+25+(127-n.pitch)/127.f*juce::jmax(1.f,r.getHeight()-32);g.setColour(ObjectPalette::midiVelocityColour(n.velocity));g.fillRect(x,y,juce::jmax(2.f,w),3.f);}g.restoreState();continue;}
+        if(midi){g.saveState();g.reduceClipRegion(r.toNearestInt().reduced(1));for(const auto& n:midi->notes){const auto begin=std::max(n.start,midi->source_offset),end=std::min(n.start+n.length,midi->source_offset+midi->length);if(begin>=end)continue;const double total=static_cast<double>(time.to_samples(midi->start+midi->length)-time.to_samples(midi->start));const float x=r.getX()+static_cast<float>((time.to_samples(midi->start+begin-midi->source_offset)-time.to_samples(midi->start))/juce::jmax(1.,total)*r.getWidth());const float w=static_cast<float>((time.to_samples(midi->start+end-midi->source_offset)-time.to_samples(midi->start+begin-midi->source_offset))/juce::jmax(1.,total)*r.getWidth());const float y=r.getY()+25+(127-n.pitch)/127.f*juce::jmax(1.f,r.getHeight()-32);g.setColour(c.muted?juce::Colour(secondaryText):ObjectPalette::midiVelocityColour(n.velocity));g.fillRect(x,y,juce::jmax(2.f,w),3.f);}g.restoreState();if(c.muted)drawClipMute(g,r,clipInk);continue;}
         const auto& waveClip=stretching?stretchDrag->original:c;
         const auto* wave=owner.app.clip_waveform(waveClip);
         const bool pending=!wave&&waveClip.stretch&&!mrs::stretch::neutral(waveClip.stretch->parameters);
@@ -2317,9 +2433,9 @@ void Arrangement::paint(juce::Graphics& g){g.fillAll(juce::Colour(arrangementCan
             framesPerPixel/=waveClip.stretch->parameters.duration_ratio;
         }
         if(wave){
-            const auto waveInk=ObjectPalette::ink(c.color.value_or(defaultColor),1.f,arrangementCanvas);
+            const auto waveInk=c.muted?juce::Colour(primaryText):ObjectPalette::ink(c.color.value_or(defaultColor),1.f,arrangementCanvas);
             g.setColour(waveInk.withAlpha(pending?arrangeClipFillAlpha*.55f:arrangeClipFillAlpha));
-            drawWaveform(g,*wave,r.withTrimmedTop(22),waveOffset,framesPerPixel);
+            drawWaveform(g,*wave,r.withTrimmedTop(22),waveOffset,framesPerPixel,&c);
         }
         if(pending&&r.getWidth()>=100){
             const auto status=owner.app.stretch_status();
@@ -2327,10 +2443,29 @@ void Arrangement::paint(juce::Graphics& g){g.fillAll(juce::Colour(arrangementCan
             g.drawText(status.busy?label(status.message):juce::String("Time / pitch not ready"),r.toNearestInt().reduced(4).removeFromBottom(16),juce::Justification::centredLeft,true);
         }
         if(araDropClip&&c.id==*araDropClip){g.setColour(owner.selectionColour());g.drawRoundedRectangle(r.reduced(2.f),cornerRadius,2.f);g.drawText("ARA 2",r.toNearestInt().reduced(6).removeFromBottom(20),juce::Justification::centredRight);}
-        if(r.getWidth()>=24){const auto width=r.getWidth();const auto inWidth=static_cast<float>(static_cast<double>(c.fade_in)/c.length*width),outWidth=static_cast<float>(static_cast<double>(c.fade_out)/c.length*width);g.setColour(clipInk.withAlpha(.8f));
-            if(c.fade_in)g.drawLine(r.getX(),r.getBottom()-2,r.getX()+inWidth,r.getY()+26,1.f);if(c.fade_out)g.drawLine(r.getRight()-outWidth,r.getY()+26,r.getRight(),r.getBottom()-2,1.f);
-            if(c.id==owner.selectedClip||owner.selectedClips.contains(c.id.value)){const auto maxWidth=juce::jmax(6.f,width-6);g.fillRect(r.getX()+juce::jlimit(6.f,maxWidth,inWidth)-3,r.getY()+23,6.f,6.f);g.fillRect(r.getRight()-juce::jlimit(6.f,maxWidth,outWidth)-3,r.getY()+23,6.f,6.f);}}
+        if(r.getWidth()>=24){
+            const bool showHandles=c.id==owner.selectedClip||owner.selectedClips.contains(c.id.value);
+            g.setColour(clipInk.withAlpha(.8f));
+            for(const bool right:{false,true}){
+                const FadeGeometry fade(c,r,right);
+                if(fade.width>0.f){
+                    juce::Path curvePath;
+                    curvePath.startNewSubPath(fade.point(0.f));
+                    for(int i=1;i<=24;++i)curvePath.lineTo(fade.point(static_cast<float>(i)/24.f));
+                    g.strokePath(curvePath,juce::PathStrokeType(1.f));
+                }
+                if(showHandles){
+                    const auto handle=fade.lengthHandle();
+                    g.fillRect(handle.x-3.f,handle.y-3.f,6.f,6.f);
+                    if(!owner.standaloneLive&&fade.shapeVisible()){
+                        const auto knob=fade.point(.5f);
+                        g.fillEllipse(knob.x-3.5f,knob.y-3.5f,7.f,7.f);
+                    }
+                }
+            }
+        }
 
+        if(c.muted)drawClipMute(g,r,clipInk);
     }
     if(selectedAudioRange&&selectedAudioRange->revision==owner.app.services().projects->state().revision)for(const auto& c:p->clips)if(c.id==selectedAudioRange->clip){auto r=clipRect(c);r.setX(r.getX()+static_cast<float>(selectedAudioRange->offset/static_cast<double>(p->sample_rate)*pixelsPerSecond));r.setWidth(static_cast<float>(selectedAudioRange->length/static_cast<double>(p->sample_rate)*pixelsPerSecond));g.setColour(owner.selectionColour().withAlpha(.24f));g.fillRect(r);}
     if(transcriptionDrop&&drag&&dragTrack){auto preview=*drag;preview.track=*dragTrack;preview.start=dragStart;const auto placement=transcriptionRange(drag->id);preview.length=placement.range_length.value_or(drag->length);const auto r=clipRect(preview);g.setColour(owner.selectionColour().withAlpha(.18f));g.fillRoundedRectangle(r,4);g.setColour(owner.selectionColour());g.drawRoundedRectangle(r,4,1.5f);g.drawText(juce::String::fromUTF8("MIDI · Convert stem"),r.toNearestInt().reduced(8),juce::Justification::centredLeft);}
@@ -2350,8 +2485,8 @@ void Arrangement::paint(juce::Graphics& g){g.fillAll(juce::Colour(arrangementCan
         }
     }
     {juce::Graphics::ScopedSaveState save(g);g.reduceClipRegion(juce::Rectangle<int>(left,headerHeight(),getWidth()-left,getHeight()-headerHeight()));for(const auto& rect:midiDropRects()){g.setColour(owner.selectionColour().withAlpha(.25f));g.fillRoundedRectangle(rect,cornerRadius);g.setColour(owner.selectionColour().withAlpha(.8f));g.drawRoundedRectangle(rect.reduced(.5f),cornerRadius,1.f);g.drawText("MIDI",rect.toNearestInt().withHeight(20).reduced(5,0),juce::Justification::left);}}
-    for(const auto& c:owner.recordingPreview){auto r=clipRect(c);g.setColour(juce::Colour(0xff683741).withAlpha(.72f));g.fillRoundedRectangle(r,cornerRadius);g.setColour(juce::Colours::salmon);g.drawRoundedRectangle(r.reduced(.5f),cornerRadius,borderWidth);g.drawText("Recording MIDI",r.toNearestInt().withHeight(20).reduced(5,0),juce::Justification::left);g.saveState();g.reduceClipRegion(r.toNearestInt().reduced(1));for(const auto& n:c.midi->notes){const auto begin=std::max(n.start,c.midi->source_offset),end=std::min(n.start+n.length,c.midi->source_offset+c.midi->length);if(begin>=end)continue;const float x=static_cast<float>(left+static_cast<double>(time.to_samples(c.midi->start+begin-c.midi->source_offset))/p->sample_rate*pixelsPerSecond-horizontal);const float width=static_cast<float>(static_cast<double>(time.to_samples(c.midi->start+end-c.midi->source_offset)-time.to_samples(c.midi->start+begin-c.midi->source_offset))/p->sample_rate*pixelsPerSecond);g.fillRect(x,r.getY()+25+(127-n.pitch)/127.f*juce::jmax(1.f,r.getHeight()-32),juce::jmax(2.f,width),3.f);}g.restoreState();}
-    for(const auto& preview:owner.audioRecordingPreview){auto r=clipRect(preview.clip);g.setColour(juce::Colour(0xff683741).withAlpha(.72f));g.fillRoundedRectangle(r,cornerRadius);g.setColour(juce::Colours::salmon);g.drawRoundedRectangle(r.reduced(.5f),cornerRadius,borderWidth);g.drawText("Recording audio",r.toNearestInt().withHeight(20).reduced(5,0),juce::Justification::left);if(preview.waveform)drawRecordingWaveform(g,*preview.waveform,r.withTrimmedTop(22),p->sample_rate/pixelsPerSecond,static_cast<double>(preview.clip.source_offset));}
+    for(const auto& c:owner.recordingPreview){auto r=clipRect(c);g.setColour(juce::Colour(0xff683741).withAlpha(.72f));g.fillRoundedRectangle(r,cornerRadius);g.setColour(juce::Colours::salmon);g.drawRoundedRectangle(r.reduced(.5f),cornerRadius,borderWidth);if(clipInCollapsedFolder(c))continue;g.drawText("Recording MIDI",r.toNearestInt().withHeight(20).reduced(5,0),juce::Justification::left);g.saveState();g.reduceClipRegion(r.toNearestInt().reduced(1));for(const auto& n:c.midi->notes){const auto begin=std::max(n.start,c.midi->source_offset),end=std::min(n.start+n.length,c.midi->source_offset+c.midi->length);if(begin>=end)continue;const float x=static_cast<float>(left+static_cast<double>(time.to_samples(c.midi->start+begin-c.midi->source_offset))/p->sample_rate*pixelsPerSecond-horizontal);const float width=static_cast<float>(static_cast<double>(time.to_samples(c.midi->start+end-c.midi->source_offset)-time.to_samples(c.midi->start+begin-c.midi->source_offset))/p->sample_rate*pixelsPerSecond);g.fillRect(x,r.getY()+25+(127-n.pitch)/127.f*juce::jmax(1.f,r.getHeight()-32),juce::jmax(2.f,width),3.f);}g.restoreState();}
+    for(const auto& preview:owner.audioRecordingPreview){auto r=clipRect(preview.clip);g.setColour(juce::Colour(0xff683741).withAlpha(.72f));g.fillRoundedRectangle(r,cornerRadius);g.setColour(juce::Colours::salmon);g.drawRoundedRectangle(r.reduced(.5f),cornerRadius,borderWidth);if(clipInCollapsedFolder(preview.clip))continue;g.drawText("Recording audio",r.toNearestInt().withHeight(20).reduced(5,0),juce::Justification::left);if(preview.waveform)drawRecordingWaveform(g,*preview.waveform,r.withTrimmedTop(22),p->sample_rate/pixelsPerSecond,static_cast<double>(preview.clip.source_offset));}
     if(selecting){g.setColour((owner.assetSkin()?owner.selectionColour():juce::Colours::skyblue).withAlpha(.12f));g.fillRect(selectionBox);g.setColour(owner.assetSkin()?owner.selectionColour():juce::Colours::skyblue);g.drawRect(selectionBox,1.f);}
     g.restoreState();
 }
@@ -2427,7 +2562,7 @@ mrs::TranscriptionPlacement Arrangement::transcriptionRange(mrs::Id clip)const{
     mrs::TranscriptionPlacement p;if(selectedAudioRange&&selectedAudioRange->clip==clip&&selectedAudioRange->revision==owner.app.services().projects->state().revision){p.range_offset=selectedAudioRange->offset;p.range_length=selectedAudioRange->length;}return p;
 }
 void Arrangement::mouseDown(const juce::MouseEvent& e){
-    grabKeyboardFocus();rulerSeeking=false;fadeOriginal.reset();fadeStore.reset();shiftRemove=false;if(e.mods.isPopupMenu()){if(const auto id=clipAt(e.position))clipMenu(*id,e.getScreenPosition());return;}if(e.x<left||!e.mods.isLeftButtonDown())return;
+    grabKeyboardFocus();rulerSeeking=false;fadeDrag.reset();shiftRemove=false;if(e.mods.isPopupMenu()){if(const auto id=clipAt(e.position))clipMenu(*id,e.getScreenPosition());return;}if(e.x<left||!e.mods.isLeftButtonDown())return;
     if(e.y<headerHeight()){if(sections->isVisible()&&sections->getBounds().contains(e.getPosition())){const auto p=owner.project();const mrs::Timeline time(p->time,p->sample_rate);const auto sample=std::clamp<mrs::Sample>(static_cast<mrs::Sample>(std::llround((e.position.x-left+horizontal)*p->sample_rate/pixelsPerSecond)),0,mrs::max_sample);for(const auto& section:p->sections)if(time.to_samples(section.start)<=sample&&sample<time.to_samples(section.end)){owner.run([&]{owner.app.musical().seek_section(section.id);});break;}return;}if(e.y<20){
             if(e.mods.isShiftDown()&&!owner.standaloneLive){
                 if(!owner.app.recording()){
@@ -2462,12 +2597,18 @@ void Arrangement::mouseDown(const juce::MouseEvent& e){
             setMouseCursor(bracketCursor(edge>0,true));repaint();return;
         }
         copyDrag=e.mods.isAltDown();trim=copyDrag?0:edge;auto selection=owner.selectedClips;if(owner.selectedClip)selection.insert(owner.selectedClip->value);
-        shiftRemove=e.mods.isShiftDown()&&!copyDrag&&selection.contains(c->id.value);
+        const bool wasSelected=selection.contains(c->id.value);
+        shiftRemove=e.mods.isShiftDown()&&!copyDrag&&wasSelected;
         if(e.mods.isShiftDown())selection.insert(c->id.value);else if(!selection.contains(c->id.value))selection={c->id.value};
         owner.activateClip(c->id);owner.selectedClips=std::move(selection);if(owner.app.recording())return;
-        if(!c->midi&&!copyDrag&&!e.mods.isShiftDown()&&owner.app.engine()->state().playback!=mrs::PlaybackState::playing){const auto r=clipRect(*c);const auto width=r.getWidth();const auto xIn=r.getX()+juce::jlimit(6.f,juce::jmax(6.f,width-6),static_cast<float>(static_cast<double>(c->fade_in)/c->length*width));const auto xOut=r.getRight()-juce::jlimit(6.f,juce::jmax(6.f,width-6),static_cast<float>(static_cast<double>(c->fade_out)/c->length*width));
-            if(width>=24&&std::abs(e.position.y-(r.getY()+26))<=5&&(std::abs(e.position.x-xIn)<=5||std::abs(e.position.x-xOut)<=5)){
-                fadeOriginal=*c;fadeStore=owner.app.services().projects;fadeRight=std::abs(e.position.x-xOut)<std::abs(e.position.x-xIn);fadeInPreview=c->fade_in;fadeOutPreview=c->fade_out;drag.reset();dragGroup.clear();repaint();return;}}
+        if(!clipInCollapsedFolder(*c)&&!c->midi&&!copyDrag&&!e.mods.isShiftDown()&&
+           (!owner.standaloneLive||owner.app.engine()->state().playback!=mrs::PlaybackState::playing)){
+            if(const auto target=fadeHit(*c,clipRect(*c),e.position,wasSelected&&!owner.standaloneLive)){
+                fadeDrag=FadeDrag{*c,owner.app.services().projects,c->fade_in,c->fade_out,c->fade_curves,
+                                  target->right,target->shape,e.position.y};
+                drag.reset();dragGroup.clear();repaint();return;
+            }
+        }
 
         for(const auto& item:p->clips)if(owner.selectedClips.contains(item.id.value))dragGroup.push_back(item);
         drag=*c;const mrs::Timeline time(p->time,p->sample_rate);drag->start=mrs::clip_start(*c,time);drag->length=mrs::clip_end(*c,time)-drag->start;
@@ -2481,12 +2622,39 @@ void Arrangement::mouseDrag(const juce::MouseEvent& e){
     if(rulerLoop){updateRulerLoop(e.position.x);repaint();return;}
     if(stretchDrag){updateStretchDrag(e.position.x,owner.snap&&!e.mods.isShiftDown());repaint();return;}
     if(selectingAudioRange&&selectedAudioRange){for(const auto& c:owner.project()->clips)if(c.id==selectedAudioRange->clip){const auto end=std::clamp(sampleAt(e.position.x)-c.start,mrs::Sample{0},c.length);selectedAudioRange->offset=std::min(audioRangeAnchor,end);selectedAudioRange->length=std::max(mrs::Sample{1},std::abs(end-audioRangeAnchor));}repaint();return;}
-    if(drag&&!trim&&!drag->midi&&dragGroup.size()==1&&!owner.standaloneLive){const auto p=owner.project();const auto target=trackAt(e.position.y);if(e.x>=left&&target>=0&&target<static_cast<int>(p->tracks.size())&&p->tracks[static_cast<std::size_t>(target)].kind==mrs::TrackKind::instrument&&e.getDistanceFromDragStart()>=2){transcriptionDrop=true;dragTrack=p->tracks[static_cast<std::size_t>(target)].id;dragStart=sampleAt(e.position.x);dragMoved=true;setMouseCursor(juce::MouseCursor::CopyingCursor);setTooltip(juce::String::fromUTF8("Convert stem to MIDI · Instrument Track"));repaint();return;}transcriptionDrop=false;}
-    if(fadeOriginal){const auto r=clipRect(*fadeOriginal);const auto frames=static_cast<mrs::Sample>(std::llround(static_cast<double>(fadeRight?r.getRight()-e.position.x:e.position.x-r.getX())/static_cast<double>(juce::jmax(1.f,r.getWidth()))*static_cast<double>(fadeOriginal->length)));if(fadeRight)fadeOutPreview=std::clamp(frames,mrs::Sample{0},fadeOriginal->length);else fadeInPreview=std::clamp(frames,mrs::Sample{0},fadeOriginal->length);repaint();return;}if(rulerSeeking){if(e.x>=left&&e.y>=0&&e.y<20)owner.run([&]{owner.app.seek(seekSampleAt(e.position.x));});return;}if(selecting){selectionBox=juce::Rectangle<float>(selectionOrigin,e.position).getIntersection(juce::Rectangle<float>(static_cast<float>(left),static_cast<float>(headerHeight()),static_cast<float>(getWidth()-left),static_cast<float>(getHeight()-headerHeight())));owner.selectedClips=selectionBase;owner.selectedClip=selectionBase.empty()?std::nullopt:std::optional<mrs::Id>{mrs::Id{*selectionBase.begin()}};for(const auto& c:owner.project()->clips)if(clipRect(c).intersects(selectionBox)){owner.selectedClips.insert(c.id.value);if(!owner.selectedClip)owner.selectedClip=c.id;}repaint();return;}if(!drag)return;
+    if(drag&&!trim&&!drag->midi&&dragGroup.size()==1&&!owner.standaloneLive&&!clipInCollapsedFolder(*drag)){const auto p=owner.project();const auto target=trackAt(e.position.y);if(e.x>=left&&target>=0&&target<static_cast<int>(p->tracks.size())&&p->tracks[static_cast<std::size_t>(target)].kind==mrs::TrackKind::instrument&&e.getDistanceFromDragStart()>=2){transcriptionDrop=true;dragTrack=p->tracks[static_cast<std::size_t>(target)].id;dragStart=sampleAt(e.position.x);dragMoved=true;setMouseCursor(juce::MouseCursor::CopyingCursor);setTooltip(juce::String::fromUTF8("Convert stem to MIDI · Instrument Track"));repaint();return;}transcriptionDrop=false;}
+    if(fadeDrag){
+        auto& fade=*fadeDrag;
+        const auto rect=clipRect(fade.original);
+        auto& duration=fade.right?fade.out:fade.in;
+        auto& curve=fade.right?fade.curves.out:fade.curves.in;
+        const auto originalCurve=fade.right?fade.original.fade_curves.out:fade.original.fade_curves.in;
+        if(fade.shape){
+            constexpr auto full=mrs::FadeCurves::sine;
+            const auto middleRange=mrs::fade_curve_gain(.5f,full)-mrs::fade_curve_gain(.5f,-full);
+            const FadeGeometry geometry(fade.original,rect,fade.right);
+            const float limit=static_cast<float>(full);
+            const float units=2.f*limit/(middleRange*juce::jmax(1.f,geometry.height()));
+            const float value=static_cast<float>(originalCurve)+(fade.originY-e.position.y)*units;
+            curve=juce::roundToInt(juce::jlimit(-limit,limit,value));
+        }else{
+            const auto pixels=static_cast<double>(fade.right?rect.getRight()-e.position.x:e.position.x-rect.getX());
+            const auto fraction=std::clamp(pixels/juce::jmax(1.,static_cast<double>(rect.getWidth())),0.,1.);
+            duration=static_cast<mrs::Sample>(std::llround(fraction*static_cast<double>(fade.original.length)));
+            const auto originalDuration=fade.right?fade.original.fade_out:fade.original.fade_in;
+            const auto defaultCurve=owner.standaloneLive?0:mrs::FadeCurves::sine;
+            curve=duration?(originalDuration?originalCurve:defaultCurve):0;
+        }
+        repaint();return;
+    }
+    if(rulerSeeking){if(e.x>=left&&e.y>=0&&e.y<20)owner.run([&]{owner.app.seek(seekSampleAt(e.position.x));});return;}if(selecting){selectionBox=juce::Rectangle<float>(selectionOrigin,e.position).getIntersection(juce::Rectangle<float>(static_cast<float>(left),static_cast<float>(headerHeight()),static_cast<float>(getWidth()-left),static_cast<float>(getHeight()-headerHeight())));owner.selectedClips=selectionBase;owner.selectedClip=selectionBase.empty()?std::nullopt:std::optional<mrs::Id>{mrs::Id{*selectionBase.begin()}};for(const auto& c:owner.project()->clips)if(clipRect(c).intersects(selectionBox)){owner.selectedClips.insert(c.id.value);if(!owner.selectedClip)owner.selectedClip=c.id;}repaint();return;}if(!drag)return;
     const auto p=owner.project();const mrs::Timeline time(p->time,p->sample_rate);auto delta=static_cast<mrs::Sample>((e.x-dragX)/pixelsPerSecond*p->sample_rate);if(trim){updateTrim(delta,owner.snap&&!e.mods.isShiftDown());repaint();return;}if(!trim){mrs::Sample low=-mrs::max_sample,high=mrs::max_sample;for(const auto& c:dragGroup){const auto start=mrs::clip_start(c,time);low=std::max(low,-start);high=std::min(high,mrs::max_sample-mrs::clip_end(c,time));}delta=std::clamp(delta,low,high);if(owner.snap&&!e.mods.isShiftDown()){const auto snapped=sampleAt(static_cast<float>(left+static_cast<double>(drag->start+delta)/p->sample_rate*pixelsPerSecond-horizontal));delta=std::clamp(snapped-drag->start,low,high);}}dragStart=juce::jmax<mrs::Sample>(0,drag->start+delta);
-    const auto anchor=std::find_if(p->tracks.begin(),p->tracks.end(),[&](const auto& t){return t.id==drag->track;});if(anchor==p->tracks.end()){keyPressed(juce::KeyPress(juce::KeyPress::escapeKey));return;}const int targetIndex=trackAt(e.position.y);if(targetIndex<0)return;
+    dragMoved=dragMoved||std::abs(e.x-dragX)>=2;
+    if(clipInCollapsedFolder(*drag)){repaint();return;}
+
+    const auto anchor=std::find_if(p->tracks.begin(),p->tracks.end(),[&](const auto& t){return t.id==drag->track;});if(anchor==p->tracks.end()){keyPressed(juce::KeyPress(juce::KeyPress::escapeKey));return;}const int targetIndex=trackAt(e.position.y);if(targetIndex<0){repaint();return;}
     // A folder's Bus row is a channel, not a clip lane: keep the last valid target.
-    if(targetIndex<static_cast<int>(p->tracks.size())&&p->tracks[static_cast<std::size_t>(targetIndex)].kind==mrs::TrackKind::bus)return;int wanted=targetIndex-static_cast<int>(anchor-p->tracks.begin()),low=0,high=static_cast<int>(p->tracks.size())-1;if(!dragGroup.empty()){low=-static_cast<int>(p->tracks.size());high=static_cast<int>(p->tracks.size());for(const auto& c:dragGroup){const auto t=std::find_if(p->tracks.begin(),p->tracks.end(),[&](const auto& item){return item.id==c.track;});const int at=static_cast<int>(t-p->tracks.begin());low=std::max(low,-at);high=std::min(high,static_cast<int>(p->tracks.size())-1-at);}}dragTrackDelta=std::clamp(wanted,low,high);dragTrack=p->tracks[static_cast<std::size_t>(static_cast<int>(anchor-p->tracks.begin())+dragTrackDelta)].id;dragMoved=dragMoved||std::abs(e.x-dragX)>=2||dragTrackDelta!=0;repaint();
+    if(targetIndex<static_cast<int>(p->tracks.size())&&p->tracks[static_cast<std::size_t>(targetIndex)].kind==mrs::TrackKind::bus){repaint();return;}int wanted=targetIndex-static_cast<int>(anchor-p->tracks.begin()),low=0,high=static_cast<int>(p->tracks.size())-1;if(!dragGroup.empty()){low=-static_cast<int>(p->tracks.size());high=static_cast<int>(p->tracks.size());for(const auto& c:dragGroup){const auto t=std::find_if(p->tracks.begin(),p->tracks.end(),[&](const auto& item){return item.id==c.track;});const int at=static_cast<int>(t-p->tracks.begin());low=std::max(low,-at);high=std::min(high,static_cast<int>(p->tracks.size())-1-at);}}dragTrackDelta=std::clamp(wanted,low,high);dragTrack=p->tracks[static_cast<std::size_t>(static_cast<int>(anchor-p->tracks.begin())+dragTrackDelta)].id;dragMoved=dragMoved||std::abs(e.x-dragX)>=2||dragTrackDelta!=0;repaint();
 }
 void Arrangement::mouseUp(const juce::MouseEvent& e){
     if(rulerLoop){
@@ -2520,7 +2688,15 @@ void Arrangement::mouseUp(const juce::MouseEvent& e){
     }
 #endif
 
-    if(fadeOriginal){const auto original=*fadeOriginal;const auto store=fadeStore;const auto in=fadeInPreview,out=fadeOutPreview;fadeOriginal.reset();fadeStore.reset();owner.run([&]{if(owner.app.services().projects!=store)throw std::runtime_error("Project changed; retry fade");owner.app.set_clip_fades(original,in,out);});repaint();return;}
+    if(fadeDrag){
+        auto fade=std::move(*fadeDrag);
+        fadeDrag.reset();
+        owner.run([&]{
+            if(owner.app.services().projects!=fade.store)throw std::runtime_error("Project changed; retry fade");
+            owner.app.set_clip_fades(fade.original,fade.in,fade.out,fade.curves);
+        });
+        repaint();return;
+    }
     if(drag&&shiftRemove&&!dragMoved&&std::abs(e.x-dragX)<2){owner.selectedClips.erase(drag->id.value);owner.selectedClip=owner.selectedClips.empty()?std::nullopt:std::optional<mrs::Id>{mrs::Id{*owner.selectedClips.begin()}};drag.reset();dragGroup.clear();shiftRemove=false;repaint();return;}
     shiftRemove=false;
     if(rulerSeeking){rulerSeeking=false;return;}
@@ -2540,13 +2716,49 @@ bool Arrangement::keyPressed(const juce::KeyPress& key){if(key.getKeyCode()!=juc
 if(owner.separationJob)owner.separationJob->cancel();
 #endif
 cancelGesture();return true;}
-void Arrangement::cancelGesture(){rulerLoop.reset();stretchDrag.reset();transcriptionDrop=false;selectingAudioRange=false;rulerSeeking=false;fadeOriginal.reset();fadeStore.reset();shiftRemove=false;setMouseCursor(juce::MouseCursor::NormalCursor);drag.reset();dragTrack.reset();dragGroup.clear();copyDrag=false;dragMoved=false;selecting=false;selectionBox={};repaint();}
+void Arrangement::cancelGesture(){rulerLoop.reset();stretchDrag.reset();transcriptionDrop=false;selectingAudioRange=false;rulerSeeking=false;fadeDrag.reset();shiftRemove=false;setMouseCursor(juce::MouseCursor::NormalCursor);drag.reset();dragTrack.reset();dragGroup.clear();copyDrag=false;dragMoved=false;selecting=false;selectionBox={};repaint();}
 void Arrangement::focusLost(FocusChangeType){cancelGesture();}
-void Arrangement::wheel(float delta,juce::ModifierKeys mods,float x){if(rulerLoop||stretchDrag)return;if(mods.isCtrlDown()){if(mods.isShiftDown()){const auto before=static_cast<mrs::Sample>(std::clamp((x-left+horizontal)/pixelsPerSecond*owner.project()->sample_rate,0.,static_cast<double>(mrs::max_sample)));pixelsPerSecond=juce::jlimit(.1,2400.,pixelsPerSecond*std::pow(1.25,delta*4));horizontal=juce::jmax(0.,static_cast<double>(before)/owner.project()->sample_rate*pixelsPerSecond-(x-left));}
-    else {const float before=(vertical+getHeight()/2.f-headerHeight())/trackHeight;trackHeight=juce::jlimit(40,360,trackHeight+static_cast<int>(delta*96));vertical=juce::jmax(0.f,before*trackHeight-(getHeight()/2.f-headerHeight()));rebuildFolderLayout();}}
-    else if(mods.isShiftDown())horizontal=juce::jmax(0.,horizontal-delta*160);else vertical=juce::jmax(0.f,vertical-delta*128);
-    resized();repaint();}
-void Arrangement::mouseWheelMove(const juce::MouseEvent& e,const juce::MouseWheelDetails& w){wheel(w.deltaY,e.mods,e.position.x);}
+void Arrangement::wheel(float delta,juce::ModifierKeys mods,float x,float y){
+    if(rulerLoop||stretchDrag)return;
+    if(mods.isCtrlDown()&&mods.isShiftDown()){
+        const auto before=static_cast<mrs::Sample>(std::clamp((x-left+horizontal)/pixelsPerSecond*owner.project()->sample_rate,0.,static_cast<double>(mrs::max_sample)));
+        pixelsPerSecond=juce::jlimit(.1,2400.,pixelsPerSecond*std::pow(1.25,delta*4));
+        horizontal=juce::jmax(0.,static_cast<double>(before)/owner.project()->sample_rate*pixelsPerSecond-(x-left));
+    }else if(mods.isCtrlDown()){
+        const int nextHeight=juce::jlimit(40,360,trackHeight+static_cast<int>(delta*96));
+        if(nextHeight==trackHeight)return;
+
+        const float cursorY=juce::jlimit(0.f,static_cast<float>(juce::jmax(0,getHeight()-headerHeight()-1)),y-headerHeight());
+        const float anchor=vertical+cursorY;
+        // Folder rows can be fixed-height headers or taller than a track.
+        // Capture the offset within the actual row before rebuilding the layout.
+        const auto folder=std::find_if(folderRows.begin(),folderRows.end(),[anchor](const auto& row){
+            return anchor>=row.y&&anchor<row.y+row.height;
+        });
+        const auto folderIndex=static_cast<std::size_t>(folder-folderRows.begin());
+        const bool inFolder=folder!=folderRows.end();
+        const int track=inFolder?-1:trackAt(cursorY+headerHeight());
+        const bool inTrack=track>=0&&track<static_cast<int>(trackPositions.size());
+        const int rowTop=inFolder?folder->y:inTrack?trackY(track):contentHeight;
+        const int rowHeight=inFolder?folder->height:inTrack?trackHeight:1;
+        const float offset=(anchor-rowTop)/rowHeight;
+
+        trackHeight=nextHeight;
+        rebuildFolderLayout();
+        const int nextTop=inFolder?folderRows[folderIndex].y:inTrack?trackY(track):contentHeight;
+        const int nextRowHeight=inFolder?folderRows[folderIndex].height:inTrack?trackHeight:1;
+        vertical=nextTop+offset*nextRowHeight-cursorY;
+    }else if(mods.isShiftDown()){
+        horizontal=juce::jmax(0.,horizontal-delta*160);
+    }else{
+        // A zoom can leave space after the last row. Regular scrolling can
+        // move back from there without snapping or adding more empty space.
+        const auto bottom=static_cast<float>(juce::jmax(0,contentHeight-juce::jmax(0,getHeight()-headerHeight())));
+        vertical=juce::jlimit(0.f,juce::jmax(bottom,vertical),vertical-delta*128);
+    }
+    resized();repaint();
+}
+void Arrangement::mouseWheelMove(const juce::MouseEvent& e,const juce::MouseWheelDetails& w){wheel(w.deltaY,e.mods,e.position.x,e.position.y);}
 void Arrangement::mouseDoubleClick(const juce::MouseEvent& e){
     if(stretchDrag||owner.knifeMode||!e.mods.isLeftButtonDown())return;
     drag.reset();dragTrack.reset();dragGroup.clear();
@@ -2633,9 +2845,12 @@ void Arrangement::filesDropped(const juce::StringArray& files,int x,int y){
     std::vector<DropWave> waves;{std::lock_guard lock(dropMutex);if(files==dropFiles)waves=dropWaves;}
     fileDragExit(files);owner.run([&]{
     if(!isInterestedInFileDrag(files)||y<headerHeight())throw std::runtime_error("Drop WAV or MIDI files below the ruler");
+    if(juce::File(files[0]).hasFileExtension("mid;midi")){
+        owner.importMidiFiles(files,midiDropTarget(y),midiDropTick(x));
+        return;
+    }
     std::vector<std::filesystem::path> paths;for(const auto& file:files)paths.push_back(path(juce::File(file)));
-    if(juce::File(files[0]).hasFileExtension("mid;midi")){const auto tick=midiDropTick(x);owner.closeEditors();const auto clips=owner.app.import_midi(paths,midiDropTarget(y),tick);owner.activateClip(clips.front());}
-    else {std::optional<mrs::Id> target;const int at=trackAt(static_cast<float>(y));if(at>=0&&at<static_cast<int>(owner.project()->tracks.size()))target=owner.project()->tracks[static_cast<std::size_t>(at)].id;
+    {std::optional<mrs::Id> target;const int at=trackAt(static_cast<float>(y));if(at>=0&&at<static_cast<int>(owner.project()->tracks.size()))target=owner.project()->tracks[static_cast<std::size_t>(at)].id;
         const auto start=x<left?0:sampleAt(static_cast<float>(x));owner.closeEditors();owner.app.queue_wav_import(paths,target,start);
         pendingWavDrop_=PendingWavDrop{owner.app.services().projects,owner.app.wav_import_status().revision,target,start,files,std::move(waves)};}
     owner.refresh(true);
@@ -2840,7 +3055,16 @@ void Desktop::toggleInsertPower(std::optional<mrs::Id> target){
     app.set_inserts(target,std::move(effects));insertPowerRecall[key]=std::move(recall);editorGeneration=app.insert_generation();refresh(true);
 }
 void Desktop::addPlugin(std::optional<mrs::Id> target,std::size_t i,std::optional<std::size_t> position){run([&]{if(i>=catalog.size())throw std::runtime_error("Unknown browser plugin");auto effects=chain(target);if(effects.size()>=8)throw std::runtime_error("Insert chain supports up to eight effects");closeEditors();const auto& p=catalog[i];mrs::NativeInsert n;n.id=mrs::new_id();n.kind=mrs::InsertKind::vst3;n.plugin_name=p.name;n.plugin_path=p.path;n.class_id=p.class_id;effects.insert(effects.begin()+static_cast<std::ptrdiff_t>(std::min(position.value_or(effects.size()),effects.size())),n);applyChain(target,std::move(effects));openInsert(target,n.id);});}
-void Desktop::importMidiFiles(const juce::StringArray& files,std::optional<mrs::Id> target,mrs::Tick tick){std::vector<std::filesystem::path> paths;for(const auto& file:files)paths.push_back(path(juce::File(file)));closeEditors();const auto clips=app.import_midi(paths,target,tick);activateClip(clips.front());refresh(true);}
+void Desktop::importMidiFiles(const juce::StringArray& files,std::optional<mrs::Id> target,mrs::Tick tick){
+    std::vector<std::filesystem::path> paths;
+    for(const auto& file:files)paths.push_back(path(juce::File(file)));
+    const auto trackCount=project()->tracks.size();
+    const auto clips=app.import_midi(paths,target,tick);
+    // MIDI import retains existing insert chains, including the drag source.
+    // Reconcile appended rows before clip activation triggers a normal refresh.
+    if(project()->tracks.size()!=trackCount)refresh(true,true);
+    activateClip(clips.front());
+}
 void Desktop::addInstrument(std::size_t i){run([&]{
     if(i>=catalog.size())throw std::runtime_error("Unknown browser plugin");
     const auto& plugin=catalog[i];mrs::NativeInsert insert;insert.id=mrs::new_id();insert.kind=mrs::InsertKind::vst3;

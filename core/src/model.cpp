@@ -192,6 +192,7 @@ void Project::validate() const {
         require(!r.source_clip.value.empty()&&text(r.source_clip.value,128)&&!r.source.empty()&&text(r.source,32768)&&digest(r.source_sha256),"Invalid separation source");
         require(!r.model.empty()&&text(r.model,128)&&!r.model_version.empty()&&text(r.model_version,128)&&!r.provenance.empty()&&text(r.provenance,65536),"Invalid separation provenance");
         require(r.source_rate>=8000&&r.source_rate<=96000&&r.sample_rate>=8000&&r.sample_rate<=96000&&r.source_offset>=0&&r.source_offset<=max_sample&&r.source_frames>0&&r.source_frames<=max_sample-r.source_offset,"Invalid separation source range");
+        require(r.fade_curves.valid()&&(r.fade_in||!r.fade_curves.in)&&(r.fade_out||!r.fade_curves.out),"Invalid separation fade curve");
         require(r.start>=0&&r.start<=max_sample&&r.frames>0&&r.frames<=max_sample-r.start&&r.fade_in>=0&&r.fade_out>=0&&r.fade_in<=r.frames&&r.fade_out<=r.frames,"Invalid separation placement");
         require(r.manifest.role=="manifest"&&(!r.stems.empty()&&r.stems.size()<=53),"Unsupported separation outputs");
         std::set<std::string> roles,files;
@@ -296,7 +297,7 @@ void Project::validate() const {
         if (clip.midi) {
             const auto& m=*clip.midi;
             require(channels.at(clip.track.value)->kind==TrackKind::instrument,"MIDI clip requires an instrument track");
-            require(!clip.stretch&&clip.fade_in==0&&clip.fade_out==0&&clip.start==0 && clip.length==1 && clip.source_offset==0 && clip.source.empty(),"MIDI clip sample fields must be defaults");
+            require(!clip.stretch&&clip.fade_in==0&&clip.fade_out==0&&clip.fade_curves==FadeCurves{}&&clip.start==0 && clip.length==1 && clip.source_offset==0 && clip.source.empty(),"MIDI clip sample fields must be defaults");
             require(m.start>=0 && m.start<=max_tick && m.length>0 && m.length<=max_tick-m.start,"invalid MIDI clip range");
             require(m.source_offset>=0 && m.source_offset<=max_tick-m.length,"invalid MIDI source offset");
             midi_notes+=m.notes.size();
@@ -309,6 +310,7 @@ void Project::validate() const {
         require(clip.start >= 0 && clip.start <= max_sample, "invalid clip start");
         require(clip.length > 0 && clip.length <= max_sample - clip.start, "invalid clip length");
         require(clip.fade_in>=0&&clip.fade_out>=0&&clip.fade_in<=clip.length&&clip.fade_out<=clip.length,"invalid audio fade duration");
+        require(clip.fade_curves.valid()&&(clip.fade_in||!clip.fade_curves.in)&&(clip.fade_out||!clip.fade_curves.out),"invalid audio fade curve");
         validate_audio_stretch(clip);
         require(!clip.stretch||std::none_of(ara_bindings.begin(),ara_bindings.end(),[&](const auto& b){return b.source==clip.source;}),"Detach native time / pitch before attaching ARA processing");
         require(clip.source_offset >= 0 && clip.source_offset <= max_sample - audio_source_span(clip),

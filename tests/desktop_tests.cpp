@@ -1083,8 +1083,15 @@ void clip_edits() {
     {Directory fadeDir;const auto sourceFile=fadeDir.path/"Fades.wav";wav(sourceFile);Application faded;faded.new_project(44100);faded.import_wavs({sourceFile});const auto first=faded.services().projects->state().project->clips.front();const auto second=faded.duplicate_clip(first.id);
         faded.connect(std::make_unique<ManualDevice>(),{0,44100,128,{}, {0,1}});const auto generation=faded.insert_generation();
         std::array<float,256> baselineFade{},scratchFade{},renderedFade{};faded.play();faded.engine()->process(nullptr,baselineFade.data(),128);faded.stop();faded.engine()->process(nullptr,scratchFade.data(),128);
-        faded.set_clip_fades(first,32,64);CHECK(faded.services().projects->state().project->clips.front().fade_out==64&&faded.insert_generation()==generation);faded.play();faded.engine()->process(nullptr,renderedFade.data(),128);CHECK(baselineFade[0]!=0&&renderedFade[0]==0&&std::abs(renderedFade[62]-baselineFade[62])<1e-6f);faded.stop();faded.engine()->process(nullptr,renderedFade.data(),128);CHECK(faded.history_preserves_plugins(false)&&faded.undo());CHECK(faded.redo());
+        faded.set_clip_fades(first,32,64);CHECK(faded.services().projects->state().project->clips.front().fade_out==64&&faded.insert_generation()==generation);faded.play();faded.engine()->process(nullptr,renderedFade.data(),128);CHECK(baselineFade[0]!=0&&renderedFade[0]==0&&std::abs(renderedFade[62]-baselineFade[62])<1e-6f);
+        CHECK(std::abs(renderedFade[30]-baselineFade[30]*std::sin(15.f/31.f*1.570796327f))<1e-6f);faded.stop();faded.engine()->process(nullptr,renderedFade.data(),128);CHECK(faded.history_preserves_plugins(false)&&faded.undo());CHECK(faded.redo());
         rejects([&]{faded.set_clip_fades(first,2,3);});const auto current=faded.services().projects->state().project->clips.front();const auto revision=faded.services().projects->state().revision;faded.set_clip_fades(current,32,64);CHECK(faded.services().projects->state().revision==revision);
+        CHECK(current.fade_curves==(FadeCurves{100,100}));
+        faded.set_clip_fades(current,32,64,FadeCurves{-100,40});
+        const auto curved=faded.services().projects->state().project->clips.front();
+        CHECK(curved.fade_curves==(FadeCurves{-100,40})&&faded.insert_generation()==generation);
+        CHECK(faded.history_preserves_plugins(false)&&faded.undo()&&faded.services().projects->state().project->clips.front()==current);
+        CHECK(faded.redo()&&faded.services().projects->state().project->clips.front()==curved);
         faded.rename_clips({second,first.id},"Verse");CHECK(faded.services().projects->state().project->clips.front().name=="Verse 01"&&faded.services().projects->state().project->clips.back().name=="Verse 02");CHECK(faded.history_preserves_plugins(false)&&faded.undo()&&faded.insert_generation()==generation);CHECK(faded.redo());
         faded.save_project(fadeDir.path/"Fades.mrsproject");const auto saved=faded.snapshot().project;faded.open_project(fadeDir.path/"Fades.mrsproject");CHECK(*faded.services().projects->state().project==saved);const auto raw=audio::load_wav(sourceFile);CHECK(raw.frames()==first.length);
     }
@@ -1331,10 +1338,72 @@ void recording() {
     const auto count = app.services().projects->state().project->clips.size();
     app.start_recording(dir.path/"Empty.wav"); CHECK(!app.stop_recording());
     CHECK(app.services().projects->state().project->clips.size() == count && !std::filesystem::exists(dir.path/"Empty.wav"));
-    app.services().transport->set_loop(LoopRange{0,2000});
-    app.engine()->process(input.data(),output.data(),128);
-    rejects([&] { app.start_recording(dir.path/"Loop.wav"); });
-    app.services().transport->set_loop({}); app.engine()->process(input.data(),output.data(),128);
+    {
+        Application loop_app;
+        loop_app.new_project(44100);
+        const auto mic=loop_app.add_audio_track("Loop audio");
+        const auto keys=loop_app.add_instrument_track("Loop MIDI");
+        loop_app.set_track_input(mic,0);
+        loop_app.set_track_armed(mic,true);
+        loop_app.set_midi_input(keys,"fixture:unavailable",-1,false);
+        loop_app.set_track_armed(keys,true);
+        loop_app.connect(std::make_unique<ManualDevice>(),{0,44100,128,{0},{0,1}});
+        const LoopRange record_loop{1000,1230}; // two wraps, both inside a device block
+        loop_app.seek(1100);
+        loop_app.services().transport->set_loop(record_loop);
+        std::array<float,128> loop_input{};
+        std::array<float,256> loop_output{};
+        loop_app.engine()->process(loop_input.data(),loop_output.data(),128);
+        const auto destination=dir.path/"Loop.wav";
+        loop_app.start_recording(destination);
+        const auto engine=loop_app.engine();
+        const auto generation=engine->midi_generation();
+        using processing::MidiKind;
+        std::array<float,512> captured_input{};
+        for (int block=0;block<4;++block) {
+            const auto kind=block%2==0?MidiKind::note_on:MidiKind::note_off;
+            CHECK(engine->enqueue_live_midi({generation,1,{0,kind,0,static_cast<std::uint8_t>(60+block/2),100}}));
+            loop_input.fill(static_cast<float>(block+1)/8);
+            for (std::size_t f=0;f<loop_input.size();++f)
+                captured_input[static_cast<std::size_t>(block)*loop_input.size()+f]=loop_input[f];
+            engine->process(loop_input.data(),loop_output.data(),128);
+            loop_app.poll();
+            CHECK(loop_app.recording()&&engine->state().loop==record_loop);
+        }
+        CHECK(engine->state().sample==1052);
+        const auto preview=loop_app.midi_recording_preview();
+        CHECK(preview.size()==1&&preview.front().midi->notes.size()==2);
+        CHECK(loop_app.stop_recording()&&engine->state().loop==record_loop);
+        CHECK(loop_app.recording_error().empty());
+        const auto recorded_project=*loop_app.services().projects->state().project;
+        CHECK(recorded_project.clips.size()==3);
+        const auto& newest=recorded_project.clips[0];
+        const auto& previous=recorded_project.clips[1];
+        CHECK(newest.start==record_loop.start&&newest.length==52);
+        CHECK(previous.start==newest.start+newest.length&&previous.length==178);
+        const auto& midi=*recorded_project.clips[2].midi;
+        const Timeline time(recorded_project.time,recorded_project.sample_rate);
+        CHECK(midi.start==time.to_ticks(record_loop.start)&&midi.length==time.to_ticks(record_loop.end)-midi.start);
+        CHECK(midi.notes.size()==2&&midi.notes[0].pitch==60&&midi.notes[1].pitch==61);
+        CHECK(midi.notes[1].start==time.to_ticks(1026)-midi.start);
+        const auto wave=audio::load_wav(destination);
+        CHECK(wave.frames()==460);
+        CHECK(std::equal(wave.samples.begin()+newest.source_offset,wave.samples.begin()+newest.source_offset+newest.length,
+            captured_input.begin()+460,captured_input.end()));
+        const auto previous_start=previous.source_offset-newest.length;
+        CHECK(std::equal(wave.samples.begin()+previous_start,wave.samples.begin()+previous_start+230,
+            captured_input.begin()+230,captured_input.begin()+460));
+        CHECK(loop_app.undo()&&loop_app.services().projects->state().project->clips.empty());
+        CHECK(loop_app.redo()&&*loop_app.services().projects->state().project==recorded_project);
+        const auto file=dir.path/"Loop.mrsproject";
+        loop_app.save_project(file);
+        loop_app.open_project(file);
+        CHECK(loop_app.services().projects->state().project->clips[2].midi==midi);
+        loop_app.remove_clip(newest.id);
+        loop_app.trim_clip(previous.id,record_loop.start,record_loop.end);
+        const auto& restored=loop_app.services().projects->state().project->clips.front();
+        CHECK(restored.id==previous.id&&restored.source_offset==previous_start&&restored.length==230);
+    }
     const auto stop_start=app.engine()->state().sample;
     app.start_recording(dir.path/"Stop.wav"); app.engine()->process(input.data(),output.data(),128);
     app.stop(); CHECK(!app.recording() && app.services().projects->state().project->clips.size() == count+1);

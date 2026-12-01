@@ -92,7 +92,7 @@ public:
     void selectTrack(mrs::Id,juce::ModifierKeys);
     std::vector<mrs::Id> folderSelection(std::optional<mrs::Id> fallback={}) const;
     void run(std::function<void()>);
-    void refresh(bool force=false);
+    void refresh(bool force=false,bool preserveEditorsOnTrackAppend=false);
     void choose(int,std::function<void(const juce::File&)>,juce::String pattern="*");
     void textDialog(juce::String,juce::String,std::function<void(juce::String)>);
     void renameTrack(mrs::Id);
@@ -741,8 +741,9 @@ public:
     bool isInterestedInDragSource(const SourceDetails&) override;
     void itemDropped(const SourceDetails&) override;
     void zoom(double);void fit();
-    void wheel(float,juce::ModifierKeys,float);
+    void wheel(float,juce::ModifierKeys,float,float);
     juce::Rectangle<float> clipRect(const mrs::Clip&) const;
+    bool clipInCollapsedFolder(const mrs::Clip&) const;
     mrs::Tick displaySpacing() const;
     mrs::Tick snapTick(mrs::Tick) const;
     mrs::Sample snapSample(mrs::Sample) const;
@@ -767,6 +768,7 @@ public:
     std::vector<std::vector<std::size_t>> folderMembers;
     std::vector<std::unique_ptr<TrackFolderHeader>> folderHeaders;
     std::vector<int> trackPositions;
+    std::vector<juce::Range<int>> collapsedClipBands;
     void syncFolderChannels();
     int contentHeight{},layoutTrackHeight{};
     std::vector<std::unique_ptr<Strip>> rows;
@@ -844,10 +846,15 @@ private:
     bool shiftRemove{},selectingAudioRange{},transcriptionDrop{};
     mrs::Sample audioRangeAnchor{};
     std::set<std::string> selectionBase;
-    std::optional<mrs::Clip> fadeOriginal;
-    std::shared_ptr<mrs::IProjectStore> fadeStore;
-    mrs::Sample fadeInPreview{},fadeOutPreview{};
-    bool fadeRight{};
+    struct FadeDrag {
+        mrs::Clip original;
+        std::shared_ptr<mrs::IProjectStore> store;
+        mrs::Sample in{},out{};
+        mrs::FadeCurves curves{};
+        bool right{},shape{};
+        float originY{};
+    };
+    std::optional<FadeDrag> fadeDrag;
     bool selecting{};juce::Point<float> selectionOrigin;juce::Rectangle<float> selectionBox;
     PlayheadLine playhead;
 };
@@ -898,6 +905,8 @@ private:
     std::unique_ptr<juce::TreeViewItem> root;
 };
 void trackFolderSmoke();
+void clipFadeSmoke();
+void midiGrooveDropSmoke(const juce::File& fixture);
 void trackRenameSmoke();
 void mixerPanSmoke();
 void wavDrop263Smoke();

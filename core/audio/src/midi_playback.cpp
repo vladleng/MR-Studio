@@ -1,11 +1,12 @@
 #include <mrs/midi_playback.hpp>
 #include <algorithm>
+#include <bitset>
 #include <stdexcept>
 namespace mrs::audio {
 using processing::MidiKind;
 std::vector<std::vector<PlaybackMidiNote>> compile_midi_clips(const Project& p,std::span<const Id> tracks){
     const Timeline time(p.time,p.sample_rate);std::vector<std::vector<PlaybackMidiNote>> result(tracks.size());
-    for(const auto& clip:p.clips)if(clip.midi){const auto& m=*clip.midi;(void)time.to_samples(m.start);(void)time.to_samples(m.start+m.length);const auto at=std::find(tracks.begin(),tracks.end(),clip.track);if(at==tracks.end())throw std::invalid_argument("missing MIDI mixer track");auto& notes=result[static_cast<std::size_t>(at-tracks.begin())];
+    for(const auto& clip:p.clips)if(clip.midi&&!clip.muted){const auto& m=*clip.midi;(void)time.to_samples(m.start);(void)time.to_samples(m.start+m.length);const auto at=std::find(tracks.begin(),tracks.end(),clip.track);if(at==tracks.end())throw std::invalid_argument("missing MIDI mixer track");auto& notes=result[static_cast<std::size_t>(at-tracks.begin())];
         for(const auto& n:m.notes){const auto begin=std::max(n.start,m.source_offset),end=std::min(n.start+n.length,m.source_offset+m.length);if(begin>=end)continue;const auto a=time.to_samples(m.start+begin-m.source_offset),b=time.to_samples(m.start+end-m.source_offset);if(b<=a)continue;notes.push_back({a,b,static_cast<std::uint8_t>(n.pitch),static_cast<std::uint8_t>(n.velocity),static_cast<std::uint8_t>(n.channel)});}
     }
     for(const auto& notes:result){MidiPlayback prepared;prepared.prepare(notes);} // reject budgets before model commit
@@ -13,7 +14,7 @@ std::vector<std::vector<PlaybackMidiNote>> compile_midi_clips(const Project& p,s
 }
 std::vector<std::vector<PlaybackMidiEvent>> compile_midi_events(const Project& p,std::span<const Id> tracks){
     const Timeline time(p.time,p.sample_rate);std::vector<std::vector<PlaybackMidiEvent>> result(tracks.size());
-    for(const auto& c:p.clips)if(c.midi){const auto& m=*c.midi;const auto at=std::find(tracks.begin(),tracks.end(),c.track);if(at==tracks.end())throw std::invalid_argument("missing MIDI event track");auto& lane=result[static_cast<std::size_t>(at-tracks.begin())];const auto first=lane.size();
+    for(const auto& c:p.clips)if(c.midi&&!c.muted){const auto& m=*c.midi;const auto at=std::find(tracks.begin(),tracks.end(),c.track);if(at==tracks.end())throw std::invalid_argument("missing MIDI event track");auto& lane=result[static_cast<std::size_t>(at-tracks.begin())];const auto first=lane.size();
         for(const auto& e:m.events)if(e.start>=m.source_offset&&e.start<=m.source_offset+m.length)lane.push_back({time.to_samples(m.start+e.start-m.source_offset),{0,static_cast<MidiKind>(e.kind),static_cast<std::uint8_t>(e.channel),static_cast<std::uint8_t>(e.data1),static_cast<std::uint8_t>(e.data2)},e.start==m.source_offset?3U:1U});
         if(m.source_offset){std::vector<MidiChannelEvent> latest;for(const auto& event:m.events)if(event.start<m.source_offset){const auto value_at=std::find_if(latest.begin(),latest.end(),[&](const auto& value){return value.kind==event.kind&&value.channel==event.channel&&((event.kind!=2&&event.kind!=6)||value.data1==event.data1);});if(value_at==latest.end())latest.push_back(event);else if(event.start>=value_at->start)*value_at=event;}for(const auto& e:latest)lane.insert(lane.begin()+static_cast<std::ptrdiff_t>(first),{time.to_samples(m.start),{0,static_cast<MidiKind>(e.kind),static_cast<std::uint8_t>(e.channel),static_cast<std::uint8_t>(e.data1),static_cast<std::uint8_t>(e.data2)},3U});}
         // Release sustain at each clip boundary; a split therefore cannot hang a voice.
@@ -54,27 +55,97 @@ bool MidiPlayback::emit(processing::MidiEvent e,processing::MidiBuffer& buffer) 
     else if(e.kind==MidiKind::note_off){auto it=std::find(active_.begin(),active_.begin()+static_cast<std::ptrdiff_t>(active_count_),key);if(it!=active_.begin()+static_cast<std::ptrdiff_t>(active_count_)){*it=active_[--active_count_];}}
     return true;
 }
+namespace {
+processing::MidiEvent chase_control(std::uint16_t key,std::span<const PlaybackMidiEvent> values,
+                                   Sample position,bool playing) noexcept {
+    const auto kind=static_cast<MidiKind>(key/128/16);
+    const auto channel=static_cast<std::uint8_t>(key/128%16),number=static_cast<std::uint8_t>(key%128);
+    processing::MidiEvent state{0,kind,channel,number,0};
+    if(kind==MidiKind::pitch_bend){state.data1=0;state.data2=64;}
+    else if(kind==MidiKind::cc){if(number==7)state.data2=100;else if(number==11)state.data2=127;else if(number==10)state.data2=64;}
+    if(playing){
+        const auto at=std::lower_bound(values.begin(),values.end(),position,[](const auto& e,Sample sample){return e.sample<sample;});
+        if(at!=values.begin()){state=(at-1)->event;state.offset=0;}
+    }
+    return state;
+}
+}
+void MidiPlayback::swap_schedule(MidiPlayback& prepared, bool notes_changed, bool controls_changed) noexcept {
+    if(notes_changed){
+        swap_note_tables(prepared);
+        chase_ends_.swap(prepared.chase_ends_);
+        std::swap(chase_leaves_,prepared.chase_leaves_);
+        notes_changed_=true;
+    }
+    if(controls_changed){
+        if(!controls_changed_){
+            previous_control_count_=control_keys_.size();
+            for(std::size_t i=0;i<previous_control_count_;++i){
+                const auto key=control_keys_[i];
+                previous_controls_[i]={key,chase_control(key,control_lanes_[i],expected_,was_playing_)};
+            }
+        }
+        controls_.swap(prepared.controls_);
+        control_keys_.swap(prepared.control_keys_);
+        control_lanes_.swap(prepared.control_lanes_);
+        controls_changed_=true;
+    }
+}
 bool MidiPlayback::render(Sample position,std::uint32_t frames,bool playing,processing::MidiBuffer& buffer) noexcept{
     const auto ingress=buffer.size;
     const bool discontinuity=position!=expected_||playing!=was_playing_;
     bool ok=true;
-    if(discontinuity){
-        while(active_count_&&ok){const auto key=active_[active_count_-1];ok=emit({0,MidiKind::note_off,static_cast<std::uint8_t>(key/128),static_cast<std::uint8_t>(key%128),0},buffer);}
-        cursor_=static_cast<std::size_t>(std::lower_bound(events_.begin(),events_.end(),position,[](const Event& e,Sample s){return e.sample<s;})-events_.begin());
-        // Reset the channel controls used by this track on every discontinuity.
-        for(std::size_t lane=0;lane<control_keys_.size()&&ok;++lane){const auto key=control_keys_[lane];const auto kind=static_cast<MidiKind>(key/128/16);const auto channel=static_cast<std::uint8_t>(key/128%16),number=static_cast<std::uint8_t>(key%128);processing::MidiEvent state{0,kind,channel,number,0};if(kind==MidiKind::pitch_bend){state.data1=0;state.data2=64;}else if(kind==MidiKind::cc){if(number==7)state.data2=100;else if(number==11)state.data2=127;else if(number==10)state.data2=64;}
-            if(playing){const auto& values=control_lanes_[lane];auto at=std::lower_bound(values.begin(),values.end(),position,[](const auto& e,Sample sample){return e.sample<sample;});if(at!=values.begin()){state=(at-1)->event;state.offset=0;}}
-            ok=buffer.push(state);
-        }
-        control_cursor_=static_cast<std::size_t>(std::lower_bound(controls_.begin(),controls_.end(),position,[](const auto& e,Sample s){return e.sample<s;})-controls_.begin());
-        if(playing&&ok&&!notes_.empty()){
-            struct Range{std::size_t node{},begin{},end{};};std::array<Range,32> stack{};std::size_t size=1;stack[0]={1,0,chase_leaves_};
-            while(size&&ok){const auto r=stack[--size];if(r.begin>=notes_.size()||notes_[r.begin].start>=position||chase_ends_[r.node]<=position)continue;
-                if(r.end-r.begin==1){const auto& n=notes_[r.begin];ok=emit({0,MidiKind::note_on,n.channel,n.pitch,n.velocity},buffer);}
-                else {const auto mid=(r.begin+r.end)/2;stack[size++]={r.node*2+1,mid,r.end};stack[size++]={r.node*2,r.begin,mid};}
+    std::array<const PlaybackMidiNote*,128> chased;
+    std::size_t chase_count{};
+    if((discontinuity||notes_changed_)&&playing&&!notes_.empty()){
+        struct Range{std::size_t node{},begin{},end{};};
+        std::array<Range,32> stack{};
+        std::size_t size=1;
+        stack[0]={1,0,chase_leaves_};
+        while(size){
+            const auto r=stack[--size];
+            if(r.begin>=notes_.size()||notes_[r.begin].start>=position||chase_ends_[r.node]<=position)continue;
+            if(r.end-r.begin==1)chased[chase_count++]=&notes_[r.begin];
+            else {
+                const auto mid=(r.begin+r.end)/2;
+                stack[size++]={r.node*2+1,mid,r.end};stack[size++]={r.node*2,r.begin,mid};
             }
         }
     }
+    if(discontinuity||notes_changed_){
+        std::bitset<2048> keep;
+        if(!discontinuity)for(std::size_t i=0;i<chase_count;++i)keep.set(chased[i]->channel*128+chased[i]->pitch);
+        for(std::size_t i=active_count_;i>0&&ok;--i){
+            const auto key=active_[i-1];
+            if(!keep.test(key))ok=emit({0,MidiKind::note_off,static_cast<std::uint8_t>(key/128),static_cast<std::uint8_t>(key%128),0},buffer);
+        }
+        cursor_=static_cast<std::size_t>(std::lower_bound(events_.begin(),events_.end(),position,[](const Event& e,Sample s){return e.sample<s;})-events_.begin());
+    }
+    if(discontinuity||controls_changed_){
+        const auto previous=std::span(previous_controls_).first(previous_control_count_);
+        for(const auto& [key,old]:previous){
+            if(ok&&std::find(control_keys_.begin(),control_keys_.end(),key)==control_keys_.end()){
+                const auto reset=chase_control(key,{},0,false);
+                if(old!=reset)ok=buffer.push(reset);
+            }
+        }
+        for(std::size_t lane=0;lane<control_keys_.size()&&ok;++lane){
+            const auto key=control_keys_[lane];
+            const auto state=chase_control(key,control_lanes_[lane],position,playing);
+            if(discontinuity){ok=buffer.push(state);continue;}
+            const auto old=std::find_if(previous.begin(),previous.end(),[key](const auto& value){return value.first==key;});
+            if(state!=(old!=previous.end()?old->second:chase_control(key,{},0,false)))ok=buffer.push(state);
+        }
+        control_cursor_=static_cast<std::size_t>(std::lower_bound(controls_.begin(),controls_.end(),position,[](const auto& e,Sample s){return e.sample<s;})-controls_.begin());
+    }
+    for(std::size_t i=0;i<chase_count&&ok;++i){
+        const auto& n=*chased[i];
+        const auto key=static_cast<std::uint16_t>(n.channel*128+n.pitch);
+        const auto end=active_.begin()+static_cast<std::ptrdiff_t>(active_count_);
+        if(std::find(active_.begin(),end,key)==end)ok=emit({0,MidiKind::note_on,n.channel,n.pitch,n.velocity},buffer);
+    }
+    notes_changed_=controls_changed_=false;
+    previous_control_count_=0;
     if(playing&&ok){
         std::size_t budget=processing::event_capacity;
         while(cursor_<events_.size()&&events_[cursor_].sample<position+frames){
