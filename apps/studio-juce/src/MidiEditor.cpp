@@ -625,8 +625,8 @@ void noteGridSmoke(){
     const auto check=[](bool ok,const char* text){if(!ok)throw std::runtime_error(text);};
     Desktop d(true);d.app.new_project();
     const auto pathFont=HomeDesign::projectPathFont();
-    check(pathFont.getTypefaceName()=="Onest"&&pathFont.getHeightInPoints()==11.f,
-          "Home loads the bundled Onest font at the existing 11-point size");
+    check(pathFont.getTypefaceName()=="Segoe UI"&&pathFont.getHeightInPoints()==11.f,
+          "Home uses Segoe UI at the existing 11-point size");
     juce::MenuBarComponent menuBar(&d);
     check(d.theme.getMenuBarFont(menuBar,0,"File")==pathFont,"Studio menu bar uses the Home project-path typeface");
     check(d.theme.getPopupMenuFont()==pathFont,"Studio popup uses the Home project-path typeface");
@@ -635,9 +635,14 @@ void noteGridSmoke(){
     juce::Image popupImage(juce::Image::ARGB,100,60,true,juce::SoftwareImageType{});
     {juce::Graphics g(popupImage);themedPopup.drawPopupMenuBackground(g,100,60);}
     check(std::abs(popupImage.getPixelAt(50,30).getFloatAlpha()-.95f)<.01f,"Studio popup background is 95 percent opaque");
+    check(popupImage.getPixelAt(2,2).getAlpha()==0,"Studio popup has transparent rounded corners");
+    check(popupImage.getPixelAt(0,30).getAlpha()==255,"Studio popup keeps a thin opaque outline");
+    int itemWidth{},itemHeight{};
+    themedPopup.getIdealPopupMenuItemSize("Open project",false,22,itemWidth,itemHeight);
+    check(itemHeight==32,"Standard Studio popup rows are 32 pixels tall");
     NoteGridMenu gridMenu(NoteGridSpec{},true);
     const auto gridImage=gridMenu.createComponentSnapshot(gridMenu.getLocalBounds(),true,1.f,juce::SoftwareImageType{});
-    check(std::abs(gridImage.getPixelAt(3,10).getFloatAlpha()-.95f)<.01f,"Studio note-grid menu uses the same background opacity");
+    check(std::abs(gridImage.getPixelAt(4,18).getFloatAlpha()-.95f)<.01f,"Studio note-grid menu uses the same background opacity");
     const Theme liveOwnerMenu(false);
     check(liveOwnerMenu.popupOpacity()==legacyPopupFillAlpha,"Studio popup styling is isolated from the Live owner");
     const auto track=d.app.add_instrument_track("Note grid fixture");

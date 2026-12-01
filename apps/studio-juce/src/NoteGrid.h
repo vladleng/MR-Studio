@@ -193,7 +193,8 @@ public:
     }
     std::function<void(const NoteGridSpec&,bool)> choose;
     void paint(juce::Graphics& g) override{
-        drawPopupSurface(g,getWidth(),getHeight(),studioMenu_?popupFillAlpha:.97f);
+        drawPopupSurface(g,getWidth(),getHeight(),studioMenu_?popupFillAlpha:.97f,juce::Colour(surface),juce::Colour(menuBorder),
+                         studioMenu_?studioPopupCornerRadius:legacyPopupCornerRadius);
         const auto& choices=noteGridChoices();
         for(std::size_t i=0;i<choices.size();++i){
             const auto selected=snapEnabled_&&choices[i]==current_;

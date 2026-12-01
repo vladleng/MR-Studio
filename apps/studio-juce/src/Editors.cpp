@@ -53,7 +53,7 @@ private:
         if(overrideFolder!=juce::File())getProperties().set("mrs-popup-count",static_cast<int>(getProperties()["mrs-popup-count"])+1);
         menu.setLookAndFeel(menuTheme.get());menu.addSeparator();menu.addItem(10001,"New folder...");menu.addItem(10002,"Load file...");
         juce::Component::SafePointer<PresetSelector> safe(this);
-        auto options=juce::PopupMenu::Options().withTargetComponent(this).withMinimumWidth(280).withStandardItemHeight(22).withMaximumNumColumns(1);if(overrideFolder!=juce::File())options=options.withParentComponent(&owner);
+        auto options=juce::PopupMenu::Options().withTargetComponent(this).withMinimumWidth(280).withStandardItemHeight(owner.standaloneLive?22:studioPopupRowHeight).withMaximumNumColumns(1);if(overrideFolder!=juce::File())options=options.withParentComponent(&owner);
         menu.showMenuAsync(options,[safe,found,root,theme=menuTheme](int id){if(!safe)return;safe->hidePopup();if(!id)return;
             if(id==10002){safe->owner.loadPreset(safe->target,safe->slot);return;}
             if(id==10001){safe->owner.textDialog("New preset folder (relative path)","Folder",[safe,root](auto name){if(!safe)return;auto directory=presetChild(root,name,false);if(directory.existsAsFile()||directory.createDirectory().failed())throw std::runtime_error("Cannot create preset folder");});return;}

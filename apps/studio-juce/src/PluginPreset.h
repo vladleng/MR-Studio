@@ -7,9 +7,13 @@ namespace ui {
 class PresetMenuTheme final : public juce::LookAndFeel_V4 {
 public:
     explicit PresetMenuTheme(bool studioMenus=true):studioMenus_(studioMenus){configurePopupColours(*this,opacity());}
-    void drawPopupMenuBackground(juce::Graphics& g,int width,int height) override {drawPopupSurface(g,width,height,opacity());}
+    void drawPopupMenuBackground(juce::Graphics& g,int width,int height) override {
+        drawPopupSurface(g,width,height,opacity(),juce::Colour(surface),juce::Colour(menuBorder),
+                         studioMenus_?studioPopupCornerRadius:legacyPopupCornerRadius);
+    }
     juce::Font getPopupMenuFont() override {return studioMenus_?Theme::studioMenuFont():Theme::browserFont();}
-    void getIdealPopupMenuItemSize(const juce::String& text,bool separator,int height,int& width,int& resultHeight) override {juce::LookAndFeel_V4::getIdealPopupMenuItemSize(text,separator,separator?height:juce::jmax(22,height),width,resultHeight);}
+    int getPopupMenuBorderSize() override {return studioMenus_?studioPopupInset:juce::LookAndFeel_V4::getPopupMenuBorderSize();}
+    void getIdealPopupMenuItemSize(const juce::String& text,bool separator,int height,int& width,int& resultHeight) override {juce::LookAndFeel_V4::getIdealPopupMenuItemSize(text,separator,separator?height:juce::jmax(studioMenus_?studioPopupRowHeight:22,height),width,resultHeight);}
 private:
     float opacity() const {return studioMenus_?popupFillAlpha:legacyPopupFillAlpha;}
     const bool studioMenus_;
