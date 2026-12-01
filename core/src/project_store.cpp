@@ -96,6 +96,41 @@ void SetInserts::apply(Project& project) const {
     if (track == project.tracks.end() || track->kind == TrackKind::midi) throw std::invalid_argument("inserts require an existing audio track or bus");
     track->inserts=inserts_;
 }
+void FreezeInstrument::apply(Project& project) const {
+    const auto track=std::find_if(project.tracks.begin(),project.tracks.end(),[&](const auto& t){return t.id==rendered_.track;});
+    if(track==project.tracks.end()||track->kind!=TrackKind::instrument||project.freeze_for(track->id)||
+       track->inserts.empty()||track->inserts.front().kind!=InsertKind::vst3||track->inserts.front().bypass||
+       captured_.id!=track->inserts.front().id||captured_.plugin_path!=track->inserts.front().plugin_path||
+       captured_.class_id!=track->inserts.front().class_id||!track->midi_output.empty())
+        throw std::invalid_argument("Instrument changed or cannot be frozen");
+    InstrumentFreeze freeze{track->id,rendered_.id,rendered_.start,rendered_.length,captured_,{}};
+    for(const auto& clip:project.clips)if(clip.track==track->id){
+        if(!clip.midi)throw std::invalid_argument("Freeze does not support audio clips on this instrument track");
+        freeze.originals.push_back(clip);
+    }
+    if(freeze.originals.empty())throw std::invalid_argument("Freeze requires MIDI clips");
+    track->inserts.erase(track->inserts.begin());
+    std::erase_if(project.clips,[&](const auto& clip){return clip.track==track->id;});
+    project.clips.push_back(rendered_);
+    project.instrument_freezes.push_back(std::move(freeze));
+}
+std::optional<Project> FreezeInstrument::undo_baseline(const Project& original) const {
+    const auto found=std::find_if(original.tracks.begin(),original.tracks.end(),[&](const auto& t){return t.id==rendered_.track;});
+    if(found==original.tracks.end()||found->inserts.empty()||found->inserts.front()==captured_)return std::nullopt;
+    auto before=original;
+    before.tracks[static_cast<std::size_t>(found-original.tracks.begin())].inserts.front()=captured_;
+    return before;
+}
+void UnfreezeInstrument::apply(Project& project) const {
+    const auto freeze=std::find_if(project.instrument_freezes.begin(),project.instrument_freezes.end(),[&](const auto& f){return f.track==track_;});
+    const auto track=std::find_if(project.tracks.begin(),project.tracks.end(),[&](const auto& t){return t.id==track_;});
+    if(freeze==project.instrument_freezes.end()||track==project.tracks.end())
+        throw std::invalid_argument("Instrument is not frozen");
+    track->inserts.insert(track->inserts.begin(),freeze->instrument);
+    std::erase_if(project.clips,[&](const auto& clip){return clip.id==freeze->rendered_clip;});
+    project.clips.insert(project.clips.end(),freeze->originals.begin(),freeze->originals.end());
+    project.instrument_freezes.erase(freeze);
+}
 void SetTrackInput::apply(Project& project) const {
     auto track = std::find_if(project.tracks.begin(),project.tracks.end(),[&](const auto& t) { return t.id == track_; });
     if (track == project.tracks.end() || track->kind != TrackKind::audio) throw std::invalid_argument("input requires an audio track");
@@ -163,7 +198,10 @@ std::unique_ptr<IProjectTransaction> ProjectStore::prepare_transaction(const ICo
     if(history){auto& from=*history?redo:undo;auto& to=*history?undo:redo;if(from.empty())return {};
         const auto item=from.back();next=*history?item.after:item.before;name=(*history?"Redo: ":"Undo: ")+item.name;to.push_back(item);from.pop_back();
     }else{if(!command)throw std::invalid_argument("missing project command");auto candidate=*project_;command->apply(candidate);candidate.validate();if(candidate==*project_)return {};
-        next=std::make_shared<const Project>(std::move(candidate));name=command->name();if(undo.size()==history_limit_)undo.erase(undo.begin());undo.push_back({project_,next,name});redo.clear();}
+        next=std::make_shared<const Project>(std::move(candidate));name=command->name();
+        auto before=project_;
+        if(auto captured=command->undo_baseline(*before)){captured->validate();before=std::make_shared<const Project>(std::move(*captured));}
+        if(undo.size()==history_limit_)undo.erase(undo.begin());undo.push_back({std::move(before),next,name});redo.clear();}
     undo.reserve(history_limit_);redo.reserve(history_limit_);
     auto result=std::make_unique<Transaction>(*this,std::move(next),std::move(undo),std::move(redo),std::move(name));guard.transferred=true;return result;
 }
@@ -184,7 +222,9 @@ void ProjectStore::execute(const ICommand& command) {
         auto after = std::make_shared<const Project>(std::move(candidate));
         auto name = std::string(command.name());
         auto current_name = name; // prepare all potentially throwing allocations
-        Edit edit{project_, after, std::move(name)};
+        auto before=project_;
+        if(auto captured=command.undo_baseline(*before)){captured->validate();before=std::make_shared<const Project>(std::move(*captured));}
+        Edit edit{std::move(before), after, std::move(name)};
         if (undo_.size() == history_limit_) undo_.erase(undo_.begin());
         undo_.push_back(std::move(edit));
         redo_.clear();

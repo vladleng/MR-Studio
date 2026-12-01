@@ -135,6 +135,7 @@ struct ProcessConfig {
     std::uint32_t sample_rate{48000}, channels{2}, max_block{8192}, live_latency_budget{128};
     bool instrument{}; // first node receives device-owned live MIDI
     bool offline{}; // independently prepared offline instance; never change an active live processor
+    bool freeze_instrument{}; // strict stereo source-only negotiation for Studio Freeze
     bool operator==(const ProcessConfig&) const = default;
 };
 struct MeterContext {int numerator{4},denominator{4};double bar_quarter{};bool valid{};};
@@ -158,6 +159,8 @@ public:
     virtual std::uint32_t latency() const noexcept = 0;
     // NON-RT: query the processor after state/parameter restoration.
     virtual std::uint32_t quiescent_latency() const noexcept {return latency();}
+    // Non-RT; nullopt means a finite bound is not reported.
+    virtual std::optional<std::uint32_t> quiescent_tail() const noexcept {return std::nullopt;}
     virtual bool live_safe() const noexcept = 0;
     // Opt in only when reset_anticipation clears DSP history while retaining parameter
     // targets, device-sized packet rendering is valid, and all external edits are
@@ -229,6 +232,7 @@ public:
     std::array<TimingSample,max_nodes> profile() const noexcept; // immutable node order
     GraphState capture() const; // quiescent: reads processor state
     std::uint32_t node_latency(const Id&) const;
+    std::optional<std::uint32_t> node_tail(const Id&) const noexcept; // quiescent owner only
     std::vector<ParameterInfo> parameter_infos(const Id&) const;
     bool open_editor(const Id&,void*,int&,int&);
     void close_editor(const Id&) noexcept;

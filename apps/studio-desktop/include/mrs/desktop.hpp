@@ -129,6 +129,25 @@ public:
     std::shared_ptr<PreparedMasterExport> prepare_stem_export(Sample begin,Sample end,std::span<const Id> tracks);
     void finish_master_export(const std::shared_ptr<PreparedMasterExport>&);
     bool export_active()const noexcept{return static_cast<bool>(active_export_);}
+    class PreparedInstrumentFreeze {
+    public:
+        ~PreparedInstrumentFreeze();
+        audio::WavExportResult render(const audio::WavExportCallbacks& = {});
+    private:
+        friend class Application;
+        std::shared_ptr<PreparedMasterExport> offline_;
+        std::shared_ptr<const Project> project_;
+        std::uint64_t graph_revision_{};
+        std::filesystem::path directory_, file_;
+        Id track_;
+        NativeInsert instrument_;
+        Sample start_{},length_{};
+        bool completed_{}, keep_file_{};
+    };
+    // Prepare/finish on the control owner; join render before calling finish.
+    std::shared_ptr<PreparedInstrumentFreeze> prepare_instrument_freeze(const Id&);
+    void finish_instrument_freeze(const std::shared_ptr<PreparedInstrumentFreeze>&,bool publish);
+    void unfreeze_instrument(const Id&);
     audio::WavExportResult export_wav(const std::filesystem::path&,Sample begin,Sample end,
                                      const audio::WavExportCallbacks& = {});
     audio::Mp3ExportResult export_mp3(const std::filesystem::path&,Sample begin,Sample end,
@@ -619,6 +638,10 @@ private:
     std::vector<std::shared_ptr<audio::AudioEngine::PreparedTransition>> clip_updates_;
     std::shared_ptr<PreparedMasterExport> prepare_audio_export(Sample begin,Sample end,std::span<const Id> stem_tracks);
     std::shared_ptr<PreparedMasterExport> active_export_;
+    // Unsaved projects render into private temp folders; keep them available
+    // for Undo and the next Save As, then reclaim when the document closes.
+    std::vector<std::shared_ptr<PreparedInstrumentFreeze>> temporary_freezes_;
+    void commit_freeze_change(const Project&,const ICommand*,std::optional<bool> history={});
     bool export_restart_device_{};
     void require_not_playing() const;
     void rebuild_audio(bool retain_inserts=false);

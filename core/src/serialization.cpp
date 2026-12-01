@@ -85,6 +85,34 @@ std::vector<NativeInsert> read_inserts(std::istream& in, std::uint32_t version) 
     }
     return result;
 }
+void write_clip(std::ostream& out,const Clip& clip,bool clip_mute,bool fade_curves){
+    out << std::quoted(clip.id.value) << ' ' << std::quoted(clip.track.value) << ' '
+        << std::quoted(clip.name) << ' ' << clip.start << ' ' << clip.length << ' '
+        << clip.source_offset << ' ' << std::quoted(clip.source) << '\n';
+    out << "MIDI " << static_cast<int>(clip.midi.has_value()) << '\n';
+    if(clip.midi){const auto& m=*clip.midi;out<<m.start<<' '<<m.length<<' '<<m.source_offset<<' '<<m.notes.size()<<'\n';for(const auto& n:m.notes)out<<std::quoted(n.id.value)<<' '<<n.start<<' '<<n.length<<' '<<n.pitch<<' '<<n.velocity<<' '<<n.channel<<'\n';}
+    out<<"MIDIEVENTS "<<(clip.midi?clip.midi->events.size():0)<<'\n';if(clip.midi)for(const auto& e:clip.midi->events)out<<std::quoted(e.id.value)<<' '<<e.start<<' '<<e.kind<<' '<<e.channel<<' '<<e.data1<<' '<<e.data2<<'\n';
+    out<<"CLIPCOLOR "<<(clip.color?1:0)<<' '<<clip.color.value_or(0)<<'\n';
+    out<<"AUDIOFADE "<<clip.fade_in<<' '<<clip.fade_out<<'\n';
+    if(clip_mute||fade_curves)out<<"CLIPMUTE "<<clip.muted<<'\n';
+    if(fade_curves)out<<"FADECURVES "<<clip.fade_curves.in<<' '<<clip.fade_curves.out<<'\n';
+}
+Clip read_clip(std::istream& in,unsigned input_version){
+    Clip clip;
+    clip.id = {quoted(in)};
+    clip.track = {quoted(in)};
+    clip.name = quoted(in);
+    in >> clip.start >> clip.length >> clip.source_offset;
+    check_stream(in);
+    clip.source = quoted(in);
+    if(input_version>=12){tag(in,"MIDI");int present{};in>>present;check_stream(in);if(present!=0&&present!=1)throw std::invalid_argument("invalid MIDI clip flag");if(present){clip.midi.emplace();auto& m=*clip.midi;in>>m.start>>m.length>>m.source_offset;check_stream(in);const auto notes=count(in);if(notes>max_project_midi_notes)throw std::invalid_argument("too many MIDI notes (32768 maximum)");for(std::size_t j=0;j<notes;++j){MidiNote note;note.id={quoted(in)};in>>note.start>>note.length>>note.pitch>>note.velocity>>note.channel;check_stream(in);m.notes.push_back(std::move(note));}}}
+    if(input_version>=13){tag(in,"MIDIEVENTS");const auto events=count(in);if(events>8192||(!clip.midi&&events))throw std::invalid_argument("invalid MIDI event count");for(std::size_t j=0;j<events;++j){MidiChannelEvent e;e.id={quoted(in)};in>>e.start>>e.kind>>e.channel>>e.data1>>e.data2;check_stream(in);clip.midi->events.push_back(std::move(e));}}
+    if(input_version>=22){tag(in,"CLIPCOLOR");int present{};std::uint32_t color{};in>>present>>color;check_stream(in);if((present!=0&&present!=1)||color>0xFFFFFF||(!present&&color))throw std::invalid_argument("invalid clip color");if(present)clip.color=color;}
+    if(input_version>=26){tag(in,"AUDIOFADE");in>>clip.fade_in>>clip.fade_out;check_stream(in);}
+    if(input_version>=39){tag(in,"CLIPMUTE");int value{};in>>value;check_stream(in);if(value!=0&&value!=1)throw std::invalid_argument("invalid clip mute flag");clip.muted=value!=0;}
+    if(input_version>=40){tag(in,"FADECURVES");in>>clip.fade_curves.in>>clip.fade_curves.out;check_stream(in);}
+    return clip;
+}
 }
 std::string serialize(const Project& p) {
     p.validate();
@@ -99,7 +127,9 @@ std::string serialize(const Project& p) {
     const auto has_curve=[](const auto& item){return item.fade_curves!=FadeCurves{};};
     const bool fade_curves=std::any_of(p.clips.begin(),p.clips.end(),has_curve)||
         std::any_of(p.separation_results.begin(),p.separation_results.end(),has_curve);
-    out << "MRS_CORE_SNAPSHOT " << (fade_curves ? 40 : clip_mute ? 39 : note_color_views ? 38 : drum_views ? 37 : drum_maps ? 36 : !p.transcription_results.empty()?35:p.separation_results.empty()?32:std::all_of(p.separation_results.begin(),p.separation_results.end(),legacy_separation)?33:34) << '\n';
+    const bool has_freeze=!p.instrument_freezes.empty();
+    const bool wire40=fade_curves||has_freeze;
+    out << "MRS_CORE_SNAPSHOT " << (has_freeze ? 41 : fade_curves ? 40 : clip_mute ? 39 : note_color_views ? 38 : drum_views ? 37 : drum_maps ? 36 : !p.transcription_results.empty()?35:p.separation_results.empty()?32:std::all_of(p.separation_results.begin(),p.separation_results.end(),legacy_separation)?33:34) << '\n';
     out << "PROJECT " << std::quoted(p.id.value) << ' ' << std::quoted(p.title) << ' '
         << std::quoted(p.artist) << ' ' << p.sample_rate << '\n';
     section(out, "TEMPOS", p.time.tempos);
@@ -129,18 +159,7 @@ std::string serialize(const Project& p) {
         out << "TRACKCOLOR " << (track.color?1:0) << ' ' << track.color.value_or(0) << '\n';
     }
     section(out, "CLIPS", p.clips);
-    for (const auto& clip : p.clips) {
-        out << std::quoted(clip.id.value) << ' ' << std::quoted(clip.track.value) << ' '
-            << std::quoted(clip.name) << ' ' << clip.start << ' ' << clip.length << ' '
-            << clip.source_offset << ' ' << std::quoted(clip.source) << '\n';
-        out << "MIDI " << static_cast<int>(clip.midi.has_value()) << '\n';
-        if(clip.midi){const auto& m=*clip.midi;out<<m.start<<' '<<m.length<<' '<<m.source_offset<<' '<<m.notes.size()<<'\n';for(const auto& n:m.notes)out<<std::quoted(n.id.value)<<' '<<n.start<<' '<<n.length<<' '<<n.pitch<<' '<<n.velocity<<' '<<n.channel<<'\n';}
-        out<<"MIDIEVENTS "<<(clip.midi?clip.midi->events.size():0)<<'\n';if(clip.midi)for(const auto& e:clip.midi->events)out<<std::quoted(e.id.value)<<' '<<e.start<<' '<<e.kind<<' '<<e.channel<<' '<<e.data1<<' '<<e.data2<<'\n';
-        out<<"CLIPCOLOR "<<(clip.color?1:0)<<' '<<clip.color.value_or(0)<<'\n';
-        out<<"AUDIOFADE "<<clip.fade_in<<' '<<clip.fade_out<<'\n';
-        if(clip_mute||fade_curves)out<<"CLIPMUTE "<<clip.muted<<'\n';
-        if(fade_curves)out<<"FADECURVES "<<clip.fade_curves.in<<' '<<clip.fade_curves.out<<'\n';
-    }
+    for(const auto& clip:p.clips)write_clip(out,clip,clip_mute||wire40,wire40);
     section(out, "MARKERS", p.markers);
     for (const auto& marker : p.markers)
         out << std::quoted(marker.id.value) << ' ' << std::quoted(marker.name) << ' '
@@ -173,7 +192,7 @@ std::string serialize(const Project& p) {
         for(const auto& r:p.separation_results){
             out<<std::quoted(r.id.value)<<' '<<std::quoted(r.source_clip.value)<<' '<<std::quoted(r.source)<<' '<<std::quoted(r.source_sha256)<<' '<<std::quoted(r.model)<<' '<<std::quoted(r.model_version)<<' '<<std::quoted(r.provenance)<<'\n';
             out<<r.source_offset<<' '<<r.source_frames<<' '<<r.start<<' '<<r.frames<<' '<<r.fade_in<<' '<<r.fade_out<<' '<<r.source_rate<<' '<<r.sample_rate<<' '<<r.stems.size()<<'\n';
-            if(fade_curves)out<<"FADECURVES "<<r.fade_curves.in<<' '<<r.fade_curves.out<<'\n';
+            if(wire40)out<<"FADECURVES "<<r.fade_curves.in<<' '<<r.fade_curves.out<<'\n';
             file(r.manifest);for(const auto& f:r.stems)file(f);
         }
     }
@@ -200,6 +219,15 @@ std::string serialize(const Project& p) {
         out << "MIDI_NOTE_COLORS " << note_color_views << '\n';
         for (const auto& track : p.tracks) if (track.midi_note_color_mode != MidiNoteColorMode::velocity)
             out << std::quoted(track.id.value) << ' ' << static_cast<int>(track.midi_note_color_mode) << '\n';
+    }
+    if(has_freeze){
+        section(out,"INSTRUMENT_FREEZES",p.instrument_freezes);
+        for(const auto& f:p.instrument_freezes){
+            out<<std::quoted(f.track.value)<<' '<<std::quoted(f.rendered_clip.value)<<' '<<f.start<<' '<<f.length<<'\n';
+            write_inserts(out,{f.instrument});
+            section(out,"ORIGINAL_MIDI",f.originals);
+            for(const auto& clip:f.originals)write_clip(out,clip,true,true);
+        }
     }
     out << "END\n";
     auto result = out.str();
@@ -305,20 +333,7 @@ Project deserialize(std::string_view bytes) {
     tag(in, "CLIPS");
     n = count(in);
     for (std::size_t i = 0; i < n; ++i) {
-        Clip clip;
-        clip.id = {quoted(in)};
-        clip.track = {quoted(in)};
-        clip.name = quoted(in);
-        in >> clip.start >> clip.length >> clip.source_offset;
-        check_stream(in);
-        clip.source = quoted(in);
-        if(input_version>=12){tag(in,"MIDI");int present{};in>>present;check_stream(in);if(present!=0&&present!=1)throw std::invalid_argument("invalid MIDI clip flag");if(present){clip.midi.emplace();auto& m=*clip.midi;in>>m.start>>m.length>>m.source_offset;check_stream(in);const auto notes=count(in);if(notes>max_project_midi_notes)throw std::invalid_argument("too many MIDI notes (32768 maximum)");for(std::size_t j=0;j<notes;++j){MidiNote note;note.id={quoted(in)};in>>note.start>>note.length>>note.pitch>>note.velocity>>note.channel;check_stream(in);m.notes.push_back(std::move(note));}}}
-        if(input_version>=13){tag(in,"MIDIEVENTS");const auto events=count(in);if(events>8192||(!clip.midi&&events))throw std::invalid_argument("invalid MIDI event count");for(std::size_t j=0;j<events;++j){MidiChannelEvent e;e.id={quoted(in)};in>>e.start>>e.kind>>e.channel>>e.data1>>e.data2;check_stream(in);clip.midi->events.push_back(std::move(e));}}
-        if(input_version>=22){tag(in,"CLIPCOLOR");int present{};std::uint32_t color{};in>>present>>color;check_stream(in);if((present!=0&&present!=1)||color>0xFFFFFF||(!present&&color))throw std::invalid_argument("invalid clip color");if(present)clip.color=color;}
-        if(input_version>=26){tag(in,"AUDIOFADE");in>>clip.fade_in>>clip.fade_out;check_stream(in);}
-        if(input_version>=39){tag(in,"CLIPMUTE");int value{};in>>value;check_stream(in);if(value!=0&&value!=1)throw std::invalid_argument("invalid clip mute flag");clip.muted=value!=0;}
-        if(input_version>=40){tag(in,"FADECURVES");in>>clip.fade_curves.in>>clip.fade_curves.out;check_stream(in);}
-        p.clips.push_back(std::move(clip));
+        p.clips.push_back(read_clip(in,input_version));
     }
     tag(in, "MARKERS");
     n = count(in);
@@ -440,6 +455,23 @@ Project deserialize(std::string_view bytes) {
             track->midi_note_color_mode = static_cast<MidiNoteColorMode>(mode);
         }
         in >> ending; check_stream(in);
+    }
+    if(input_version>=41){
+        if(ending!="INSTRUMENT_FREEZES")throw std::invalid_argument("Missing instrument freeze records");
+        const auto total=count(in);
+        if(total==0||total>p.tracks.size()||total>32)throw std::invalid_argument("Invalid instrument freeze count");
+        for(std::size_t i=0;i<total;++i){
+            InstrumentFreeze f;
+            f.track={quoted(in)};f.rendered_clip={quoted(in)};in>>f.start>>f.length;check_stream(in);
+            auto slots=read_inserts(in,input_version);
+            if(slots.size()!=1)throw std::invalid_argument("Invalid frozen instrument slot");
+            f.instrument=std::move(slots.front());
+            tag(in,"ORIGINAL_MIDI");const auto originals=count(in);
+            if(originals==0||originals>4096)throw std::invalid_argument("Invalid frozen clip count");
+            for(std::size_t j=0;j<originals;++j)f.originals.push_back(read_clip(in,input_version));
+            p.instrument_freezes.push_back(std::move(f));
+        }
+        in>>ending;check_stream(in);
     }
     if(ending!="END")throw std::invalid_argument("invalid snapshot ending");
     in >> std::ws;

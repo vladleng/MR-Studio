@@ -449,6 +449,10 @@ GraphState PreparedGraph::capture() const {
     saved.validate(); return saved;
 }
 std::uint32_t PreparedGraph::node_latency(const Id& id) const{auto it=impl_->index.find(id.value);return it==impl_->index.end()?0:impl_->nodes[it->second].processor->latency();}
+std::optional<std::uint32_t> PreparedGraph::node_tail(const Id& id) const noexcept {
+    const auto it=impl_->index.find(id.value);
+    return it==impl_->index.end()?std::nullopt:impl_->nodes[it->second].processor->quiescent_tail();
+}
 std::vector<ParameterInfo> PreparedGraph::parameter_infos(const Id& id) const{auto it=impl_->index.find(id.value);return it==impl_->index.end()?std::vector<ParameterInfo>{}:[&]{auto infos=impl_->nodes[it->second].infos;if(impl_->snapshot.graph->nodes[it->second].format==ProcessorFormat::vst3)for(auto& p:infos)if(auto v=impl_->nodes[it->second].processor->parameter_value(p.id))p.initial=*v;return infos;}();}
 std::uint64_t PreparedGraph::instance_identity() const noexcept {return impl_->identity;}
 void PreparedGraph::restore_settings(const GraphState& target,bool& rollbackFailed) {

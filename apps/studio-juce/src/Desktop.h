@@ -96,6 +96,10 @@ public:
     void choose(int,std::function<void(const juce::File&)>,juce::String pattern="*");
     void textDialog(juce::String,juce::String,std::function<void(juce::String)>);
     void renameTrack(mrs::Id);
+    // Freeze/unfreeze one instrument track with a cancellable progress window.
+    // Rendering runs on a worker; prepare/finish stay on this control thread.
+    void freezeTrack(std::optional<mrs::Id>,bool unfreeze);
+    bool freezeAvailable(const mrs::Track&) const;
     void editClipStretch(mrs::Id);
     void renameClips(std::vector<mrs::Id>);
     void confirmDiscard(std::function<void()>,bool songOnly=false);

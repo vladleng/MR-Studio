@@ -190,23 +190,23 @@ public:
 }
 namespace {
 WavExportResult export_file(const std::filesystem::path& requested,std::uint32_t source_rate,
-        Sample source_frames,const MasterRenderSource& render,const WavExportCallbacks& callbacks,bool mp3){
+        Sample source_frames,const MasterRenderSource& render,const WavExportCallbacks& callbacks,bool mp3,bool native_float=false){
     if(source_rate<8000||source_rate>768000||source_frames<=0||!render)
         throw std::invalid_argument("Invalid WAV export source");
     // Check multiplication before computing output geometry, including the
     // existing resampler's intermediate float32 RIFF size limit.
-    const bool convert=source_rate!=export_rate;
-    const bool stage_float=convert||mp3;
+    const bool convert=!native_float&&source_rate!=export_rate;
+    const bool stage_float=convert||mp3||native_float;
     if(static_cast<std::uint64_t>(source_frames)>riff_payload/(stage_float?8u:6u))
         throw std::invalid_argument("Export exceeds RIFF size limit");
-    const auto frames=(static_cast<std::uint64_t>(source_frames)*export_rate+source_rate-1)/source_rate;
+    const auto frames=native_float?static_cast<std::uint64_t>(source_frames):(static_cast<std::uint64_t>(source_frames)*export_rate+source_rate-1)/source_rate;
     if(!frames||frames>riff_payload/(stage_float?8u:6u))throw std::invalid_argument("Export exceeds RIFF size limit");
     if(callbacks.stop.stop_requested())return {};
     const auto destination=fs::absolute(requested).lexically_normal();
     if(destination.filename().empty()||occupied(destination))throw std::invalid_argument("Export destination already exists; choose a new filename");
     ExportStage staging(destination);
     const auto output=staging.directory/(mp3?"output.mp3":"output.wav");
-    const auto input=stage_float?staging.directory/"source.wav":output;
+    const auto input=(convert||mp3)?staging.directory/"source.wav":output;
     auto pcm=input;
     const auto check_cancel=[&]{if(callbacks.stop.stop_requested())throw ExportCancelled{};};
     const auto conversion_progress=[&](float p){
@@ -283,6 +283,10 @@ WavExportResult export_file(const std::filesystem::path& requested,std::uint32_t
 WavExportResult export_wav24(const std::filesystem::path& destination,std::uint32_t source_rate,
         Sample source_frames,const MasterRenderSource& render,const WavExportCallbacks& callbacks){
     return export_file(destination,source_rate,source_frames,render,callbacks,false);
+}
+WavExportResult export_native_float_wav(const std::filesystem::path& destination,std::uint32_t source_rate,
+        Sample source_frames,const MasterRenderSource& render,const WavExportCallbacks& callbacks){
+    return export_file(destination,source_rate,source_frames,render,callbacks,false,true);
 }
 StemWavExportResult export_stem_wavs24(const std::filesystem::path& requested,
         std::uint32_t source_rate,Sample source_frames,std::size_t stem_count,

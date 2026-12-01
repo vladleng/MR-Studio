@@ -22,7 +22,7 @@ inline constexpr Tick ppq = 960;
 inline constexpr std::size_t max_project_midi_notes = 32768;
 inline constexpr Tick max_tick = 1'000'000'000'000;
 inline constexpr Sample max_sample = 4'503'599'627'370'496;
-inline constexpr std::uint32_t schema_version = 40;
+inline constexpr std::uint32_t schema_version = 41;
 struct Id {
     std::string value;
     bool operator==(const Id&) const = default;
@@ -382,6 +382,15 @@ struct TranscriptionRecord {
     std::string provenance;
     bool operator==(const TranscriptionRecord&) const = default;
 };
+// A continuous instrument render replaces the active MIDI clips on the same
+// track. The originals and instrument are not part of the playback graph.
+struct InstrumentFreeze {
+    Id track, rendered_clip;
+    Sample start{}, length{};
+    NativeInsert instrument;
+    std::vector<Clip> originals;
+    bool operator==(const InstrumentFreeze&) const = default;
+};
 struct Project {
     static constexpr float minimum_master_gain=0,maximum_master_gain=16,initial_master_gain=1;
     std::uint32_t version{schema_version};
@@ -402,6 +411,8 @@ struct Project {
     std::vector<AraBinding> ara_bindings;
     std::vector<SeparationResult> separation_results;
     std::vector<TranscriptionRecord> transcription_results;
+    std::vector<InstrumentFreeze> instrument_freezes;
+    const InstrumentFreeze* freeze_for(const Id&) const noexcept;
     void validate() const;
     bool operator==(const Project&) const = default;
 };
@@ -531,6 +542,9 @@ public:
     virtual std::string_view name() const = 0;
     // A private candidate is validated before committing; rejection is atomic.
     virtual void apply(Project& candidate) const = 0;
+    // A command that captures an external live state can supply the exact
+    // pre-edit snapshot for Undo. Does not publish an intermediate revision.
+    virtual std::optional<Project> undo_baseline(const Project&) const {return std::nullopt;}
 };
 class SetAraBindings final : public ICommand {
 public:
@@ -629,6 +643,25 @@ public:
     void apply(Project&) const override;
 private:
     std::optional<Id> track_; std::vector<NativeInsert> inserts_;
+};
+class FreezeInstrument final : public ICommand {
+public:
+    FreezeInstrument(Clip rendered, NativeInsert captured)
+        : rendered_(std::move(rendered)), captured_(std::move(captured)) {}
+    std::string_view name() const override { return "Freeze instrument"; }
+    void apply(Project&) const override;
+    std::optional<Project> undo_baseline(const Project&) const override;
+private:
+    Clip rendered_;
+    NativeInsert captured_;
+};
+class UnfreezeInstrument final : public ICommand {
+public:
+    explicit UnfreezeInstrument(Id track) : track_(std::move(track)) {}
+    std::string_view name() const override { return "Unfreeze instrument"; }
+    void apply(Project&) const override;
+private:
+    Id track_;
 };
 class SetTrackInput final : public ICommand {
 public:

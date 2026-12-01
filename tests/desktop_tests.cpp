@@ -1,5 +1,6 @@
 #include <mrs/desktop.hpp>
 #include <mrs/offline_device.hpp>
+#include <mrs/wav_resample.hpp>
 #include "audio_state_test_access.hpp"
 #include <chrono>
 #include <cmath>
@@ -119,6 +120,48 @@ void transport() {
     app.stop(); eventually([&] { return app.engine()->state().sample == 0 && app.engine()->state().playback == PlaybackState::stopped; });
     app.poll(); CHECK(app.musical().state().transport.sample == 0);
     rejects([&] { app.seek(-1); });
+}
+void freeze_recovery() {
+    Directory dir;
+    const auto media = dir.path / "freeze.wav";
+    const auto rendered = audio::export_native_float_wav(media,48000,64,[&](const auto& sink){
+        std::array<float,128> block{};sink.write_stereo(block);
+        return audio::OfflineRenderResult{true,64,0.f};
+    });
+    CHECK(rendered.completed && rendered.frames == 64);
+    const auto text = [](const std::filesystem::path& path){
+        const auto value=path.u8string();return std::string(reinterpret_cast<const char*>(value.data()),value.size());
+    };
+    NativeInsert synth;synth.id=new_id();synth.kind=InsertKind::vst3;
+    synth.plugin_path="C:/missing/VSTi.vst3";synth.class_id=std::string(32,'A');
+    Project project;project.id=new_id();project.time=demo_project().time;
+    // A frozen track no longer owns the instrument insert in its live chain.
+    Track track{new_id(),"Keys",TrackKind::instrument,{}};
+    project.tracks.push_back(track);
+    Clip frozen{new_id(),track.id,"Instrument Freeze",0,64,0,text(media)};
+    project.clips.push_back(frozen);
+    Clip original;original.id=new_id();original.track=track.id;original.name="Keys MIDI";
+    original.midi=MidiClip{0,480,0,{MidiNote{new_id(),0,240,60,100,0}},{}};
+    project.instrument_freezes.push_back(InstrumentFreeze{track.id,frozen.id,0,64,synth,{original}});
+    project.validate();
+    auto document = persistence::demo_document();document.project = project;
+    document.mixer = {{track.id,1,0,false,false}};document.actions.clear();document.live_notes.clear();
+    document.validate();
+    const auto file = dir.path / "freeze.mrsproject";
+    persistence::save_project(file,document);
+    { Application app;app.open_project(file);
+      CHECK(app.services().projects->state().project->freeze_for(track.id) != nullptr);
+      CHECK(app.waveform_error().empty()); }
+    std::filesystem::remove(media);
+    { Application app;app.open_project(file);
+      const auto p = app.services().projects->state().project;
+      CHECK(p->freeze_for(track.id) == nullptr);
+      CHECK(p->tracks.front().inserts.size() == 1 && p->tracks.front().inserts.front().id == synth.id);
+      CHECK(p->clips.size() == 1 && p->clips.front().id == original.id && p->clips.front().midi.has_value());
+      CHECK(app.waveform_error().find("restored") != std::string::npos); }
+    // The model itself never loses the original MIDI or instrument state.
+    CHECK(document.project.freeze_for(track.id) != nullptr &&
+          document.project.freeze_for(track.id)->originals.front().id == original.id);
 }
 void files() {
     Directory dir; Application app; auto path = dir.path / std::filesystem::path(std::u8string(u8"Песня.mrsproject"));
@@ -1694,7 +1737,7 @@ int main(int argc, char** argv) {
         if(name=="chords"){chords();std::cout<<"PASS desktop chords\n";return 0;}
         if(name=="markers"){markers();std::cout<<"PASS desktop markers\n";return 0;}
         if(name=="cab_combo")cab_combo();else if(name=="cab_collection")cab_collection();else if(name=="reverb")reverb();else if(name=="cab_ir")cab_ir();else if (name == "inserts") inserts(); else if (name == "multi_input") multi_input(); else if (name == "hardware") hardware(); else if (name == "offline_export") {offline_export();offline_external_ir();offline_wav_file();offline_worker_export();offline_stem_plan();offline_stem_wavs();} else if (name == "profiles") profiles(); else if (name == "sends") sends(); else if (name == "buses") buses(); else if (name == "mixer") mixer(); else if (name == "workspaces") workspaces(); else if (name == "transport") transport();
-        else if (name == "files") files(); else if (name == "assets") assets();
+        else if (name == "files") files(); else if (name == "freeze_recovery") freeze_recovery(); else if (name == "assets") assets();
         else if (name == "mono_route") mono_route(); else if (name == "audio") audio_settings(); else if (name == "config") config(); else if (name == "arrangement") arrangement(); else if (name == "waveform") waveform(); else if (name == "nonplaying_edits") nonplaying_edits(); else if (name == "streaming") streaming(); else if (name == "clip_edits") clip_edits(); else if (name == "recording") recording(); else if (name == "project_folders") project_folders(); else throw std::runtime_error("unknown suite");
         std::cout << "PASS desktop " << name << '\n'; return 0;
     } catch (const std::exception& e) { std::cerr << "FAIL: " << e.what() << '\n'; return 1; }

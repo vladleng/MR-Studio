@@ -268,6 +268,9 @@ void Application::replace(persistence::ProjectDocument next) {
     auto musical = std::make_unique<MusicalTimeline>(Services{projects,transport},[this]{require_not_recording();require(!engine_->state().count_remaining,"End count-in before navigating");});
     for (auto& [key,value] : assets_) { (void)key; *value.cancel = true; }
     assets_.clear(); import_staging_.clear(); separation_media_.clear(); separation_files_.clear(); owned_media_.clear(); waveform_error_.clear();
+    // Unsaved-document Freeze renders die with the closed document; saved ones
+    // belong to the project folder and are released by their project only.
+    temporary_freezes_.clear();
 #ifdef MRS_HAS_ARA
     ara_.reset();ara_cycle_.reset();
 #endif
@@ -303,7 +306,29 @@ void Application::demo() {
 }
 void Application::open_project(const std::filesystem::path& path) {
     require_not_recording();
-    auto next = persistence::load_project(path); replace(std::move(next));
+    auto next = persistence::load_project(path);
+    // A missing managed Freeze render must not lock the project away: the
+    // durable record still owns the original MIDI and instrument state, so the
+    // affected tracks are restored instead of silently dropping their sound.
+    std::vector<Id> restore;
+    for(const auto& freeze:next.project.instrument_freezes){
+        const auto clip=std::find_if(next.project.clips.begin(),next.project.clips.end(),
+            [&](const auto& c){return c.id==freeze.rendered_clip;});
+        if(clip==next.project.clips.end())continue;
+        auto source=std::filesystem::path(std::u8string(clip->source.begin(),clip->source.end()));
+        if(!source.is_absolute())source=std::filesystem::absolute(path).parent_path()/source;
+        std::error_code error;
+        if(std::filesystem::exists(source,error)&&!error)continue;
+        restore.push_back(freeze.track);
+    }
+    if(!restore.empty()){
+        for(const auto& id:restore)UnfreezeInstrument{id}.apply(next.project);
+        next.project.validate();
+    }
+    const auto recovered=restore.size();
+    replace(std::move(next));
+    if(recovered)waveform_error_="Freeze audio was missing; original MIDI and instrument restored for "
+        +std::to_string(recovered)+" track(s)";
     path_ = std::filesystem::absolute(path).lexically_normal(); asset_root_ = path_.parent_path(); unsaved_ = false;
     for(const auto& result:services_.projects->state().project->separation_results)retain_separation_files(result);
 }
@@ -919,6 +944,7 @@ void Application::preview_inserts(std::optional<Id> track,const std::vector<Nati
 }
 void Application::cancel_insert_preview(){const auto p=services_.projects->state().project;for(auto& [key,r]:insert_runtime_){r.pending=processing::insert_graph(insert_chain(*p,key.empty()?std::nullopt:std::optional<Id>{Id{key}}));}publish_inserts();}
 void Application::set_inserts(std::optional<Id> track, std::vector<NativeInsert> inserts) {
+    require(!track||!services_.projects->state().project->freeze_for(*track),"Unfreeze the instrument before changing its inserts");
     const auto p=services_.projects->state().project;
     const auto& old=insert_chain(*p,track);
     if(old==inserts){cancel_insert_preview();return;}
@@ -949,7 +975,7 @@ void Application::set_inserts(std::optional<Id> track, std::vector<NativeInsert>
             inserts=insert_chain(candidate,track);
             const auto channels=device_config_?static_cast<std::uint32_t>(device_config_->outputs.size()):2;
             const auto block=device_config_?device_config_->buffer_frames:128;
-            const bool instrument=track&&std::any_of(p->tracks.begin(),p->tracks.end(),[&](const auto& t){return t.id==*track&&t.kind==TrackKind::instrument;});
+            const bool instrument=track&&!p->freeze_for(*track)&&std::any_of(p->tracks.begin(),p->tracks.end(),[&](const auto& t){return t.id==*track&&t.kind==TrackKind::instrument;});
             if(!inserts.empty())staged_insert_graph_=std::make_shared<processing::PreparedGraph>(
                 processing::GraphSnapshot{std::make_shared<const processing::GraphState>(processing::insert_graph(inserts)),0,false,false},
                 processing::ProcessConfig{p->sample_rate,channels,track?block:8192,block,instrument}
@@ -969,10 +995,13 @@ void Application::set_inserts(std::optional<Id> track, std::vector<NativeInsert>
     }
 }
 void Application::transfer_insert(std::optional<Id> source,const Id& slot,std::optional<Id> destination,std::size_t boundary,bool move){
+    require((!source||!services_.projects->state().project->freeze_for(*source))&&
+            (!destination||!services_.projects->state().project->freeze_for(*destination)),
+            "Unfreeze the instrument before moving its inserts");
     require_not_playing();auto candidate=*services_.projects->state().project;
     auto from=insert_chain(candidate,source);auto at=std::find_if(from.begin(),from.end(),[&](const auto& fx){return fx.id==slot;});
     require(at!=from.end(),"Insert no longer exists");
-    const auto instrument=[&](std::optional<Id> id){return id&&std::any_of(candidate.tracks.begin(),candidate.tracks.end(),[&](const auto& t){return t.id==*id&&t.kind==TrackKind::instrument;});};
+    const auto instrument=[&](std::optional<Id> id){return id&&!candidate.freeze_for(*id)&&std::any_of(candidate.tracks.begin(),candidate.tracks.end(),[&](const auto& t){return t.id==*id&&t.kind==TrackKind::instrument;});};
     const auto index=static_cast<std::size_t>(at-from.begin());
     require(!instrument(source)||index>0,"Drag effects only; instrument stays on its channel");
     auto to=insert_chain(candidate,destination);require(boundary<=to.size(),"Invalid insert position");
@@ -1888,6 +1917,7 @@ void Application::update_live_channels(const std::vector<Id>& owned,std::vector<
     sync_arm();publish_midi_routes();unsaved_=true;
 }
 void Application::set_midi_input(const Id& id,std::string port,int channel,bool monitor){
+    require(!services_.projects->state().project->freeze_for(id),"Unfreeze the instrument before changing its MIDI input");
     require_not_recording();
     const SetMidiInput command{id,std::move(port),channel,monitor};auto candidate=*services_.projects->state().project;
     command.apply(candidate);candidate.validate();services_.projects->execute(command);
@@ -1934,7 +1964,7 @@ void Application::publish_midi_routes(){
     const auto snapshot=services_.projects->state();const auto generation=engine_->midi_generation();
     if(snapshot.revision==midi_route_revision_&&generation==midi_route_generation_)return;
     std::vector<MidiInputRoute> routes;std::vector<MidiOutputRoute> outputs;std::size_t index=0;
-    for(const auto& track:snapshot.project->tracks)if(track.kind!=TrackKind::midi){if(track.kind==TrackKind::instrument&&!track.midi_input.empty())routes.push_back({track.midi_input,index,track.midi_channel});if(!track.midi_output.empty())outputs.push_back({track.midi_output,index,track.midi_output_channel});++index;}
+    for(const auto& track:snapshot.project->tracks)if(track.kind!=TrackKind::midi){if(track.kind==TrackKind::instrument&&!snapshot.project->freeze_for(track.id)&&!track.midi_input.empty())routes.push_back({track.midi_input,index,track.midi_channel});if(!track.midi_output.empty())outputs.push_back({track.midi_output,index,track.midi_output_channel});++index;}
     if(!device_config_){routes.clear();outputs.clear();}
     if(!routes.empty()&&!midi_inputs_)midi_inputs_=std::make_unique<MidiInputs>(engine_);
     if(midi_inputs_)midi_inputs_->routes(std::move(routes),generation);
@@ -2046,6 +2076,9 @@ bool Application::history(bool redo) {
         return redo?services_.projects->redo():services_.projects->undo();
     }
     auto before = *services_.projects->state().project, after = *target;
+    if(before.instrument_freezes!=after.instrument_freezes){
+        commit_freeze_change(after,nullptr,redo);return true;
+    }
 #ifdef MRS_HAS_ARA
     if(before.ara_bindings!=after.ara_bindings){
         require_not_playing();auto transaction=services_.projects->prepare_transaction(nullptr,redo);if(!transaction)return false;
@@ -2637,7 +2670,7 @@ void project_mixer(const Project* project,audio::RenderGraph& result,std::vector
     mixer_tracks.clear();
     for (const auto& t : project->tracks) if (t.kind != TrackKind::midi) {
         require(mixer_tracks.size() < audio::max_mixer_tracks,"mixer supports up to 128 audio tracks and buses");
-        mixer_tracks.push_back(t.id); result.mixer.push_back(t.mix); result.input_monitoring.push_back(t.input_monitor); result.buses.push_back(t.kind == TrackKind::bus);result.live_midi.push_back(t.kind==TrackKind::instrument);result.midi_monitor.push_back(t.midi_monitor);
+        mixer_tracks.push_back(t.id); result.mixer.push_back(t.mix); result.input_monitoring.push_back(t.input_monitor); result.buses.push_back(t.kind == TrackKind::bus);result.live_midi.push_back(t.kind==TrackKind::instrument&&!project->freeze_for(t.id));result.midi_monitor.push_back(t.midi_monitor&&!project->freeze_for(t.id));
         result.external_midi_tracks.push_back(!t.midi_output.empty());result.external_midi_channels.push_back(t.midi_output_channel);if(!t.midi_output.empty())result.external_midi=external_midi;
     }
     for (const auto& t : project->tracks) if (t.kind != TrackKind::midi) {
@@ -2738,6 +2771,271 @@ std::shared_ptr<Application::PreparedMasterExport> Application::prepare_master_e
 std::shared_ptr<Application::PreparedMasterExport> Application::prepare_stem_export(Sample begin,Sample end,std::span<const Id> tracks) {
     require(!tracks.empty(),"Select at least one stem track");
     return prepare_audio_export(begin,end,tracks);
+}
+Application::PreparedInstrumentFreeze::~PreparedInstrumentFreeze(){
+    if(!keep_file_&&!directory_.empty()){
+        std::error_code ignored;
+        std::filesystem::remove(file_,ignored);
+        std::filesystem::remove(directory_,ignored);
+    }
+}
+audio::WavExportResult Application::PreparedInstrumentFreeze::render(const audio::WavExportCallbacks& callbacks){
+    if(completed_||!offline_)throw std::logic_error("Freeze plan is not available");
+    const auto result=audio::export_native_float_wav(file_,offline_->rate(),length_,[&](const auto& sink){
+        Sample frames{};
+        float final_peak{};
+        const Sample check_from=length_-static_cast<Sample>(offline_->rate()/4);
+        auto output=sink;
+        output.write_stereo=[&](std::span<const float> block){
+            const auto count=static_cast<Sample>(block.size()/2);
+            for(Sample n=std::max<Sample>(0,check_from-frames);n<count;++n){
+                const auto i=static_cast<std::size_t>(2*n);
+                final_peak=std::max({final_peak,std::abs(block[i]),std::abs(block[i+1])});
+            }
+            frames+=count;sink.write_stereo(block);
+        };
+        const auto rendered=offline_->render(output);
+        if(rendered.completed&&final_peak>0.0001f)
+            throw std::runtime_error("Instrument is still sounding at the end of the Freeze tail; check sustained MIDI or self-generating sound");
+        return rendered;
+    },callbacks);
+    completed_=result.completed;
+    return result;
+}
+std::shared_ptr<Application::PreparedInstrumentFreeze> Application::prepare_instrument_freeze(const Id& id){
+    require_ai_owner();require_not_playing();
+    require(workspace_!=Workspace::live&&!performance_plan_,"Instrument Freeze is Studio-only");
+    require(!preparing_project_&&!pending_live_insert_switch_.transition&&!staged_insert_target_&&
+            staged_insert_graphs_.empty()&&retained_insert_keys_.empty(),"Wait for pending graph changes before Freeze");
+    poll_clip_updates();
+    require(clip_updates_.empty(),"Wait for pending clip edits before Freeze");
+    require(!track_armed(id),"Disarm the instrument before freezing it");
+    const auto original=services_.projects->state().project;
+    const auto at=std::find_if(original->tracks.begin(),original->tracks.end(),[&](const auto& t){return t.id==id;});
+    require(at!=original->tracks.end()&&at->kind==TrackKind::instrument&&!original->freeze_for(id)&&
+            !at->inserts.empty()&&at->inserts.front().kind==InsertKind::vst3&&!at->inserts.front().bypass,
+            "Choose an unfrozen track with an active VST3 instrument");
+    require(at->midi_output.empty(),"External MIDI output cannot be frozen");
+    require(!device_config_||device_config_->outputs.size()>=2,"Instrument Freeze requires stereo audio output");
+    const auto runtime=insert_runtime_.find(id.value);
+    require(!instrument_errors_.contains(id.value)&&(runtime==insert_runtime_.end()||
+            (!runtime->second.settings_failed&&!runtime->second.pending&&(!runtime->second.graph||!runtime->second.graph->failed()))),
+            "Resolve pending or failed instrument state before Freeze");
+    Project isolated;
+    isolated.id=original->id;isolated.title=original->title;isolated.sample_rate=original->sample_rate;isolated.time=original->time;
+    auto track=*at;track.folder.reset();track.mix={};track.output.reset();track.sends.clear();track.hardware_outputs.clear();
+    track.inserts.resize(1);track.midi_input.clear();isolated.tracks.push_back(std::move(track));
+    const Timeline timeline(original->time,original->sample_rate);
+    Sample begin=max_sample,end{};
+    for(const auto& clip:original->clips)if(clip.track==id){
+        require(clip.midi.has_value(),"Instrument Freeze does not support audio or ARA clips on the target track");
+        isolated.clips.push_back(clip);
+        begin=std::min(begin,clip_start(clip,timeline));end=std::max(end,clip_end(clip,timeline));
+    }
+    require(begin<end&&end<=max_sample,"Instrument Freeze requires a non-empty MIDI range");
+    const auto phase=device_?device_->status().phase:audio::DevicePhase::closed;
+    require(phase!=audio::DevicePhase::error,"Recover audio device before Freeze");
+    const bool restart=phase==audio::DevicePhase::running;
+    if(restart)device_->stop();
+    try{
+        if(device_)engine_->quiesce();
+        require(!engine_->state().count_remaining,"End count-in before Freeze");
+        capture_insert_state(isolated,{},true);
+        const auto& instrument=isolated.tracks.front().inserts.front();
+        constexpr std::uint32_t block=512;
+        audio::RenderGraph graph;
+        std::vector<Id> ids;
+        project_mixer(&isolated,graph,ids,{});project_midi(&isolated,graph,ids,{});
+        graph.monitoring=false;graph.live_midi.assign(1,false);graph.midi_monitor.assign(1,false);
+        graph.master_outputs={0,1};
+        auto saved=std::make_shared<const processing::GraphState>(processing::insert_graph(std::span{&instrument,1}));
+        auto synth=std::make_shared<processing::PreparedGraph>(processing::GraphSnapshot{saved,0,false,false},
+            processing::ProcessConfig{isolated.sample_rate,2,block,block,true,true,true}
+#ifdef MRS_HAS_VST3
+            ,processing::hosted_factory
+#endif
+        );
+        // Some instruments report zero or unknown while release envelopes still
+        // ring out. Keep a bounded release window and reject audible truncation.
+        const auto rate=static_cast<Sample>(isolated.sample_rate);
+        const auto reported=synth->node_tail(instrument.id);
+        const auto tail=reported?std::max<Sample>(rate*5,static_cast<Sample>(*reported)+rate/4):rate*15;
+        require(end<=max_sample-tail,"Instrument Freeze tail exceeds the timeline");end+=tail;
+        require(static_cast<std::uint64_t>(end-begin)<=(0xffffffffULL-36)/8,"Instrument Freeze exceeds the WAV size limit");
+        graph.inserts.push_back(std::move(synth));
+        auto prepared=std::make_shared<PreparedInstrumentFreeze>();
+        auto offline=std::make_shared<PreparedMasterExport>();
+        offline->config_={isolated.sample_rate,0,2,block};offline->graph_=std::move(graph);
+        offline->begin_=begin;offline->end_=end;
+        prepared->offline_=offline;prepared->track_=id;prepared->instrument_=instrument;prepared->project_=original;
+        prepared->graph_revision_=graphs_->state().revision;prepared->start_=begin;prepared->length_=end-begin;
+        const auto root=asset_root_.empty()?std::filesystem::temp_directory_path():asset_root_/"Media";
+        std::filesystem::create_directories(root);
+        auto folder=root/(".mrs-freeze-"+new_id().value);
+        auto file=folder/"Instrument Freeze.wav";
+        require(std::filesystem::create_directory(folder),"Cannot create a private Freeze directory");
+        prepared->directory_=std::move(folder);prepared->file_=std::move(file);
+        export_restart_device_=restart;active_export_=std::move(offline);return prepared;
+    }catch(...){if(restart)device_->start();throw;}
+}
+void Application::finish_instrument_freeze(const std::shared_ptr<PreparedInstrumentFreeze>& plan,bool publish){
+    require_ai_owner();
+    require(plan&&plan->offline_&&active_export_==plan->offline_,"Freeze plan is not active");
+    // Finish on this owner after joining the worker, even on cancellation.
+    finish_master_export(plan->offline_);
+    plan->offline_.reset();
+    if(!publish)return;
+    require(plan->completed_,"Freeze render was not completed");
+    const auto current=services_.projects->state().project;
+    require(current==plan->project_&&graphs_->state().revision==plan->graph_revision_,"Project changed during Freeze; render again");
+    if(const auto live=insert_runtime_.find(plan->track_.value);live!=insert_runtime_.end()&&live->second.graph&&live->second.graph->consume_edits()){
+        unsaved_=true;++plugin_edit_revision_;
+        throw std::runtime_error("Instrument or insert editor changed during Freeze; render again");
+    }
+    const auto source=utf8(plan->file_);
+    const auto data=asset(source);
+    const bool temporary=asset_root_.empty();
+    try{
+        require(data->sample_rate==current->sample_rate&&data->channels==2&&data->frames()==plan->length_,"Freeze WAV has unexpected format or length");
+        if(temporary)temporary_freezes_.reserve(temporary_freezes_.size()+1);
+        FreezeInstrument command{Clip{new_id(),plan->track_,"Instrument Freeze",plan->start_,plan->length_,0,source},plan->instrument_};
+        auto candidate=*current;command.apply(candidate);candidate.validate();
+        commit_freeze_change(candidate,&command);
+        if(temporary)temporary_freezes_.push_back(plan);else plan->keep_file_=true;
+    }catch(...){
+        if(const auto at=assets_.find(source);at!=assets_.end()){*at->second.cancel=true;assets_.erase(at);}
+        throw;
+    }
+}
+void Application::unfreeze_instrument(const Id& id){
+    require_ai_owner();require_not_playing();
+    require(workspace_!=Workspace::live&&!performance_plan_,"Instrument Freeze is Studio-only");
+    auto candidate=*services_.projects->state().project;
+    UnfreezeInstrument command{id};command.apply(candidate);candidate.validate();
+    commit_freeze_change(candidate,&command);
+}
+void Application::commit_freeze_change(const Project& requested,const ICommand* command,std::optional<bool> history){
+    require_not_playing();poll_clip_updates();
+    require(clip_updates_.empty()&&!preparing_project_&&!staged_insert_target_&&staged_insert_graphs_.empty()&&
+            retained_insert_keys_.empty()&&!pending_live_insert_switch_.transition,"Wait for pending graph or clip changes");
+    const auto before=services_.projects->state().project;
+    const auto changed=std::find_if(before->tracks.begin(),before->tracks.end(),[&](const auto& t){
+        return (before->freeze_for(t.id)!=nullptr)!=(requested.freeze_for(t.id)!=nullptr);
+    });
+    require(changed!=before->tracks.end(),"No instrument freeze change");
+    const auto id=changed->id;
+    const auto new_track=[&](const Project& p)->const Track&{
+        const auto at=std::find_if(p.tracks.begin(),p.tracks.end(),[&](const auto& t){return t.id==id;});
+        require(at!=p.tracks.end(),"Missing Freeze track");return *at;
+    };
+    const auto check_audio=[&](const Project& p){
+        require(p.clips.size()<=audio::max_voices,"Too many playback clips");
+        if(const auto* freeze=p.freeze_for(id)){
+            const auto clip=std::find_if(p.clips.begin(),p.clips.end(),[&](const auto& c){return c.id==freeze->rendered_clip;});
+            require(clip!=p.clips.end(),"Missing Freeze clip");
+            const auto data=asset(clip->source);require(data->sample_rate==p.sample_rate&&data->channels==2&&data->frames()==freeze->length,"Invalid Freeze WAV");
+        }
+    };
+    check_audio(requested);
+    if(!device_){
+        auto transaction=services_.projects->prepare_transaction(command,history);
+        require(transaction!=nullptr,"Project store cannot stage Freeze");
+        transaction->commit();transaction->finish();unsaved_=true;sync_arm();return;
+    }
+    const auto c=*device_config_;
+    const auto phase=device_->status().phase;
+    require(phase!=audio::DevicePhase::error,"Recover audio device before Freeze or Unfreeze");
+    const bool restart=phase==audio::DevicePhase::running;
+    const bool silent=audio_name_=="Offline clock (no sound)";
+    const bool bootstrapped=insert_runtime_.contains(std::string{})&&std::all_of(before->tracks.begin(),before->tracks.end(),
+        [&](const auto& t){return t.kind==TrackKind::midi||insert_runtime_.contains(t.id.value);});
+    auto saved_runtime=insert_runtime_;
+    auto saved_errors=instrument_errors_;
+    auto saved_loaders=reverb_runtime_;
+    std::unique_ptr<IProjectTransaction> transaction;
+    bool changed_graph=false;
+    bool snapped_position=false;
+    audio::RealtimeState position;
+    if(restart)device_->stop();
+    try{
+        engine_->quiesce();position=engine_->state();snapped_position=true;
+        require(!engine_->state().count_remaining,"End count-in before changing Freeze");
+        auto candidate=requested;
+        auto baseline=*before;
+        if(command){
+            // Capture live inserts without recapturing unrelated channels. The
+            // original snapshot supplies the exact pre-render synth for Undo.
+            staged_insert_target_=id.value;
+            capture_insert_state(baseline,{},true);
+            staged_insert_target_.reset();
+            if(auto captured=command->undo_baseline(*before)){
+                const auto& authored=new_track(*captured);
+                const auto at=std::find_if(baseline.tracks.begin(),baseline.tracks.end(),[&](const auto& t){return t.id==id;});
+                at->inserts.front()=authored.inserts.front();
+            }
+            candidate=baseline;command->apply(candidate);candidate.validate();
+        }
+        class FreezeEdit final:public ICommand {
+            const Project& after_;const Project& before_;std::string_view name_;
+        public:
+            FreezeEdit(const Project& after,const Project& before,std::string_view name):after_(after),before_(before),name_(name){}
+            std::string_view name()const override{return name_;}
+            void apply(Project& p)const override{p=after_;}
+            std::optional<Project> undo_baseline(const Project& p)const override{return p==before_?std::nullopt:std::optional<Project>{before_};}
+        };
+        std::optional<FreezeEdit> edit;
+        if(command)edit.emplace(candidate,baseline,command->name());
+        transaction=services_.projects->prepare_transaction(edit?&*edit:nullptr,history);
+        require(transaction!=nullptr,"Project store cannot stage Freeze");
+        const auto& effects=new_track(candidate).inserts;
+        const bool instrument=!candidate.freeze_for(id);
+        std::shared_ptr<processing::PreparedGraph> chain;
+        if(!effects.empty())chain=std::make_shared<processing::PreparedGraph>(
+            processing::GraphSnapshot{std::make_shared<const processing::GraphState>(processing::insert_graph(effects)),0,false,false},
+            processing::ProcessConfig{c.sample_rate,static_cast<std::uint32_t>(c.outputs.size()),c.buffer_frames,c.buffer_frames,instrument}
+#ifdef MRS_HAS_VST3
+            ,processing::hosted_factory
+#endif
+        );
+        changed_graph=true;
+        // Retain the old graph/IR loaders until the new graph and model commit.
+        // Only the affected track is rebuilt if the runtime was already loaded.
+        std::erase_if(reverb_runtime_,[&](const auto& r){return !bootstrapped||r.track==id;});
+        if(!bootstrapped){insert_runtime_.clear();instrument_errors_.clear();}
+        if(bootstrapped){staged_insert_target_=id.value;staged_insert_graph_=chain;}
+        preparing_project_=&candidate;
+        audio::RenderGraph graph;
+        if(silent){prepare_mixer(graph);prepare_midi_clips(graph);graph.click=mapped_click(click_settings_,c.outputs);prepare_inserts(graph,c);}
+        else graph=render(c);
+        require(!instrument_errors_.contains(id.value),"Could not restore the VST3 instrument");
+        preparing_project_=nullptr;staged_insert_target_.reset();staged_insert_graph_.reset();
+        const auto prepare=[&](audio::RenderGraph g){engine_->prepare({c.sample_rate,static_cast<std::uint32_t>(c.inputs.size()),
+            static_cast<std::uint32_t>(c.outputs.size()),8192,c.buffer_frames,c.processing_workers},std::move(g),position);};
+        prepare(std::move(graph));
+        transaction->commit();
+        if(restart)device_->start();
+        transaction->finish();
+        unsaved_=true;sync_arm();midi_route_revision_=~std::uint64_t{};
+        for(auto& loader:saved_loaders)if(!bootstrapped||loader.track==id)loader.loader->shutdown();
+    }catch(...){
+        const auto error=std::current_exception();
+        preparing_project_=nullptr;staged_insert_target_.reset();staged_insert_graph_.reset();staged_insert_graphs_.clear();
+        if(transaction)transaction->rollback();
+        try{
+            if(changed_graph){
+                device_->stop();engine_->quiesce();
+                for(auto& loader:reverb_runtime_)if(!bootstrapped||loader.track==id)loader.loader->shutdown();
+                insert_runtime_=std::move(saved_runtime);instrument_errors_=std::move(saved_errors);reverb_runtime_=std::move(saved_loaders);
+                audio::RenderGraph graph;
+                if(silent){prepare_mixer(graph);prepare_midi_clips(graph);graph.click=mapped_click(click_settings_,c.outputs);if(bootstrapped)prepare_inserts(graph,c,true);}
+                else graph=render(c,bootstrapped);
+                if(snapped_position)engine_->prepare({c.sample_rate,static_cast<std::uint32_t>(c.inputs.size()),
+                    static_cast<std::uint32_t>(c.outputs.size()),8192,c.buffer_frames,c.processing_workers},std::move(graph),position);
+            }
+            if(restart)device_->start();
+        }catch(...){disconnect();throw std::runtime_error("Freeze change rolled back; audio could not restart");}
+        std::rethrow_exception(error);
+    }
 }
 std::shared_ptr<Application::PreparedMasterExport> Application::prepare_audio_export(Sample begin,Sample end,std::span<const Id> stem_tracks) {
     require_ai_owner();
@@ -2865,7 +3163,7 @@ std::shared_ptr<Application::PreparedMasterExport> Application::prepare_audio_ex
             return prepared;
         };
         for(const auto& t:project.tracks)if(t.kind!=TrackKind::midi){
-            try{graph.inserts.push_back(chain(t.inserts,t.kind==TrackKind::instrument));}
+            try{graph.inserts.push_back(chain(t.inserts,t.kind==TrackKind::instrument&&!project.freeze_for(t.id)));}
             catch(const std::exception& error){throw std::runtime_error("Offline preparation: "+t.name+": "+error.what());}
         }
         if(stem_tracks.empty()) {
@@ -3002,7 +3300,7 @@ void Application::prepare_inserts(audio::RenderGraph& result,const audio::Device
         );
     };
     for (const auto& t : project->tracks) if (t.kind != TrackKind::midi) {
-        if(!insert_runtime_.contains(t.id.value)){std::shared_ptr<processing::PreparedGraph> prepared;try{prepared=chain(t.inserts,c.buffer_frames,t.kind==TrackKind::instrument);}catch(const std::exception& e){if(t.kind!=TrackKind::instrument)throw;instrument_errors_[t.id.value]=e.what();}insert_runtime_[t.id.value]={prepared,{}};changed.push_back(t.id.value);}
+        if(!insert_runtime_.contains(t.id.value)){const bool instrument=t.kind==TrackKind::instrument&&!project->freeze_for(t.id);std::shared_ptr<processing::PreparedGraph> prepared;try{prepared=chain(t.inserts,c.buffer_frames,instrument);}catch(const std::exception& e){if(!instrument)throw;instrument_errors_[t.id.value]=e.what();}insert_runtime_[t.id.value]={prepared,{}};changed.push_back(t.id.value);}
         result.inserts.push_back(insert_runtime_.at(t.id.value).graph);
     }
     if(!insert_runtime_.contains(std::string{})){insert_runtime_[std::string{}]={chain(project->master_inserts,8192),{}};changed.push_back(std::string{});}
@@ -3188,11 +3486,13 @@ void Application::set_track_armed(const Id& id, bool enabled) {
     } catch (...) {armed_tracks_=before;sync_arm();throw;}
 }
 void Application::arm_track(std::optional<Id> id) {
+    require(!id||!services_.projects->state().project->freeze_for(*id),"Unfreeze the instrument before arming it");
     require_not_playing();const auto before=armed_tracks_;armed_tracks_.clear();
     try {if(id)set_track_armed(*id,true);else {sync_arm();rebuild_audio(true);midi_route_revision_=~std::uint64_t{};publish_midi_routes();}}
     catch (...) {armed_tracks_=before;sync_arm();throw;}
 }
 void Application::set_track_monitoring(const Id& id, bool enabled) {
+    require(!services_.projects->state().project->freeze_for(id),"Unfreeze the instrument before changing monitoring");
     const SetTrackMonitoring command{id,enabled}; auto candidate=*services_.projects->state().project;
     command.apply(candidate); candidate.validate();
     const auto track=std::find_if(services_.projects->state().project->tracks.begin(),services_.projects->state().project->tracks.end(),[&](const auto& t){return t.id==id;});

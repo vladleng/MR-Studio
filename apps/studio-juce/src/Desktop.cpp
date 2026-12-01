@@ -193,7 +193,11 @@ public:
             }
             syncStretchSelection(); // Restore the actual selection if the model change was rejected.
         };
-        instrument.onClick=[this]{if(!targetTrack)return;const auto id=*targetTrack;const auto chain=owner.chain(id);if(chain.empty())owner.insertMenu(id);else owner.openInsert(id,chain.front().id);};
+        instrument.onClick=[this]{if(!targetTrack)return;const auto id=*targetTrack;
+            // The header button is also the Unfreeze affordance while frozen:
+            // the instrument itself is not instantiated and its editor is gone.
+            if(owner.project()->freeze_for(id)){owner.freezeTrack(id,true);return;}
+            const auto chain=owner.chain(id);if(chain.empty())owner.insertMenu(id);else owner.openInsert(id,chain.front().id);};
         addInsert.onClick=[this]{if(targetTrack)owner.insertMenu(*targetTrack);};
         addSend.onClick=[this]{if(targetTrack)owner.sendsMenu(*targetTrack,{},&addSend);};
         linkBus.onClick=[this]{if(!targetFolder)return;const auto id=*targetFolder;owner.run([&]{owner.closeEditors();owner.app.link_folder_bus(id,{},true);});};
@@ -823,6 +827,71 @@ void Desktop::renameTrack(mrs::Id id){
     auto& strips=app.workspace()==mrs::desktop::Workspace::mix?mixer:arrangement->rows;
     for(auto& strip:strips)if(strip->target==id){strip->beginNameEdit();return;}
 }
+bool Desktop::freezeAvailable(const mrs::Track& track) const{
+    return track.kind==mrs::TrackKind::instrument&&!project()->freeze_for(track.id)&&
+        !track.inserts.empty()&&track.inserts.front().kind==mrs::InsertKind::vst3&&
+        !track.inserts.front().bypass&&track.midi_output.empty();
+}
+void Desktop::freezeTrack(std::optional<mrs::Id> target,bool unfreeze){
+    if(app.export_active())return;
+    if(!target)return;
+    const auto store=app.services().projects;const auto expected=app.services().projects->state().revision;
+    const auto p=project();
+    const auto at=std::find_if(p->tracks.begin(),p->tracks.end(),[&](const auto& t){return t.id==*target;});
+    if(at==p->tracks.end())return;
+    // The mode choice belongs to #461; this stage renders the instrument only.
+    if(!unfreeze&&!freezeAvailable(*at)){
+        message=project()->freeze_for(at->id)?"Already frozen — Unfreeze first":"Freeze requires an active VST3 instrument and no external MIDI output";
+        repaint();return;
+    }
+    if(unfreeze&&!project()->freeze_for(at->id)){message="Instrument is not frozen";repaint();return;}
+    juce::Component::SafePointer<Desktop> safe(this);
+    if(unfreeze){
+        run([&]{if(store!=app.services().projects||store->state().revision!=expected)throw std::runtime_error("Project changed; retry Unfreeze");
+            app.unfreeze_instrument(*target);message="Instrument unfrozen";refresh(true);});
+        return;
+    }
+    std::shared_ptr<mrs::desktop::Application::PreparedInstrumentFreeze> plan;
+    try{plan=app.prepare_instrument_freeze(*target);}
+    catch(const std::exception& e){message=label(e.what());repaint();return;}
+    // The worker renders the immutable plan; finish runs on this control thread
+    // in threadComplete, exactly once, also after cancellation or failure.
+    struct Render final:public juce::ThreadWithProgressWindow {
+        juce::Component::SafePointer<Desktop> owner;
+        std::shared_ptr<mrs::desktop::Application::PreparedInstrumentFreeze> plan;
+        std::string error;
+        bool completed{};
+        Render(Desktop& desktop,std::shared_ptr<mrs::desktop::Application::PreparedInstrumentFreeze> shared)
+            :juce::ThreadWithProgressWindow("Freezing instrument",true,true),
+             owner(&desktop),plan(std::move(shared)){
+            setStatusMessage("Rendering the instrument, its MIDI and the release tail...");
+        }
+        void run()override{
+            try{
+                mrs::audio::WavExportCallbacks callbacks;
+                callbacks.continue_render=[this](const auto& progress){
+                    const auto total=juce::jmax<mrs::Sample>(1,progress.total);
+                    setProgress(static_cast<double>(progress.processed)/static_cast<double>(total));
+                    return !threadShouldExit();
+                };
+                completed=plan->render(callbacks).completed&&!threadShouldExit();
+            }catch(const std::exception& e){error=e.what();}
+        }
+        void threadComplete(bool userPressedCancel)override{
+            bool ok=completed&&!userPressedCancel;
+            if(owner){
+                std::string failure=error;
+                try{owner->app.finish_instrument_freeze(plan,ok);}
+                catch(const std::exception& e){failure=e.what();ok=false;}
+                if(!failure.empty()){owner->message=label(failure);owner->repaint();}
+                else if(ok){owner->message="Instrument frozen";owner->refresh(true);}
+                else {owner->message="Freeze cancelled";owner->repaint();}
+            }
+            delete this;
+        }
+    };
+    (new Render(*this,std::move(plan)))->launchThread();
+}
 void Desktop::confirmDiscard(std::function<void()> nextAction,bool songOnly){if(app.export_active())return;if(app.recording()){run([&]{app.pause();});if(app.recording()||!message.isEmpty())return;}if(!projectSessionStarted||!(songOnly?songDirty():documentDirty())){nextAction();return;}
     auto* alert=new StudioAlertWindow(*this,songOnly?"Save song changes?":liveDocument?"Save show changes?":"Save project changes?",liveDocument?liveDocument->title:label(project()->title),juce::MessageBoxIconType::NoIcon);
     alert->addButton("Save",1);alert->addButton("Discard",2);alert->addButton("Cancel",0,juce::KeyPress(juce::KeyPress::escapeKey));
@@ -908,7 +977,12 @@ juce::PopupMenu Desktop::getMenuForIndex(int n,const juce::String&){juce::PopupM
         juce::PopupMenu recent;for(std::size_t i=0;i<prefs.recent_projects.size();++i)recent.addItem(1000+static_cast<int>(i),label(prefs.recent_projects[i]));m.addSubMenu("Open recent project",recent);m.addSeparator();m.addItem(7,"Open diagnostics folder");}
     if(originalIndex==1){m.addItem(10,"Undo",app.services().projects->state().can_undo);m.addItem(11,"Redo",app.services().projects->state().can_redo);m.addItem(24,"Split selected clip (S)");m.addItem(25,"Delete selected clip (Backspace)");m.addItem(43,"Create MIDI clip at cursor",selectedTrack.has_value());m.addItem(44,"Edit MIDI clip notes",selectedClip.has_value());m.addItem(45,"Duplicate selected clip (D)",selectedClip.has_value());m.addItem(52,"Merge MIDI clips (G)",selectedClips.size()>=2);m.addItem(46,"Loop selected clip",selectedClip.has_value());}
     if(originalIndex==1&&!standaloneLive){m.addSeparator();m.addItem(717,"Preferences... (Ctrl+,)",!app.recording());}
-    if(originalIndex==2){m.addItem(20,"Add audio track");m.addItem(28,"Add instrument track");m.addItem(21,"Add bus");m.addItem(22,"Rename track");m.addItem(23,folderSelection(selectedTrack).size()>1?"Delete selected tracks":"Delete track",selectedTrack.has_value()&&!app.recording());m.addItem(26,"Move track up");m.addItem(27,"Move track down");}
+    if(originalIndex==2){m.addItem(20,"Add audio track");m.addItem(28,"Add instrument track");m.addItem(21,"Add bus");m.addItem(22,"Rename track");m.addItem(23,folderSelection(selectedTrack).size()>1?"Delete selected tracks":"Delete track",selectedTrack.has_value()&&!app.recording());m.addItem(26,"Move track up");m.addItem(27,"Move track down");
+        m.addSeparator();const auto freeze=selectedTrack?std::find_if(project()->tracks.begin(),project()->tracks.end(),[&](const auto& t){return t.id==*selectedTrack;}):project()->tracks.end();
+        const bool frozen=freeze!=project()->tracks.end()&&project()->freeze_for(freeze->id)!=nullptr;
+        const bool enabled=!app.recording()&&!app.export_active()&&app.engine()->state().playback!=mrs::PlaybackState::playing;
+        m.addItem(60,"Freeze instrument (without inserts)...",enabled&&freeze!=project()->tracks.end()&&freezeAvailable(*freeze));
+        m.addItem(61,"Unfreeze instrument",enabled&&frozen);}
     if(originalIndex==3){m.addItem(30,"Play");m.addItem(31,"Pause");m.addItem(32,"Stop");m.addItem(33,"Record");m.addItem(34,"Previous section");m.addItem(35,"Next section");m.addItem(36,"Toggle loop");m.addItem(48,"Previous marker",!app.recording());m.addItem(49,"Next marker",!app.recording());m.addItem(50,"Go to section...",!app.recording());m.addItem(51,"Go to marker...",!app.recording());if(standaloneLive)m.addItem(40,"Audio settings...");m.addItem(41,"Engine profiling...");m.addItem(42,"MIDI panic / all notes off");m.addItem(47,"Project tempo...");
         const auto c=app.click_settings();juce::PopupMenu click,count,level;const bool enabled=!app.recording();
         click.addItem(500,"During playback",enabled,c.playback);click.addItem(501,"During recording",enabled,c.recording);click.addItem(502,"Accent first beat",enabled,c.accent);
@@ -956,7 +1030,14 @@ void Desktop::showFolderMenu(mrs::Id id,juce::Point<int> position){
 juce::PopupMenu Desktop::channelMenu(std::optional<mrs::Id> target){
     juce::PopupMenu channelPopup;channelPopup.setLookAndFeel(&theme);const bool enabled=!app.recording()&&!busyGesture();
     channelPopup.addItem(20,"Add audio channel",enabled);channelPopup.addItem(29,"Add FX channel",enabled);channelPopup.addItem(21,"Add Bus channel",enabled);
-    if(target){for(const auto& t:project()->tracks)if(t.id==*target){channelPopup.addSeparator();channelPopup.addItem(23,folderSelection(target).size()>1?"Delete selected channels":t.fx_channel?"Del FX channel":t.kind==mrs::TrackKind::bus?"Del Bus channel":"Del channel",enabled);break;}}
+    if(target){for(const auto& t:project()->tracks)if(t.id==*target){channelPopup.addSeparator();channelPopup.addItem(23,folderSelection(target).size()>1?"Delete selected channels":t.fx_channel?"Del FX channel":t.kind==mrs::TrackKind::bus?"Del Bus channel":"Del channel",enabled);
+            if(t.kind==mrs::TrackKind::instrument){
+                const bool frozen=project()->freeze_for(t.id)!=nullptr;
+                const bool ready=enabled&&app.engine()->state().playback!=mrs::PlaybackState::playing;
+                channelPopup.addItem(60,"Freeze instrument (without inserts)...",ready&&freezeAvailable(t));
+                channelPopup.addItem(61,"Unfreeze instrument",ready&&frozen);
+            }
+            break;}}
     channelPopup.addSeparator();channelPopup.addItem(70,"Group selected tracks in folder...",enabled&&!folderSelection(target?target:selectedTrack).empty());
     if(target){channelPopup.addItem(71,"Move selected tracks out of folder",enabled);juce::PopupMenu folders;int n=0;for(const auto& f:project()->folders)folders.addItem(2000+n++,label(f.name));channelPopup.addSubMenu("Move selected tracks into folder",folders,enabled&&n>0);}
     return channelPopup;
@@ -1094,6 +1175,8 @@ void Desktop::action(int n){
     else if(n==29)selectedTrack=app.add_fx_channel("FX "+std::to_string(project()->tracks.size()+1));
     else if(n==21)selectedTrack=app.add_bus("Bus "+std::to_string(project()->tracks.size()+1));
     else if(n==22 && selectedTrack)renameTrack(*selectedTrack);
+    else if(n==60)freezeTrack(selectedTrack,false);
+    else if(n==61)freezeTrack(selectedTrack,true);
     else if(n==23 && selectedTrack){const auto tracks=folderSelection(selectedTrack);closeEditors();app.remove_tracks(tracks);selectedTracks.clear();selectedTrack.reset();selectedClip.reset();}
     else if((n==26 || n==27) && selectedTrack){const auto p=project();for(std::size_t i=0;i<p->tracks.size();++i)if(p->tracks[i].id==selectedTrack && ((n==26&&i>0)||(n==27&&i+1<p->tracks.size())))app.reorder_track(*selectedTrack,n==26?i-1:i+1);}
     else if(n==47){textDialog("Project tempo (BPM at project start)",juce::String(project()->time.tempos.front().bpm),[this](juce::String text){std::size_t used{};const auto value=std::stod(text.toStdString(),&used);if(used!=static_cast<std::size_t>(text.length()))throw std::runtime_error("Enter a valid BPM number");auto time=project()->time;time.tempos.front().bpm=value;app.set_time_map(std::move(time));});}
@@ -1673,7 +1756,10 @@ void Strip::sync(){
     gain.setTooltip(juce::String(-60+gain.value*72,1)+" dB — drag the fill endpoint; Ctrl fine; arrows; compact double-click resets 0 dB");
     {const int percent=juce::roundToInt(pan.value*200-100);pan.setTooltip((percent==0?"Pan centre":percent<0?"Pan L "+juce::String(-percent)+"%":"Pan R "+juce::String(percent)+"%")+" — drag up/down or sideways; Ctrl fine; arrows");}
     mute.setVisible(target.has_value());solo.setVisible(target.has_value());pan.setVisible(target.has_value());
-    arm.setVisible(target&&(t.kind==mrs::TrackKind::audio||t.kind==mrs::TrackKind::instrument));monitor.setVisible(arm.isVisible());input.setVisible(monitor.isVisible()&&(mini||t.kind==mrs::TrackKind::instrument));instrument.setVisible(!mini&&target&&t.kind==mrs::TrackKind::instrument);piano.setVisible(target&&t.kind==mrs::TrackKind::instrument);colorField.setVisible(target.has_value());colorField.setEnabled(!owner.app.recording());colorField.rgb=t.color.value_or(ObjectPalette::defaultClip);colorField.repaint();const auto insertSnapshot=owner.project();const auto& instrumentChain=target?t.inserts:insertSnapshot->master_inserts;instrument.setButtonText(instrumentChain.empty()?"Choose instrument":insertName(instrumentChain.front()));instrument.setTooltip(instrumentChain.empty()?"No instrument — choose from instrument browser":label(owner.app.midi_status(t.id))+" — "+instrument.getButtonText());
+    arm.setVisible(target&&(t.kind==mrs::TrackKind::audio||t.kind==mrs::TrackKind::instrument));monitor.setVisible(arm.isVisible());input.setVisible(monitor.isVisible()&&(mini||t.kind==mrs::TrackKind::instrument));instrument.setVisible(!mini&&target&&t.kind==mrs::TrackKind::instrument);piano.setVisible(target&&t.kind==mrs::TrackKind::instrument);colorField.setVisible(target.has_value());colorField.setEnabled(!owner.app.recording());colorField.rgb=t.color.value_or(ObjectPalette::defaultClip);colorField.repaint();const auto insertSnapshot=owner.project();const auto& instrumentChain=target?t.inserts:insertSnapshot->master_inserts;const auto* freeze=target?owner.project()->freeze_for(t.id):nullptr;
+    instrument.setButtonText(freeze?"Frozen — Unfreeze to edit":instrumentChain.empty()?"Choose instrument":insertName(instrumentChain.front()));
+    instrument.setTooltip(freeze?"Instrument and MIDI are frozen; Unfreeze restores them":instrumentChain.empty()?"No instrument — choose from instrument browser":label(owner.app.midi_status(t.id))+" — "+instrument.getButtonText());
+    instrument.setEnabled(true);arm.setEnabled(!freeze);monitor.setEnabled(!freeze);piano.setEnabled(!freeze);add.setEnabled(!freeze);
     add.setVisible(!mini);output.setVisible(!mini);sends.setVisible(!mini&&target.has_value());
     mute.setToggleState(mix.mute,juce::dontSendNotification);solo.setToggleState(mix.solo,juce::dontSendNotification);
     arm.setToggleState(target&&owner.app.track_armed(*target),juce::dontSendNotification);monitor.setToggleState(t.kind==mrs::TrackKind::instrument?t.midi_monitor:t.input_monitor,juce::dontSendNotification);
@@ -1820,6 +1906,15 @@ void Strip::paint(juce::Graphics& g){const int footerBase=getHeight()-(mini?0:mi
         skin->draw(g,icon,{static_cast<float>(mini?8:6),5,16,16});}
     juce::String channelName=target?label(t.name):"MASTER";if(folder)for(const auto& f:owner.project()->folders)if(f.id==*folder){channelName=label(f.name);break;}
     if(mini){if(!editingName)g.drawText(channelName,nameBounds(),juce::Justification::left,true);}
+    // Snowflake badge: the channel plays a frozen render, not the live instrument.
+    if(target&&owner.project()->freeze_for(t.id)){
+        const float cx=mini?static_cast<float>(getWidth()-7):13.f,cy=12.f,r=5.5f;
+        g.setColour(juce::Colour(0xff8fd8ff));
+        for(int spoke=0;spoke<3;++spoke){
+            const auto a=static_cast<float>(spoke)*3.14159265f/3.f;
+            g.drawLine(cx-r*std::cos(a),cy-r*std::sin(a),cx+r*std::cos(a),cy+r*std::sin(a),1.3f);
+        }
+    }
     else if(!target){g.setColour(juce::Colour(raised));g.fillRoundedRectangle(nameBounds().toFloat().expanded(3,0),2.f);g.setColour(folder?juce::Colours::whitesmoke:juce::Colours::gold);g.drawText(channelName,nameBounds(),juce::Justification::centred,true);}
     else{g.setColour(juce::Colour(secondaryText));g.drawText("Inserts",25,3,juce::jmax(0,getWidth()-53),21,juce::Justification::left,true);}
     if(folder){if(folderIcon)folderIcon->drawWithin(g,{static_cast<float>(getWidth()/2-10),static_cast<float>(folderToggle.getY()+2),20.f,20.f},juce::RectanglePlacement::centred,1.f);

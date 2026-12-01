@@ -145,6 +145,10 @@ void NativeInsert::validate() const {
     require(std::isfinite(gain) && (kind == InsertKind::eq ? gain >= -24 && gain <= 24 : gain >= 0 && gain <= 4),"invalid insert gain");
     require(std::isfinite(frequency) && frequency >= 20 && frequency <= 20000 && std::isfinite(q) && q >= 0.1f && q <= 10,"invalid filter frequency/Q");
 }
+const InstrumentFreeze* Project::freeze_for(const Id& track) const noexcept {
+    const auto at=std::find_if(instrument_freezes.begin(),instrument_freezes.end(),[&](const auto& f){return f.track==track;});
+    return at==instrument_freezes.end()?nullptr:&*at;
+}
 void Project::validate() const {
     require(version == schema_version, "unsupported project schema");
     require(ara_bindings.size()<=8,"ARA supports up to eight source bindings");
@@ -223,6 +227,14 @@ void Project::validate() const {
             parent = folder_by_id.at(parent->value)->parent;
         }
     }
+    std::unordered_map<std::string,const InstrumentFreeze*> frozen;
+    for(const auto& freeze:instrument_freezes){
+        require(frozen.emplace(freeze.track.value,&freeze).second,"Duplicate instrument freeze");
+        require(freeze.instrument.kind==InsertKind::vst3&&!freeze.instrument.bypass,"Invalid frozen instrument");
+        require(!freeze.originals.empty()&&freeze.originals.size()<=4096,"Invalid frozen MIDI clips");
+        require(++insert_count<=32,"project supports up to 32 native inserts");
+        freeze.instrument.validate();add_id(freeze.instrument.id);
+    }
     std::unordered_set<std::string> track_ids;
     for (const auto& track : tracks) {
         track.mix.validate(); physical(track.hardware_outputs); inserts(track.inserts);
@@ -244,7 +256,10 @@ void Project::validate() const {
             require(track.kind == TrackKind::instrument, "drum map requires an instrument track");
             track.drum_map->validate();
         }
-        require(track.kind!=TrackKind::instrument || track.inserts.empty() || track.inserts.front().kind==InsertKind::vst3,"instrument must be the first VST3 insert");
+        if(frozen.contains(track.id.value))
+            require(track.kind==TrackKind::instrument&&track.inserts.size()<8&&track.midi_output.empty(),"Unfreeze before changing the instrument configuration");
+        else
+            require(track.kind!=TrackKind::instrument || track.inserts.empty() || track.inserts.front().kind==InsertKind::vst3,"instrument must be the first VST3 insert");
         require(!track.folder || folder_by_id.contains(track.folder->value), "missing track folder");
         require(!track.color || *track.color<=0xFFFFFF,"invalid channel RGB");
         track_ids.insert(track.id.value);
@@ -289,7 +304,7 @@ void Project::validate() const {
         }
     }
     std::size_t midi_notes{},midi_events{};
-    for (const auto& clip : clips) {
+    const auto validate_clip=[&](const Clip& clip) {
         add_id(clip.id);
         require(!clip.color||*clip.color<=0xFFFFFF,"invalid clip color");
         require(track_ids.contains(clip.track.value), "missing clip track");
@@ -305,7 +320,7 @@ void Project::validate() const {
             for(const auto& n:m.notes){add_id(n.id);require(n.start>=0 && n.start<=max_tick && n.length>0 && n.length<=max_tick-n.start,"invalid MIDI note range");require(n.pitch>=0&&n.pitch<=127&&n.velocity>=1&&n.velocity<=127&&n.channel>=0&&n.channel<=15,"invalid MIDI note data");}
             midi_events+=m.events.size();require(m.events.size()<=8192&&midi_events<=65536,"too many MIDI channel events");
             for(const auto& e:m.events){add_id(e.id);require(e.start>=0&&e.start<=max_tick&&e.kind>=2&&e.kind<=6&&e.channel>=0&&e.channel<16&&e.data1>=0&&e.data1<128&&e.data2>=0&&e.data2<128,"invalid MIDI channel event");}
-            continue;
+            return;
         }
         require(clip.start >= 0 && clip.start <= max_sample, "invalid clip start");
         require(clip.length > 0 && clip.length <= max_sample - clip.start, "invalid clip length");
@@ -315,6 +330,23 @@ void Project::validate() const {
         require(!clip.stretch||std::none_of(ara_bindings.begin(),ara_bindings.end(),[&](const auto& b){return b.source==clip.source;}),"Detach native time / pitch before attaching ARA processing");
         require(clip.source_offset >= 0 && clip.source_offset <= max_sample - audio_source_span(clip),
                 "invalid source offset");
+    };
+    for(const auto& clip:clips){
+        validate_clip(clip);
+        if(const auto at=frozen.find(clip.track.value);at!=frozen.end()){
+            const auto& f=*at->second;
+            require(clip.id==f.rendered_clip&&!clip.midi&&clip.start==f.start&&clip.length==f.length&&
+                    !clip.source.empty()&&clip.source_offset==0&&!clip.stretch&&!clip.fade_in&&!clip.fade_out&&!clip.muted,
+                    "Unfreeze before editing the rendered clip or adding clips to this track");
+        }
+    }
+    for(const auto& f:instrument_freezes){
+        require(std::any_of(clips.begin(),clips.end(),[&](const auto& c){return c.track==f.track&&c.id==f.rendered_clip;}),
+                "Unfreeze before deleting the rendered clip");
+        for(const auto& clip:f.originals){
+            require(clip.track==f.track&&clip.midi.has_value(),"Invalid original frozen MIDI clip");
+            validate_clip(clip);
+        }
     }
     const auto lane = [&add_id](const auto& events) {
         Tick last_end = 0;

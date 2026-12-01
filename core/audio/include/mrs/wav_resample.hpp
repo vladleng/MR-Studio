@@ -26,6 +26,10 @@ using MasterRenderSource=std::function<OfflineRenderResult(const OfflineRenderCa
 WavExportResult export_wav24(const std::filesystem::path&,std::uint32_t source_rate,
                              Sample source_frames,const MasterRenderSource&,
                              const WavExportCallbacks& = {});
+// Internal project media: preserve rate and float headroom, using the same
+// staged, cancellable, no-replace publication as ordinary export.
+WavExportResult export_native_float_wav(const std::filesystem::path&,std::uint32_t source_rate,
+    Sample source_frames,const MasterRenderSource&,const WavExportCallbacks& = {});
 // Batch output is a NEW directory; stem-N.wav follows selection order (1-based).
 // All stems are staged in one render pass and the directory is published as a
 // unit without replacing an existing destination. Per-stem stats are ordered.

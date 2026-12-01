@@ -129,6 +129,10 @@ public:
     void prepare(ProcessConfig c) override{
         config_=c;const SpeakerArrangement arrangement=c.channels==1?SpeakerArr::kMono:SpeakerArr::kStereo;
         if(component_->getBusCount(kAudio,kOutput)<1||(!c.instrument&&component_->getBusCount(kAudio,kInput)<1))throw std::runtime_error("VST3 requires an audio output; generators belong on instrument tracks");
+        if(c.freeze_instrument&&(!c.instrument||!c.offline||c.channels!=2||
+           component_->getBusCount(kAudio,kInput)!=0||component_->getBusCount(kAudio,kOutput)!=1||
+           component_->getBusCount(kEvent,kInput)!=1))
+            throw std::runtime_error("Instrument Freeze requires a single stereo output without audio inputs or sidechains");
         has_events_=component_->getBusCount(kEvent,kInput)>0;
         if(c.instrument&&!has_events_)throw std::runtime_error("Choose a VST3 instrument with a MIDI event input");
         // Negotiate every declared bus, including inactive sidechain/auxiliary buses.
@@ -188,6 +192,10 @@ public:
     bool set_parameter(std::uint32_t id,float value) noexcept override{const auto i=index(id);if(!i||!std::isfinite(value)||value<0||value>1)return false;values_[*i]=value;if(!initial_pending_[*i]){initial_pending_[*i]=true;++initial_count_;}return true;}
     std::optional<float> parameter_value(std::uint32_t id) const noexcept override{auto i=index(id);return i?std::optional<float>{values_[*i].load()}:std::nullopt;}
     std::uint32_t quiescent_latency() const noexcept override{return processor_->getLatencySamples();}
+    std::optional<std::uint32_t> quiescent_tail() const noexcept override{
+        const auto tail=processor_->getTailSamples();
+        return tail==kInfiniteTail?std::nullopt:std::optional<std::uint32_t>{tail};
+    }
     std::uint32_t latency() const noexcept override{return latency_;}bool live_safe() const noexcept override{return false;}
     void warm() override{for(std::size_t i=0;i<infos_.size();++i)if(initial_pending_[i])controller_->setParamNormalized(infos_[i].id,values_[i].load());if(!active_){ok(component_->setActive(true),"activation failed");active_=true;}ok(processor_->setProcessing(true),"start processing failed");processing_=true;latency_=processor_->getLatencySamples();}
     void reset() noexcept override{context_.projectTimeSamples=0;reset_midi_=true;}

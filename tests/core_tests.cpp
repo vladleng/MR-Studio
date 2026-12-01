@@ -33,8 +33,38 @@ void marker_colors(){
     auto bad=p;bad.markers.front().color=0x1000000;rejects([&]{bad.validate();});
     p.markers.front().color.reset();auto legacy=without_marker_colors(mrs::serialize(p));legacy.replace(0,std::string("MRS_CORE_SNAPSHOT 20").size(),"MRS_CORE_SNAPSHOT 19");CHECK(mrs::deserialize(without_stretch_modes(legacy))==p);
 }
+void instrument_freeze_model(){
+    using namespace mrs;
+    Project source;source.id=new_id();
+    NativeInsert synth;synth.id=new_id();synth.kind=InsertKind::vst3;synth.plugin_path="test.vst3";
+    synth.class_id=std::string(32,'A');synth.component_state={std::byte{0x11}};
+    NativeInsert gain;gain.id=new_id();gain.gain=.75f;
+    Track track{new_id(),"Keys",TrackKind::instrument,{}};track.inserts={synth,gain};
+    track.mix.pan=.25f;source.tracks.push_back(track);
+    Clip midi;midi.id=new_id();midi.track=track.id;midi.name="Original";
+    midi.midi=MidiClip{ppq,2*ppq,ppq/2,{{new_id(),ppq/2,ppq,64,84,2}},{{new_id(),ppq/2,2,2,64,127}}};
+    Clip other=midi;other.id=new_id();other.midi->notes[0].id=new_id();other.midi->events[0].id=new_id();other.midi->start+=3*ppq;other.muted=true;
+    source.clips={midi,other};
+    Clip printed{new_id(),track.id,"Freeze",24000,144000,0,"Audio/freeze.wav"};
+    ProjectStore store(source);
+    store.execute(FreezeInstrument{printed,synth});
+    const auto frozen=*store.state().project;
+    CHECK(frozen.tracks.front().inserts==std::vector<NativeInsert>{gain});
+    CHECK(frozen.tracks.front().mix==track.mix&&frozen.clips==std::vector<Clip>{printed});
+    CHECK(frozen.freeze_for(track.id)->originals==source.clips);
+    CHECK(deserialize(serialize(frozen))==frozen);
+    CHECK(store.undo()&&*store.state().project==source);
+    CHECK(store.redo()&&*store.state().project==frozen);
+    auto moved=frozen;moved.clips.front().start+=1;rejects([&]{moved.validate();});
+    auto deleted=frozen;deleted.clips.clear();rejects([&]{deleted.validate();});
+    ProjectStore reopened(deserialize(serialize(frozen)));
+    reopened.execute(UnfreezeInstrument{track.id});
+    CHECK(*reopened.state().project==source);
+    CHECK(reopened.undo()&&*reopened.state().project==frozen);
+}
 void inserts() {
     marker_colors();
+    instrument_freeze_model();
     using namespace mrs;
     auto p=demo_project(); const auto track=p.tracks.front().id; ProjectStore store{p};
     NativeInsert gain{};gain.id=new_id();gain.gain=.5f;
