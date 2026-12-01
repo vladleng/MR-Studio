@@ -226,7 +226,7 @@ public:
     void toggle_clip_mute(std::vector<Id>);
     void set_clip_colors(std::vector<Id>,std::optional<std::uint32_t>);
     void rename_clips(std::vector<Id>,std::string base);
-    void set_clip_fades(const Clip& expected,Sample fade_in,Sample fade_out);
+    void set_clip_fades(const Clip& expected,Sample fade_in,Sample fade_out,std::optional<FadeCurves> curves={});
     void split_sections(const std::vector<ArrangerSection>&,Tick);
     void split_chords(const std::vector<Chord>&,Tick);
     void remove_clip(const Id&);

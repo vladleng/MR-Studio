@@ -2133,6 +2133,43 @@ std::optional<mrs::Id> Arrangement::clipAt(juce::Point<float> point) const{
     for(bool selected:{true,false})for(auto i=p->clips.rbegin();i!=p->clips.rend();++i){const bool active=i->id==owner.selectedClip||owner.selectedClips.contains(i->id.value);if(active==selected&&clipRect(*i).contains(point))return i->id;}
     return {};
 }
+namespace {
+struct FadeGeometry {
+    juce::Rectangle<float> bounds;
+    float width;
+    int curve;
+    bool right;
+
+    FadeGeometry(const mrs::Clip& clip,juce::Rectangle<float> rect,bool fadeOut)
+        :bounds(rect),width(static_cast<float>(static_cast<double>(fadeOut?clip.fade_out:clip.fade_in)/clip.length*rect.getWidth())),
+         curve(fadeOut?clip.fade_curves.out:clip.fade_curves.in),right(fadeOut){}
+
+    float x(float offset) const {return right?bounds.getRight()-offset:bounds.getX()+offset;}
+    float height() const {return bounds.getHeight()-28.f;}
+    juce::Point<float> point(float progress) const {
+        return {x(progress*width),bounds.getBottom()-2.f-height()*mrs::fade_curve_gain(progress,curve)};
+    }
+    juce::Point<float> lengthHandle() const {
+        return {x(juce::jlimit(6.f,juce::jmax(6.f,bounds.getWidth()-6.f),width)),bounds.getY()+26.f};
+    }
+    bool shapeVisible() const {return width>=24.f&&height()>=18.f;}
+};
+struct FadeHit {bool right{},shape{};};
+std::optional<FadeHit> fadeHit(const mrs::Clip& clip,juce::Rectangle<float> rect,juce::Point<float> pointer,bool showShape){
+    if(rect.getWidth()<24.f)return {};
+    const FadeGeometry in(clip,rect,false),out(clip,rect,true);
+    const auto lengthIn=pointer-in.lengthHandle(),lengthOut=pointer-out.lengthHandle();
+    const bool hitIn=std::abs(lengthIn.x)<=5.f&&std::abs(lengthIn.y)<=5.f;
+    const bool hitOut=std::abs(lengthOut.x)<=5.f&&std::abs(lengthOut.y)<=5.f;
+    if(hitIn||hitOut)return FadeHit{hitOut&&(!hitIn||std::abs(lengthOut.x)<std::abs(lengthIn.x)),false};
+    if(showShape){
+        const auto shapeIn=in.shapeVisible()?pointer.getDistanceFrom(in.point(.5f)):100.f;
+        const auto shapeOut=out.shapeVisible()?pointer.getDistanceFrom(out.point(.5f)):100.f;
+        if(std::min(shapeIn,shapeOut)<=6.f)return FadeHit{shapeOut<shapeIn,true};
+    }
+    return {};
+}
+}
 void Arrangement::mouseMove(const juce::MouseEvent& e){
     if(!owner.standaloneLive&&e.x>=left&&e.y>=0&&e.y<20){
         setTooltip("Click to seek. Shift-drag to select a loop range.");
@@ -2145,6 +2182,16 @@ void Arrangement::mouseMove(const juce::MouseEvent& e){
     if(owner.app.recording()){setMouseCursor(juce::MouseCursor::NormalCursor);return;}
     if(const auto id=clipAt(e.position)){
         const auto p=owner.project();const auto c=std::find_if(p->clips.begin(),p->clips.end(),[&](const auto& clip){return clip.id==*id;});
+        if(!c->midi&&!clipInCollapsedFolder(*c)&&!e.mods.isAnyModifierKeyDown()&&
+           (!owner.standaloneLive||owner.app.engine()->state().playback!=mrs::PlaybackState::playing)){
+            const bool selected=c->id==owner.selectedClip||owner.selectedClips.contains(c->id.value);
+            const auto target=fadeHit(*c,clipRect(*c),e.position,selected&&!owner.standaloneLive);
+            if(target){
+                setTooltip(target->shape?"Drag up or down to change the fade curve":"Drag left or right to set the fade length");
+                setMouseCursor(target->shape?juce::MouseCursor::UpDownResizeCursor:juce::MouseCursor::LeftRightResizeCursor);
+                return;
+            }
+        }
         const auto edge=edgeAt(*c,e.position);
         // JUCE also sends a mouse move at the current position on modifier changes.
         const bool stretch=edge&&e.mods.isAltDown()&&!e.mods.isCtrlDown()&&!c->midi&&!owner.standaloneLive
@@ -2334,7 +2381,7 @@ void Arrangement::paint(juce::Graphics& g){g.fillAll(juce::Colour(arrangementCan
     constexpr float arrangeClipFillAlpha=.50f;
     auto paintedClips=p->clips;std::stable_partition(paintedClips.begin(),paintedClips.end(),[&](const auto& c){return c.id!=owner.selectedClip&&!owner.selectedClips.contains(c.id.value);});
     const auto originalCount=paintedClips.size();if(copyDrag&&dragMoved)paintedClips.insert(paintedClips.end(),dragGroup.begin(),dragGroup.end());
-    for(std::size_t painted=0;painted<paintedClips.size();++painted){const auto& stored=paintedClips[painted];auto c=stored;if(fadeOriginal&&fadeOriginal->id==c.id){c.fade_in=fadeInPreview;c.fade_out=fadeOutPreview;}const bool ghost=painted>=originalCount;
+    for(std::size_t painted=0;painted<paintedClips.size();++painted){const auto& stored=paintedClips[painted];auto c=stored;if(fadeDrag&&fadeDrag->original.id==c.id){c.fade_in=fadeDrag->in;c.fade_out=fadeDrag->out;c.fade_curves=fadeDrag->curves;}const bool ghost=painted>=originalCount;
         if(drag&&!transcriptionDrop&&(!copyDrag||ghost)&&(drag->id==c.id||std::any_of(dragGroup.begin(),dragGroup.end(),[&](const auto& item){return item.id==c.id;}))){
             if(trim){
                 const auto at=std::find_if(trimPreviews.begin(),trimPreviews.end(),[&](const auto& item){return item.id==c.id;});if(at!=trimPreviews.end())c=*at;
@@ -2388,7 +2435,7 @@ void Arrangement::paint(juce::Graphics& g){g.fillAll(juce::Colour(arrangementCan
         if(wave){
             const auto waveInk=c.muted?juce::Colour(primaryText):ObjectPalette::ink(c.color.value_or(defaultColor),1.f,arrangementCanvas);
             g.setColour(waveInk.withAlpha(pending?arrangeClipFillAlpha*.55f:arrangeClipFillAlpha));
-            drawWaveform(g,*wave,r.withTrimmedTop(22),waveOffset,framesPerPixel);
+            drawWaveform(g,*wave,r.withTrimmedTop(22),waveOffset,framesPerPixel,&c);
         }
         if(pending&&r.getWidth()>=100){
             const auto status=owner.app.stretch_status();
@@ -2396,9 +2443,27 @@ void Arrangement::paint(juce::Graphics& g){g.fillAll(juce::Colour(arrangementCan
             g.drawText(status.busy?label(status.message):juce::String("Time / pitch not ready"),r.toNearestInt().reduced(4).removeFromBottom(16),juce::Justification::centredLeft,true);
         }
         if(araDropClip&&c.id==*araDropClip){g.setColour(owner.selectionColour());g.drawRoundedRectangle(r.reduced(2.f),cornerRadius,2.f);g.drawText("ARA 2",r.toNearestInt().reduced(6).removeFromBottom(20),juce::Justification::centredRight);}
-        if(r.getWidth()>=24){const auto width=r.getWidth();const auto inWidth=static_cast<float>(static_cast<double>(c.fade_in)/c.length*width),outWidth=static_cast<float>(static_cast<double>(c.fade_out)/c.length*width);g.setColour(clipInk.withAlpha(.8f));
-            if(c.fade_in)g.drawLine(r.getX(),r.getBottom()-2,r.getX()+inWidth,r.getY()+26,1.f);if(c.fade_out)g.drawLine(r.getRight()-outWidth,r.getY()+26,r.getRight(),r.getBottom()-2,1.f);
-            if(c.id==owner.selectedClip||owner.selectedClips.contains(c.id.value)){const auto maxWidth=juce::jmax(6.f,width-6);g.fillRect(r.getX()+juce::jlimit(6.f,maxWidth,inWidth)-3,r.getY()+23,6.f,6.f);g.fillRect(r.getRight()-juce::jlimit(6.f,maxWidth,outWidth)-3,r.getY()+23,6.f,6.f);}}
+        if(r.getWidth()>=24){
+            const bool showHandles=c.id==owner.selectedClip||owner.selectedClips.contains(c.id.value);
+            g.setColour(clipInk.withAlpha(.8f));
+            for(const bool right:{false,true}){
+                const FadeGeometry fade(c,r,right);
+                if(fade.width>0.f){
+                    juce::Path curvePath;
+                    curvePath.startNewSubPath(fade.point(0.f));
+                    for(int i=1;i<=24;++i)curvePath.lineTo(fade.point(static_cast<float>(i)/24.f));
+                    g.strokePath(curvePath,juce::PathStrokeType(1.f));
+                }
+                if(showHandles){
+                    const auto handle=fade.lengthHandle();
+                    g.fillRect(handle.x-3.f,handle.y-3.f,6.f,6.f);
+                    if(!owner.standaloneLive&&fade.shapeVisible()){
+                        const auto knob=fade.point(.5f);
+                        g.fillEllipse(knob.x-3.5f,knob.y-3.5f,7.f,7.f);
+                    }
+                }
+            }
+        }
 
         if(c.muted)drawClipMute(g,r,clipInk);
     }
@@ -2497,7 +2562,7 @@ mrs::TranscriptionPlacement Arrangement::transcriptionRange(mrs::Id clip)const{
     mrs::TranscriptionPlacement p;if(selectedAudioRange&&selectedAudioRange->clip==clip&&selectedAudioRange->revision==owner.app.services().projects->state().revision){p.range_offset=selectedAudioRange->offset;p.range_length=selectedAudioRange->length;}return p;
 }
 void Arrangement::mouseDown(const juce::MouseEvent& e){
-    grabKeyboardFocus();rulerSeeking=false;fadeOriginal.reset();fadeStore.reset();shiftRemove=false;if(e.mods.isPopupMenu()){if(const auto id=clipAt(e.position))clipMenu(*id,e.getScreenPosition());return;}if(e.x<left||!e.mods.isLeftButtonDown())return;
+    grabKeyboardFocus();rulerSeeking=false;fadeDrag.reset();shiftRemove=false;if(e.mods.isPopupMenu()){if(const auto id=clipAt(e.position))clipMenu(*id,e.getScreenPosition());return;}if(e.x<left||!e.mods.isLeftButtonDown())return;
     if(e.y<headerHeight()){if(sections->isVisible()&&sections->getBounds().contains(e.getPosition())){const auto p=owner.project();const mrs::Timeline time(p->time,p->sample_rate);const auto sample=std::clamp<mrs::Sample>(static_cast<mrs::Sample>(std::llround((e.position.x-left+horizontal)*p->sample_rate/pixelsPerSecond)),0,mrs::max_sample);for(const auto& section:p->sections)if(time.to_samples(section.start)<=sample&&sample<time.to_samples(section.end)){owner.run([&]{owner.app.musical().seek_section(section.id);});break;}return;}if(e.y<20){
             if(e.mods.isShiftDown()&&!owner.standaloneLive){
                 if(!owner.app.recording()){
@@ -2532,12 +2597,18 @@ void Arrangement::mouseDown(const juce::MouseEvent& e){
             setMouseCursor(bracketCursor(edge>0,true));repaint();return;
         }
         copyDrag=e.mods.isAltDown();trim=copyDrag?0:edge;auto selection=owner.selectedClips;if(owner.selectedClip)selection.insert(owner.selectedClip->value);
-        shiftRemove=e.mods.isShiftDown()&&!copyDrag&&selection.contains(c->id.value);
+        const bool wasSelected=selection.contains(c->id.value);
+        shiftRemove=e.mods.isShiftDown()&&!copyDrag&&wasSelected;
         if(e.mods.isShiftDown())selection.insert(c->id.value);else if(!selection.contains(c->id.value))selection={c->id.value};
         owner.activateClip(c->id);owner.selectedClips=std::move(selection);if(owner.app.recording())return;
-        if(!clipInCollapsedFolder(*c)&&!c->midi&&!copyDrag&&!e.mods.isShiftDown()&&(!owner.standaloneLive||owner.app.engine()->state().playback!=mrs::PlaybackState::playing)){const auto r=clipRect(*c);const auto width=r.getWidth();const auto xIn=r.getX()+juce::jlimit(6.f,juce::jmax(6.f,width-6),static_cast<float>(static_cast<double>(c->fade_in)/c->length*width));const auto xOut=r.getRight()-juce::jlimit(6.f,juce::jmax(6.f,width-6),static_cast<float>(static_cast<double>(c->fade_out)/c->length*width));
-            if(width>=24&&std::abs(e.position.y-(r.getY()+26))<=5&&(std::abs(e.position.x-xIn)<=5||std::abs(e.position.x-xOut)<=5)){
-                fadeOriginal=*c;fadeStore=owner.app.services().projects;fadeRight=std::abs(e.position.x-xOut)<std::abs(e.position.x-xIn);fadeInPreview=c->fade_in;fadeOutPreview=c->fade_out;drag.reset();dragGroup.clear();repaint();return;}}
+        if(!clipInCollapsedFolder(*c)&&!c->midi&&!copyDrag&&!e.mods.isShiftDown()&&
+           (!owner.standaloneLive||owner.app.engine()->state().playback!=mrs::PlaybackState::playing)){
+            if(const auto target=fadeHit(*c,clipRect(*c),e.position,wasSelected&&!owner.standaloneLive)){
+                fadeDrag=FadeDrag{*c,owner.app.services().projects,c->fade_in,c->fade_out,c->fade_curves,
+                                  target->right,target->shape,e.position.y};
+                drag.reset();dragGroup.clear();repaint();return;
+            }
+        }
 
         for(const auto& item:p->clips)if(owner.selectedClips.contains(item.id.value))dragGroup.push_back(item);
         drag=*c;const mrs::Timeline time(p->time,p->sample_rate);drag->start=mrs::clip_start(*c,time);drag->length=mrs::clip_end(*c,time)-drag->start;
@@ -2552,7 +2623,31 @@ void Arrangement::mouseDrag(const juce::MouseEvent& e){
     if(stretchDrag){updateStretchDrag(e.position.x,owner.snap&&!e.mods.isShiftDown());repaint();return;}
     if(selectingAudioRange&&selectedAudioRange){for(const auto& c:owner.project()->clips)if(c.id==selectedAudioRange->clip){const auto end=std::clamp(sampleAt(e.position.x)-c.start,mrs::Sample{0},c.length);selectedAudioRange->offset=std::min(audioRangeAnchor,end);selectedAudioRange->length=std::max(mrs::Sample{1},std::abs(end-audioRangeAnchor));}repaint();return;}
     if(drag&&!trim&&!drag->midi&&dragGroup.size()==1&&!owner.standaloneLive&&!clipInCollapsedFolder(*drag)){const auto p=owner.project();const auto target=trackAt(e.position.y);if(e.x>=left&&target>=0&&target<static_cast<int>(p->tracks.size())&&p->tracks[static_cast<std::size_t>(target)].kind==mrs::TrackKind::instrument&&e.getDistanceFromDragStart()>=2){transcriptionDrop=true;dragTrack=p->tracks[static_cast<std::size_t>(target)].id;dragStart=sampleAt(e.position.x);dragMoved=true;setMouseCursor(juce::MouseCursor::CopyingCursor);setTooltip(juce::String::fromUTF8("Convert stem to MIDI · Instrument Track"));repaint();return;}transcriptionDrop=false;}
-    if(fadeOriginal){const auto r=clipRect(*fadeOriginal);const auto frames=static_cast<mrs::Sample>(std::llround(static_cast<double>(fadeRight?r.getRight()-e.position.x:e.position.x-r.getX())/static_cast<double>(juce::jmax(1.f,r.getWidth()))*static_cast<double>(fadeOriginal->length)));if(fadeRight)fadeOutPreview=std::clamp(frames,mrs::Sample{0},fadeOriginal->length);else fadeInPreview=std::clamp(frames,mrs::Sample{0},fadeOriginal->length);repaint();return;}if(rulerSeeking){if(e.x>=left&&e.y>=0&&e.y<20)owner.run([&]{owner.app.seek(seekSampleAt(e.position.x));});return;}if(selecting){selectionBox=juce::Rectangle<float>(selectionOrigin,e.position).getIntersection(juce::Rectangle<float>(static_cast<float>(left),static_cast<float>(headerHeight()),static_cast<float>(getWidth()-left),static_cast<float>(getHeight()-headerHeight())));owner.selectedClips=selectionBase;owner.selectedClip=selectionBase.empty()?std::nullopt:std::optional<mrs::Id>{mrs::Id{*selectionBase.begin()}};for(const auto& c:owner.project()->clips)if(clipRect(c).intersects(selectionBox)){owner.selectedClips.insert(c.id.value);if(!owner.selectedClip)owner.selectedClip=c.id;}repaint();return;}if(!drag)return;
+    if(fadeDrag){
+        auto& fade=*fadeDrag;
+        const auto rect=clipRect(fade.original);
+        auto& duration=fade.right?fade.out:fade.in;
+        auto& curve=fade.right?fade.curves.out:fade.curves.in;
+        const auto originalCurve=fade.right?fade.original.fade_curves.out:fade.original.fade_curves.in;
+        if(fade.shape){
+            constexpr auto full=mrs::FadeCurves::sine;
+            const auto middleRange=mrs::fade_curve_gain(.5f,full)-mrs::fade_curve_gain(.5f,-full);
+            const FadeGeometry geometry(fade.original,rect,fade.right);
+            const float limit=static_cast<float>(full);
+            const float units=2.f*limit/(middleRange*juce::jmax(1.f,geometry.height()));
+            const float value=static_cast<float>(originalCurve)+(fade.originY-e.position.y)*units;
+            curve=juce::roundToInt(juce::jlimit(-limit,limit,value));
+        }else{
+            const auto pixels=static_cast<double>(fade.right?rect.getRight()-e.position.x:e.position.x-rect.getX());
+            const auto fraction=std::clamp(pixels/juce::jmax(1.,static_cast<double>(rect.getWidth())),0.,1.);
+            duration=static_cast<mrs::Sample>(std::llround(fraction*static_cast<double>(fade.original.length)));
+            const auto originalDuration=fade.right?fade.original.fade_out:fade.original.fade_in;
+            const auto defaultCurve=owner.standaloneLive?0:mrs::FadeCurves::sine;
+            curve=duration?(originalDuration?originalCurve:defaultCurve):0;
+        }
+        repaint();return;
+    }
+    if(rulerSeeking){if(e.x>=left&&e.y>=0&&e.y<20)owner.run([&]{owner.app.seek(seekSampleAt(e.position.x));});return;}if(selecting){selectionBox=juce::Rectangle<float>(selectionOrigin,e.position).getIntersection(juce::Rectangle<float>(static_cast<float>(left),static_cast<float>(headerHeight()),static_cast<float>(getWidth()-left),static_cast<float>(getHeight()-headerHeight())));owner.selectedClips=selectionBase;owner.selectedClip=selectionBase.empty()?std::nullopt:std::optional<mrs::Id>{mrs::Id{*selectionBase.begin()}};for(const auto& c:owner.project()->clips)if(clipRect(c).intersects(selectionBox)){owner.selectedClips.insert(c.id.value);if(!owner.selectedClip)owner.selectedClip=c.id;}repaint();return;}if(!drag)return;
     const auto p=owner.project();const mrs::Timeline time(p->time,p->sample_rate);auto delta=static_cast<mrs::Sample>((e.x-dragX)/pixelsPerSecond*p->sample_rate);if(trim){updateTrim(delta,owner.snap&&!e.mods.isShiftDown());repaint();return;}if(!trim){mrs::Sample low=-mrs::max_sample,high=mrs::max_sample;for(const auto& c:dragGroup){const auto start=mrs::clip_start(c,time);low=std::max(low,-start);high=std::min(high,mrs::max_sample-mrs::clip_end(c,time));}delta=std::clamp(delta,low,high);if(owner.snap&&!e.mods.isShiftDown()){const auto snapped=sampleAt(static_cast<float>(left+static_cast<double>(drag->start+delta)/p->sample_rate*pixelsPerSecond-horizontal));delta=std::clamp(snapped-drag->start,low,high);}}dragStart=juce::jmax<mrs::Sample>(0,drag->start+delta);
     dragMoved=dragMoved||std::abs(e.x-dragX)>=2;
     if(clipInCollapsedFolder(*drag)){repaint();return;}
@@ -2593,7 +2688,15 @@ void Arrangement::mouseUp(const juce::MouseEvent& e){
     }
 #endif
 
-    if(fadeOriginal){const auto original=*fadeOriginal;const auto store=fadeStore;const auto in=fadeInPreview,out=fadeOutPreview;fadeOriginal.reset();fadeStore.reset();owner.run([&]{if(owner.app.services().projects!=store)throw std::runtime_error("Project changed; retry fade");owner.app.set_clip_fades(original,in,out);});repaint();return;}
+    if(fadeDrag){
+        auto fade=std::move(*fadeDrag);
+        fadeDrag.reset();
+        owner.run([&]{
+            if(owner.app.services().projects!=fade.store)throw std::runtime_error("Project changed; retry fade");
+            owner.app.set_clip_fades(fade.original,fade.in,fade.out,fade.curves);
+        });
+        repaint();return;
+    }
     if(drag&&shiftRemove&&!dragMoved&&std::abs(e.x-dragX)<2){owner.selectedClips.erase(drag->id.value);owner.selectedClip=owner.selectedClips.empty()?std::nullopt:std::optional<mrs::Id>{mrs::Id{*owner.selectedClips.begin()}};drag.reset();dragGroup.clear();shiftRemove=false;repaint();return;}
     shiftRemove=false;
     if(rulerSeeking){rulerSeeking=false;return;}
@@ -2613,7 +2716,7 @@ bool Arrangement::keyPressed(const juce::KeyPress& key){if(key.getKeyCode()!=juc
 if(owner.separationJob)owner.separationJob->cancel();
 #endif
 cancelGesture();return true;}
-void Arrangement::cancelGesture(){rulerLoop.reset();stretchDrag.reset();transcriptionDrop=false;selectingAudioRange=false;rulerSeeking=false;fadeOriginal.reset();fadeStore.reset();shiftRemove=false;setMouseCursor(juce::MouseCursor::NormalCursor);drag.reset();dragTrack.reset();dragGroup.clear();copyDrag=false;dragMoved=false;selecting=false;selectionBox={};repaint();}
+void Arrangement::cancelGesture(){rulerLoop.reset();stretchDrag.reset();transcriptionDrop=false;selectingAudioRange=false;rulerSeeking=false;fadeDrag.reset();shiftRemove=false;setMouseCursor(juce::MouseCursor::NormalCursor);drag.reset();dragTrack.reset();dragGroup.clear();copyDrag=false;dragMoved=false;selecting=false;selectionBox={};repaint();}
 void Arrangement::focusLost(FocusChangeType){cancelGesture();}
 void Arrangement::wheel(float delta,juce::ModifierKeys mods,float x,float y){
     if(rulerLoop||stretchDrag)return;

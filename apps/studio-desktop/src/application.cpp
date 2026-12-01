@@ -46,7 +46,7 @@ bool same_metadata(const Project& a,const Project& b){
     if(base(a)!=base(b)||a.tracks.size()!=b.tracks.size()||a.clips.size()!=b.clips.size())return false;
     const auto track=[](const Track& t){return std::tie(t.id,t.kind,t.mix,t.output,t.sends,t.input,t.input_stereo,t.input_monitor,t.hardware_outputs,t.inserts,t.midi_input,t.midi_channel,t.midi_monitor,t.midi_output,t.midi_output_channel,t.stretch_backend,t.fx_channel);};
     for(std::size_t i=0;i<a.tracks.size();++i)if(track(a.tracks[i])!=track(b.tracks[i]))return false;
-    const auto clip=[](const Clip& c){return std::tie(c.id,c.track,c.start,c.length,c.source_offset,c.source,c.midi,c.fade_in,c.fade_out,c.stretch,c.muted);};
+    const auto clip=[](const Clip& c){return std::tie(c.id,c.track,c.start,c.length,c.source_offset,c.source,c.midi,c.fade_in,c.fade_out,c.stretch,c.muted,c.fade_curves);};
     for(std::size_t i=0;i<a.clips.size();++i)if(clip(a.clips[i])!=clip(b.clips[i]))return false;
     return true;
 }
@@ -2010,7 +2010,7 @@ bool Application::history_preserves_plugins(bool redo) const {
     if(insert_order_only(*services_.projects->state().project,*target))return true;
     if(insert_parameters_only(*services_.projects->state().project,*target))return true;
     const auto name=services_.projects->history_name(redo);
-    if(name=="Audio clip fades"){auto prior=*services_.projects->state().project;if(prior.clips.size()==target->clips.size())for(std::size_t i=0;i<prior.clips.size();++i){prior.clips[i].fade_in=target->clips[i].fade_in;prior.clips[i].fade_out=target->clips[i].fade_out;}if(prior==*target)return true;}
+    if(name=="Audio clip fades"){auto prior=*services_.projects->state().project;if(prior.clips.size()==target->clips.size())for(std::size_t i=0;i<prior.clips.size();++i){prior.clips[i].fade_in=target->clips[i].fade_in;prior.clips[i].fade_out=target->clips[i].fade_out;prior.clips[i].fade_curves=target->clips[i].fade_curves;}if(prior==*target)return true;}
     if(name=="Edit MIDI notes"||name=="Musical note edit"||name=="Delete clip"||name=="Remove selected clips"||name=="Split MIDI clip"||name=="Merge MIDI clips"||name=="Duplicate clip"||name=="Split selected clips"||name=="Resize selected clips"||name.starts_with("AI proposal (")){auto prior=*services_.projects->state().project,after=*target;std::erase_if(prior.clips,[](const auto& c){return c.midi.has_value();});std::erase_if(after.clips,[](const auto& c){return c.midi.has_value();});prior.markers=after.markers;if(prior==after)return true;}
     auto time_before=*services_.projects->state().project;time_before.time=target->time;if(time_before==*target)return true;
     auto before=*services_.projects->state().project;before.folders=target->folders;
@@ -2332,11 +2332,29 @@ void Application::rename_clips(std::vector<Id> ids,std::string base){
     for(std::size_t i=0;i<selected.size();++i)command.names.emplace_back(selected[i].id,base+(selected.size()>1?" "+(i<9?std::string{"0"}:std::string{})+std::to_string(i+1):std::string{}));
     auto candidate=*p;command.apply(candidate);candidate.validate();if(candidate!=*p){services_.projects->execute(command);unsaved_=true;}
 }
-void Application::set_clip_fades(const Clip& expected,Sample fade_in,Sample fade_out){
+void Application::set_clip_fades(const Clip& expected,Sample fade_in,Sample fade_out,std::optional<FadeCurves> curves){
     require(!expected.midi&&fade_in>=0&&fade_out>=0&&fade_in<=expected.length&&fade_out<=expected.length,"Invalid audio fades");
-    if(expected.fade_in==fade_in&&expected.fade_out==fade_out)return;
-    struct Fades final:ICommand{Clip expected;Sample in{},out{};Fades(Clip e,Sample a,Sample b):expected(std::move(e)),in(a),out(b){}std::string_view name()const override{return "Audio clip fades";}void apply(Project& p)const override{auto at=std::find_if(p.clips.begin(),p.clips.end(),[&](const auto& c){return c.id==expected.id;});require(at!=p.clips.end()&&*at==expected,"Clip changed; retry fade gesture");at->fade_in=in;at->fade_out=out;}};
-    edit_clip_command(Fades{expected,fade_in,fade_out});
+    auto shape=curves.value_or(FadeCurves{expected.fade_in?expected.fade_curves.in:FadeCurves::sine,
+                                        expected.fade_out?expected.fade_curves.out:FadeCurves::sine});
+    require(shape.valid(),"Invalid audio fade curve");
+    if(!fade_in)shape.in=0;
+    if(!fade_out)shape.out=0;
+    if(expected.fade_in==fade_in&&expected.fade_out==fade_out&&expected.fade_curves==shape)return;
+    struct Fades final:ICommand{
+        Clip expected;
+        Sample in,out;
+        FadeCurves shape;
+        Fades(const Clip& clip,Sample a,Sample b,FadeCurves curves):expected(clip),in(a),out(b),shape(curves){}
+        std::string_view name()const override{return "Audio clip fades";}
+        void apply(Project& p)const override{
+            const auto at=std::find_if(p.clips.begin(),p.clips.end(),[&](const auto& c){return c.id==expected.id;});
+            require(at!=p.clips.end()&&*at==expected,"Clip changed; retry fade gesture");
+            at->fade_in=in;
+            at->fade_out=out;
+            at->fade_curves=shape;
+        }
+    };
+    edit_clip_command(Fades{expected,fade_in,fade_out,shape});
 }
 void Application::split_sections(const std::vector<ArrangerSection>& expected,Tick tick){auto values=expected;bool changed=false;for(std::size_t i=0;i<expected.size();++i)if(expected[i].start<tick&&tick<expected[i].end){values[i].end=tick;auto right=expected[i];right.id=new_id();right.start=tick;values.push_back(right);changed=true;}require(changed,"Split point must be inside a selected section");edit_metadata(EditSectionGroup{expected,std::move(values)});}
 void Application::split_chords(const std::vector<Chord>& expected,Tick tick){auto values=expected;bool changed=false;for(std::size_t i=0;i<expected.size();++i)if(expected[i].start<tick&&tick<expected[i].end){values[i].end=tick;auto right=expected[i];right.id=new_id();right.start=tick;values.push_back(right);changed=true;}require(changed,"Split point must be inside a selected chord");edit_metadata(EditChordGroup{expected,std::move(values)});}
@@ -2917,7 +2935,7 @@ audio::RenderGraph Application::render(const audio::DeviceConfig& c,bool retain_
         require(asset_data->sample_rate == c.sample_rate,"WAV/project sample-rate mismatch");
         asset_data=clip_audio(clip,std::move(asset_data));
         if(!asset_data){pending_stretch_clips.insert(clip.id.value);continue;} // No wrong-speed PCM fallback.
-        audio::Voice voice{asset_data,clip.start,clip_playback_offset(clip),clip.length,{}};voice.fade_in=clip.fade_in;voice.fade_out=clip.fade_out;voice.muted=clip.muted;
+        audio::Voice voice{asset_data,clip.start,clip_playback_offset(clip),clip.length,{}};voice.fade_in=clip.fade_in;voice.fade_out=clip.fade_out;voice.fade_curves=clip.fade_curves;voice.muted=clip.muted;
         const auto track = std::find(mixer_tracks_.begin(),mixer_tracks_.end(),clip.track);
         require(track != mixer_tracks_.end(),"audio clip requires an audio track");
         voice.mixer_track = static_cast<std::size_t>(track-mixer_tracks_.begin());

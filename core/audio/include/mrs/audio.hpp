@@ -94,11 +94,9 @@ struct Voice {
     Sample fade_in{},fade_out{};
     std::shared_ptr<VoiceRenderer> renderer{}; // replaces this voice's asset, never sums a second path
     bool muted{};
+    FadeCurves fade_curves{};
     float envelope(Sample relative) const noexcept {
-        float gain=1;
-        if(fade_in&&relative<fade_in)gain=fade_in==1?0.f:static_cast<float>(static_cast<double>(relative)/static_cast<double>(fade_in-1));
-        if(fade_out&&length-relative<=fade_out)gain*=fade_out==1?0.f:static_cast<float>(static_cast<double>(length-1-relative)/static_cast<double>(fade_out-1));
-        return gain;
+        return audio_fade_gain(relative,length,fade_in,fade_out,fade_curves);
     }
 };
 struct MonitorRoute { std::uint32_t input_channel{}, output_channel{}; float gain{1}; std::size_t mixer_track{no_mixer_track}; };

@@ -433,7 +433,7 @@ std::shared_ptr<AudioEngine::PreparedTransition> AudioEngine::prepare_clip_trans
         if(!voice.asset||voice.renderer||voice.asset->sample_rate!=config_.sample_rate||voice.mixer_track>=old.mixer.size()||
            voice.start<0||voice.length<=0||voice.start>max_sample-voice.length||voice.source_offset<0||
            voice.source_offset>voice.asset->frames()||voice.length>voice.asset->frames()-voice.source_offset||
-           voice.fade_in<0||voice.fade_out<0||voice.fade_in>voice.length||voice.fade_out>voice.length)
+           voice.fade_in<0||voice.fade_out<0||voice.fade_in>voice.length||voice.fade_out>voice.length||!voice.fade_curves.valid())
             throw std::invalid_argument("Invalid edited audio voice");
         if(std::none_of(old.voices.begin(),old.voices.end(),[&](const auto& v){return v.asset==voice.asset;}))voice.asset->validate();
         for(const auto& route:voice.routes)if(route.source_channel>=voice.asset->channels||route.output_channel>=config_.output_channels||!std::isfinite(route.gain))
@@ -751,7 +751,7 @@ std::unique_ptr<AudioEngine::PreparedState> AudioEngine::prepare_state(RenderCon
         if (voice.start < 0 || voice.start > max_sample || voice.length <= 0 ||
             voice.length > max_sample - voice.start || voice.source_offset < 0 ||
             voice.source_offset > voice.asset->frames() || voice.length > voice.asset->frames() - voice.source_offset ||
-            voice.routes.size() > max_channels * max_channels || voice.fade_in<0 || voice.fade_out<0 || voice.fade_in>voice.length || voice.fade_out>voice.length)
+            voice.routes.size() > max_channels * max_channels || voice.fade_in<0 || voice.fade_out<0 || voice.fade_in>voice.length || voice.fade_out>voice.length||!voice.fade_curves.valid())
             throw std::invalid_argument("invalid voice range");
         for (const auto& route : voice.routes)
             if (route.source_channel >= voice.asset->channels || route.output_channel >= config.output_channels ||
@@ -956,7 +956,7 @@ void AudioEngine::swap_timing(TimingPlan& plan,bool midi_only){
     if(plan.voices){
         if(midi_only||plan.voices->size()!=graph_.voices.size())throw std::logic_error("timing PCM voice mapping mismatch");
         for(std::size_t i=0;i<plan.voices->size();++i){const auto& next=(*plan.voices)[i];const auto& previous=graph_.voices[i];
-            if(!next.asset||next.asset->sample_rate!=config_.sample_rate||next.asset->channels!=previous.asset->channels||next.start!=previous.start||next.length!=previous.length||next.mixer_track!=previous.mixer_track||next.source_offset<0||next.source_offset>next.asset->frames()||next.length>next.asset->frames()-next.source_offset||(next.asset->file&&!next.stream)||next.fade_in!=previous.fade_in||next.fade_out!=previous.fade_out||next.routes.size()!=previous.routes.size())throw std::logic_error("invalid timing PCM replacement");
+            if(!next.asset||next.asset->sample_rate!=config_.sample_rate||next.asset->channels!=previous.asset->channels||next.start!=previous.start||next.length!=previous.length||next.mixer_track!=previous.mixer_track||next.source_offset<0||next.source_offset>next.asset->frames()||next.length>next.asset->frames()-next.source_offset||(next.asset->file&&!next.stream)||next.fade_in!=previous.fade_in||next.fade_out!=previous.fade_out||next.fade_curves!=previous.fade_curves||next.routes.size()!=previous.routes.size())throw std::logic_error("invalid timing PCM replacement");
             next.asset->validate();
             for(std::size_t r=0;r<next.routes.size();++r)if(next.routes[r].source_channel!=previous.routes[r].source_channel||next.routes[r].output_channel!=previous.routes[r].output_channel||next.routes[r].gain!=previous.routes[r].gain)throw std::logic_error("timing replacement must retain routes");}
     }

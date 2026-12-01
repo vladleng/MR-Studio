@@ -146,6 +146,13 @@ public:
         // (no Live fixture, no audio), writes juce-home-*.png next to the executable.
         if(args.contains("--project-home-smoke")){try{ui::projectHomeSmoke();setApplicationReturnValue(0);}catch(const std::exception& e){juce::File::getCurrentWorkingDirectory().getChildFile("project-home-failure.txt").replaceWithText(juce::String::fromUTF8(e.what()));setApplicationReturnValue(1);}quit();return;}
         if(args.contains("--ara-smoke")){juce::File::getCurrentWorkingDirectory().getChildFile("ara179-gui-failure.txt").deleteFile();try{const auto tokens=juce::StringArray::fromTokens(args,true);ui::araEditorSmoke(juce::File(tokens[tokens.indexOf("--ara-smoke")+1].unquoted()));setApplicationReturnValue(0);}catch(const std::exception& e){juce::File::getCurrentWorkingDirectory().getChildFile("ara179-gui-failure.txt").replaceWithText(juce::String(e.what()));setApplicationReturnValue(1);}quit();return;}
+        if(args.contains("--clip-fade-smoke")){
+            const auto failure=juce::File::getCurrentWorkingDirectory().getChildFile("clip-fade-failure.txt");
+            failure.deleteFile();
+            try{ui::clipFadeSmoke();setApplicationReturnValue(0);}
+            catch(const std::exception& e){failure.replaceWithText(e.what());setApplicationReturnValue(1);}
+            quit();return;
+        }
         if(args.contains("--clip-stretch-smoke")){
             const auto failure=juce::File::getCurrentWorkingDirectory().getChildFile("stretch-gui-failure.txt");failure.deleteFile();
             try{ui::clipStretchSmoke();setApplicationReturnValue(0);}

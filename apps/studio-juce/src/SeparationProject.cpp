@@ -53,7 +53,7 @@ std::shared_ptr<ProjectResult> deliver(const ProjectInput& input,Result raw,std:
     auto prepared=std::make_shared<ProjectResult>();prepared->expected=input.clip;
     auto& r=prepared->record;r.id={raw.jobId.toStdString()};r.source_clip=input.clip.id;r.source=input.clip.source;
     r.source_sha256=manifest["source_sha256"].toString().toStdString();r.model=input.model.toStdString();r.model_version=modelProfile(input.model).version.toStdString();
-    r.source_offset=input.clip.source_offset;r.source_frames=input.clip.length;r.start=input.clip.start;r.frames=input.clip.length;r.fade_in=input.clip.fade_in;r.fade_out=input.clip.fade_out;
+    r.source_offset=input.clip.source_offset;r.source_frames=input.clip.length;r.start=input.clip.start;r.frames=input.clip.length;r.fade_in=input.clip.fade_in;r.fade_out=input.clip.fade_out;r.fade_curves=input.clip.fade_curves;
     r.source_rate=static_cast<std::uint32_t>(manifest["source_rate"].toString().getLargeIntValue());r.sample_rate=input.rate;
     const auto manifestSource=raw.directory.getChildFile("manifest.json");r.provenance=manifestSource.loadFileAsString().toStdString();
     need(r.provenance.size()<=65536&&juce::JSON::toString(juce::JSON::parse(manifestSource),true)==juce::JSON::toString(manifest,true),"Invalid separation manifest");

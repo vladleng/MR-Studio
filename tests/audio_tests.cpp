@@ -233,6 +233,31 @@ void streaming() {
             for(const auto frames:{3u,5u,8u}){allocation_check::enabled=true;faded.process(nullptr,output.data(),frames);allocation_check::enabled=false;for(std::size_t i=0;i<frames;++i){const auto at=position+i;const auto wanted=duration==0?1.f:duration==1?(at==0||at==15?0.f:1.f):duration==16?static_cast<float>(at*(15-at))/225.f:expected[at];CHECK(std::abs(output[i]-wanted)<1e-6f);}position+=frames;}CHECK(allocation_check::count.load()==allocations&&faded.metrics().disk_underruns==0);
             const auto unmodified=open_wav(fadeFile.path);CHECK(std::all_of(unmodified.samples.begin(),unmodified.samples.end(),[](float v){return v==1.f;}));
             graph.voices.front().fade_in=17;rejects([&]{faded.prepare({48000,0,1,8},graph);});}
+        for(const bool streamed:{false,true}){
+            auto source=std::make_shared<const AudioData>(open_wav(fadeFile.path,streamed?0:1024));
+            RenderGraph graph;
+            auto& voice=graph.voices.emplace_back(Voice{source,0,0,16,{{0,0,1}}});
+            voice.fade_in=voice.fade_out=12;
+            voice.fade_curves={100,-65};
+            AudioEngine curved;
+            curved.prepare({48000,0,1,16},graph);
+            CHECK(curved.enqueue({ControlKind::play}));
+            std::array<float,16> output{};
+            const auto before_allocations=allocation_check::count.load();
+            const auto before_frees=allocation_check::frees.load();
+            allocation_check::enabled=true;
+            curved.process(nullptr,output.data(),16);
+            allocation_check::enabled=false;
+            CHECK(allocation_check::count.load()==before_allocations&&allocation_check::frees.load()==before_frees);
+            for(std::size_t frame=0;frame<output.size();++frame){
+                const auto t=std::min(1.,static_cast<double>(frame)/11.);
+                const auto u=std::min(1.,static_cast<double>(15-frame)/11.);
+                const auto expected_gain=std::sin(t*1.5707963267948966)*(.35*u+.65*(1.-std::cos(u*1.5707963267948966)));
+                CHECK(std::abs(output[frame]-expected_gain)<1e-6);
+            }
+            voice.fade_curves.in=101;
+            rejects([&]{curved.prepare({48000,0,1,16},graph);});
+        }
     }
 
     TempFile file; std::string payload;

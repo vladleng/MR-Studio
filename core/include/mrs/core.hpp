@@ -22,7 +22,7 @@ inline constexpr Tick ppq = 960;
 inline constexpr std::size_t max_project_midi_notes = 32768;
 inline constexpr Tick max_tick = 1'000'000'000'000;
 inline constexpr Sample max_sample = 4'503'599'627'370'496;
-inline constexpr std::uint32_t schema_version = 39;
+inline constexpr std::uint32_t schema_version = 40;
 struct Id {
     std::string value;
     bool operator==(const Id&) const = default;
@@ -277,6 +277,32 @@ struct ClipStretch {
     double window_begin{}, window_end{};
     bool operator==(const ClipStretch&) const = default;
 };
+struct FadeCurves {
+    static constexpr int sine = 100;
+    int in{}, out{}; // Zero preserves legacy linear gain. Negative values bend the other way.
+    constexpr bool valid() const noexcept {return in>=-sine&&in<=sine&&out>=-sine&&out<=sine;}
+    bool operator==(const FadeCurves&) const = default;
+};
+inline float fade_curve_gain(float progress,int curve) noexcept {
+    if(curve==0||progress<=0.f||progress>=1.f)return progress;
+    const auto phase=(curve>0?progress:1.f-progress)*1.57079632679f;
+    const auto p2=phase*phase;
+    // sin(phase) through degree 11 on [0, pi/2], within float rounding
+    // of sine at musical gain precision, with fixed work per faded sample.
+    const auto sine=phase*(1.f+p2*(-1.f/6.f+p2*(1.f/120.f+p2*(-1.f/5040.f+
+        p2*(1.f/362880.f-p2/39916800.f)))));
+    const auto shaped=curve>0?sine:1.f-sine;
+    const auto amount=static_cast<float>(curve>0?curve:-curve)/FadeCurves::sine;
+    return progress+(shaped-progress)*amount;
+}
+inline float audio_fade_gain(Sample relative,Sample length,Sample fade_in,Sample fade_out,FadeCurves curves) noexcept {
+    const auto ramp=[](Sample distance,Sample duration,int curve) noexcept {
+        if(distance>=duration)return 1.f;
+        if(duration<=1)return 0.f;
+        return fade_curve_gain(static_cast<float>(static_cast<double>(distance)/static_cast<double>(duration-1)),curve);
+    };
+    return ramp(relative,fade_in,curves.in)*ramp(length-1-relative,fade_out,curves.out);
+}
 struct Clip {
     Id id;
     Id track;
@@ -287,9 +313,10 @@ struct Clip {
     std::string source; // opaque asset reference, Stage 0 does not open it
     std::optional<MidiClip> midi{}; // when present, sample fields stay at defaults
     std::optional<std::uint32_t> color{}; // RGB; absent preserves legacy blue
-    Sample fade_in{},fade_out{}; // Audio only, linear ramps in visible clip samples.
+    Sample fade_in{},fade_out{}; // Audio only, in visible clip samples.
     std::optional<ClipStretch> stretch{};
     bool muted{};
+    FadeCurves fade_curves{};
     bool operator==(const Clip&) const = default;
 };
 struct Marker {
@@ -343,6 +370,7 @@ struct SeparationResult {
     std::uint32_t source_rate{}, sample_rate{};
     SeparationFile manifest;
     std::vector<SeparationFile> stems;
+    FadeCurves fade_curves{};
     bool operator==(const SeparationResult&) const = default;
 };
 bool legacy_separation(const SeparationResult&);

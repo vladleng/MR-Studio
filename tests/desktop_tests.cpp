@@ -1083,8 +1083,15 @@ void clip_edits() {
     {Directory fadeDir;const auto sourceFile=fadeDir.path/"Fades.wav";wav(sourceFile);Application faded;faded.new_project(44100);faded.import_wavs({sourceFile});const auto first=faded.services().projects->state().project->clips.front();const auto second=faded.duplicate_clip(first.id);
         faded.connect(std::make_unique<ManualDevice>(),{0,44100,128,{}, {0,1}});const auto generation=faded.insert_generation();
         std::array<float,256> baselineFade{},scratchFade{},renderedFade{};faded.play();faded.engine()->process(nullptr,baselineFade.data(),128);faded.stop();faded.engine()->process(nullptr,scratchFade.data(),128);
-        faded.set_clip_fades(first,32,64);CHECK(faded.services().projects->state().project->clips.front().fade_out==64&&faded.insert_generation()==generation);faded.play();faded.engine()->process(nullptr,renderedFade.data(),128);CHECK(baselineFade[0]!=0&&renderedFade[0]==0&&std::abs(renderedFade[62]-baselineFade[62])<1e-6f);faded.stop();faded.engine()->process(nullptr,renderedFade.data(),128);CHECK(faded.history_preserves_plugins(false)&&faded.undo());CHECK(faded.redo());
+        faded.set_clip_fades(first,32,64);CHECK(faded.services().projects->state().project->clips.front().fade_out==64&&faded.insert_generation()==generation);faded.play();faded.engine()->process(nullptr,renderedFade.data(),128);CHECK(baselineFade[0]!=0&&renderedFade[0]==0&&std::abs(renderedFade[62]-baselineFade[62])<1e-6f);
+        CHECK(std::abs(renderedFade[30]-baselineFade[30]*std::sin(15.f/31.f*1.570796327f))<1e-6f);faded.stop();faded.engine()->process(nullptr,renderedFade.data(),128);CHECK(faded.history_preserves_plugins(false)&&faded.undo());CHECK(faded.redo());
         rejects([&]{faded.set_clip_fades(first,2,3);});const auto current=faded.services().projects->state().project->clips.front();const auto revision=faded.services().projects->state().revision;faded.set_clip_fades(current,32,64);CHECK(faded.services().projects->state().revision==revision);
+        CHECK(current.fade_curves==(FadeCurves{100,100}));
+        faded.set_clip_fades(current,32,64,FadeCurves{-100,40});
+        const auto curved=faded.services().projects->state().project->clips.front();
+        CHECK(curved.fade_curves==(FadeCurves{-100,40})&&faded.insert_generation()==generation);
+        CHECK(faded.history_preserves_plugins(false)&&faded.undo()&&faded.services().projects->state().project->clips.front()==current);
+        CHECK(faded.redo()&&faded.services().projects->state().project->clips.front()==curved);
         faded.rename_clips({second,first.id},"Verse");CHECK(faded.services().projects->state().project->clips.front().name=="Verse 01"&&faded.services().projects->state().project->clips.back().name=="Verse 02");CHECK(faded.history_preserves_plugins(false)&&faded.undo()&&faded.insert_generation()==generation);CHECK(faded.redo());
         faded.save_project(fadeDir.path/"Fades.mrsproject");const auto saved=faded.snapshot().project;faded.open_project(fadeDir.path/"Fades.mrsproject");CHECK(*faded.services().projects->state().project==saved);const auto raw=audio::load_wav(sourceFile);CHECK(raw.frames()==first.length);
     }

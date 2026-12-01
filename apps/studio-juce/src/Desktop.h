@@ -846,10 +846,15 @@ private:
     bool shiftRemove{},selectingAudioRange{},transcriptionDrop{};
     mrs::Sample audioRangeAnchor{};
     std::set<std::string> selectionBase;
-    std::optional<mrs::Clip> fadeOriginal;
-    std::shared_ptr<mrs::IProjectStore> fadeStore;
-    mrs::Sample fadeInPreview{},fadeOutPreview{};
-    bool fadeRight{};
+    struct FadeDrag {
+        mrs::Clip original;
+        std::shared_ptr<mrs::IProjectStore> store;
+        mrs::Sample in{},out{};
+        mrs::FadeCurves curves{};
+        bool right{},shape{};
+        float originY{};
+    };
+    std::optional<FadeDrag> fadeDrag;
     bool selecting{};juce::Point<float> selectionOrigin;juce::Rectangle<float> selectionBox;
     PlayheadLine playhead;
 };
@@ -900,6 +905,7 @@ private:
     std::unique_ptr<juce::TreeViewItem> root;
 };
 void trackFolderSmoke();
+void clipFadeSmoke();
 void midiGrooveDropSmoke(const juce::File& fixture);
 void trackRenameSmoke();
 void mixerPanSmoke();

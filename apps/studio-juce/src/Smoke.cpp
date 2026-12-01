@@ -385,6 +385,63 @@ void trackFolderSmoke(){
         check(std::abs(view.vertical-(zoomScroll-32.f))<.01f,"scrolling up from zoom preserves a continuous offset");
     }
 }
+void clipFadeSmoke(){
+    const auto check=[](bool pass,const char* message){if(!pass)throw std::runtime_error(message);};
+    Desktop d(true);
+    d.app.disconnect();
+    d.app.demo();
+    d.setSize(1400,800);
+    d.setWorkspace(mrs::desktop::Workspace::arrange);
+    d.refresh(true);
+    auto& view=*d.arrangement;
+    view.pixelsPerSecond=18.;
+    const auto stored=[&]{return d.project()->clips.front();};
+    const auto original=stored();
+    const auto rect=view.clipRect(original);
+    check(rect.getWidth()>300.f&&rect.getRight()<view.getWidth(),"visible audio fade fixture");
+    const auto mouse=[&](juce::Point<float> position,juce::Point<float> origin,int modifiers){
+        const auto time=juce::Time::getCurrentTime();
+        return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),position,juce::ModifierKeys(modifiers),
+            1,0,0,0,0,&view,&view,time,origin,time,1,position!=origin);
+    };
+    constexpr auto down=juce::ModifierKeys::leftButtonModifier;
+    for(const bool right:{false,true}){
+        const auto edge=right?rect.getRight():rect.getX();
+        const auto direction=right?-1.f:1.f;
+        const juce::Point<float> start{edge+direction*6.f,rect.getY()+26.f},end{edge+direction*120.f,start.y};
+        view.mouseDown(mouse(start,start,down));
+        view.mouseDrag(mouse(end,start,down));
+        view.mouseUp(mouse(end,start,0));
+    }
+    const auto sine=stored();
+    check(sine.fade_in>0&&sine.fade_out>0&&sine.fade_curves==(mrs::FadeCurves{100,100}),"new fades use sine at both edges");
+    const auto width=static_cast<float>(static_cast<double>(sine.fade_in)/sine.length*rect.getWidth());
+    const juce::Point<float> knob{rect.getX()+width*.5f,rect.getBottom()-2.f-(rect.getHeight()-28.f)*.70710678f};
+    const auto target=knob.translated(0.f,25.f);
+    view.mouseDown(mouse(knob,knob,down));
+    view.mouseDrag(mouse(target,knob,down));
+    check(stored()==sine,"curve drag previews without history");
+    view.mouseUp(mouse(target,knob,0));
+    const auto changed=stored();
+    check(changed.fade_curves.in<sine.fade_curves.in&&changed.fade_curves.out==sine.fade_curves.out&&
+          changed.fade_in==sine.fade_in&&changed.fade_out==sine.fade_out,"curve drag leaves durations and other edge intact");
+    d.action(10);check(stored()==sine,"fade curve one-step Undo");
+    d.action(11);check(stored()==changed,"fade curve Redo");
+
+    std::vector<float> pcm(256,1.f);
+    for(std::size_t i=0;i<pcm.size();i+=2)pcm[i]=-1.f;
+    mrs::audio::Waveform peaks(mrs::audio::AudioData{48000,1,std::move(pcm)});
+    mrs::Clip envelope;envelope.length=256;envelope.fade_in=128;envelope.fade_curves.in=100;
+    const auto capture=[&](const mrs::Clip* faded){
+        juce::Image picture(juce::Image::RGB,128,80,true,juce::SoftwareImageType{});
+        juce::Graphics graphics(picture);graphics.fillAll(juce::Colours::black);graphics.setColour(juce::Colours::white);
+        drawWaveform(graphics,peaks,{0,0,128,80},0.,2.,faded);
+        return picture;
+    };
+    const auto raw=capture(nullptr),painted=capture(&envelope);
+    check(raw.getPixelAt(16,10)==juce::Colours::white&&painted.getPixelAt(16,10)==juce::Colours::black&&
+          painted.getPixelAt(96,10)==raw.getPixelAt(96,10),"waveform amplitude follows fade only in the affected span");
+}
 void arrangeAudioSmoke(){
     const auto check=[](bool ok,const char* text){if(!ok)throw std::runtime_error(text);};
     Desktop d(true);d.app.disconnect();d.app.new_project();auto initial=d.project()->time;initial.tempos={{0,120}};initial.meters={{1,4,4}};d.app.set_time_map(initial);d.app.add_audio_track("Audio");d.refresh(true);d.setSize(1200,700);d.setVisible(true);
