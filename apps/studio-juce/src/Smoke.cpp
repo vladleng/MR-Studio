@@ -573,6 +573,63 @@ void wavDrop263Smoke(){
     check(a.pendingWavDropRects().empty()&&d.project()->clips.empty(),"Pending import cannot enter another project");
 }
 
+void midiGrooveDropSmoke(const juce::File& fixture){
+    const auto check=[](bool ok,const char* why){if(!ok)throw std::runtime_error(why);};
+    check(fixture.existsAsFile(),"Missing VST3 fixture");
+    const auto folder=juce::File::getSpecialLocation(juce::File::tempDirectory).getNonexistentChildFile("mrs-groove-drop","",false);
+    check(folder.createDirectory().wasOk(),"Cannot create groove drop fixture directory");
+    struct Cleanup{juce::File folder;~Cleanup(){folder.deleteRecursively();}} cleanup{folder};
+    const auto plugin=folder.getChildFile("instrument.vst3");
+    check(fixture.copyFileTo(plugin),"Cannot copy instrument fixture");
+    const auto groove=folder.getChildFile("Groove.mid");
+    const unsigned char midi[]{0x4d,0x54,0x68,0x64,0,0,0,6,0,0,0,1,1,0xe0,0x4d,0x54,0x72,0x6b,0,0,0,13,0,0x99,36,100,0x83,0x60,0x89,36,0,0,0xff,0x2f,0};
+    check(groove.replaceWithData(midi,sizeof(midi)),"Cannot write MIDI groove");
+    Desktop owner(true);
+    owner.app.new_project();
+    const auto track=owner.app.add_instrument_track("Groove source");
+    const auto descriptors=mrs::processing::probe_vst3(plugin.getFullPathName().toStdString());
+    check(!descriptors.empty(),"Cannot probe instrument fixture");
+    mrs::NativeInsert instrument;
+    instrument.id=mrs::new_id();instrument.kind=mrs::InsertKind::vst3;
+    instrument.plugin_path=descriptors.front().path;instrument.class_id=descriptors.front().class_id;
+    instrument.plugin_name=descriptors.front().name;
+    owner.app.set_inserts(track,{instrument});
+    owner.app.connect(std::make_unique<ManualDevice>(),{0,48000,128,{}, {0,1},2});
+    owner.setSize(1200,850);owner.addToDesktop(0);owner.setVisible(true);owner.refresh(true);
+    owner.openInsert(track,instrument.id);
+    check(owner.message.isEmpty()&&!owner.windows.empty(),"Cannot open source plug-in editor");
+    juce::Component::SafePointer<EditorWindow> editor(owner.windows.back().get());
+    check(editor&&editor->isVisible()&&editor->getPeer()&&static_cast<bool>(editor->getProperties()["mrs-native-editor"]),
+          "Fixture did not open a native VST3 editor");
+    const auto peer=editor->getPeer()->getNativeHandle();
+    const auto bounds=editor->getBounds();
+    const auto generation=owner.app.insert_generation();
+    const auto remainsOpen=[&]{
+        check(editor&&editor->isVisible()&&editor->getPeer()&&editor->getPeer()->getNativeHandle()==peer
+              &&editor->getBounds()==bounds&&owner.app.insert_generation()==generation,
+              "MIDI drop closed or recreated the source plug-in editor");
+    };
+    auto& arrange=*owner.arrangement;
+    const auto firstY=arrange.headerHeight()+20;
+    arrange.filesDropped({groove.getFullPathName()},500,firstY);
+    check(owner.message.isEmpty()&&owner.project()->clips.size()==1&&owner.project()->clips.front().track==track,
+          "MIDI drop did not add the groove to the instrument track");
+    remainsOpen();
+    const auto below=arrange.headerHeight()+arrange.contentHeight+20;
+    arrange.filesDropped({groove.getFullPathName()},500,below);
+    check(owner.message.isEmpty()&&owner.project()->tracks.size()==2&&owner.project()->clips.size()==2,
+          "MIDI drop into empty space did not append an instrument track");
+    remainsOpen();
+    const auto invalid=folder.getChildFile("Invalid.mid");
+    check(invalid.replaceWithText("not MIDI"),"Cannot write malformed MIDI fixture");
+    arrange.filesDropped({invalid.getFullPathName()},500,firstY);
+    check(owner.message.isNotEmpty()&&owner.project()->clips.size()==2,"Malformed MIDI should preserve the project");
+    remainsOpen();
+    owner.closeEditors();
+    owner.app.disconnect();
+    owner.removeFromDesktop();
+}
+
 void midiImport149Smoke(){
     const auto check=[](bool ok,const char* text){if(!ok)throw std::runtime_error(text);};Desktop d(true);d.app.new_project();d.refresh(true);
     const auto root=juce::File::getSpecialLocation(juce::File::tempDirectory).getNonexistentChildFile("mrs-midi-ui","",false);check(root.createDirectory().wasOk(),"MIDI UI temp directory");

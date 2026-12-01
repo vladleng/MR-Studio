@@ -92,7 +92,7 @@ public:
     void selectTrack(mrs::Id,juce::ModifierKeys);
     std::vector<mrs::Id> folderSelection(std::optional<mrs::Id> fallback={}) const;
     void run(std::function<void()>);
-    void refresh(bool force=false);
+    void refresh(bool force=false,bool preserveEditorsOnTrackAppend=false);
     void choose(int,std::function<void(const juce::File&)>,juce::String pattern="*");
     void textDialog(juce::String,juce::String,std::function<void(juce::String)>);
     void renameTrack(mrs::Id);
@@ -900,6 +900,7 @@ private:
     std::unique_ptr<juce::TreeViewItem> root;
 };
 void trackFolderSmoke();
+void midiGrooveDropSmoke(const juce::File& fixture);
 void trackRenameSmoke();
 void mixerPanSmoke();
 void wavDrop263Smoke();

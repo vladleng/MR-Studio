@@ -1259,7 +1259,7 @@ void Desktop::flushAraDockResize(){
 }
 void Desktop::mouseDrag(const juce::MouseEvent& e){const auto local=e.getEventRelativeTo(this);if(resizingBrowser)resizeBrowser(getWidth()-local.x);if(resizingMixer){const int height=mixerDragHeight+mixerDragY-local.y;if(resizingAraDock)pendingAraDockHeight=height;else resizeMixer(height);}}
 void Desktop::mouseUp(const juce::MouseEvent&){flushAraDockResize();araDockResizeFrame={};pendingAraDockHeight.reset();resizingAraDock=nullptr;if(resizingBrowser||resizingMixer)saveSettings();resizingBrowser=resizingMixer=false;}
-void Desktop::refresh(bool force){
+void Desktop::refresh(bool force,bool preserveEditorsOnTrackAppend){
     // Native Live owns its own visible UI via LiveWorkspace (15 Hz). Updating
     // the hidden Studio arrange/mixer tree on every Live click or 30 Hz tick
     // can trigger expensive UI rebuilds unrelated to the performed gesture.
@@ -1275,7 +1275,10 @@ void Desktop::refresh(bool force){
     std::vector<mrs::Id> current;for(const auto& t:p->tracks)current.push_back(t.id);
     const bool replaced=displayedStore!=app.services().projects;
     if(replaced){selectedTracks.clear();displayedStore=app.services().projects;visualTransport.reset();revision=~0ULL;peaks={};masterPeak={};arrangement->horizontal=0;arrangement->vertical=0;mixerViewport.setViewPosition(0,0);}
-    if(replaced||current!=ids){auto oldIds=ids,newIds=current;const auto byId=[](const auto& a,const auto& b){return a.value<b.value;};std::sort(oldIds.begin(),oldIds.end(),byId);std::sort(newIds.begin(),newIds.end(),byId);const bool reorder=!replaced&&oldIds==newIds;if(!reorder)closeEditors();cancelPreview();ids=current;if(reorder){std::vector<std::unique_ptr<Strip>> ordered;for(const auto& id:current){auto at=std::find_if(mixer.begin(),mixer.end(),[&](const auto& s){return s&&s->target==id;});ordered.push_back(std::move(*at));}mixer=std::move(ordered);arrangement->rebuild();resized();}else{mixer.clear();for(const auto& t:p->tracks){auto s=std::make_unique<Strip>(*this,t.id);mixerBody.addAndMakeVisible(*s);mixer.push_back(std::move(s));}
+    if(replaced||current!=ids){auto oldIds=ids,newIds=current;const auto byId=[](const auto& a,const auto& b){return a.value<b.value;};std::sort(oldIds.begin(),oldIds.end(),byId);std::sort(newIds.begin(),newIds.end(),byId);const bool reorder=!replaced&&oldIds==newIds;
+        const bool appendWithRetainedInserts=preserveEditorsOnTrackAppend&&!replaced&&editorGeneration==app.insert_generation()
+            &&current.size()>ids.size()&&std::equal(ids.begin(),ids.end(),current.begin());
+        if(!reorder&&!appendWithRetainedInserts)closeEditors();cancelPreview();ids=current;if(reorder){std::vector<std::unique_ptr<Strip>> ordered;for(const auto& id:current){auto at=std::find_if(mixer.begin(),mixer.end(),[&](const auto& s){return s&&s->target==id;});ordered.push_back(std::move(*at));}mixer=std::move(ordered);arrangement->rebuild();resized();}else{mixer.clear();for(const auto& t:p->tracks){auto s=std::make_unique<Strip>(*this,t.id);mixerBody.addAndMakeVisible(*s);mixer.push_back(std::move(s));}
         master=std::make_unique<Strip>(*this,std::nullopt);addAndMakeVisible(*master);arrangement->rows.clear();arrangement->rebuild();resized();}}
     const bool projectChanged=force||revision!=state.revision;
     if(projectChanged){
@@ -2703,9 +2706,12 @@ void Arrangement::filesDropped(const juce::StringArray& files,int x,int y){
     std::vector<DropWave> waves;{std::lock_guard lock(dropMutex);if(files==dropFiles)waves=dropWaves;}
     fileDragExit(files);owner.run([&]{
     if(!isInterestedInFileDrag(files)||y<headerHeight())throw std::runtime_error("Drop WAV or MIDI files below the ruler");
+    if(juce::File(files[0]).hasFileExtension("mid;midi")){
+        owner.importMidiFiles(files,midiDropTarget(y),midiDropTick(x));
+        return;
+    }
     std::vector<std::filesystem::path> paths;for(const auto& file:files)paths.push_back(path(juce::File(file)));
-    if(juce::File(files[0]).hasFileExtension("mid;midi")){const auto tick=midiDropTick(x);owner.closeEditors();const auto clips=owner.app.import_midi(paths,midiDropTarget(y),tick);owner.activateClip(clips.front());}
-    else {std::optional<mrs::Id> target;const int at=trackAt(static_cast<float>(y));if(at>=0&&at<static_cast<int>(owner.project()->tracks.size()))target=owner.project()->tracks[static_cast<std::size_t>(at)].id;
+    {std::optional<mrs::Id> target;const int at=trackAt(static_cast<float>(y));if(at>=0&&at<static_cast<int>(owner.project()->tracks.size()))target=owner.project()->tracks[static_cast<std::size_t>(at)].id;
         const auto start=x<left?0:sampleAt(static_cast<float>(x));owner.closeEditors();owner.app.queue_wav_import(paths,target,start);
         pendingWavDrop_=PendingWavDrop{owner.app.services().projects,owner.app.wav_import_status().revision,target,start,files,std::move(waves)};}
     owner.refresh(true);
@@ -2910,7 +2916,16 @@ void Desktop::toggleInsertPower(std::optional<mrs::Id> target){
     app.set_inserts(target,std::move(effects));insertPowerRecall[key]=std::move(recall);editorGeneration=app.insert_generation();refresh(true);
 }
 void Desktop::addPlugin(std::optional<mrs::Id> target,std::size_t i,std::optional<std::size_t> position){run([&]{if(i>=catalog.size())throw std::runtime_error("Unknown browser plugin");auto effects=chain(target);if(effects.size()>=8)throw std::runtime_error("Insert chain supports up to eight effects");closeEditors();const auto& p=catalog[i];mrs::NativeInsert n;n.id=mrs::new_id();n.kind=mrs::InsertKind::vst3;n.plugin_name=p.name;n.plugin_path=p.path;n.class_id=p.class_id;effects.insert(effects.begin()+static_cast<std::ptrdiff_t>(std::min(position.value_or(effects.size()),effects.size())),n);applyChain(target,std::move(effects));openInsert(target,n.id);});}
-void Desktop::importMidiFiles(const juce::StringArray& files,std::optional<mrs::Id> target,mrs::Tick tick){std::vector<std::filesystem::path> paths;for(const auto& file:files)paths.push_back(path(juce::File(file)));closeEditors();const auto clips=app.import_midi(paths,target,tick);activateClip(clips.front());refresh(true);}
+void Desktop::importMidiFiles(const juce::StringArray& files,std::optional<mrs::Id> target,mrs::Tick tick){
+    std::vector<std::filesystem::path> paths;
+    for(const auto& file:files)paths.push_back(path(juce::File(file)));
+    const auto trackCount=project()->tracks.size();
+    const auto clips=app.import_midi(paths,target,tick);
+    // MIDI import retains existing insert chains, including the drag source.
+    // Reconcile appended rows before clip activation triggers a normal refresh.
+    if(project()->tracks.size()!=trackCount)refresh(true,true);
+    activateClip(clips.front());
+}
 void Desktop::addInstrument(std::size_t i){run([&]{
     if(i>=catalog.size())throw std::runtime_error("Unknown browser plugin");
     const auto& plugin=catalog[i];mrs::NativeInsert insert;insert.id=mrs::new_id();insert.kind=mrs::InsertKind::vst3;

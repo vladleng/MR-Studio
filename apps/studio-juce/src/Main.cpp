@@ -178,6 +178,15 @@ public:
             catch(const std::exception& e){failure.replaceWithText(e.what());setApplicationReturnValue(1);}
             quit();return;
         }
+        if(args.contains("--midi-groove-drop-smoke")){
+            try{
+                const auto tokens=juce::StringArray::fromTokens(args,true);
+                const auto at=tokens.indexOf("--midi-groove-drop-smoke");
+                ui::midiGrooveDropSmoke(juce::File(tokens[at+1].unquoted()));
+                setApplicationReturnValue(0);
+            }catch(const std::exception& e){juce::File::getCurrentWorkingDirectory().getChildFile("midi-groove-drop-failure.txt").replaceWithText(juce::String::fromUTF8(e.what()));setApplicationReturnValue(1);}
+            quit();return;
+        }
         if(args.contains("--track-folders-smoke")){
             const auto failure=juce::File::getCurrentWorkingDirectory().getChildFile("folders266-failure.txt");failure.deleteFile();
             try{ui::trackFolderSmoke();setApplicationReturnValue(0);}
