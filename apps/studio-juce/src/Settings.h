@@ -48,6 +48,7 @@ struct ViewSettings {
     // percentage. A view preference only; it never enters the project.
     int midiGridDivisor{16}, midiGridShape{}, midiGridSwing{}; bool midiGridSnap{true};
     int browserWidth{260},trackHeight{128},mixerHeight{365},editorHeight{500};
+    juce::StringArray fileBrowserBookmarks;
     bool channelInspector{};int channelInspectorWidth{288}; // UI-only dock for the selected channel.
     bool liveRestoreLastShow{true};
     juce::String lastLiveShow;
@@ -77,6 +78,10 @@ struct ViewSettings {
         object->setProperty("musicalLanes",musicalLanes);
         juce::Array<juce::var> templates;for(const auto& item:sectionTemplates){auto* entry=new juce::DynamicObject;entry->setProperty("name",item.name);entry->setProperty("color",static_cast<int>(item.color));templates.add(juce::var(entry));}object->setProperty("sectionTemplates",templates);
         object->setProperty("snap",snap);object->setProperty("browserWidth",browserWidth);
+        juce::Array<juce::var> bookmarks;
+        for(const auto& folder:fileBrowserBookmarks)
+            bookmarks.add(folder);
+        object->setProperty("fileBrowserBookmarks",bookmarks);
         object->setProperty("noteClipColors",noteClipColors); object->setProperty("noteInstrumentColors",noteInstrumentColors);
         object->setProperty("midiFollowPlayhead",midiFollowPlayhead);
         object->setProperty("midiResumePlayback",midiResumePlayback);
@@ -163,6 +168,15 @@ struct ViewSettings {
         }
         result.sidebar=static_cast<bool>(value["sidebar"]);result.snap=static_cast<bool>(value["snap"]);
         result.browserWidth=juce::jlimit(200,700,static_cast<int>(value["browserWidth"]));
+        if(const auto* bookmarks=value["fileBrowserBookmarks"].getArray()){
+            for(const auto& entry:*bookmarks){
+                if(!entry.isString())continue;
+                const auto folder=entry.toString();
+                if(folder.length()<=32768 && juce::File::isAbsolutePath(folder))
+                    result.fileBrowserBookmarks.addIfNotAlreadyThere(
+                        juce::File(folder).getFullPathName(),!juce::File::areFileNamesCaseSensitive());
+            }
+        }
         result.trackHeight=juce::jlimit(40,360,static_cast<int>(value["trackHeight"]));
         if(value.hasProperty("channelInspector"))result.channelInspector=static_cast<bool>(value["channelInspector"]);
         if(value["channelInspectorWidth"].isInt())result.channelInspectorWidth=juce::jlimit(240,360,static_cast<int>(value["channelInspectorWidth"]));

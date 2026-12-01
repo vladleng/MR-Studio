@@ -634,6 +634,35 @@ void wavDrop263Smoke(){
     auto* folder=dynamic_cast<juce::TextEditor*>(d.browser->findChildWithID("browser-folder-path"));
     check(folder&&folder->isVisible()&&folder->getText()==root.getFullPathName(),
           "Reopening the Studio browser preserves the Files tab and folder");
+    const auto* bookmarkButton=d.browser->findChildWithID("browser-bookmarks");
+    check(bookmarkButton&&bookmarkButton->isVisible(),"Files exposes its Bookmarks menu");
+    const auto selectMenuItem=[](const juce::PopupMenu& menu,const juce::String& label){
+        for(juce::PopupMenu::MenuItemIterator it(menu);it.next();){
+            const auto& item=it.getItem();
+            if(item.text==label&&item.isEnabled&&item.action){
+                item.action();
+                return true;
+            }
+        }
+        return false;
+    };
+    check(selectMenuItem(d.browser->bookmarkMenu(),"Add current folder"),"Current folder can be bookmarked");
+    check(!selectMenuItem(d.browser->bookmarkMenu(),"Add current folder"),"Duplicate bookmark is disabled");
+    d.view=ViewSettings::decode(d.view.encode());
+    check(d.view.fileBrowserBookmarks.size()==1&&d.view.fileBrowserBookmarks[0]==root.getFullPathName(),
+          "Bookmark survives the view settings round trip");
+    d.browser->navigate(root.getParentDirectory());
+    check(selectMenuItem(d.browser->bookmarkMenu(),root.getFullPathName())&&folder->getText()==root.getFullPathName(),
+          "Choosing a saved bookmark opens its folder");
+    const auto bookmarksMenu=d.browser->bookmarkMenu();
+    bool removed=false;
+    for(juce::PopupMenu::MenuItemIterator it(bookmarksMenu);it.next();){
+        const auto& item=it.getItem();
+        if(item.text=="Remove bookmark"&&item.subMenu)
+            removed=selectMenuItem(*item.subMenu,root.getFullPathName());
+    }
+    check(removed&&d.view.fileBrowserBookmarks.isEmpty(),"A bookmark can be removed without changing the folder");
+    check(folder->getText()==root.getFullPathName()&&root.isDirectory(),"Removing a bookmark leaves the folder intact");
     juce::StringArray files;
     for(const auto* name:{"A.wav","B.wav"}){
         const auto file=root.getChildFile(name);files.add(file.getFullPathName());
