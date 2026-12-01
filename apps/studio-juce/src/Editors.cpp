@@ -31,8 +31,8 @@ std::filesystem::path path(const juce::File& f){return std::filesystem::path(f.g
 }
 class PresetSelector final : public juce::ComboBox {
 public:
-    PresetSelector(Desktop& desktop,std::optional<mrs::Id> track,mrs::Id id,juce::File libraryRoot={}):owner(desktop),target(track),slot(id),overrideFolder(std::move(libraryRoot)) {
-        if(owner.assetSkin()){auto theme=std::make_shared<Theme>();theme->applyPreview(DesignTokens::target());menuTheme=std::move(theme);}
+    PresetSelector(Desktop& desktop,std::optional<mrs::Id> track,mrs::Id id,juce::File libraryRoot={}):menuTheme(std::make_shared<PresetMenuTheme>(!desktop.standaloneLive)),owner(desktop),target(track),slot(id),overrideFolder(std::move(libraryRoot)) {
+        if(owner.assetSkin()){auto theme=std::make_shared<Theme>(!owner.standaloneLive);theme->applyPreview(DesignTokens::target());menuTheme=std::move(theme);}
         setTitle("Current MR Studio preset / preset library");setComponentID("preset-library");setTextWhenNothingSelected("Preset: none");refresh();
     }
     void refresh(){const auto snapshot=owner.project();const std::vector<mrs::NativeInsert>* chain=&snapshot->master_inserts;if(target){const auto t=std::find_if(snapshot->tracks.begin(),snapshot->tracks.end(),[&](const auto& track){return track.id==target;});if(t==snapshot->tracks.end())return;chain=&t->inserts;}for(const auto& effect:*chain)if(effect.id==slot){selected=juce::String::fromUTF8(effect.preset_name.c_str());setText(selected.isEmpty()?"Preset: none":selected,juce::dontSendNotification);setTooltip(selected.isEmpty()?"No MR Studio preset selected":"Last MR Studio preset: "+selected+" (plugin edits may change its sound)");}}
@@ -60,7 +60,7 @@ private:
             if(id>0&&id<=found.size())safe->owner.loadPresetFile(safe->target,safe->slot,found[id-1]);
         });
     }
-    std::shared_ptr<juce::LookAndFeel> menuTheme{std::make_shared<PresetMenuTheme>()};
+    std::shared_ptr<juce::LookAndFeel> menuTheme;
     Desktop& owner;std::optional<mrs::Id> target;mrs::Id slot;juce::File folder,overrideFolder;juce::String selected;bool scanning{};
 };
 void presetSelectorSmoke(Desktop& owner,mrs::Id target,mrs::Id slot,const juce::File& folder){

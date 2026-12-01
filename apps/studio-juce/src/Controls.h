@@ -7,6 +7,7 @@
 #include <optional>
 #include <functional>
 #include "DesignTokens.h"
+#include "HomeDesign.h"
 #include "ConceptSkin.h"
 #include "ObjectPalette.h"
 namespace ui {
@@ -35,9 +36,10 @@ inline juce::Colour onAccent(const juce::Colour& fill) {
 constexpr float clipFillAlpha = .72f;
 constexpr auto accent = 0xff6fa9ff;
 constexpr auto menuBorder = outline;
-constexpr float popupFillAlpha = .85f; // 15% background transparency; text stays opaque.
-inline void configurePopupColours(juce::LookAndFeel& theme){
-    theme.setColour(juce::PopupMenu::backgroundColourId,juce::Colour(surface).withAlpha(popupFillAlpha));
+constexpr float popupFillAlpha = .95f;
+constexpr float legacyPopupFillAlpha = .85f;
+inline void configurePopupColours(juce::LookAndFeel& theme,float opacity=popupFillAlpha){
+    theme.setColour(juce::PopupMenu::backgroundColourId,juce::Colour(surface).withAlpha(opacity));
     theme.setColour(juce::PopupMenu::textColourId,juce::Colours::whitesmoke);
     theme.setColour(juce::PopupMenu::highlightedBackgroundColourId,juce::Colour(accent));
     theme.setColour(juce::PopupMenu::highlightedTextColourId,onAccent(juce::Colour(accent)));
@@ -67,8 +69,9 @@ public:
 
 class Theme final : public juce::LookAndFeel_V4 {
 public:
-    Theme() : face(juce::Typeface::createSystemTypefaceFor(BinaryData::NotoSans_ttf,
-                                                         BinaryData::NotoSans_ttfSize)) {
+    explicit Theme(bool studioMenus=true)
+        : studioMenus_(studioMenus),popupOpacity_(studioMenus?popupFillAlpha:legacyPopupFillAlpha),
+          face(juce::Typeface::createSystemTypefaceFor(BinaryData::NotoSans_ttf,BinaryData::NotoSans_ttfSize)) {
         const auto add=[&](const char* label,const char* data,int size){auto icon=juce::Drawable::createFromImageData(data,static_cast<std::size_t>(size));if(!icon)throw std::runtime_error("Invalid transport SVG");transport[label]=std::move(icon);transportColours[label]=juce::Colours::white;};
         add("Play",BinaryData::play_svg,BinaryData::play_svgSize);add("Pause",BinaryData::pause_svg,BinaryData::pause_svgSize);add("Stop",BinaryData::stop_svg,BinaryData::stop_svgSize);add("Record (R)",BinaryData::record_svg,BinaryData::record_svgSize);
         add("< Section",BinaryData::previous_svg,BinaryData::previous_svgSize);add("Section >",BinaryData::next_svg,BinaryData::next_svgSize);add("Loop section",BinaryData::loop_svg,BinaryData::loop_svgSize);
@@ -78,7 +81,7 @@ public:
         for(const auto* name:{"action_undo","action_redo","action_zoom_in","action_zoom_out","action_fit","action_snap","count_off","assistant","metronome"}){int size{};const auto* data=MRConceptAssets::getNamedResource((juce::String(name)+"_svg").toRawUTF8(),size);if(!data)throw std::runtime_error("Missing action SVG");const auto key=std::string("host-")+name;add(key.c_str(),data,size);transportColours[key]=juce::Colour(0xffdae5f4);}
         add("host-action_duplicate",MRConceptAssets::duplicate_svg,MRConceptAssets::duplicate_svgSize);add("host-browser_fx",MRConceptAssets::plugin_fx_svg,MRConceptAssets::plugin_fx_svgSize);add("host-browser_folder",MRConceptAssets::folder_svg,MRConceptAssets::folder_svgSize);for(const auto* key:{"host-action_duplicate","host-browser_fx","host-browser_folder"})transportColours[key]=juce::Colour(0xffa9bfdc);transportColours["host-metronome"]=juce::Colours::white;
         setColour(juce::TextButton::buttonColourId, juce::Colour(raised));
-        configurePopupColours(*this);
+        configurePopupColours(*this,popupOpacity_);
         setColour(juce::TextButton::buttonOnColourId, juce::Colour(accent));
         setColour(juce::TextButton::textColourOnId, onAccent(juce::Colour(accent)));
         setColour(juce::TextButton::textColourOffId, role(ColourRole::text,primaryText));
@@ -97,7 +100,7 @@ public:
         setColour(juce::Label::textColourId,c(ColourRole::text));setColour(juce::ComboBox::textColourId,c(ColourRole::text));
         setColour(juce::ComboBox::backgroundColourId,c(ColourRole::deep));setColour(juce::ComboBox::outlineColourId,c(ColourRole::border));
         setColour(juce::TextEditor::textColourId,c(ColourRole::text));setColour(juce::TextEditor::backgroundColourId,c(ColourRole::deep));setColour(juce::TextEditor::outlineColourId,c(ColourRole::border));
-        setColour(juce::PopupMenu::backgroundColourId,c(ColourRole::window).withAlpha(popupFillAlpha));setColour(juce::PopupMenu::textColourId,c(ColourRole::text));setColour(juce::PopupMenu::highlightedBackgroundColourId,c(ColourRole::focus));setColour(juce::PopupMenu::highlightedTextColourId,c(ColourRole::window));
+        setColour(juce::PopupMenu::backgroundColourId,c(ColourRole::window).withAlpha(popupOpacity_));setColour(juce::PopupMenu::textColourId,c(ColourRole::text));setColour(juce::PopupMenu::highlightedBackgroundColourId,c(ColourRole::focus));setColour(juce::PopupMenu::highlightedTextColourId,c(ColourRole::window));
         setColour(juce::Slider::trackColourId,c(ColourRole::focus));setColour(juce::Slider::thumbColourId,c(ColourRole::focus));setColour(juce::Slider::backgroundColourId,c(ColourRole::deep));
         setColour(juce::Slider::textBoxTextColourId,c(ColourRole::text));setColour(juce::Slider::textBoxBackgroundColourId,c(ColourRole::deep));setColour(juce::Slider::textBoxOutlineColourId,c(ColourRole::border));
     }
@@ -197,8 +200,14 @@ public:
         if(liveContext_ && static_cast<bool>(editor.getProperties()["liveTableCell"])) { if(editor.hasKeyboardFocus(true)){g.setColour(role(ColourRole::focus,accent));g.drawHorizontalLine(height-1,0.f,static_cast<float>(width));} return; }
         g.setColour(editor.hasKeyboardFocus(true)?role(ColourRole::focus,0xff87ceeb):role(ColourRole::border,outline));g.drawRoundedRectangle(juce::Rectangle<float>(0,0,static_cast<float>(width),static_cast<float>(height)).reduced(.5f),radius(),stroke());
     }
-    juce::Font getMenuBarFont(juce::MenuBarComponent&, int, const juce::String&) override { return font(13); }
-    juce::Font getPopupMenuFont() override { return preview_?roleFont(3):browserFont(); }
+    static juce::Font studioMenuFont(float pointHeight=11.f) {return HomeDesign::mono(pointHeight);}
+    juce::Font getMenuBarFont(juce::MenuBarComponent&, int, const juce::String&) override {
+        return studioMenus_&&!liveContext_?studioMenuFont():font(13);
+    }
+    juce::Font getPopupMenuFont() override {
+        if(studioMenus_&&!liveContext_)return studioMenuFont();
+        return preview_?roleFont(3):browserFont();
+    }
     void getIdealPopupMenuItemSize(const juce::String& text,bool separator,int height,int& width,int& resultHeight) override {
         // V4 reduces the glyph height after removing 2px from its item bounds.
         juce::LookAndFeel_V4::getIdealPopupMenuItemSize(text,separator,separator?height:juce::jmax(liveContext_?30:22,height),width,resultHeight);
@@ -274,7 +283,8 @@ public:
     }
 private:
     bool liveContext_{};
-    float popupOpacity_{popupFillAlpha};
+    const bool studioMenus_;
+    float popupOpacity_;
     std::vector<std::unique_ptr<PopupBackdrop>> popupBackdrops;
     std::unique_ptr<ConceptSkin> concept_;
     std::optional<DesignTokens> preview_;

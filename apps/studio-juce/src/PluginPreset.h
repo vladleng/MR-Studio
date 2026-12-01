@@ -6,10 +6,13 @@
 namespace ui {
 class PresetMenuTheme final : public juce::LookAndFeel_V4 {
 public:
-    PresetMenuTheme(){configurePopupColours(*this);}
-    void drawPopupMenuBackground(juce::Graphics& g,int width,int height) override {drawPopupSurface(g,width,height);}
-    juce::Font getPopupMenuFont() override {return Theme::browserFont();}
+    explicit PresetMenuTheme(bool studioMenus=true):studioMenus_(studioMenus){configurePopupColours(*this,opacity());}
+    void drawPopupMenuBackground(juce::Graphics& g,int width,int height) override {drawPopupSurface(g,width,height,opacity());}
+    juce::Font getPopupMenuFont() override {return studioMenus_?Theme::studioMenuFont():Theme::browserFont();}
     void getIdealPopupMenuItemSize(const juce::String& text,bool separator,int height,int& width,int& resultHeight) override {juce::LookAndFeel_V4::getIdealPopupMenuItemSize(text,separator,separator?height:juce::jmax(22,height),width,resultHeight);}
+private:
+    float opacity() const {return studioMenus_?popupFillAlpha:legacyPopupFillAlpha;}
+    const bool studioMenus_;
 };
 inline juce::File presetFolder(const mrs::NativeInsert& effect,const juce::File& root=juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("MR Studio/Presets/Plugins")) {
     juce::String name=effect.kind==mrs::InsertKind::vst3?juce::String::fromUTF8(effect.plugin_name.c_str()):"Native-"+juce::String(static_cast<int>(effect.kind));

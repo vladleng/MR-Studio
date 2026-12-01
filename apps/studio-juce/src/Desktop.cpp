@@ -391,7 +391,7 @@ private:
     std::vector<mrs::Id> sendDestinations;
 };
 
-Desktop::Desktop(bool test,bool startAtHome,bool liveApplication):standaloneLive(liveApplication),testing(test){
+Desktop::Desktop(bool test,bool startAtHome,bool liveApplication):standaloneLive(liveApplication),theme(!liveApplication),testing(test){
 #ifdef MRS_HAS_ARA
     juce::Component::SafePointer<Desktop> araOwner(this);
     app.set_ai_ara_editor_handler([araOwner](mrs::Id id){if(!araOwner)throw std::runtime_error("Editor owner closed");const auto p=araOwner->project();const auto c=std::find_if(p->clips.begin(),p->clips.end(),[&](const auto& clip){return clip.id==id;});if(c==p->clips.end())throw std::runtime_error("ARA target changed");araOwner->selectedClip=id;araOwner->selectedTrack=c->track;araOwner->openAra(id);araOwner->refresh();},[araOwner](mrs::Id id){if(araOwner){const auto p=araOwner->project();const auto c=std::find_if(p->clips.begin(),p->clips.end(),[&](const auto& clip){return clip.id==id;});if(c!=p->clips.end())araOwner->closeAra(c->source);}});

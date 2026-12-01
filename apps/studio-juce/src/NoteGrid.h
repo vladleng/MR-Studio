@@ -186,13 +186,14 @@ private:
 // percentage on separate lines. "Snap off" sits in its own footer row.
 class NoteGridMenu final:public juce::Component {
 public:
-    NoteGridMenu(const NoteGridSpec& current,bool snapEnabled):current_(current),snapEnabled_(snapEnabled){
+    NoteGridMenu(const NoteGridSpec& current,bool snapEnabled,bool studioMenu=true)
+        :current_(current),snapEnabled_(snapEnabled),studioMenu_(studioMenu){
         setComponentID("note-grid-menu");setName("Note grid menu");setWantsKeyboardFocus(true);
         setSize(columns*cellWidth+padding*2,padding*2+rowCount()*cellHeight+footerGap+footerHeight);
     }
     std::function<void(const NoteGridSpec&,bool)> choose;
     void paint(juce::Graphics& g) override{
-        drawPopupSurface(g,getWidth(),getHeight(),.97f,juce::Colour(surface),juce::Colour(menuBorder));
+        drawPopupSurface(g,getWidth(),getHeight(),studioMenu_?popupFillAlpha:.97f);
         const auto& choices=noteGridChoices();
         for(std::size_t i=0;i<choices.size();++i){
             const auto selected=snapEnabled_&&choices[i]==current_;
@@ -269,15 +270,15 @@ private:
         const auto ink=selected?juce::Colour(primaryText):juce::Colour(0xffcdd6e0);
         const auto tail=spec.modifier();
         if(tail.isEmpty()){
-            g.setColour(ink);g.setFont(Theme::channelFont().withHeight(12.f));
+            g.setColour(ink);g.setFont(itemFont(12.f));
             g.drawText(spec.value(),bounds,juce::Justification::centred,false);
             return;
         }
         auto textArea=bounds.reduced(2,3);
-        g.setColour(ink);g.setFont(Theme::channelFont().withHeight(12.f));
+        g.setColour(ink);g.setFont(itemFont(12.f));
         g.drawText(spec.value(),textArea.removeFromTop(textArea.getHeight()*3/5),juce::Justification::centred,false);
         g.setColour(selected?juce::Colour(primaryText):juce::Colour(secondaryText));
-        g.setFont(Theme::channelFont().withHeight(10.f));
+        g.setFont(itemFont(10.f));
         g.drawText(tail,textArea,juce::Justification::centred,false);
     }
     void paintFooter(juce::Graphics& g) const{
@@ -291,19 +292,30 @@ private:
         }
         if(selected){g.setColour(juce::Colour(accent));g.drawRoundedRectangle(area.reduced(.75f),3.f,1.5f);}
         g.setColour(selected?juce::Colour(primaryText):juce::Colour(secondaryText));
-        g.setFont(Theme::channelFont().withHeight(12.f));
+        g.setFont(itemFont(12.f));
         g.drawText("Snap off",bounds,juce::Justification::centred,false);
     }
-    NoteGridSpec current_;bool snapEnabled_{true};int hovered_{-1};
+    juce::Font itemFont(float height) const {
+        return (studioMenu_?Theme::studioMenuFont():Theme::channelFont()).withHeight(height);
+    }
+    NoteGridSpec current_;bool snapEnabled_{true};const bool studioMenu_;int hovered_{-1};
 };
 inline void showNoteGridMenu(juce::Component& anchor,const NoteGridSpec& current,bool snapEnabled,
-                             std::function<void(const NoteGridSpec&,bool)> apply){
+                             std::function<void(const NoteGridSpec&,bool)> apply,bool studioMenu){
     auto* parent=anchor.getTopLevelComponent();
     if(!parent)return;
-    auto content=std::make_unique<NoteGridMenu>(current,snapEnabled);
+    auto content=std::make_unique<NoteGridMenu>(current,snapEnabled,studioMenu);
     auto* menu=content.get();
     auto& box=juce::CallOutBox::launchAsynchronously(std::move(content),
                                                      parent->getLocalArea(&anchor,anchor.getLocalBounds()),parent);
+    if(studioMenu){
+        // The grid draws its own 95% surface. Avoid stacking the callout fill beneath it.
+        struct TransparentCallout final:juce::LookAndFeel_V4 {
+            void drawCallOutBoxBackground(juce::CallOutBox&,juce::Graphics&,const juce::Path&,juce::Image&) override {}
+        };
+        static TransparentCallout look;
+        box.setLookAndFeel(&look);
+    }
     box.setArrowSize(0.f);
     box.setDismissalMouseClicksAreAlwaysConsumed(true);
     juce::Component::SafePointer<juce::CallOutBox> popup(&box);
