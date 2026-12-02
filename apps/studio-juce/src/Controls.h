@@ -47,7 +47,7 @@ constexpr auto studioDialogBackground = panel;
 constexpr auto studioDialogSection = contentSurface;
 enum class StudioDialogText { body, secondary, heading };
 // Opt-in to the dialog control style on a panel, not on the DAW or Live root.
-inline void configureStudioDialogPanel(juce::Component& panel){panel.getProperties().set("mrStudioDialog",true);}
+inline void configureStudioDialogPanel(juce::Component& dialogComponent){dialogComponent.getProperties().set("mrStudioDialog",true);}
 inline bool isStudioDialogControl(const juce::Component& component){
     for(auto* c=&component;c;c=c->getParentComponent())
         if(static_cast<bool>(c->getProperties()["mrStudioDialog"]))return true;
