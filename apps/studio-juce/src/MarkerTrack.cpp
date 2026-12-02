@@ -121,7 +121,7 @@ void MarkerTrack::menu(float x,std::optional<juce::Point<int>> screen){
     auto color=std::make_shared<std::uint32_t>(expected?expected->color.value_or(expected->kind==mrs::MarkerKind::warning?(owner.assetSkin()?ObjectPalette::warning:0xffaa55):(owner.assetSkin()?ObjectPalette::defaultMarker:0x4056D6)):0x4056D6);
     if(expected){menu.addSeparator();auto palette=std::make_unique<MenuColourPalette>(owner.theme,*color,color,false,owner.assetSkin()!=nullptr);paletteEditor=palette.get();menu.addCustomItem(10,std::move(palette),nullptr,"Marker color");}
     juce::Component::SafePointer<MarkerTrack> safe(this);const auto store=owner.app.services().projects;const auto tick=arrangement.chords->tickAt(x);
-    auto options=juce::PopupMenu::Options().withTargetComponent(this);if(screen)options=options.withTargetScreenArea({screen->x,screen->y,1,1});
+    auto options=owner.standaloneLive?juce::PopupMenu::Options().withTargetComponent(this):studioPopupOptions(screen?this:nullptr,screen);if(owner.standaloneLive&&screen)options=options.withTargetScreenArea({screen->x,screen->y,1,1});
     menu.showMenuAsync(options,[safe,store,expected,hits,tick,color](int result){if(!safe||!result)return;
         safe->owner.run([&]{if(store!=safe->owner.app.services().projects)throw std::runtime_error("Project changed; reopen the marker menu");
             if(result==6&&expected)safe->select(safe->owner.app.transform_markers({*expected},mrs::ppq/4,true).front());

@@ -99,8 +99,8 @@ void SectionTrack::edit(std::optional<mrs::ArrangerSection> expected,mrs::Tick s
     if(expected){menu.addItem(3,"Duplicate section (Ctrl+D)",!owner.app.recording());menu.addItem(2,"Remove section (Backspace)",!owner.app.recording());menu.addSeparator();}
     menu.addCustomItem(1,std::move(form),nullptr,"Section name, bounds and colors");
     juce::Component::SafePointer<SectionTrack> safe(this);const auto projectStore=owner.app.services().projects;
-    auto options=juce::PopupMenu::Options().withTargetComponent(this).withMinimumWidth(300);
-    if(screen)options=options.withTargetScreenArea({screen->x,screen->y,1,1});
+    auto options=owner.standaloneLive?juce::PopupMenu::Options().withTargetComponent(this).withMinimumWidth(300):studioPopupOptions(screen?this:nullptr,screen).withMinimumWidth(300);
+    if(owner.standaloneLive&&screen)options=options.withTargetScreenArea({screen->x,screen->y,1,1});
     menu.showMenuAsync(options,[safe,fields,projectStore,capturedTime,expected](int result){
         if(!safe||!result)return;
         safe->owner.run([&]{
