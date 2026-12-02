@@ -7,3 +7,7 @@ The Track Header editor reads the same approved `assets/ui/mr-uds/layouts/mr-tra
 `components.html` lists inspected native blocks with source references pinned to the inventory revision; only Track Header is editable today. Further adapters belong to #247, Browser Bridge to #246, publication and browser QA to #248. MR Live editor remains independent of this slice.
 
 Run `node --test tools/design-lab/layout-model.test.mjs` for focused model checks. Real HTTP browser and Windows visual parity remain separate acceptance checks.
+
+## Pages deployment (#248)
+
+`design-lab-pages.yml` validates the browser contract on PRs and builds a static allowlisted artifact from main after merge. The artifact includes the current editor and MR UDS, preserves the existing root, SVG gallery, preview routes and legacy icons from `gh-pages`, and records the published commit in `tools/design-lab/revision.json`. No application C++ or SDK content is copied. The workflow deploys only on main. Before enabling automatic publication, a repository administrator must explicitly select **Settings → Pages → Build and deployment → Source → GitHub Actions**. The previous branch-based deployment remains unchanged until that setting is switched. Do not merge or switch publication before acceptance. A manual workflow dispatch on main can republish.
