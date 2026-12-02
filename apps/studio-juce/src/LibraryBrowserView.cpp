@@ -814,6 +814,8 @@ juce::PopupMenu LibraryBrowserView::popupMenu(){
     juce::PopupMenu menu;menu.setLookAndFeel(&getLookAndFeel());return menu;
 }
 juce::PopupMenu::Options LibraryBrowserView::popupOptions(juce::Component* anchor,std::optional<juce::Point<int>> point) const {
+    if(const auto* theme=dynamic_cast<const Theme*>(&getLookAndFeel());theme&&theme->studioPopupStyle())
+        return studioPopupOptions(anchor,point);
     auto popupSettings=juce::PopupMenu::Options{}.withTargetComponent(anchor);
     const auto mouse=juce::Desktop::getInstance().getMainMouseSource().getScreenPosition().roundToInt();
     if(point||(anchor&&anchor->getScreenBounds().contains(mouse))){const auto at=point.value_or(mouse);return popupSettings.withTargetScreenArea({at.x,at.y,1,1});}

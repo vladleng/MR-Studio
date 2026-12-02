@@ -53,7 +53,7 @@ private:
         if(overrideFolder!=juce::File())getProperties().set("mrs-popup-count",static_cast<int>(getProperties()["mrs-popup-count"])+1);
         menu.setLookAndFeel(menuTheme.get());menu.addSeparator();menu.addItem(10001,"New folder...");menu.addItem(10002,"Load file...");
         juce::Component::SafePointer<PresetSelector> safe(this);
-        auto options=juce::PopupMenu::Options().withTargetComponent(this).withMinimumWidth(280).withStandardItemHeight(owner.standaloneLive?22:studioPopupRowHeight).withMaximumNumColumns(1);if(overrideFolder!=juce::File())options=options.withParentComponent(&owner);
+        auto options=studioPopupOptions(this).withMinimumWidth(280).withStandardItemHeight(owner.standaloneLive?22:studioPopupRowHeight).withMaximumNumColumns(1);if(overrideFolder!=juce::File())options=options.withParentComponent(&owner);
         menu.showMenuAsync(options,[safe,found,root,theme=menuTheme](int id){if(!safe)return;safe->hidePopup();if(!id)return;
             if(id==10002){safe->owner.loadPreset(safe->target,safe->slot);return;}
             if(id==10001){safe->owner.textDialog("New preset folder (relative path)","Folder",[safe,root](auto name){if(!safe)return;auto directory=presetChild(root,name,false);if(directory.existsAsFile()||directory.createDirectory().failed())throw std::runtime_error("Cannot create preset folder");});return;}
@@ -287,15 +287,15 @@ void Desktop::insertContextMenu(std::optional<mrs::Id> target,mrs::Id slot,juce:
     insertPopup.addItem(1,"Remove",!app.recording()&&app.engine()->state().playback!=mrs::PlaybackState::playing);
     insertPopup.addItem(2,"Editor");insertPopup.addItem(3,"Bypass",!app.recording(),at->bypass);
     const auto store=app.services().projects;juce::Component::SafePointer<Desktop> safe(this);
-    insertPopup.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withTargetScreenArea({point.x,point.y,1,1}),[safe,store,target,slot](int choice){
+    insertPopup.showMenuAsync(studioPopupOptions(this,point),[safe,store,target,slot](int choice){
         if(!safe||!choice||safe->app.services().projects!=store)return;
         safe->run([&]{safe->applyInsertChoice(target,slot,choice);});
     });
 }
-void Desktop::insertMenu(std::optional<mrs::Id> target){juce::PopupMenu m;m.setLookAndFeel(&theme);m.addItem(1,"Add Gain");m.addItem(2,"Add Channel EQ");m.addItem(3,"Add MR Rig");m.addItem(4,"Add MR Reverb");
+void Desktop::insertMenu(std::optional<mrs::Id> target,juce::Component* anchor){juce::PopupMenu m;m.setLookAndFeel(&theme);m.addItem(1,"Add Gain");m.addItem(2,"Add Channel EQ");m.addItem(3,"Add MR Rig");m.addItem(4,"Add MR Reverb");
     const auto existing=chain(target);for(std::size_t i=0;i<existing.size();++i)m.addItem(1000+static_cast<int>(i),"Edit insert "+juce::String(static_cast<int>(i)+1));
     m.addSeparator();auto vendors=pluginMenu();for(juce::PopupMenu::MenuItemIterator it(vendors);it.next();)m.addItem(it.getItem());
-    juce::Component::SafePointer<Desktop> safe(this);m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this),[safe,target](int n){if(!safe||!n)return;safe->run([&]{
+    juce::Component::SafePointer<Desktop> safe(this);m.showMenuAsync(standaloneLive?juce::PopupMenu::Options().withTargetComponent(this):studioPopupOptions(anchor),[safe,target](int n){if(!safe||!n)return;safe->run([&]{
         if(n>=10000){safe->addPlugin(target,static_cast<std::size_t>(n-10000));return;}if(n>=1000){auto effects=safe->chain(target);safe->openInsert(target,effects.at(static_cast<std::size_t>(n-1000)).id);return;}
 
         auto effects=safe->chain(target);mrs::NativeInsert effect;effect.id=mrs::new_id();effect.kind=n==3?mrs::InsertKind::rig:n==1?mrs::InsertKind::gain:n==4?mrs::InsertKind::reverb:mrs::InsertKind::channel_eq;effects.push_back(effect);safe->closeEditors();safe->applyChain(target,effects);safe->openInsert(target,effect.id);

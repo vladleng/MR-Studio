@@ -22,6 +22,11 @@ void channel213Smoke(){
         legacy.useLiveContextStyle(true);
         legacy.getIdealPopupMenuItemSize("Popup item",false,0,w,h);
         check(h==30,"Live popup geometry unchanged");
+        juce::Component anchor;anchor.setBounds(20,30,120,28);
+        check(studioPopupOptions(&anchor).getTargetScreenArea()==anchor.getScreenBounds(),"Popup uses control bounds");
+        const juce::Point<int> cursor{75,91};
+        check(studioPopupOptions(&anchor,cursor).getTargetScreenArea()==juce::Rectangle<int>(75,91,1,1),"Context popup uses event point, not control bounds");
+        check(studioPopupOptions(nullptr,cursor).getTargetScreenArea()==juce::Rectangle<int>(75,91,1,1),"Independent popup uses event point");
         double value=.5;juce::ProgressBar progress(value);configureStudioProgressBar(progress);
         check(progress.findColour(juce::ProgressBar::foregroundColourId)==juce::Colour(studioProgressFill)&&progress.findColour(juce::ProgressBar::backgroundColourId)==juce::Colour(studioProgressTrack)&&value==.5,"Common Studio progress colours preserve value");
     }

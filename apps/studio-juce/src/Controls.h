@@ -49,6 +49,15 @@ inline void configureStudioProgressBar(juce::ProgressBar& bar){
     bar.setColour(juce::ProgressBar::foregroundColourId,juce::Colour(studioProgressFill));
     bar.setColour(juce::ProgressBar::backgroundColourId,juce::Colour(studioProgressTrack));
 }
+// A UI-triggered menu opens from that control; a contextual menu opens at the
+// captured event position. JUCE owns screen-edge and submenu placement.
+inline juce::PopupMenu::Options studioPopupOptions(juce::Component* anchor=nullptr,
+                                                   std::optional<juce::Point<int>> point={}){
+    auto options=juce::PopupMenu::Options{};
+    if(anchor)options=options.withTargetComponent(anchor);
+    if(point)return options.withTargetScreenArea({point->x,point->y,1,1});
+    return anchor?options:options.withMousePosition();
+}
 inline void configurePopupColours(juce::LookAndFeel& theme,float opacity=popupFillAlpha){
     theme.setColour(juce::PopupMenu::backgroundColourId,juce::Colour(surface).withAlpha(opacity));
     theme.setColour(juce::PopupMenu::textColourId,juce::Colours::whitesmoke);
@@ -121,6 +130,7 @@ public:
     }
     void useLiveContextStyle(bool enabled){liveContext_=enabled;}
     bool liveContextStyle()const noexcept{return liveContext_;}
+    bool studioPopupStyle()const noexcept{return studioMenus_&&!liveContext_;}
     void setPopupOpacity(float alpha){popupOpacity_=juce::jlimit(.7f,1.f,alpha);setColour(juce::PopupMenu::backgroundColourId,role(ColourRole::window,surface).withAlpha(popupOpacity_));}
     float popupOpacity()const noexcept{return popupOpacity_;}
     bool isPreview()const noexcept{return preview_.has_value();}
