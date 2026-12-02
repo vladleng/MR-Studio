@@ -36,6 +36,7 @@ let chosen = null;
 let assetMap = new Map();
 let assetList = [];
 let category = 'all';
+let libraryLimit = 300;
 let saveTimer = null;
 let toastTimer = null;
 let activePointer = null;
@@ -122,7 +123,7 @@ function renderLibrary(){
   const matches=assetList.filter(a=>(category==='all'||(category==='octicons'?a.pack==='octicons':a.pack!=='octicons'&&a.id.startsWith(category+'/'))) && (a.id.toLowerCase().includes(q)||a.file.toLowerCase().includes(q)));
   const grid=$('asset-grid');
   const frag=document.createDocumentFragment();
-  for(const a of matches.slice(0,300)){
+  for(const a of matches.slice(0,libraryLimit)){
     const b=document.createElement('button');b.type='button';b.className='asset-card';b.draggable=true;b.title=a.id;b.setAttribute('aria-label','Добавить или назначить '+a.id);
     const img=document.createElement('img');img.src=assetUrl(a.id);img.alt='';img.loading='lazy';
     const small=document.createElement('small');small.textContent=a.id.split('/').pop();b.append(img,small);
@@ -130,7 +131,9 @@ function renderLibrary(){
     b.addEventListener('dragstart',event=>{event.dataTransfer.setData('application/x-mruds-id',a.id);event.dataTransfer.effectAllowed='copy';});
     frag.append(b);
   }
-  if(matches.length>300)frag.append(messageNode('Показано 300 из '+matches.length+' · уточни поиск или категорию.'));
+  if(matches.length>libraryLimit){
+    const more=document.createElement('button');more.type='button';more.className='button secondary';more.textContent='Ещё '+Math.min(300,matches.length-libraryLimit)+' · '+libraryLimit+' / '+matches.length;more.addEventListener('click',()=>{libraryLimit+=300;renderLibrary();});frag.append(more);
+  }
   grid.replaceChildren(frag);
   if(!matches.length)grid.replaceChildren(messageNode('Не найдено. Измени поисковый запрос.'));
 }
@@ -349,9 +352,9 @@ $('track-height').addEventListener('input',event=>{
 });
 $('zoom-fit').addEventListener('click',applyFit);
 window.addEventListener('resize',applyFit);
-$('asset-search').addEventListener('input',renderLibrary);
+$('asset-search').addEventListener('input',()=>{libraryLimit=300;renderLibrary();});
 document.querySelectorAll('[data-category]').forEach(b=>b.addEventListener('click',()=>{
-  category=b.dataset.category;document.querySelectorAll('[data-category]').forEach(v=>v.classList.toggle('selected',v===b));renderLibrary();
+  category=b.dataset.category;libraryLimit=300;document.querySelectorAll('[data-category]').forEach(v=>v.classList.toggle('selected',v===b));renderLibrary();
 }));
 $('reset-btn').addEventListener('click',()=>{
   if(!confirm('Восстановить исходный макет только для режима '+MODE_LABELS[mode]+'?'))return;
@@ -379,3 +382,4 @@ $('import-file').addEventListener('change',async event=>{
 setMode('medium');
 refreshRecovery();
 loadAssets();
+fetch('./revision.json',{cache:'no-cache'}).then(async response=>{if(!response.ok)return;const value=await response.json();if(/^[a-f0-9]{40}$/.test(value.commit||''))$('baseline-status').textContent+=' · '+value.commit.slice(0,8);}).catch(()=>{});
