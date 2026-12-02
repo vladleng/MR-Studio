@@ -212,30 +212,37 @@ def run_scheduled_worker(repo):
     return result.returncode == 0
 
 
-def start_worker(repo, queue, wait=20.0):
-    """Ensure exactly one worker for this checkout: reuse a live one, else start a detached one."""
-    if worker_running(queue):
-        return 'running'
-    log_path = queue.root / 'worker.log'
-    try:
-        with log_path.open('ab') as log:
-            subprocess.Popen([sys.executable, str(Path(__file__).resolve()), 'work', '--drain', '--auto'],
-                             cwd=str(repo), stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                             creationflags=DETACHED_FLAGS, close_fds=True)
-        mode = 'detached'
-    except (OSError, subprocess.SubprocessError):
-        mode = 'scheduled' if run_scheduled_worker(repo) else 'none'
+def wait_for_worker(queue, wait):
     deadline = time.time() + wait
     while time.time() < deadline:
         if worker_running(queue):
-            return mode
+            return True
         time.sleep(0.25)
-    if mode != 'scheduled' and run_scheduled_worker(repo):
-        deadline = time.time() + wait
-        while time.time() < deadline:
-            if worker_running(queue):
-                return 'scheduled'
-            time.sleep(0.25)
+    return False
+
+
+def start_worker(repo, queue, wait=20.0):
+    """Ensure exactly one worker for this checkout: reuse a live one, else start a new process.
+
+    Windows Task Scheduler is tried first because its process is owned by the service and
+    therefore survives the DSH tool call; a detached child is only a fallback.
+    """
+    if worker_running(queue):
+        return 'running'
+    if run_scheduled_worker(repo) and wait_for_worker(queue, wait):
+        return 'scheduled'
+    log_path = queue.root / 'worker.log'
+    try:
+        with log_path.open('ab') as log:
+            subprocess.Popen([sys.executable, '-u', str(Path(__file__).resolve()), 'work', '--drain', '--auto'],
+                             cwd=str(repo), stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                             creationflags=DETACHED_FLAGS, close_fds=True)
+        if wait_for_worker(queue, wait):
+            return 'detached'
+    except (OSError, subprocess.SubprocessError):
+        pass
+    if run_scheduled_worker(repo) and wait_for_worker(queue, wait):
+        return 'scheduled'
     install_autostart(repo)
     raise RuntimeError('The Local CI worker did not start. Run tools/Start-LocalCI.cmd once; '
                        'it also installs the Windows autostart entry.')
@@ -326,14 +333,14 @@ def check_job(queue, repo, job, scratch_root):
                         else:
                             execute(commands[name], source, output, env, stage, queue, job)
                         verify_source(source, job['sha'])
-                    except (RuntimeError, OSError, subprocess.CalledProcessError) as exc:
-                        print(str(exc), file=output)
+                    except Exception as exc:
+                        print(f'{type(exc).__name__}: {exc}', file=output)
                         raise
-            except (RuntimeError, OSError, subprocess.CalledProcessError) as exc:
+            except Exception as exc:
                 stage.update(status='fail', finished=now())
                 if isinstance(exc, subprocess.CalledProcessError):
                     stage['exit_code'] = exc.returncode
-                status, error = 'fail', f'{name}: {exc}'
+                status, error = 'fail', f'{name}: {type(exc).__name__}: {exc}'
                 break
             stage.update(status='pass', finished=now())
             queue.save(job)
@@ -498,7 +505,7 @@ def candidate_job(queue, repo, job, scratch_root):
     job['report'].update(build_dir=str(tree), scratch=str(scratch), jobs=job['jobs'])
     job.update(status='running', started=now())
     queue.save(job)
-    state = {'versions': None, 'tests': 'not-run', 'package': None}
+    state = {'versions': None, 'numeric': None, 'tests': 'not-run', 'package': None}
     status, error = 'interrupted', 'Worker stopped before finishing the candidate.'
     try:
         for name, stage in stages.items():
@@ -509,14 +516,14 @@ def candidate_job(queue, repo, job, scratch_root):
                 with log.open('x', encoding='utf-8') as out:
                     try:
                         run_candidate_stage(name, repo, job, spec, tree, folder, env, out, state, stage, queue)
-                    except (RuntimeError, OSError, subprocess.CalledProcessError) as exc:
-                        print(str(exc), file=out)
+                    except Exception as exc:
+                        print(f'{type(exc).__name__}: {exc}', file=out)
                         raise
-            except (RuntimeError, OSError, subprocess.CalledProcessError) as exc:
+            except Exception as exc:
                 stage.update(status='fail', finished=now())
                 if isinstance(exc, subprocess.CalledProcessError):
                     stage['exit_code'] = exc.returncode
-                status, error = 'fail', f'{name}: {exc}'
+                status, error = 'fail', f'{name}: {type(exc).__name__}: {exc}'
                 break
             if stage['status'] == 'running':
                 stage.update(status='pass', finished=now())
@@ -540,7 +547,7 @@ def run_candidate_stage(name, repo, job, spec, tree, folder, env, out, state, st
         versions = read_source_versions(repo)
         state['versions'] = versions
         banner = release_banner(versions)
-        validate_sources(repo, banner, check_workflow=False)
+        state['numeric'] = validate_sources(repo, banner, check_workflow=False)
         print(f"Versions: MR Studio {versions['studio']}, MR Live {versions['live']}", file=out)
         print('LOCAL preflight: release banner is derived from version.hpp; cloud run-name is not required.',
               file=out)
@@ -566,7 +573,7 @@ def run_candidate_stage(name, repo, job, spec, tree, folder, env, out, state, st
                 raise RuntimeError(f'Configure did not produce the expected profile ({key}).')
 
     elif name == 'configured-resources':
-        validate_configured(tree, state['versions'], spec['scope'])
+        validate_configured(tree, state['numeric'], spec['scope'])
         print('Configured resource preflight PASS.', file=out)
 
     elif name == 'build':
