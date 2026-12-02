@@ -1,0 +1,12 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {normalizeLayout,baselineKey,validAssetPath} from './layout-model.mjs';
+const root=new URL('../../assets/ui/mr-uds/',import.meta.url);
+const base=JSON.parse(readFileSync(new URL('layouts/mr-track-panel-layout-v1.json',root),'utf8'));
+const manifest=JSON.parse(readFileSync(new URL('manifest.json',root),'utf8'));
+test('approved native geometry preserved',()=>{const result=normalizeLayout(base);for(const [key,p] of Object.entries(base.profiles)){assert.equal(result.profiles[key].height,p.height);for(const e of p.elements){const a=result.profiles[key].elements.find(x=>x.id===e.id);for(const field of ['x','y','w','h','visible'])assert.equal(a[field],e[field]);}}assert.deepEqual(normalizeLayout(result),result);});
+test('baseline-specific drafts',()=>{const next=structuredClone(base);next.profiles.medium.elements[0].x++;assert.notEqual(baselineKey(base),baselineKey(next));assert.equal(baselineKey(base),baselineKey(normalizeLayout(base)));});
+test('native required controls and bounds',()=>{const invalid=structuredClone(base);invalid.profiles.compact.elements.shift();assert.throws(()=>normalizeLayout(invalid));const outside=structuredClone(base);outside.profiles.medium.elements[0].x=-1;assert.throws(()=>normalizeLayout(outside));});
+test('legacy decorative SVG IDs migrated without altering baseline roles',()=>{const next=structuredClone(base);next.profiles.medium.elements.push({id:'svg-old',kind:'asset',x:0,y:0,w:8,h:8,visible:true,assetId:'icons/octicons/star-16'});assert.equal(normalizeLayout(next).profiles.medium.elements.at(-1).id,'medium-svg-old');});
+test('all catalog paths and Octicons accepted',()=>{assert.equal(manifest.assets.filter(a=>validAssetPath(a.file)).length,manifest.assets.length);assert.ok(manifest.assets.some(a=>a.pack==='octicons'));assert.equal(validAssetPath('svg/../evil.svg'),false);});
