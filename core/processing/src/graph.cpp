@@ -84,7 +84,10 @@ PreparedGraph::PreparedGraph(GraphSnapshot snapshot, ProcessConfig config, Proce
         p.last_parameters[saved.id.value]=saved.parameters;
         node.processor = factory(saved);
         if (!node.processor) throw std::invalid_argument("processor factory returned null");
+        // Source-only bus negotiation belongs to the instrument; effects keep the
+        // normal stereo layout of the rendered chain.
         auto node_config=config;node_config.instrument=config.instrument&&i==0;
+        node_config.freeze_instrument=config.freeze_instrument&&i==0;
         node.processor->prepare(node_config);
         node.processor->restore(saved.plugin);
         node.infos = node.processor->parameters();

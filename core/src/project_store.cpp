@@ -100,33 +100,46 @@ void FreezeInstrument::apply(Project& project) const {
     const auto track=std::find_if(project.tracks.begin(),project.tracks.end(),[&](const auto& t){return t.id==rendered_.track;});
     if(track==project.tracks.end()||track->kind!=TrackKind::instrument||project.freeze_for(track->id)||
        track->inserts.empty()||track->inserts.front().kind!=InsertKind::vst3||track->inserts.front().bypass||
-       captured_.id!=track->inserts.front().id||captured_.plugin_path!=track->inserts.front().plugin_path||
-       captured_.class_id!=track->inserts.front().class_id||!track->midi_output.empty())
+       captured_.empty()||captured_.front().kind!=InsertKind::vst3||captured_.front().bypass||
+       captured_.size()>track->inserts.size()||!track->midi_output.empty())
         throw std::invalid_argument("Instrument changed or cannot be frozen");
-    InstrumentFreeze freeze{track->id,rendered_.id,rendered_.start,rendered_.length,captured_,{}};
+    // The captured chain must still be the live chain of this track. Plugin state
+    // blobs may differ (they come from the runtime), so identity is compared.
+    for(std::size_t i=0;i<captured_.size();++i){
+        const auto& live=track->inserts[i];
+        if(captured_[i].id!=live.id||captured_[i].kind!=live.kind||
+           captured_[i].plugin_path!=live.plugin_path||captured_[i].class_id!=live.class_id)
+            throw std::invalid_argument("Instrument changed or cannot be frozen");
+    }
+    if(mode_==FreezeMode::instrument_only&&captured_.size()!=1)
+        throw std::invalid_argument("Instrument Freeze without inserts captures the instrument only");
+    InstrumentFreeze freeze{track->id,rendered_.id,rendered_.start,rendered_.length,mode_,captured_,{}};
     for(const auto& clip:project.clips)if(clip.track==track->id){
         if(!clip.midi)throw std::invalid_argument("Freeze does not support audio clips on this instrument track");
         freeze.originals.push_back(clip);
     }
     if(freeze.originals.empty())throw std::invalid_argument("Freeze requires MIDI clips");
-    track->inserts.erase(track->inserts.begin());
+    if(mode_==FreezeMode::with_inserts)track->inserts.clear();else track->inserts.erase(track->inserts.begin());
     std::erase_if(project.clips,[&](const auto& clip){return clip.track==track->id;});
     project.clips.push_back(rendered_);
     project.instrument_freezes.push_back(std::move(freeze));
 }
 std::optional<Project> FreezeInstrument::undo_baseline(const Project& original) const {
     const auto found=std::find_if(original.tracks.begin(),original.tracks.end(),[&](const auto& t){return t.id==rendered_.track;});
-    if(found==original.tracks.end()||found->inserts.empty()||found->inserts.front()==captured_)return std::nullopt;
+    if(found==original.tracks.end()||captured_.empty()||found->inserts.size()<captured_.size())return std::nullopt;
+    if(std::equal(captured_.begin(),captured_.end(),found->inserts.begin()))return std::nullopt;
     auto before=original;
-    before.tracks[static_cast<std::size_t>(found-original.tracks.begin())].inserts.front()=captured_;
+    auto& chain=before.tracks[static_cast<std::size_t>(found-original.tracks.begin())].inserts;
+    std::copy(captured_.begin(),captured_.end(),chain.begin());
+    if(mode_==FreezeMode::with_inserts)chain.resize(captured_.size());
     return before;
 }
 void UnfreezeInstrument::apply(Project& project) const {
     const auto freeze=std::find_if(project.instrument_freezes.begin(),project.instrument_freezes.end(),[&](const auto& f){return f.track==track_;});
     const auto track=std::find_if(project.tracks.begin(),project.tracks.end(),[&](const auto& t){return t.id==track_;});
-    if(freeze==project.instrument_freezes.end()||track==project.tracks.end())
+    if(freeze==project.instrument_freezes.end()||track==project.tracks.end()||freeze->inserts.empty())
         throw std::invalid_argument("Instrument is not frozen");
-    track->inserts.insert(track->inserts.begin(),freeze->instrument);
+    track->inserts.insert(track->inserts.begin(),freeze->inserts.begin(),freeze->inserts.end());
     std::erase_if(project.clips,[&](const auto& clip){return clip.id==freeze->rendered_clip;});
     project.clips.insert(project.clips.end(),freeze->originals.begin(),freeze->originals.end());
     project.instrument_freezes.erase(freeze);

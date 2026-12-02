@@ -22,7 +22,7 @@ inline constexpr Tick ppq = 960;
 inline constexpr std::size_t max_project_midi_notes = 32768;
 inline constexpr Tick max_tick = 1'000'000'000'000;
 inline constexpr Sample max_sample = 4'503'599'627'370'496;
-inline constexpr std::uint32_t schema_version = 41;
+inline constexpr std::uint32_t schema_version = 42;
 struct Id {
     std::string value;
     bool operator==(const Id&) const = default;
@@ -384,10 +384,14 @@ struct TranscriptionRecord {
 };
 // A continuous instrument render replaces the active MIDI clips on the same
 // track. The originals and instrument are not part of the playback graph.
+// instrument_only keeps the track insert chain live and bakes the instrument;
+// with_inserts bakes the whole pre-fader chain and removes it from the live graph.
+enum class FreezeMode { instrument_only = 1, with_inserts = 2 };
 struct InstrumentFreeze {
     Id track, rendered_clip;
     Sample start{}, length{};
-    NativeInsert instrument;
+    FreezeMode mode{FreezeMode::instrument_only};
+    std::vector<NativeInsert> inserts; // captured chain; front() is always the instrument
     std::vector<Clip> originals;
     bool operator==(const InstrumentFreeze&) const = default;
 };
@@ -646,14 +650,15 @@ private:
 };
 class FreezeInstrument final : public ICommand {
 public:
-    FreezeInstrument(Clip rendered, NativeInsert captured)
-        : rendered_(std::move(rendered)), captured_(std::move(captured)) {}
-    std::string_view name() const override { return "Freeze instrument"; }
+    FreezeInstrument(Clip rendered, std::vector<NativeInsert> captured, FreezeMode mode = FreezeMode::instrument_only)
+        : rendered_(std::move(rendered)), captured_(std::move(captured)), mode_(mode) {}
+    std::string_view name() const override { return mode_ == FreezeMode::with_inserts ? "Freeze instrument with inserts" : "Freeze instrument"; }
     void apply(Project&) const override;
     std::optional<Project> undo_baseline(const Project&) const override;
 private:
     Clip rendered_;
-    NativeInsert captured_;
+    std::vector<NativeInsert> captured_;
+    FreezeMode mode_;
 };
 class UnfreezeInstrument final : public ICommand {
 public:

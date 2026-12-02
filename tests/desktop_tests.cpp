@@ -142,7 +142,7 @@ void freeze_recovery() {
     project.clips.push_back(frozen);
     Clip original;original.id=new_id();original.track=track.id;original.name="Keys MIDI";
     original.midi=MidiClip{0,480,0,{MidiNote{new_id(),0,240,60,100,0}},{}};
-    project.instrument_freezes.push_back(InstrumentFreeze{track.id,frozen.id,0,64,synth,{original}});
+    project.instrument_freezes.push_back(InstrumentFreeze{track.id,frozen.id,0,64,FreezeMode::instrument_only,{synth},{original}});
     project.validate();
     auto document = persistence::demo_document();document.project = project;
     document.mixer = {{track.id,1,0,false,false}};document.actions.clear();document.live_notes.clear();

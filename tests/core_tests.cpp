@@ -47,7 +47,7 @@ void instrument_freeze_model(){
     source.clips={midi,other};
     Clip printed{new_id(),track.id,"Freeze",24000,144000,0,"Audio/freeze.wav"};
     ProjectStore store(source);
-    store.execute(FreezeInstrument{printed,synth});
+    store.execute(FreezeInstrument{printed,{synth}});
     const auto frozen=*store.state().project;
     CHECK(frozen.tracks.front().inserts==std::vector<NativeInsert>{gain});
     CHECK(frozen.tracks.front().mix==track.mix&&frozen.clips==std::vector<Clip>{printed});
@@ -62,9 +62,45 @@ void instrument_freeze_model(){
     CHECK(*reopened.state().project==source);
     CHECK(reopened.undo()&&*reopened.state().project==frozen);
 }
+void instrument_freeze_model_with_inserts(){
+    using namespace mrs;
+    Project source;source.id=new_id();
+    NativeInsert synth;synth.id=new_id();synth.kind=InsertKind::vst3;synth.plugin_path="test.vst3";
+    synth.class_id=std::string(32,'A');synth.component_state={std::byte{0x21}};
+    NativeInsert gain;gain.id=new_id();gain.gain=.75f;
+    NativeInsert eq;eq.id=new_id();eq.kind=InsertKind::eq;eq.gain=3;
+    Track track{new_id(),"Pad",TrackKind::instrument,{}};track.inserts={synth,gain,eq};
+    track.mix.pan=-.5f;source.tracks.push_back(track);
+    Clip midi;midi.id=new_id();midi.track=track.id;midi.name="Original";
+    midi.midi=MidiClip{ppq,2*ppq,ppq/2,{{new_id(),ppq/2,ppq,60,90,2}},{{new_id(),ppq/2,2,2,60,110}}};
+    source.clips={midi};source.validate();
+    Clip printed{new_id(),track.id,"Freeze",24000,144000,0,"Audio/freeze-chain.wav"};
+    ProjectStore store(source);
+    store.execute(FreezeInstrument{printed,{synth,gain,eq},FreezeMode::with_inserts});
+    const auto frozen=*store.state().project;
+    CHECK(frozen.tracks.front().inserts.empty());
+    const auto* record=frozen.freeze_for(track.id);
+    CHECK(record&&record->mode==FreezeMode::with_inserts&&record->inserts==source.tracks.front().inserts);
+    CHECK(frozen.clips==std::vector<Clip>{printed}&&frozen.tracks.front().mix==track.mix);
+    CHECK(deserialize(serialize(frozen))==frozen);
+    // The baked chain may not keep a live copy; that would process the track twice.
+    NativeInsert extra;extra.id=new_id();
+    auto doubled=frozen;doubled.tracks.front().inserts={extra};rejects([&]{doubled.validate();});
+    auto dropped=frozen;dropped.instrument_freezes.front().inserts.pop_back();dropped.instrument_freezes.front().mode=FreezeMode::instrument_only;rejects([&]{dropped.validate();});
+    CHECK(store.undo()&&*store.state().project==source);
+    CHECK(store.redo()&&*store.state().project==frozen);
+    ProjectStore reopened(deserialize(serialize(frozen)));
+    reopened.execute(UnfreezeInstrument{track.id});
+    CHECK(*reopened.state().project==source);
+    CHECK(reopened.undo()&&*reopened.state().project==frozen);
+    // A chain that no longer matches the live track is rejected before any change.
+    rejects([&]{ProjectStore s(source);s.execute(FreezeInstrument{printed,{gain},FreezeMode::with_inserts});});
+    rejects([&]{ProjectStore s(source);s.execute(FreezeInstrument{printed,{synth,gain},FreezeMode::instrument_only});});
+}
 void inserts() {
     marker_colors();
     instrument_freeze_model();
+    instrument_freeze_model_with_inserts();
     using namespace mrs;
     auto p=demo_project(); const auto track=p.tracks.front().id; ProjectStore store{p};
     NativeInsert gain{};gain.id=new_id();gain.gain=.5f;

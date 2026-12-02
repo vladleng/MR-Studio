@@ -2802,7 +2802,7 @@ audio::WavExportResult Application::PreparedInstrumentFreeze::render(const audio
     completed_=result.completed;
     return result;
 }
-std::shared_ptr<Application::PreparedInstrumentFreeze> Application::prepare_instrument_freeze(const Id& id){
+std::shared_ptr<Application::PreparedInstrumentFreeze> Application::prepare_instrument_freeze(const Id& id,FreezeMode mode){
     require_ai_owner();require_not_playing();
     require(workspace_!=Workspace::live&&!performance_plan_,"Instrument Freeze is Studio-only");
     require(!preparing_project_&&!pending_live_insert_switch_.transition&&!staged_insert_target_&&
@@ -2824,7 +2824,11 @@ std::shared_ptr<Application::PreparedInstrumentFreeze> Application::prepare_inst
     Project isolated;
     isolated.id=original->id;isolated.title=original->title;isolated.sample_rate=original->sample_rate;isolated.time=original->time;
     auto track=*at;track.folder.reset();track.mix={};track.output.reset();track.sends.clear();track.hardware_outputs.clear();
-    track.inserts.resize(1);track.midi_input.clear();isolated.tracks.push_back(std::move(track));
+    // With inserts the rendered take has to be exactly what the live pre-fader
+    // chain produces; without inserts only the instrument is baked and the FX
+    // stay live and editable.
+    if(mode==FreezeMode::instrument_only)track.inserts.resize(1);
+    track.midi_input.clear();isolated.tracks.push_back(std::move(track));
     const Timeline timeline(original->time,original->sample_rate);
     Sample begin=max_sample,end{};
     for(const auto& clip:original->clips)if(clip.track==id){
@@ -2841,25 +2845,38 @@ std::shared_ptr<Application::PreparedInstrumentFreeze> Application::prepare_inst
         if(device_)engine_->quiesce();
         require(!engine_->state().count_remaining,"End count-in before Freeze");
         capture_insert_state(isolated,{},true);
-        const auto& instrument=isolated.tracks.front().inserts.front();
+        const auto& chain=isolated.tracks.front().inserts;
+        require(!chain.empty()&&chain.front().kind==InsertKind::vst3,"Instrument Freeze requires a VST3 instrument");
         constexpr std::uint32_t block=512;
         audio::RenderGraph graph;
         std::vector<Id> ids;
         project_mixer(&isolated,graph,ids,{});project_midi(&isolated,graph,ids,{});
         graph.monitoring=false;graph.live_midi.assign(1,false);graph.midi_monitor.assign(1,false);
         graph.master_outputs={0,1};
-        auto saved=std::make_shared<const processing::GraphState>(processing::insert_graph(std::span{&instrument,1}));
+        auto saved=std::make_shared<const processing::GraphState>(processing::insert_graph(chain));
         auto synth=std::make_shared<processing::PreparedGraph>(processing::GraphSnapshot{saved,0,false,false},
             processing::ProcessConfig{isolated.sample_rate,2,block,block,true,true,true}
 #ifdef MRS_HAS_VST3
             ,processing::hosted_factory
 #endif
         );
+        // Native reverb/cab inserts load their IR asynchronously in the live
+        // graph; the offline freeze render has to restore it the same way.
+        for(const auto& fx:chain)if(!fx.bypass&&(fx.kind==InsertKind::reverb||wav_core(fx.kind))&&!fx.reverb.first.digest.empty()){
+            try{
+                audio::restore_reverb_quiescent(*synth,fx.id,fx.reverb,
+                    wav_core(fx.kind)?cab_root_:reverb_library_->snapshot()->root);
+            }catch(const std::exception& error){
+                throw std::runtime_error("Freeze IR "+fx.reverb.name+": "+error.what());
+            }
+        }
         // Some instruments report zero or unknown while release envelopes still
-        // ring out. Keep a bounded release window and reject audible truncation.
+        // ring out; a baked chain also adds the tails of its effects. Keep one
+        // bounded release window and reject audible truncation.
         const auto rate=static_cast<Sample>(isolated.sample_rate);
-        const auto reported=synth->node_tail(instrument.id);
-        const auto tail=reported?std::max<Sample>(rate*5,static_cast<Sample>(*reported)+rate/4):rate*15;
+        std::optional<Sample> reported;
+        for(const auto& node:chain)if(const auto tail=synth->node_tail(node.id))reported=std::max<Sample>(reported.value_or(0),static_cast<Sample>(*tail));
+        const auto tail=reported?std::max<Sample>(rate*5,reported.value()+rate/4):rate*15;
         require(end<=max_sample-tail,"Instrument Freeze tail exceeds the timeline");end+=tail;
         require(static_cast<std::uint64_t>(end-begin)<=(0xffffffffULL-36)/8,"Instrument Freeze exceeds the WAV size limit");
         graph.inserts.push_back(std::move(synth));
@@ -2867,7 +2884,7 @@ std::shared_ptr<Application::PreparedInstrumentFreeze> Application::prepare_inst
         auto offline=std::make_shared<PreparedMasterExport>();
         offline->config_={isolated.sample_rate,0,2,block};offline->graph_=std::move(graph);
         offline->begin_=begin;offline->end_=end;
-        prepared->offline_=offline;prepared->track_=id;prepared->instrument_=instrument;prepared->project_=original;
+        prepared->offline_=offline;prepared->track_=id;prepared->inserts_=chain;prepared->mode_=mode;prepared->project_=original;
         prepared->graph_revision_=graphs_->state().revision;prepared->start_=begin;prepared->length_=end-begin;
         const auto root=asset_root_.empty()?std::filesystem::temp_directory_path():asset_root_/"Media";
         std::filesystem::create_directories(root);
@@ -2898,7 +2915,7 @@ void Application::finish_instrument_freeze(const std::shared_ptr<PreparedInstrum
     try{
         require(data->sample_rate==current->sample_rate&&data->channels==2&&data->frames()==plan->length_,"Freeze WAV has unexpected format or length");
         if(temporary)temporary_freezes_.reserve(temporary_freezes_.size()+1);
-        FreezeInstrument command{Clip{new_id(),plan->track_,"Instrument Freeze",plan->start_,plan->length_,0,source},plan->instrument_};
+        FreezeInstrument command{Clip{new_id(),plan->track_,"Instrument Freeze",plan->start_,plan->length_,0,source},plan->inserts_,plan->mode_};
         auto candidate=*current;command.apply(candidate);candidate.validate();
         commit_freeze_change(candidate,&command);
         if(temporary)temporary_freezes_.push_back(plan);else plan->keep_file_=true;
@@ -2971,7 +2988,8 @@ void Application::commit_freeze_change(const Project& requested,const ICommand* 
             if(auto captured=command->undo_baseline(*before)){
                 const auto& authored=new_track(*captured);
                 const auto at=std::find_if(baseline.tracks.begin(),baseline.tracks.end(),[&](const auto& t){return t.id==id;});
-                at->inserts.front()=authored.inserts.front();
+                // undo_baseline already merged the captured chain into this prefix.
+                at->inserts=authored.inserts;
             }
             candidate=baseline;command->apply(candidate);candidate.validate();
         }

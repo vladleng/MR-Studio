@@ -839,7 +839,7 @@ void Desktop::freezeTrack(std::optional<mrs::Id> target,bool unfreeze){
     const auto p=project();
     const auto at=std::find_if(p->tracks.begin(),p->tracks.end(),[&](const auto& t){return t.id==*target;});
     if(at==p->tracks.end())return;
-    // The mode choice belongs to #461; this stage renders the instrument only.
+    // The mode choice belongs to #461; without a chain there is nothing to bake.
     if(!unfreeze&&!freezeAvailable(*at)){
         message=project()->freeze_for(at->id)?"Already frozen — Unfreeze first":"Freeze requires an active VST3 instrument and no external MIDI output";
         repaint();return;
@@ -851,8 +851,26 @@ void Desktop::freezeTrack(std::optional<mrs::Id> target,bool unfreeze){
             app.unfreeze_instrument(*target);message="Instrument unfrozen";refresh(true);});
         return;
     }
+    // A track with effects after the instrument chooses what the take contains.
+    if(at->inserts.size()>1){
+        juce::PopupMenu modes;
+        modes.addItem(1,"Freeze without inserts");
+        modes.addItem(2,"Freeze with inserts");
+        modes.addSeparator();
+        modes.addItem(3,"Cancel");
+        modes.showMenuAsync(juce::PopupMenu::Options().withMousePosition(),[safe,store,target](int choice){
+            if(!safe||(choice!=1&&choice!=2))return;
+            if(store!=safe->app.services().projects)return;
+            safe->startFreeze(*target,choice==2?mrs::FreezeMode::with_inserts:mrs::FreezeMode::instrument_only);
+        });
+        return;
+    }
+    startFreeze(*target,mrs::FreezeMode::instrument_only);
+}
+void Desktop::startFreeze(mrs::Id target,mrs::FreezeMode mode){
+    if(app.export_active())return;
     std::shared_ptr<mrs::desktop::Application::PreparedInstrumentFreeze> plan;
-    try{plan=app.prepare_instrument_freeze(*target);}
+    try{plan=app.prepare_instrument_freeze(target,mode);}
     catch(const std::exception& e){message=label(e.what());repaint();return;}
     // The worker renders the immutable plan; finish runs on this control thread
     // in threadComplete, exactly once, also after cancellation or failure.
@@ -861,10 +879,12 @@ void Desktop::freezeTrack(std::optional<mrs::Id> target,bool unfreeze){
         std::shared_ptr<mrs::desktop::Application::PreparedInstrumentFreeze> plan;
         std::string error;
         bool completed{};
-        Render(Desktop& desktop,std::shared_ptr<mrs::desktop::Application::PreparedInstrumentFreeze> shared)
-            :juce::ThreadWithProgressWindow("Freezing instrument",true,true),
+        Render(Desktop& desktop,std::shared_ptr<mrs::desktop::Application::PreparedInstrumentFreeze> shared,mrs::FreezeMode mode)
+            :juce::ThreadWithProgressWindow(mode==mrs::FreezeMode::with_inserts?"Freezing instrument and inserts":"Freezing instrument",true,true),
              owner(&desktop),plan(std::move(shared)){
-            setStatusMessage("Rendering the instrument, its MIDI and the release tail...");
+            setStatusMessage(mode==mrs::FreezeMode::with_inserts?
+                "Rendering the instrument through its insert chain, MIDI and the release tail...":
+                "Rendering the instrument, its MIDI and the release tail...");
         }
         void run()override{
             try{
@@ -884,13 +904,13 @@ void Desktop::freezeTrack(std::optional<mrs::Id> target,bool unfreeze){
                 try{owner->app.finish_instrument_freeze(plan,ok);}
                 catch(const std::exception& e){failure=e.what();ok=false;}
                 if(!failure.empty()){owner->message=label(failure);owner->repaint();}
-                else if(ok){owner->message="Instrument frozen";owner->refresh(true);}
+                else if(ok){owner->message=plan->mode()==mrs::FreezeMode::with_inserts?"Instrument and inserts frozen":"Instrument frozen";owner->refresh(true);}
                 else {owner->message="Freeze cancelled";owner->repaint();}
             }
             delete this;
         }
     };
-    (new Render(*this,std::move(plan)))->launchThread();
+    (new Render(*this,std::move(plan),mode))->launchThread();
 }
 void Desktop::confirmDiscard(std::function<void()> nextAction,bool songOnly){if(app.export_active())return;if(app.recording()){run([&]{app.pause();});if(app.recording()||!message.isEmpty())return;}if(!projectSessionStarted||!(songOnly?songDirty():documentDirty())){nextAction();return;}
     auto* alert=new StudioAlertWindow(*this,songOnly?"Save song changes?":liveDocument?"Save show changes?":"Save project changes?",liveDocument?liveDocument->title:label(project()->title),juce::MessageBoxIconType::NoIcon);
@@ -981,7 +1001,7 @@ juce::PopupMenu Desktop::getMenuForIndex(int n,const juce::String&){juce::PopupM
         m.addSeparator();const auto freeze=selectedTrack?std::find_if(project()->tracks.begin(),project()->tracks.end(),[&](const auto& t){return t.id==*selectedTrack;}):project()->tracks.end();
         const bool frozen=freeze!=project()->tracks.end()&&project()->freeze_for(freeze->id)!=nullptr;
         const bool enabled=!app.recording()&&!app.export_active()&&app.engine()->state().playback!=mrs::PlaybackState::playing;
-        m.addItem(60,"Freeze instrument (without inserts)...",enabled&&freeze!=project()->tracks.end()&&freezeAvailable(*freeze));
+        m.addItem(60,"Freeze instrument...",enabled&&freeze!=project()->tracks.end()&&freezeAvailable(*freeze));
         m.addItem(61,"Unfreeze instrument",enabled&&frozen);}
     if(originalIndex==3){m.addItem(30,"Play");m.addItem(31,"Pause");m.addItem(32,"Stop");m.addItem(33,"Record");m.addItem(34,"Previous section");m.addItem(35,"Next section");m.addItem(36,"Toggle loop");m.addItem(48,"Previous marker",!app.recording());m.addItem(49,"Next marker",!app.recording());m.addItem(50,"Go to section...",!app.recording());m.addItem(51,"Go to marker...",!app.recording());if(standaloneLive)m.addItem(40,"Audio settings...");m.addItem(41,"Engine profiling...");m.addItem(42,"MIDI panic / all notes off");m.addItem(47,"Project tempo...");
         const auto c=app.click_settings();juce::PopupMenu click,count,level;const bool enabled=!app.recording();
@@ -1034,7 +1054,7 @@ juce::PopupMenu Desktop::channelMenu(std::optional<mrs::Id> target){
             if(t.kind==mrs::TrackKind::instrument){
                 const bool frozen=project()->freeze_for(t.id)!=nullptr;
                 const bool ready=enabled&&app.engine()->state().playback!=mrs::PlaybackState::playing;
-                channelPopup.addItem(60,"Freeze instrument (without inserts)...",ready&&freezeAvailable(t));
+                channelPopup.addItem(60,"Freeze instrument...",ready&&freezeAvailable(t));
                 channelPopup.addItem(61,"Unfreeze instrument",ready&&frozen);
             }
             break;}}
@@ -1787,7 +1807,7 @@ void Strip::sync(){
     instrument.setButtonText(frozen?"Frozen — Unfreeze to edit":instrumentChain.empty()?"Choose instrument":insertName(instrumentChain.front()));
     instrument.setTooltip(frozen?"Instrument and MIDI are frozen; Unfreeze restores them":instrumentChain.empty()?"No instrument — choose from instrument browser":label(owner.app.midi_status(t.id))+" — "+instrument.getButtonText());
     instrument.setEnabled(true);arm.setEnabled(!frozen);monitor.setEnabled(!frozen);piano.setEnabled(!frozen);add.setEnabled(!frozen);
-    freeze.setVisible(target&&t.kind==mrs::TrackKind::instrument);freeze.setFrozen(frozen!=nullptr);freeze.setAvailable(owner.freezeAvailable(t));freeze.setEnabled(!owner.app.recording()&&!owner.app.export_active());freeze.setTooltip(frozen?"Frozen render active - click to Unfreeze":"Freeze instrument without inserts (cancellable render)");
+    freeze.setVisible(target&&t.kind==mrs::TrackKind::instrument);freeze.setFrozen(frozen!=nullptr);freeze.setAvailable(owner.freezeAvailable(t));freeze.setEnabled(!owner.app.recording()&&!owner.app.export_active());freeze.setTooltip(frozen?"Frozen render active - click to Unfreeze":"Freeze instrument (cancellable render)");
     add.setVisible(!mini);output.setVisible(!mini);sends.setVisible(!mini&&target.has_value());
     mute.setToggleState(mix.mute,juce::dontSendNotification);solo.setToggleState(mix.solo,juce::dontSendNotification);
     arm.setToggleState(target&&owner.app.track_armed(*target),juce::dontSendNotification);monitor.setToggleState(t.kind==mrs::TrackKind::instrument?t.midi_monitor:t.input_monitor,juce::dontSendNotification);
@@ -1807,12 +1827,20 @@ void Strip::sync(){
     sendViewport.setVisible(!mini&&target.has_value());insertList();sendList();syncFolderPresentation();colorField.repaint();resized();repaint();gain.repaint();pan.repaint();
 }
 void Strip::insertList(){const auto insertSnapshot=owner.project();const auto& chain=target?track().inserts:insertSnapshot->master_inserts;
-    const auto start=target&&track().kind==mrs::TrackKind::instrument?std::min(std::size_t{1},chain.size()):0;
-    const bool allOff=chain.size()>start&&std::all_of(chain.begin()+static_cast<std::ptrdiff_t>(start),chain.end(),[](const auto& fx){return fx.bypass;});
-    allPower.setVisible(!mini);allPower.setEnabled(chain.size()>start&&!owner.app.recording());allPower.setToggleState(allOff,juce::dontSendNotification);
-    const bool mixed=!allOff&&chain.size()>start&&std::any_of(chain.begin()+static_cast<std::ptrdiff_t>(start),chain.end(),[](const auto& fx){return fx.bypass;});
-    allPower.getProperties().set("mrMixedPower",mixed);allPower.setTooltip(allOff?"Restore insert FX power states":mixed?"Mixed FX power states — bypass all insert FX":"Bypass all insert FX (instrument unchanged)");insertButtons.clear();if(mini)return;
-    for(std::size_t slotIndex=start;slotIndex<chain.size();++slotIndex){const auto& n=chain[slotIndex];auto b=std::make_unique<MixerInsert>(insertName(n),n.bypass);const auto slot=n.id;
+    // A baked chain lives in the freeze record: show it, but keep it read-only until Unfreeze.
+    const auto* baked=target?insertSnapshot->freeze_for(track().id):nullptr;
+    const bool locked=baked&&baked->mode==mrs::FreezeMode::with_inserts;
+    const auto& shown=locked?baked->inserts:chain;
+    const auto start=target&&track().kind==mrs::TrackKind::instrument?std::min(std::size_t{1},shown.size()):0;
+    const bool allOff=shown.size()>start&&std::all_of(shown.begin()+static_cast<std::ptrdiff_t>(start),shown.end(),[](const auto& fx){return fx.bypass;});
+    allPower.setVisible(!mini);allPower.setEnabled(!locked&&shown.size()>start&&!owner.app.recording());allPower.setToggleState(allOff,juce::dontSendNotification);
+    const bool mixed=!allOff&&shown.size()>start&&std::any_of(shown.begin()+static_cast<std::ptrdiff_t>(start),shown.end(),[](const auto& fx){return fx.bypass;});
+    allPower.getProperties().set("mrMixedPower",mixed);allPower.setTooltip(locked?"Unfreeze to change the baked insert chain":allOff?"Restore insert FX power states":mixed?"Mixed FX power states — bypass all insert FX":"Bypass all insert FX (instrument unchanged)");insertButtons.clear();if(mini)return;
+    for(std::size_t slotIndex=start;slotIndex<shown.size();++slotIndex){const auto& n=shown[slotIndex];auto b=std::make_unique<MixerInsert>(insertName(n),n.bypass);const auto slot=n.id;
+        if(locked){
+            b->setEnabled(false);b->editor.setTooltip("Baked into the Freeze render — Unfreeze to edit");b->bypass.setTooltip("Baked into the Freeze render — Unfreeze to edit");
+            insertBody.addAndMakeVisible(*b);insertButtons.push_back(std::move(b));continue;
+        }
         b->setComponentID("mixer-insert:"+label(slot.value));juce::Component::SafePointer<MixerInsert> control(b.get());b->editor.onClick=[this,slot,control]{if(control&&!control->dragged)owner.openInsert(target,slot);};
         b->beginDrag=[this,slot,control]{if(!control||owner.isDragAndDropActive()||owner.app.recording())return;
             const auto store=owner.app.services().projects;owner.insertDrag=Desktop::InsertDrag{store,store->state().revision,target,slot};owner.startDragging("mrs-insert:"+label(slot.value),control.getComponent());};

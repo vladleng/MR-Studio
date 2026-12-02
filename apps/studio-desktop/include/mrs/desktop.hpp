@@ -133,6 +133,7 @@ public:
     public:
         ~PreparedInstrumentFreeze();
         audio::WavExportResult render(const audio::WavExportCallbacks& = {});
+        FreezeMode mode() const noexcept { return mode_; }
     private:
         friend class Application;
         std::shared_ptr<PreparedMasterExport> offline_;
@@ -140,12 +141,13 @@ public:
         std::uint64_t graph_revision_{};
         std::filesystem::path directory_, file_;
         Id track_;
-        NativeInsert instrument_;
+        std::vector<NativeInsert> inserts_;
+        FreezeMode mode_{FreezeMode::instrument_only};
         Sample start_{},length_{};
         bool completed_{}, keep_file_{};
     };
     // Prepare/finish on the control owner; join render before calling finish.
-    std::shared_ptr<PreparedInstrumentFreeze> prepare_instrument_freeze(const Id&);
+    std::shared_ptr<PreparedInstrumentFreeze> prepare_instrument_freeze(const Id&,FreezeMode=FreezeMode::instrument_only);
     void finish_instrument_freeze(const std::shared_ptr<PreparedInstrumentFreeze>&,bool publish);
     void unfreeze_instrument(const Id&);
     audio::WavExportResult export_wav(const std::filesystem::path&,Sample begin,Sample end,

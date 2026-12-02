@@ -230,10 +230,12 @@ void Project::validate() const {
     std::unordered_map<std::string,const InstrumentFreeze*> frozen;
     for(const auto& freeze:instrument_freezes){
         require(frozen.emplace(freeze.track.value,&freeze).second,"Duplicate instrument freeze");
-        require(freeze.instrument.kind==InsertKind::vst3&&!freeze.instrument.bypass,"Invalid frozen instrument");
+        require(!freeze.inserts.empty()&&freeze.inserts.front().kind==InsertKind::vst3&&!freeze.inserts.front().bypass,"Invalid frozen instrument");
+        require(freeze.inserts.size()<=8,"frozen insert chain supports up to eight effects");
+        require(freeze.mode!=FreezeMode::instrument_only||freeze.inserts.size()==1,"Invalid frozen insert chain mode");
         require(!freeze.originals.empty()&&freeze.originals.size()<=4096,"Invalid frozen MIDI clips");
-        require(++insert_count<=32,"project supports up to 32 native inserts");
-        freeze.instrument.validate();add_id(freeze.instrument.id);
+        for(const auto& insert:freeze.inserts){insert.validate();add_id(insert.id);}
+        require((insert_count+=freeze.inserts.size())<=32,"project supports up to 32 native inserts");
     }
     std::unordered_set<std::string> track_ids;
     for (const auto& track : tracks) {
@@ -343,6 +345,11 @@ void Project::validate() const {
     for(const auto& f:instrument_freezes){
         require(std::any_of(clips.begin(),clips.end(),[&](const auto& c){return c.track==f.track&&c.id==f.rendered_clip;}),
                 "Unfreeze before deleting the rendered clip");
+        const auto track=std::find_if(tracks.begin(),tracks.end(),[&](const auto& t){return t.id==f.track;});
+        require(track!=tracks.end()&&track->kind==TrackKind::instrument,"Invalid frozen instrument track");
+        // A baked chain lives only in the freeze record; keeping a live copy would
+        // process the track twice.
+        if(f.mode==FreezeMode::with_inserts)require(track->inserts.empty(),"Unfreeze before editing the baked insert chain");
         for(const auto& clip:f.originals){
             require(clip.track==f.track&&clip.midi.has_value(),"Invalid original frozen MIDI clip");
             validate_clip(clip);

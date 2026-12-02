@@ -99,6 +99,8 @@ public:
     // Freeze/unfreeze one instrument track with a cancellable progress window.
     // Rendering runs on a worker; prepare/finish stay on this control thread.
     void freezeTrack(std::optional<mrs::Id>,bool unfreeze);
+    // Renders the instrument alone or through its pre-fader insert chain.
+    void startFreeze(mrs::Id,mrs::FreezeMode);
     bool freezeAvailable(const mrs::Track&) const;
     void editClipStretch(mrs::Id);
     void renameClips(std::vector<mrs::Id>);
