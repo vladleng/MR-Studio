@@ -1637,6 +1637,26 @@ void Strip::ColorField::paintButton(juce::Graphics& g,bool hover,bool down){
     if(hasKeyboardFocus(true)){g.setColour(ink);g.drawRoundedRectangle(bounds.toFloat().reduced(1.5f),2,1);}
 }
 
+FreezeButton::FreezeButton():juce::Button("Freeze instrument"){
+    int size{};
+    if(const auto* data=MRConceptAssets::getNamedResource("northstar16_svg",size))
+        icon=juce::Drawable::createFromImageData(data,static_cast<size_t>(size));
+    setComponentID("track-freeze");setTitle("Instrument Freeze");
+    setMouseCursor(juce::MouseCursor::PointingHandCursor);
+}
+void FreezeButton::paintButton(juce::Graphics& g,bool hover,bool down){
+    auto area=getLocalBounds().toFloat().reduced(2.f);
+    const auto side=juce::jmin(area.getWidth(),area.getHeight());
+    area=juce::Rectangle<float>(side,side).withCentre(getLocalBounds().toFloat().getCentre());
+    if(down)area=area.reduced(.5f);
+    const auto tint=!isEnabled()?juce::Colour(0xff66707c):frozen?juce::Colours::white:available?juce::Colour(0xff8fd8ff):juce::Colour(0xff66707c);
+    if(hover&&isEnabled()){g.setColour(tint.withAlpha(.16f));g.fillRoundedRectangle(getLocalBounds().toFloat().reduced(1.f),3.f);}
+    if(!icon)return;
+    if(auto drawable=icon->createCopy()){
+        drawable->replaceColour(juce::Colours::black,tint);
+        drawable->drawWithin(g,area,juce::RectanglePlacement::centred,isEnabled()?1.f:.55f);
+    }
+}
 Strip::Strip(Desktop& d,std::optional<mrs::Id> id,bool small,std::optional<mrs::Id> folderId):gain(!small),target(id),folder(std::move(folderId)),owner(d),mini(small){
     for(auto* button:{&folderToggle,&folderMenuButton}){button->getProperties().set("stripFont",true);button->getProperties().set("flatMixerButton",!mini);addChildComponent(*button);}
     folderToggle.setComponentID("mixer-folder-toggle");folderMenuButton.setComponentID("mixer-folder-menu");
@@ -1658,6 +1678,13 @@ Strip::Strip(Desktop& d,std::optional<mrs::Id> id,bool small,std::optional<mrs::
     arm.onClick=[this]{owner.run([&]{owner.app.set_track_armed(*target,!owner.app.track_armed(*target));sync();});};
     monitor.onClick=[this]{owner.run([&]{const auto& t=track();if(t.kind==mrs::TrackKind::instrument)owner.app.set_midi_input(*target,t.midi_input,t.midi_channel,!t.midi_monitor);else owner.app.set_track_monitoring(*target,!t.input_monitor);});};
     arm.setComponentID("track-arm");monitor.setComponentID("track-monitor");add.setComponentID("mixer-add-insert");
+    addAndMakeVisible(freeze);
+    freeze.onClick=[this]{
+        if(!target||owner.app.export_active())return;
+        const auto id=*target;
+        // Frozen channels offer the same affordance as Unfreeze in the menu.
+        if(owner.project()->freeze_for(id))owner.freezeTrack(id,true);else owner.freezeTrack(id,false);
+    };
     mute.setColour(juce::TextButton::buttonOnColourId,juce::Colour(0xffd94747));solo.setColour(juce::TextButton::buttonOnColourId,juce::Colour(0xffd5b63e));solo.setColour(juce::TextButton::textColourOnId,juce::Colour(0xff212830));
     arm.setColour(juce::TextButton::buttonOnColourId,juce::Colour(0xffd94747));
     arm.setTooltip("Arm recording (enables input monitoring)");monitor.setTooltip("Input monitoring");add.setTooltip("Add insert");
@@ -1756,10 +1783,11 @@ void Strip::sync(){
     gain.setTooltip(juce::String(-60+gain.value*72,1)+" dB — drag the fill endpoint; Ctrl fine; arrows; compact double-click resets 0 dB");
     {const int percent=juce::roundToInt(pan.value*200-100);pan.setTooltip((percent==0?"Pan centre":percent<0?"Pan L "+juce::String(-percent)+"%":"Pan R "+juce::String(percent)+"%")+" — drag up/down or sideways; Ctrl fine; arrows");}
     mute.setVisible(target.has_value());solo.setVisible(target.has_value());pan.setVisible(target.has_value());
-    arm.setVisible(target&&(t.kind==mrs::TrackKind::audio||t.kind==mrs::TrackKind::instrument));monitor.setVisible(arm.isVisible());input.setVisible(monitor.isVisible()&&(mini||t.kind==mrs::TrackKind::instrument));instrument.setVisible(!mini&&target&&t.kind==mrs::TrackKind::instrument);piano.setVisible(target&&t.kind==mrs::TrackKind::instrument);colorField.setVisible(target.has_value());colorField.setEnabled(!owner.app.recording());colorField.rgb=t.color.value_or(ObjectPalette::defaultClip);colorField.repaint();const auto insertSnapshot=owner.project();const auto& instrumentChain=target?t.inserts:insertSnapshot->master_inserts;const auto* freeze=target?owner.project()->freeze_for(t.id):nullptr;
-    instrument.setButtonText(freeze?"Frozen — Unfreeze to edit":instrumentChain.empty()?"Choose instrument":insertName(instrumentChain.front()));
-    instrument.setTooltip(freeze?"Instrument and MIDI are frozen; Unfreeze restores them":instrumentChain.empty()?"No instrument — choose from instrument browser":label(owner.app.midi_status(t.id))+" — "+instrument.getButtonText());
-    instrument.setEnabled(true);arm.setEnabled(!freeze);monitor.setEnabled(!freeze);piano.setEnabled(!freeze);add.setEnabled(!freeze);
+    arm.setVisible(target&&(t.kind==mrs::TrackKind::audio||t.kind==mrs::TrackKind::instrument));monitor.setVisible(arm.isVisible());input.setVisible(monitor.isVisible()&&(mini||t.kind==mrs::TrackKind::instrument));instrument.setVisible(!mini&&target&&t.kind==mrs::TrackKind::instrument);piano.setVisible(target&&t.kind==mrs::TrackKind::instrument);colorField.setVisible(target.has_value());colorField.setEnabled(!owner.app.recording());colorField.rgb=t.color.value_or(ObjectPalette::defaultClip);colorField.repaint();const auto insertSnapshot=owner.project();const auto& instrumentChain=target?t.inserts:insertSnapshot->master_inserts;const auto* frozen=target?owner.project()->freeze_for(t.id):nullptr;
+    instrument.setButtonText(frozen?"Frozen — Unfreeze to edit":instrumentChain.empty()?"Choose instrument":insertName(instrumentChain.front()));
+    instrument.setTooltip(frozen?"Instrument and MIDI are frozen; Unfreeze restores them":instrumentChain.empty()?"No instrument — choose from instrument browser":label(owner.app.midi_status(t.id))+" — "+instrument.getButtonText());
+    instrument.setEnabled(true);arm.setEnabled(!frozen);monitor.setEnabled(!frozen);piano.setEnabled(!frozen);add.setEnabled(!frozen);
+    freeze.setVisible(target&&t.kind==mrs::TrackKind::instrument);freeze.setFrozen(frozen!=nullptr);freeze.setAvailable(owner.freezeAvailable(t));freeze.setEnabled(!owner.app.recording()&&!owner.app.export_active());freeze.setTooltip(frozen?"Frozen render active - click to Unfreeze":"Freeze instrument without inserts (cancellable render)");
     add.setVisible(!mini);output.setVisible(!mini);sends.setVisible(!mini&&target.has_value());
     mute.setToggleState(mix.mute,juce::dontSendNotification);solo.setToggleState(mix.solo,juce::dontSendNotification);
     arm.setToggleState(target&&owner.app.track_armed(*target),juce::dontSendNotification);monitor.setToggleState(t.kind==mrs::TrackKind::instrument?t.midi_monitor:t.input_monitor,juce::dontSendNotification);
@@ -1882,6 +1910,7 @@ void Strip::resized(){const int w=getWidth(),h=getHeight()-(mini?0:mixerNameExtr
     }
     if(folder){const int y=target?arm.getY():30;folderToggle.setBounds(6,y,24,24);folderMenuButton.setBounds(w-30,y,24,24);}
     colorField.setBounds(mini?juce::Rectangle<int>(w-6,2,6,h-4):juce::Rectangle<int>(2,h-6,w-4,mixerNameExtra+6));piano.setBounds(mini?juce::Rectangle<int>(6,2,22,22):juce::Rectangle<int>(7,h-107,20,18));nameEditor.setBounds(nameBounds());
+    if(target&&freeze.isVisible()){const auto anchorBounds=mute.getBounds();freeze.setBounds(juce::jmax(2,anchorBounds.getX()-20),anchorBounds.getY()+(anchorBounds.getHeight()-16)/2,16,16);}
 }
 void Strip::paint(juce::Graphics& g){const int footerBase=getHeight()-(mini?0:mixerNameExtra);const bool selected=target&&(owner.selectedTrack==target||owner.selectedTracks.contains(target->value));
     const auto* trackDesign = (mini && target) ? owner.trackLayout() : nullptr;

@@ -638,6 +638,18 @@ private:
     std::optional<MixPreview> preview;
 };
 
+// North-star (Octicons) affordance for Instrument Freeze in the track header.
+// Blue when the channel plays live DSP, white when the frozen render is active.
+class FreezeButton final : public juce::Button {
+public:
+    FreezeButton();
+    void paintButton(juce::Graphics&,bool hover,bool down) override;
+    void setFrozen(bool value) {frozen=value;repaint();}
+    void setAvailable(bool value) {available=value;repaint();}
+private:
+    std::unique_ptr<juce::Drawable> icon;
+    bool frozen{},available{};
+};
 class Strip final : public juce::Component, public juce::DragAndDropTarget, public juce::SettableTooltipClient {
     friend void assetDesignSmoke();
 public:
@@ -685,6 +697,7 @@ private:
     void finishNameEdit(bool);
     juce::TextButton mute{"M"},solo{"S"},arm{"R"},monitor{"I"},input{"Input"},
         output{"Out: Master"},sends{"+ Send"},add{"+"},instrument{"Instrument"},piano{""};
+    FreezeButton freeze;
     class ColorField final:public juce::TextButton,private juce::Timer{
     public:
         ColorField();

@@ -130,16 +130,28 @@ public:
         config_=c;const SpeakerArrangement arrangement=c.channels==1?SpeakerArr::kMono:SpeakerArr::kStereo;
         if(component_->getBusCount(kAudio,kOutput)<1||(!c.instrument&&component_->getBusCount(kAudio,kInput)<1))throw std::runtime_error("VST3 requires an audio output; generators belong on instrument tracks");
         if(c.freeze_instrument&&(!c.instrument||!c.offline||c.channels!=2||
-           component_->getBusCount(kAudio,kInput)!=0||component_->getBusCount(kAudio,kOutput)!=1||
-           component_->getBusCount(kEvent,kInput)!=1))
-            throw std::runtime_error("Instrument Freeze requires a single stereo output without audio inputs or sidechains");
+           component_->getBusCount(kAudio,kOutput)<1||component_->getBusCount(kEvent,kInput)!=1))
+            throw std::runtime_error("Instrument Freeze requires a stereo VST3 instrument with one MIDI input");
         has_events_=component_->getBusCount(kEvent,kInput)>0;
         if(c.instrument&&!has_events_)throw std::runtime_error("Choose a VST3 instrument with a MIDI event input");
         // Negotiate every declared bus, including inactive sidechain/auxiliary buses.
         std::vector<SpeakerArrangement> inputs(component_->getBusCount(kAudio,kInput)),outputs(component_->getBusCount(kAudio,kOutput));
         for(auto dir:{kInput,kOutput}){auto& buses=dir==kInput?inputs:outputs;for(int32 i=0;i<static_cast<int32>(buses.size());++i){ok(processor_->getBusArrangement(dir,i,buses[i]),"cannot query audio bus layout");if(i==0)buses[i]=arrangement;}}
-        ok(processor_->setBusArrangements(inputs.data(),static_cast<int32>(inputs.size()),outputs.data(),static_cast<int32>(outputs.size())),"effect must support selected mono/stereo layout");
-        for(auto dir:{kInput,kOutput}){for(int32 i=0;i<component_->getBusCount(kAudio,dir);++i)ok(component_->activateBus(kAudio,dir,i,i==0),"audio bus activation failed");for(int32 i=0;i<component_->getBusCount(kEvent,dir);++i){if(c.instrument&&dir==kOutput&&i==0) observe_output_=component_->activateBus(kEvent,dir,i,true)==kResultOk; else ok(component_->activateBus(kEvent,dir,i,c.instrument&&dir==kInput&&i==0),"event bus activation failed");}}
+        if(c.freeze_instrument){
+            // Freeze renders the instrument alone: no other track may feed it and
+            // extra outputs are never captured. Ask for exactly one stereo output
+            // and no audio inputs instead of rejecting every multi-out synth.
+            std::fill(inputs.begin(),inputs.end(),SpeakerArr::kEmpty);
+            for(std::size_t i=1;i<outputs.size();++i)outputs[i]=SpeakerArr::kEmpty;
+            ok(processor_->setBusArrangements(inputs.data(),static_cast<int32>(inputs.size()),outputs.data(),static_cast<int32>(outputs.size())),
+               "Instrument Freeze: the VST3 refuses a single stereo output without audio inputs");
+        }else
+            ok(processor_->setBusArrangements(inputs.data(),static_cast<int32>(inputs.size()),outputs.data(),static_cast<int32>(outputs.size())),"effect must support selected mono/stereo layout");
+        for(auto dir:{kInput,kOutput}){for(int32 i=0;i<component_->getBusCount(kAudio,dir);++i){
+                // A frozen instrument must never receive audio (sidechain/aux input).
+                const auto active=!c.freeze_instrument||(dir==kOutput&&i==0);
+                ok(component_->activateBus(kAudio,dir,i,active),"audio bus activation failed");}
+            for(int32 i=0;i<component_->getBusCount(kEvent,dir);++i){if(c.instrument&&dir==kOutput&&i==0) observe_output_=component_->activateBus(kEvent,dir,i,true)==kResultOk; else ok(component_->activateBus(kEvent,dir,i,c.instrument&&dir==kInput&&i==0),"event bus activation failed");}}
         for(auto& ch:midi_mapping_)ch.fill(kNoParamId);
         FUnknownPtr<IMidiMapping> mapping(controller_);
         if(mapping&&c.instrument)for(int16 ch=0;ch<16;++ch)for(int16 cc=0;cc<131;++cc){ParamID id=kNoParamId;if(mapping->getMidiControllerAssignment(0,ch,cc,id)==kResultOk)midi_mapping_[ch][cc]=id;}
@@ -147,6 +159,7 @@ public:
         ProcessSetup setup{mode,kSample32,static_cast<int32>(c.max_block),static_cast<double>(c.sample_rate)};ok(processor_->canProcessSampleSize(kSample32),"32-bit processing unsupported");ok(processor_->setupProcessing(setup),"setup processing failed");
         if(!data_.prepare(*component_,static_cast<int32>(c.max_block),kSample32))throw std::runtime_error("VST3 audio buffer preparation failed");
         const int32 channels=c.channels==1?1:2;if((data_.numInputs&&data_.inputs[0].numChannels!=channels)||data_.outputs[0].numChannels!=channels)throw std::runtime_error("VST3 bus layout mismatch");
+        if(c.freeze_instrument&&data_.numInputs)throw std::runtime_error("Instrument Freeze: the VST3 kept an audio input active");
         data_.inputEvents=&events_in_;data_.outputEvents=&events_out_;
         context_.sampleRate=c.sample_rate;data_.processContext=&context_;data_.processMode=mode;data_.inputParameterChanges=&input_;data_.outputParameterChanges=&output_;
         // Restore into an activated component, as desktop hosts do. TH-U resets
