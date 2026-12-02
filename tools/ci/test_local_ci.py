@@ -309,6 +309,27 @@ class BuildProcessTests(unittest.TestCase):
         result = build_processes.stop_tree(999_999)
         self.assertFalse(result['stopped'])
 
+    def test_stop_refuses_an_active_tree_and_only_touches_its_own_pid(self):
+        repo = Path(tempfile.mkdtemp(prefix='mrs-stop-'))
+        self.addCleanup(shutil.rmtree, repo, True)
+        queue = local_ci.Queue(repo)
+        self.addCleanup(queue.close)
+        job_id = queue.submit('a' * 40, 'check', 'studio', 4)
+        job = queue.rows('where id=?', (job_id,))[0]
+        busy = subprocess.Popen([sys.executable, '-c', 'while True: pass'])
+        self.addCleanup(lambda: busy.poll() is None and busy.kill())
+        job['status'] = 'running'
+        job['report']['stages']['source-preflight'] = {'status': 'running', 'pid': busy.pid}
+        queue.save(job)
+        with self.assertRaisesRegex(RuntimeError, 'still active'):
+            local_ci.stop_job(queue, job_id, force=False)
+        self.assertTrue(build_processes.alive(busy.pid))
+        result = local_ci.stop_job(queue, job_id, force=True)
+        self.assertTrue(result[0]['stopped'])
+        time.sleep(0.5)
+        self.assertFalse(build_processes.alive(busy.pid))
+        self.assertEqual(queue.rows('where id=?', (job_id,))[0]['report']['stopped_pids'], [busy.pid])
+
 
 if __name__ == '__main__':
     unittest.main()

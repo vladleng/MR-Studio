@@ -472,7 +472,7 @@ def devtool(repo, out, env, exe, arguments, stage=None, queue=None, job=None):
 def package_script(repo, out, env, output, product, stage_only=False, stage=None, queue=None, job=None):
     spec = PRODUCT_SPEC[product]
     command = [*POWERSHELL, '-File', str(repo / 'tools' / 'ci' / 'Package-Windows.ps1'),
-               '-Output', str(output)]
+               '-Build', str(repo / spec['tree']), '-Output', str(output)]
     if stage_only:
         command.append('-StageOnly')
     if spec['ara']:
