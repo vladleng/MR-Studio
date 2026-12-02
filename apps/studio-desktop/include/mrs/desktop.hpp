@@ -134,6 +134,8 @@ public:
         ~PreparedInstrumentFreeze();
         audio::WavExportResult render(const audio::WavExportCallbacks& = {});
         FreezeMode mode() const noexcept { return mode_; }
+        // Read on the control owner only after render has returned / joined.
+        bool tail_not_silent() const noexcept { return tail_not_silent_; }
     private:
         friend class Application;
         std::shared_ptr<PreparedMasterExport> offline_;
@@ -144,7 +146,7 @@ public:
         std::vector<NativeInsert> inserts_;
         FreezeMode mode_{FreezeMode::instrument_only};
         Sample start_{},length_{};
-        bool completed_{}, keep_file_{}, check_tail_{};
+        bool completed_{}, keep_file_{}, check_tail_{}, tail_not_silent_{};
     };
     // Prepare/finish on the control owner; join render before calling finish.
     std::shared_ptr<PreparedInstrumentFreeze> prepare_instrument_freeze(const Id&,FreezeMode=FreezeMode::instrument_only);

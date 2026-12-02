@@ -27,7 +27,7 @@ extern "C" __declspec(dllexport) void mrsFixtureLatencyChanges(unsigned enabled)
 extern "C" __declspec(dllexport) void mrsFixtureRejectRestores(unsigned enabled){fixtureRejectRestores=enabled!=0;}
 class Fixture final : public SingleComponentEffect, public IMidiMapping {
     EventBus* previewMidi_{};
-    int32 preparedMode_{kRealtime};bool offlineOnly_{};
+    int32 preparedMode_{kRealtime};bool offlineOnly_{},constantTail_{};
     float gain_{0.5f};bool activationReset_{},instrument_{},sustain_{},tempoContext_{},meterContext_{},largeState_{};float bend_{0.5f};
     std::array<std::array<float,128>,16> notes_{};std::array<std::array<bool,128>,16> keys_{};
 public:
@@ -49,6 +49,9 @@ public:
     tresult PLUGIN_API setActive(TBool active) override{if(active&&activationReset_)gain_=0.5f;return SingleComponentEffect::setActive(active);}
     uint32 PLUGIN_API getLatencySamples() override{return fixtureLatencyChanges&&gain_>.8f?15u:7u;}
     tresult PLUGIN_API setupProcessing(ProcessSetup& setup) override{
+        wchar_t path[32768]{};
+        GetModuleFileNameW(static_cast<HMODULE>(moduleHandle),path,32768);
+        constantTail_=wcsstr(path,L"constant-tail.vst3")!=nullptr;
         if(offlineOnly_&&setup.processMode!=kOffline)return kResultFalse;
         preparedMode_=setup.processMode;
         return SingleComponentEffect::setupProcessing(setup);
@@ -79,7 +82,7 @@ public:
             }d.outputs[0].silenceFlags=0;return kResultOk;
         }
         if(d.inputParameterChanges)for(int32 i=0;i<d.inputParameterChanges->getParameterCount();++i){auto q=d.inputParameterChanges->getParameterData(i);if(q->getParameterId()==100)for(int32 j=0;j<q->getPointCount();++j){int32 offset{};ParamValue value{};if(q->getPoint(j,offset,value)==kResultOk)gain_=static_cast<float>(value);}}
-        for(int32 c=0;c<d.outputs[0].numChannels;++c)for(int32 f=0;f<d.numSamples;++f)d.outputs[0].channelBuffers32[c][f]=d.inputs[0].channelBuffers32[c][f]*gain_*(contextValid?1.f:0.f);d.outputs[0].silenceFlags=0;return kResultOk;
+        for(int32 c=0;c<d.outputs[0].numChannels;++c)for(int32 f=0;f<d.numSamples;++f)d.outputs[0].channelBuffers32[c][f]=d.inputs[0].channelBuffers32[c][f]*gain_*(contextValid?1.f:0.f)+(constantTail_?.001f:0.f);d.outputs[0].silenceFlags=0;return kResultOk;
     }
     void edit(){setParamNormalized(100,0.75);if(componentHandler){componentHandler->beginEdit(100);componentHandler->performEdit(100,0.75);componentHandler->endEdit(100);}}
     class View final : public CPluginView{

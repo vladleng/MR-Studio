@@ -905,7 +905,11 @@ void Desktop::startFreeze(mrs::Id target,mrs::FreezeMode mode){
                 try{owner->app.finish_instrument_freeze(plan,ok);}
                 catch(const std::exception& e){failure=e.what();ok=false;}
                 if(!failure.empty()){owner->message=label(failure);owner->repaint();}
-                else if(ok){owner->message=plan->mode()==mrs::FreezeMode::with_inserts?"Track and inserts frozen":"Track frozen";owner->refresh(true);}
+                else if(ok){
+                    owner->message=plan->tail_not_silent()?"Frozen. Signal remains at the end; use fade-out if needed.":
+                        plan->mode()==mrs::FreezeMode::with_inserts?"Track and inserts frozen":"Track frozen";
+                    owner->refresh(true);
+                }
                 else {owner->message="Freeze cancelled";owner->repaint();}
             }
             delete this;
@@ -2308,15 +2312,15 @@ struct FadeGeometry {
     bool shapeVisible() const {return width>=24.f&&height()>=18.f;}
 };
 struct FadeHit {bool right{},shape{};};
-std::optional<FadeHit> fadeHit(const mrs::Clip& clip,juce::Rectangle<float> rect,juce::Point<float> pointer,bool showShape){
+std::optional<FadeHit> fadeHit(const mrs::Clip& clip,juce::Rectangle<float> rect,juce::Point<float> pointer,bool showShape,bool endOnly){
     if(rect.getWidth()<24.f)return {};
     const FadeGeometry in(clip,rect,false),out(clip,rect,true);
     const auto lengthIn=pointer-in.lengthHandle(),lengthOut=pointer-out.lengthHandle();
-    const bool hitIn=std::abs(lengthIn.x)<=5.f&&std::abs(lengthIn.y)<=5.f;
+    const bool hitIn=!endOnly&&std::abs(lengthIn.x)<=5.f&&std::abs(lengthIn.y)<=5.f;
     const bool hitOut=std::abs(lengthOut.x)<=5.f&&std::abs(lengthOut.y)<=5.f;
     if(hitIn||hitOut)return FadeHit{hitOut&&(!hitIn||std::abs(lengthOut.x)<std::abs(lengthIn.x)),false};
     if(showShape){
-        const auto shapeIn=in.shapeVisible()?pointer.getDistanceFrom(in.point(.5f)):100.f;
+        const auto shapeIn=!endOnly&&in.shapeVisible()?pointer.getDistanceFrom(in.point(.5f)):100.f;
         const auto shapeOut=out.shapeVisible()?pointer.getDistanceFrom(out.point(.5f)):100.f;
         if(std::min(shapeIn,shapeOut)<=6.f)return FadeHit{shapeOut<shapeIn,true};
     }
@@ -2338,7 +2342,7 @@ void Arrangement::mouseMove(const juce::MouseEvent& e){
         if(!c->midi&&!clipInCollapsedFolder(*c)&&!e.mods.isAnyModifierKeyDown()&&
            (!owner.standaloneLive||owner.app.engine()->state().playback!=mrs::PlaybackState::playing)){
             const bool selected=c->id==owner.selectedClip||owner.selectedClips.contains(c->id.value);
-            const auto target=fadeHit(*c,clipRect(*c),e.position,selected&&!owner.standaloneLive);
+            const auto target=fadeHit(*c,clipRect(*c),e.position,selected&&!owner.standaloneLive,p->freeze_for(c->track)!=nullptr);
             if(target){
                 setTooltip(target->shape?"Drag up or down to change the fade curve":"Drag left or right to set the fade length");
                 setMouseCursor(target->shape?juce::MouseCursor::UpDownResizeCursor:juce::MouseCursor::LeftRightResizeCursor);
@@ -2600,6 +2604,7 @@ void Arrangement::paint(juce::Graphics& g){g.fillAll(juce::Colour(arrangementCan
             const bool showHandles=c.id==owner.selectedClip||owner.selectedClips.contains(c.id.value);
             g.setColour(clipInk.withAlpha(.8f));
             for(const bool right:{false,true}){
+                if(!right&&p->freeze_for(c.track))continue;
                 const FadeGeometry fade(c,r,right);
                 if(fade.width>0.f){
                     juce::Path curvePath;
@@ -2756,7 +2761,7 @@ void Arrangement::mouseDown(const juce::MouseEvent& e){
         owner.activateClip(c->id);owner.selectedClips=std::move(selection);if(owner.app.recording())return;
         if(!clipInCollapsedFolder(*c)&&!c->midi&&!copyDrag&&!e.mods.isShiftDown()&&
            (!owner.standaloneLive||owner.app.engine()->state().playback!=mrs::PlaybackState::playing)){
-            if(const auto target=fadeHit(*c,clipRect(*c),e.position,wasSelected&&!owner.standaloneLive)){
+            if(const auto target=fadeHit(*c,clipRect(*c),e.position,wasSelected&&!owner.standaloneLive,p->freeze_for(c->track)!=nullptr)){
                 fadeDrag=FadeDrag{*c,owner.app.services().projects,c->fade_in,c->fade_out,c->fade_curves,
                                   target->right,target->shape,e.position.y};
                 drag.reset();dragGroup.clear();repaint();return;

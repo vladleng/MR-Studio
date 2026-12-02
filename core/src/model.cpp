@@ -344,8 +344,8 @@ void Project::validate() const {
         if(const auto at=frozen.find(clip.track.value);at!=frozen.end()){
             const auto& f=*at->second;
             require(clip.id==f.rendered_clip&&!clip.midi&&clip.start==f.start&&clip.length==f.length&&
-                    !clip.source.empty()&&clip.source_offset==0&&!clip.stretch&&!clip.fade_in&&!clip.fade_out&&!clip.muted,
-                    "Unfreeze before editing the rendered clip or adding clips to this track");
+                    !clip.source.empty()&&clip.source_offset==0&&!clip.stretch&&!clip.fade_in&&!clip.muted,
+                    "Only fade-out is allowed on the Freeze render; unfreeze before editing its placement or adding clips");
         }
     }
     for(const auto& f:instrument_freezes){

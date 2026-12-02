@@ -1,6 +1,7 @@
 #define NOMINMAX
 #include <mrs/desktop.hpp>
 #include <mrs/vst3.hpp>
+#include <mrs/wav_resample.hpp>
 #include <windows.h>
 #include <array>
 #include <algorithm>
@@ -64,6 +65,57 @@ void offline_test(const std::filesystem::path& module,const NodeState& node){
     const auto result=audio::render_master_range({48000,0,2,64},std::move(graph),0,32,{
         [&](std::span<const float> block){for(float value:block)CHECK(value==.25f);count+=block.size();}});
     CHECK(result.completed&&result.frames_written==32&&count==64);
+}
+void freeze_tail_test(const std::filesystem::path& module,const NodeState& node){
+    Directory dir;
+    const auto plugin=dir.path/L"constant-tail.vst3";
+    std::filesystem::copy_file(module,plugin,std::filesystem::copy_options::overwrite_existing);
+    const auto source=dir.path/L"source.wav";
+    CHECK(audio::export_native_float_wav(source,48000,128,[](const auto& sink){
+        std::array<float,256> pcm;pcm.fill(.25f);sink.write_stereo(pcm);
+        return audio::OfflineRenderResult{true,128,.25f};
+    }).completed);
+    desktop::Application app;app.import_wav(source);
+    const auto track=app.snapshot().project.tracks.front().id;
+    NativeInsert fx;fx.id=node.id;fx.kind=InsertKind::vst3;fx.plugin_path=utf8(plugin);fx.class_id=node.plugin.class_id;
+    app.set_inserts(track,{fx});
+    app.connect(std::make_unique<ManualDevice>(),{0,48000,128,{}, {0,1}});
+    const auto before=app.snapshot().project;
+    const auto plan=app.prepare_instrument_freeze(track,FreezeMode::with_inserts);
+    const auto rendered=plan->render();
+    CHECK(rendered.completed&&rendered.frames>128&&rendered.frames<=128+15*48000);
+    CHECK(plan->tail_not_silent());
+    app.finish_instrument_freeze(plan,true);
+    const auto frozen=app.snapshot().project;
+    const auto clip=frozen.clips.front();
+    CHECK(frozen.freeze_for(track)&&frozen.freeze_for(track)->originals==before.clips);
+    CHECK(frozen.tracks.front().inserts.empty()&&clip.length==rendered.frames);
+    const auto wav_path=std::filesystem::path(std::u8string(clip.source.begin(),clip.source.end()));
+    const auto written=audio::load_wav(wav_path);
+    CHECK(written.frames()==clip.length&&std::abs(written.samples.back()-.001f)<1e-6f);
+    const auto ending=[&]{std::vector<float> output;
+        CHECK(app.export_master(clip.length-128,clip.length,{[&](std::span<const float> pcm){output.insert(output.end(),pcm.begin(),pcm.end());}}).completed);
+        CHECK(output.size()==256);
+        return output;
+    };
+    const auto unshaped=ending();
+    CHECK(std::abs(unshaped.front())>0.0001f&&std::abs(unshaped.back())>0.0001f);
+    rejects([&]{app.set_clip_fades(clip,64,0);});
+    app.set_clip_fades(clip,0,64,FadeCurves{0,FadeCurves::sine});
+    const auto faded=app.snapshot().project;
+    CHECK(faded.clips.front().fade_out==64&&faded.freeze_for(track)->originals==before.clips);
+    CHECK(deserialize(serialize(faded))==faded);
+    const auto shaped=ending();
+    CHECK(std::abs(shaped.front()-unshaped.front())<1e-6f&&std::abs(shaped.back())<1e-6f);
+    // A real driver acknowledges clip edits on the callback. Advance the
+    // manual driver between gestures so Unfreeze can stage its graph change.
+    std::array<float,256> block{};
+    const auto publish=[&]{app.engine()->process(nullptr,block.data(),128);app.poll();};
+    publish();
+    CHECK(app.undo()&&app.snapshot().project==frozen);publish();
+    CHECK(app.redo()&&app.snapshot().project==faded);publish();
+    app.unfreeze_instrument(track);
+    CHECK(app.snapshot().project.clips==before.clips);
 }
 void realtime_test(const NodeState& node){PreparedGraph graph{snapshot(node),{48000,2,128},hosted_factory};std::array<float,256> audio;CHECK(graph.enqueue_parameter(node.id,{0,100,0.25f}));allocations=0;probing=true;for(int n=0;n<128;++n){audio.fill(0.1f);graph.process(audio.data(),128);}probing=false;CHECK(allocations==0 && !graph.failed());}
 void large_state_test(const std::filesystem::path& module,const NodeState& node){
@@ -177,4 +229,4 @@ int wmain(int argc,wchar_t** argv){CoInitializeEx(nullptr,COINIT_APARTMENTTHREAD
     auto saved=graph.capture();PreparedGraph restored{{std::make_shared<const GraphState>(saved),0,false,false},{48000,2,128},hosted_factory};for(int i=0;i<128;++i){audio.fill(0.01f);restored.process(audio.data(),128);}CHECK(std::abs(audio[0]-edited)<0.00001f);
     auto parent=CreateWindowW(L"STATIC",L"external-test",WS_OVERLAPPED,0,0,1200,800,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);int w{},h{};const auto view=graph.open_editor(node.id,parent,w,h);if(view){CHECK(w>0&&h>0);graph.close_editors();}DestroyWindow(parent);
     std::cout<<plugins.front().name<<": processing / gain automation / state roundtrip / editor="<<view<<" latency="<<graph.latency().output<<"\n";
-}else if(suite==L"probe"){CHECK(plugins.front().name=="MRS Test Gain");rejects([&]{probe_vst3(utf8(module)+".missing");});}else if(suite==L"processing"){processing_test(node);offline_test(module,node);}else if(suite==L"realtime")realtime_test(node);else if(suite==L"state"){state(node);large_state_test(module,node);}else if(suite==L"editor")editor(node);else if(suite==L"scan")scan(module,argv[3]);else if(suite==L"desktop")desktop_test(node);else throw std::runtime_error("unknown suite");std::cout<<"VST3 passed\n";CoUninitialize();return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';CoUninitialize();return 1;}}
+}else if(suite==L"probe"){CHECK(plugins.front().name=="MRS Test Gain");rejects([&]{probe_vst3(utf8(module)+".missing");});}else if(suite==L"processing"){processing_test(node);offline_test(module,node);}else if(suite==L"freeze_tail")freeze_tail_test(module,node);else if(suite==L"realtime")realtime_test(node);else if(suite==L"state"){state(node);large_state_test(module,node);}else if(suite==L"editor")editor(node);else if(suite==L"scan")scan(module,argv[3]);else if(suite==L"desktop")desktop_test(node);else throw std::runtime_error("unknown suite");std::cout<<"VST3 passed\n";CoUninitialize();return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';CoUninitialize();return 1;}}

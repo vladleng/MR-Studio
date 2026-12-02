@@ -2795,9 +2795,10 @@ Application::PreparedInstrumentFreeze::~PreparedInstrumentFreeze(){
 }
 audio::WavExportResult Application::PreparedInstrumentFreeze::render(const audio::WavExportCallbacks& callbacks){
     if(completed_||!offline_)throw std::logic_error("Freeze plan is not available");
+    float final_peak{};
     const auto result=audio::export_native_float_wav(file_,offline_->rate(),length_,[&](const auto& sink){
+        if(!check_tail_)return offline_->render(sink);
         Sample frames{};
-        float final_peak{};
         const Sample check_from=length_-static_cast<Sample>(offline_->rate()/4);
         auto output=sink;
         output.write_stereo=[&](std::span<const float> block){
@@ -2808,12 +2809,10 @@ audio::WavExportResult Application::PreparedInstrumentFreeze::render(const audio
             }
             frames+=count;sink.write_stereo(block);
         };
-        const auto rendered=offline_->render(output);
-        if(check_tail_&&rendered.completed&&final_peak>0.0001f)
-            throw std::runtime_error("Track is still sounding at the end of the Freeze tail; check sustained MIDI or self-generating sound");
-        return rendered;
+        return offline_->render(output);
     },callbacks);
     completed_=result.completed;
+    tail_not_silent_=completed_&&check_tail_&&final_peak>0.0001f;
     return result;
 }
 std::shared_ptr<Application::PreparedInstrumentFreeze> Application::prepare_instrument_freeze(const Id& id,FreezeMode mode){
@@ -2899,7 +2898,7 @@ std::shared_ptr<Application::PreparedInstrumentFreeze> Application::prepare_inst
         }
         // Some instruments report zero or unknown while release envelopes still
         // ring out; a baked chain also adds the tails of its effects. Keep one
-        // bounded release window and reject audible truncation.
+        // bounded release window and report residual signal without blocking Freeze.
         const auto rate=static_cast<Sample>(isolated.sample_rate);
         Sample reported{};
         bool unknown=false;
