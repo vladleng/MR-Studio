@@ -621,7 +621,7 @@ def run_candidate_stage(name, repo, job, spec, tree, folder, env, out, state, st
                        stage=stage, queue=queue, job=job)
         state['package'] = str(output)
         stage['package'] = str(output)
-        manifest = json.loads((output / 'SHA256.json').read_text(encoding='utf-8'))
+        manifest = json.loads((output / 'SHA256.json').read_text(encoding='utf-8-sig'))
         job['report']['package'] = {'path': str(output), 'label': label,
                                     'application': manifest['application'],
                                     'version': manifest['version'],
