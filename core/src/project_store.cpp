@@ -240,7 +240,8 @@ std::unique_ptr<IProjectTransaction> ProjectStore::prepare_transaction(const ICo
         next=std::make_shared<const Project>(std::move(candidate));name=command->name();
         auto before=project_;
         if(auto captured=command->undo_baseline(*before)){captured->validate();before=std::make_shared<const Project>(std::move(*captured));}
-        if(undo.size()==history_limit_)undo.erase(undo.begin());undo.push_back({std::move(before),next,name});redo.clear();}
+        if(undo.size()==history_limit_){undo.erase(undo.begin());}
+        undo.push_back({std::move(before),next,name});redo.clear();}
     undo.reserve(history_limit_);redo.reserve(history_limit_);
     auto result=std::make_unique<Transaction>(*this,std::move(next),std::move(undo),std::move(redo),std::move(name));guard.transferred=true;return result;
 }
