@@ -43,6 +43,15 @@ constexpr float legacyPopupCornerRadius = 4.f;
 constexpr int studioPopupRowHeight = 28;
 constexpr int studioPopupInset = 6;
 // Shared MR Studio operation-progress colours; not audio meters or MR Live controls.
+constexpr auto studioDialogBackground = panel;
+constexpr auto studioDialogSection = contentSurface;
+enum class StudioDialogText { body, secondary, heading };
+inline void configureStudioDialogLabel(juce::Label& label,StudioDialogText role=StudioDialogText::body){
+    const bool secondary=role==StudioDialogText::secondary;
+    label.getProperties().set("mrExplicitLabelFont",true);
+    label.setFont(HomeDesign::projectPathFont(role==StudioDialogText::heading?14.f:secondary?10.f:11.f));
+    label.setColour(juce::Label::textColourId,juce::Colour(secondary?secondaryText:primaryText));
+}
 constexpr auto studioProgressFill = accent;
 constexpr auto studioProgressTrack = background;
 inline void configureStudioProgressBar(juce::ProgressBar& bar){

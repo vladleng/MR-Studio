@@ -40,8 +40,9 @@ public:
         for(auto* label:{&title_,&lead_,&runtimeTitle_,&runtimeInfo_,&runtimeState_,&modelInfo_,&modelState_,&phase_,&error_}) {
             addAndMakeVisible(label);label->setColour(juce::Label::textColourId,theme_.role(ColourRole::text,primaryText));label->setMinimumHorizontalScale(1.0f);
         }
-        title_.setFont(theme_.font(21.0f));lead_.setFont(theme_.font(13.0f));lead_.setColour(juce::Label::textColourId,theme_.role(ColourRole::muted,secondaryText));
-        runtimeInfo_.setFont(theme_.font(13.0f));modelInfo_.setFont(theme_.font(13.0f));
+        configureStudioDialogLabel(title_,StudioDialogText::heading);
+        for(auto* label:{&lead_,&runtimeInfo_,&modelInfo_})configureStudioDialogLabel(*label,StudioDialogText::secondary);
+        for(auto* label:{&runtimeTitle_,&runtimeState_,&modelState_,&phase_,&error_})configureStudioDialogLabel(*label);
         const auto snapshot=manager_->status();for(std::size_t i=0;i<snapshot.models.size();++i)models_.addItem(snapshot.models[i].record.title,static_cast<int>(i)+1);
         addAndMakeVisible(models_);models_.setSelectedId(1,juce::dontSendNotification);models_.setTitle("Separation model");models_.onChange=[this]{update();};
         struct Action{juce::TextButton* button;const char* text;};
@@ -58,7 +59,7 @@ public:
     }
     ~ModelsPanel()override{stopTimer();manager_->cancel();}
     void paint(juce::Graphics& g)override {
-        g.fillAll(theme_.role(ColourRole::window,panel));g.setColour(theme_.role(ColourRole::panel,contentSurface));
+        g.fillAll(juce::Colour(studioDialogBackground));g.setColour(juce::Colour(studioDialogSection));
         g.fillRoundedRectangle(16.0f,76.0f,static_cast<float>(getWidth()-32),120.0f,6.0f);
         g.fillRoundedRectangle(16.0f,208.0f,static_cast<float>(getWidth()-32),144.0f,6.0f);
     }

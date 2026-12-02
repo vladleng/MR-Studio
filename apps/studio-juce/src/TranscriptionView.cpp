@@ -105,14 +105,14 @@ namespace {
 juce::String instrumentName(std::string_view role){auto name=text(std::string(role)).replaceCharacter('_',' ');return name.substring(0,1).toUpperCase()+name.substring(1);}
 juce::String elapsed(double seconds){const auto s=static_cast<int>(seconds);return (s>=3600?juce::String(s/3600)+":":juce::String{})+juce::String((s/60)%60).paddedLeft('0',2)+":"+juce::String(s%60).paddedLeft('0',2);}
 juce::String rangeTime(mrs::Sample frames,std::uint32_t rate){return elapsed(static_cast<double>(frames/rate))+"."+juce::String(static_cast<int>((frames%rate)*1000/rate)).paddedLeft('0',3);}
-void label(juce::Label& l,juce::Component& parent,const juce::String& value){l.getProperties().set("mrExplicitLabelFont",true);l.setFont(Theme::browserFont());l.setText(value,juce::dontSendNotification);l.setMinimumHorizontalScale(1.f);l.setJustificationType(juce::Justification::topLeft);parent.addAndMakeVisible(l);}
+void label(juce::Label& l,juce::Component& parent,const juce::String& value){configureStudioDialogLabel(l);l.setText(value,juce::dontSendNotification);l.setMinimumHorizontalScale(1.f);l.setJustificationType(juce::Justification::topLeft);parent.addAndMakeVisible(l);}
 // One worker-driven progress view for stem and full mix. Chunk completion is
 // deliberately not advertised as an end-to-end percentage.
 class TranscriptionProgress final:public juce::Component {
 public:
     explicit TranscriptionProgress(Desktop& owner):owner_(owner),bar_(value_){
-        label(model_,*this,"MuScriptor Medium");model_.setFont(owner.theme.font(20));label(context_,*this,{});label(chunks_,*this,{});label(operation_,*this,{});label(stages_,*this,{});
-        context_.setColour(juce::Label::textColourId,owner.theme.role(ColourRole::muted,secondaryText));operation_.setColour(juce::Label::textColourId,owner.theme.role(ColourRole::focus,accent));
+        label(model_,*this,"MuScriptor Medium");configureStudioDialogLabel(model_,StudioDialogText::heading);label(context_,*this,{});label(chunks_,*this,{});label(operation_,*this,{});label(stages_,*this,{});
+        configureStudioDialogLabel(context_,StudioDialogText::secondary);operation_.setColour(juce::Label::textColourId,owner.theme.role(ColourRole::focus,accent));
         configureStudioProgressBar(bar_);
         addAndMakeVisible(bar_);bar_.setTitle(utf8("Прогресс обработки"));bar_.setPercentageDisplay(false);
     }
@@ -135,14 +135,14 @@ public:
         stages_.setText(mark(Phase::loading_model)+utf8("Загрузка модели        ")+mark(Phase::recognizing)+utf8("Декодирование нот\n")+mark(Phase::preparing_audio)+utf8("Подготовка аудио       ")+mark(Phase::processing_midi)+utf8("Формирование MIDI"),juce::dontSendNotification);
     }
     void resized()override{const int w=getWidth();model_.setBounds(0,0,w,32);context_.setBounds(0,38,w,24);bar_.setBounds(0,92,w,12);chunks_.setBounds(12,136,140,52);operation_.setBounds(160,136,w-172,52);stages_.setBounds(0,220,w,52);}
-    void paint(juce::Graphics& g)override{g.setColour(owner_.theme.role(ColourRole::panel,surface));g.fillRoundedRectangle(0,128,static_cast<float>(getWidth()),64,6);}
+    void paint(juce::Graphics& g)override{g.setColour(juce::Colour(studioDialogSection));g.fillRoundedRectangle(0,128,static_cast<float>(getWidth()),64,6);}
 private:Desktop& owner_;double value_{-1.};juce::ProgressBar bar_;juce::Label model_,context_,chunks_,operation_,stages_;
 };
 
 class ModelManagerPanel final:public juce::Component,private juce::Timer {
 public:
     ModelManagerPanel(Desktop& owner):owner_(owner),setup_(owner.transcriptionSetup),bar_(progress_){
-        label(title_,*this,"MuScriptor Medium");title_.setFont(owner.theme.font(20));
+        label(title_,*this,"MuScriptor Medium");configureStudioDialogLabel(title_,StudioDialogText::heading);
         label(info_,*this,utf8("CPU · Medium 307M · CC BY-NC 4.0\nВеса устанавливаются отдельно, с официального источника."));
         label(status_,*this,{});terms_.setButtonText(utf8("У меня есть доступ; принимаю условия модели"));addAndMakeVisible(terms_);
         token_.setPasswordCharacter('*');token_.setTitle(utf8("HF read token — не сохраняется"));token_.setTextToShowWhenEmpty("HF read token",owner.theme.role(ColourRole::muted,secondaryText));addAndMakeVisible(token_);
@@ -154,10 +154,10 @@ public:
         local_.onClick=[this]{need(terms_.getToggleState(),"Accept the official model terms first");chooser_=std::make_unique<juce::FileChooser>("Choose authorized Medium folder");juce::Component::SafePointer<ModelManagerPanel> safe(this);chooser_->launchAsync(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectDirectories,[safe](const juce::FileChooser& f){if(safe&&f.getResult().isDirectory())safe->invoke([&]{safe->setup_->local(path(f.getResult()));});});};
         verify_.onClick=[this]{invoke([&]{setup_->check();});};remove_.onClick=[this]{invoke([&]{setup_->remove();});};
         runtime_install_.onClick=[this]{invoke([&]{setup_->runtimeOperation(0);});};runtime_verify_.onClick=[this]{invoke([&]{setup_->runtimeOperation(1);});};runtime_remove_.onClick=[this]{invoke([&]{setup_->runtimeOperation(2);});};
-        addAndMakeVisible(bar_);setSize(640,420);startTimerHz(8);timerCallback();
+        configureStudioProgressBar(bar_);addAndMakeVisible(bar_);setSize(640,420);startTimerHz(8);timerCallback();
     }
     ~ModelManagerPanel()override{stopTimer();setup_->cancel();setLookAndFeel(nullptr);}
-    void paint(juce::Graphics& g)override{g.fillAll(owner_.theme.role(ColourRole::window,panel));}
+    void paint(juce::Graphics& g)override{g.fillAll(juce::Colour(studioDialogBackground));}
     void resized()override{const int w=getWidth();title_.setBounds(24,16,w-48,32);info_.setBounds(24,60,w-48,52);terms_.setBounds(24,124,w-48,32);token_.setBounds(24,164,w-220,32);terms_link_.setBounds(w-184,164,160,32);download_.setBounds(24,208,176,32);local_.setBounds(208,208,112,32);verify_.setBounds(328,208,112,32);remove_.setBounds(448,208,w-472,32);runtime_install_.setBounds(24,256,224,32);runtime_verify_.setBounds(256,256,168,32);runtime_remove_.setBounds(432,256,w-456,32);bar_.setBounds(24,312,w-48,12);status_.setBounds(24,340,w-48,64);}
 private:
     friend void ::ui::transcriptionSmoke(const juce::File&);
@@ -169,9 +169,9 @@ private:
 class TranscriptionPreferences final:public juce::Component {
 public:
     explicit TranscriptionPreferences(Desktop& owner):owner_(owner){
-        label(title_,*this,"Audio-to-MIDI");title_.setFont(owner.theme.font(22));
+        label(title_,*this,"Audio-to-MIDI");configureStudioDialogLabel(title_,StudioDialogText::heading);
         label(performance_,*this,utf8("ПРОИЗВОДИТЕЛЬНОСТЬ"));label(midi_,*this,utf8("ПОВЕДЕНИЕ MIDI"));
-        label(cpu_label_,*this,"CPU Threads");label(device_label_,*this,utf8("Устройство вычислений"));label(quantize_label_,*this,utf8("Квантизация после импорта"));label(grid_label_,*this,utf8("Сетка / сила квантизации"));label(velocity_label_,*this,utf8("Velocity по умолчанию"));label(models_label_,*this,utf8("Управление моделями"));models_label_.setFont(owner.theme.font(14));label(hint_,*this,utf8("Исходное время нот сохраняется при Quantization Off.\nVelocity — fallback, модель не распознаёт динамику."));
+        label(cpu_label_,*this,"CPU Threads");label(device_label_,*this,utf8("Устройство вычислений"));label(quantize_label_,*this,utf8("Квантизация после импорта"));label(grid_label_,*this,utf8("Сетка / сила квантизации"));label(velocity_label_,*this,utf8("Velocity по умолчанию"));label(models_label_,*this,utf8("Управление моделями"));configureStudioDialogLabel(models_label_);label(hint_,*this,utf8("Исходное время нот сохраняется при Quantization Off.\nVelocity — fallback, модель не распознаёт динамику."));
         cpu_.addItem("Auto",1);for(unsigned n=1;n<=(std::min)(32U,available_cpu_threads());++n)cpu_.addItem(juce::String(n),static_cast<int>(n+1));cpu_.setSelectedId((std::min)(owner.view.transcriptionCpuThreads,static_cast<int>((std::min)(32U,available_cpu_threads())))+1);
         device_.addItem("CPU",1);device_.setSelectedId(1);device_.setTooltip(utf8("Установленный runtime поддерживает CPU"));
         quantize_.addItem("Off",1);quantize_.addItem("On",2);quantize_.setSelectedId(owner.view.transcriptionQuantize?2:1);
@@ -185,8 +185,8 @@ public:
         cpu_.onChange=save;quantize_.onChange=save;grid_.onChange=save;strength_.onValueChange=save;velocity_.onValueChange=save;compatibility_.onClick=save;grid_.setEnabled(owner.view.transcriptionQuantize);strength_.setEnabled(owner.view.transcriptionQuantize);
         models_.setButtonText(utf8("Открыть →"));models_.onClick=[this]{owner_.openPreferences("Models & Data");};addAndMakeVisible(models_);setSize(700,580);
     }
-    void resized()override{const int x=24,w=getWidth()-x-28,r=getWidth()-220;title_.setBounds(x,24,w,36);performance_.setBounds(x,84,w,24);cpu_label_.setBounds(x,124,w-200,32);cpu_.setBounds(r,124,192,32);device_label_.setBounds(x,172,w-200,32);device_.setBounds(r,172,192,32);compatibility_.setBounds(x,216,w,32);midi_.setBounds(x,272,w,24);quantize_label_.setBounds(x,312,w-200,32);quantize_.setBounds(r,312,192,32);grid_label_.setBounds(x,360,w-200,32);grid_.setBounds(r,360,88,32);strength_.setBounds(r+96,360,96,32);velocity_label_.setBounds(x,408,w-200,32);velocity_.setBounds(r,408,192,32);hint_.setBounds(x,452,w,48);models_label_.setBounds(x,520,w-200,36);models_.setBounds(r,520,192,36);}
-    void paint(juce::Graphics& g)override{g.fillAll(owner_.theme.role(ColourRole::window,panel));g.setColour(owner_.theme.role(ColourRole::border,outline));for(int y:{68,260,508})g.drawHorizontalLine(y,24.f,static_cast<float>(getWidth()-28));}
+    void resized()override{const int x=24,w=getWidth()-x-28,r=getWidth()-220;title_.setBounds(x,12,w,30);performance_.setBounds(x,54,w,24);cpu_label_.setBounds(x,84,w-200,28);cpu_.setBounds(r,84,192,28);device_label_.setBounds(x,120,w-200,28);device_.setBounds(r,120,192,28);compatibility_.setBounds(x,156,w,28);midi_.setBounds(x,202,w,24);quantize_label_.setBounds(x,234,w-200,28);quantize_.setBounds(r,234,192,28);grid_label_.setBounds(x,270,w-200,28);grid_.setBounds(r,270,88,28);strength_.setBounds(r+96,270,96,28);velocity_label_.setBounds(x,306,w-200,28);velocity_.setBounds(r,306,192,28);hint_.setBounds(x,344,w,48);models_label_.setBounds(x,412,w-200,28);models_.setBounds(r,412,192,28);}
+    void paint(juce::Graphics& g)override{g.fillAll(juce::Colour(studioDialogBackground));g.setColour(owner_.theme.role(ColourRole::border,outline));for(int y:{46,194,402})g.drawHorizontalLine(y,24.f,static_cast<float>(getWidth()-28));}
 private:Desktop& owner_;juce::Label title_,performance_,midi_,cpu_label_,device_label_,quantize_label_,grid_label_,velocity_label_,hint_,models_label_;juce::ComboBox cpu_,device_,quantize_,grid_;juce::Slider strength_,velocity_;juce::ToggleButton compatibility_;juce::TextButton models_;
 };
 
@@ -200,9 +200,9 @@ public:
     TranscriptionPanel(Desktop& owner,std::optional<mrs::Id> source,mrs::TranscriptionPlacement placement)
         :owner_(owner),source_(std::move(source)),placement_(std::move(placement)),progress_(owner){
         capture_=owner_.app.services().projects->state();store_=owner_.app.services().projects;
-        label(title_,*this,"Convert to MIDI");title_.setFont(owner.theme.font(22));label(source_label_,*this,utf8("Источник"));label(source_info_,*this,{});label(model_label_,*this,utf8("Модель распознавания"));label(stem_label_,*this,utf8("Инструмент партии · один вариант"));label(hint_,*this,placement_.target_track?utf8("Инструмент ограничивает MIDI-декодирование"):utf8("Распознанные партии появятся после обработки"));label(message_,*this,{});label(selection_count_,*this,{});
+        label(title_,*this,"Convert to MIDI");configureStudioDialogLabel(title_,StudioDialogText::heading);label(source_label_,*this,utf8("Источник"));label(source_info_,*this,{});label(model_label_,*this,utf8("Модель распознавания"));label(stem_label_,*this,utf8("Инструмент партии · один вариант"));label(hint_,*this,placement_.target_track?utf8("Инструмент ограничивает MIDI-декодирование"):utf8("Распознанные партии появятся после обработки"));label(message_,*this,{});label(selection_count_,*this,{});
         model_.addItem("MuScriptor Medium",1);model_.setSelectedId(1);model_.setTitle(utf8("Модель распознавания"));addAndMakeVisible(model_);
-        for(auto* secondary:{&source_label_,&model_label_,&stem_label_,&hint_})secondary->setColour(juce::Label::textColourId,owner.theme.role(ColourRole::muted,secondaryText));source_info_.setFont(owner.theme.font(13));
+        for(auto* secondary:{&source_label_,&model_label_,&stem_label_,&hint_})configureStudioDialogLabel(*secondary,StudioDialogText::secondary);
         int id=1;for(const auto& role:mrs::ace_midi_instruments())stem_.addItem(instrumentName(role.role),id++);stem_.setSelectedId(1);stem_.setTitle(utf8("Инструмент партии"));addAndMakeVisible(stem_);
         // Only exact canonical separation metadata is a safe preselection.
         if(source_)for(const auto& c:owner.project()->clips)if(c.id==*source_)
@@ -225,7 +225,7 @@ public:
         const int w=getWidth(),h=getHeight();title_.setBounds(24,16,w-48,40);const int sourceX=placement_.target_track?24:36,sourceY=placement_.target_track?76:80;source_label_.setBounds(sourceX,sourceY,w-2*sourceX,24);source_info_.setBounds(sourceX,sourceY+28,w-2*sourceX,40);model_label_.setBounds(24,160,w-48,24);model_.setBounds(24,192,w-48,36);stem_label_.setBounds(24,244,w-48,24);stem_.setBounds(24,276,w-48,36);hint_.setBounds(24,placement_.target_track?324:244,w-48,32);
         progress_.setBounds(24,84,w-48,280);selection_count_.setBounds(24,72,w-48,24);parts_.setBounds(24,104,w-48,h-280);all_.setBounds(24,h-160,144,32);none_.setBounds(176,h-160,144,32);place_.setBounds(w-280,h-76,256,36);start_.setBounds(w-248,h-76,224,36);cancel_.setBounds(w-384,h-76,128,36);preferences_.setBounds(24,h-36,w-48,28);message_.setBounds(24,h-124,w-48,36);diagnostics_.setBounds(24,h-76,128,36);
     }
-    void paint(juce::Graphics& g)override{g.fillAll(owner_.theme.role(ColourRole::window,panel));if(!placement_.target_track&&!progress_.isVisible()&&!parts_.isVisible()){g.setColour(owner_.theme.role(ColourRole::panel,surface));g.fillRoundedRectangle(24,72,static_cast<float>(getWidth()-48),80,6);}g.setColour(owner_.theme.role(ColourRole::border,outline));g.drawHorizontalLine(64,24.f,static_cast<float>(getWidth()-24));}
+    void paint(juce::Graphics& g)override{g.fillAll(juce::Colour(studioDialogBackground));if(!placement_.target_track&&!progress_.isVisible()&&!parts_.isVisible()){g.setColour(juce::Colour(studioDialogSection));g.fillRoundedRectangle(24,72,static_cast<float>(getWidth()-48),80,6);}g.setColour(owner_.theme.role(ColourRole::border,outline));g.drawHorizontalLine(64,24.f,static_cast<float>(getWidth()-24));}
 private:
     friend void ::ui::transcriptionSmoke(const juce::File&);
     template<class F>void invoke(F f){try{message_.setText({},juce::dontSendNotification);f();}catch(const std::exception& e){message_.setText(failure(e.what()),juce::dontSendNotification);}update();}
@@ -264,18 +264,18 @@ private:
 };
 class TranscriptionWindow final:public juce::DocumentWindow {
 public:
-    TranscriptionWindow(Desktop& owner,juce::Component* content,const juce::String& title,std::unique_ptr<juce::DocumentWindow>& slot,bool atCursor=false):DocumentWindow(title,owner.theme.role(ColourRole::window,panel),closeButton),slot_(slot){setUsingNativeTitleBar(true);setLookAndFeel(&owner.theme);setContentOwned(content,true);setResizable(false,false);centreAroundComponent(&owner,getWidth(),getHeight());if(atCursor){const auto p=juce::Desktop::getMousePosition();if(auto* display=juce::Desktop::getInstance().getDisplays().getDisplayForPoint(p.toFloat()))setBounds(getBounds().withPosition(p).constrainedWithin(display->userBounds.toNearestInt()));}setVisible(true);applyGraphiteWindowCaption(*this);}
+    TranscriptionWindow(Desktop& owner,juce::Component* content,const juce::String& title,std::unique_ptr<juce::DocumentWindow>& slot,std::optional<juce::Point<int>> popupPoint={}):DocumentWindow(title,owner.theme.role(ColourRole::window,panel),closeButton),slot_(slot){setUsingNativeTitleBar(true);setLookAndFeel(&owner.theme);setContentOwned(content,true);setResizable(false,false);centreAroundComponent(&owner,getWidth(),getHeight());if(popupPoint){const auto p=*popupPoint;if(auto* display=juce::Desktop::getInstance().getDisplays().getDisplayForPoint(p.toFloat()))setBounds(getBounds().withPosition(p).constrainedWithin(display->userBounds.toNearestInt()));}setVisible(true);applyGraphiteWindowCaption(*this);}
     ~TranscriptionWindow()override{clearContentComponent();setLookAndFeel(nullptr);}
     void closeButtonPressed()override{slot_.reset();}
 private:std::unique_ptr<juce::DocumentWindow>& slot_;
 };
 }
-void showTranscription(Desktop& owner,std::optional<mrs::Id> source,mrs::TranscriptionPlacement placement){
+void showTranscription(Desktop& owner,std::optional<mrs::Id> source,mrs::TranscriptionPlacement placement,std::optional<juce::Point<int>> popupPoint){
     if(owner.standaloneLive)return;
     if(owner.transcriptionWindow){const auto state=owner.app.transcription_status().state;if(busy(state)||preview(state)){owner.transcriptionWindow->toFront(true);return;}owner.transcriptionWindow.reset();}
     if(!source)for(const auto& c:owner.project()->clips)if(!c.midi&&owner.selectedClips.contains(c.id.value)){source=c.id;break;}
     if(!owner.transcriptionSetup)owner.transcriptionSetup=setup();
-    owner.transcriptionWindow=std::make_unique<TranscriptionWindow>(owner,new TranscriptionPanel(owner,std::move(source),placement),"Audio-to-MIDI",owner.transcriptionWindow,placement.target_track.has_value());
+    owner.transcriptionWindow=std::make_unique<TranscriptionWindow>(owner,new TranscriptionPanel(owner,std::move(source),placement),"Audio-to-MIDI",owner.transcriptionWindow,popupPoint?popupPoint:placement.target_track?std::optional<juce::Point<int>>{juce::Desktop::getMousePosition()}:std::nullopt);
 }
 std::unique_ptr<juce::Component> makeTranscriptionPreferencesPage(Desktop& owner){return std::make_unique<TranscriptionPreferences>(owner);}
 void showTranscriptionPreferences(Desktop& owner){if(!owner.standaloneLive)owner.openPreferences("Audio-to-MIDI");}

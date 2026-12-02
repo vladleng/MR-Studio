@@ -942,7 +942,8 @@ void Desktop::freezeSelection(){
     modes.addSeparator();
     modes.addItem(3,"Cancel");
     juce::Component::SafePointer<Desktop> safe(this);
-    modes.showMenuAsync(juce::PopupMenu::Options().withMousePosition(),[safe,modeTargets=std::move(targets)](int choice){
+    if(!standaloneLive)modes.setLookAndFeel(&theme);
+    modes.showMenuAsync(studioPopupOptions(),[safe,modeTargets=std::move(targets)](int choice){
         if(!safe||(choice!=1&&choice!=2))return;
         const auto mode=choice==2?mrs::FreezeMode::with_inserts:mrs::FreezeMode::instrument_only;
         if(modeTargets.size()==1)safe->startFreeze(modeTargets.front(),mode);
@@ -2949,7 +2950,7 @@ void Arrangement::mouseUp(const juce::MouseEvent& e){
     if(transcriptionDrop&&drag&&dragTrack){
         const auto clip=drag->id;const auto baseline=dragGroup.front();auto placement=transcriptionRange(clip);placement.target_track=dragTrack;placement.position=sampleAt(e.position.x);
         const auto p=owner.project();const auto row=trackAt(e.position.y);const bool valid=e.x>=left&&row>=0&&row<static_cast<int>(p->tracks.size())&&p->tracks[static_cast<std::size_t>(row)].id==*dragTrack;
-        cancelGesture();if(valid)owner.run([&]{const auto current=std::find_if(p->clips.begin(),p->clips.end(),[&](const auto& c){return c.id==clip;});if(current==p->clips.end()||*current!=baseline)throw std::runtime_error("Source clip changed; retry conversion");showTranscription(owner,clip,placement);});return;
+        cancelGesture();if(valid)owner.run([&]{const auto current=std::find_if(p->clips.begin(),p->clips.end(),[&](const auto& c){return c.id==clip;});if(current==p->clips.end()||*current!=baseline)throw std::runtime_error("Source clip changed; retry conversion");showTranscription(owner,clip,placement,e.getScreenPosition());});return;
     }
 #endif
 

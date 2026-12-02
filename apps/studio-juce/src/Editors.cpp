@@ -583,7 +583,7 @@ public:
     }
     void resized() override{devices.setBounds(180,20,470,28);rate.setBounds(180,62,180,28);buffer.setBounds(470,62,180,28);inputs.setBounds(180,110,470,28);outputs.setBounds(180,155,470,28);connect.setBounds(20,205,130,30);disconnect.setBounds(160,205,130,30);panelButton.setBounds(300,205,150,30);
         reconnect.setBounds(20,248,450,28);workers.setBounds(555,248,95,28);processBuffer.setBounds(180,290,180,28);profiles.setBounds(180,334,300,28);load.setBounds(490,334,70,28);remove.setBounds(570,334,80,28);profileName.setBounds(180,374,300,28);save.setBounds(490,374,160,28);}
-    void paint(juce::Graphics& g) override{g.fillAll(juce::Colour(background));g.setColour(juce::Colours::whitesmoke);g.setFont(Theme::detailFont());
+    void paint(juce::Graphics& g) override{g.fillAll(juce::Colour(owner.standaloneLive?background:studioDialogBackground));g.setColour(juce::Colours::whitesmoke);g.setFont(owner.standaloneLive?Theme::detailFont():HomeDesign::projectPathFont());
         g.drawText("Device",20,20,150,28,juce::Justification::left);g.drawText("Sample rate",20,62,150,28,juce::Justification::left);g.drawText("Device buf",380,62,85,28,juce::Justification::left);g.drawText("Inputs (1,2...)",20,110,150,28,juce::Justification::left);g.drawText("Outputs (1,2...)",20,155,150,28,juce::Justification::left);
         g.drawText("Workers",480,248,75,28,juce::Justification::left);g.drawText("Process Buffer",20,290,150,28,juce::Justification::left);g.drawText("Playback ahead; live/shared DSP direct.",370,290,280,28,juce::Justification::left);g.drawText("Saved profiles",20,334,150,28,juce::Justification::left);g.drawText("Profile name",20,374,150,28,juce::Justification::left);
         g.drawText("Load stages settings; Connect activates audio. Profiles support one monitor input.",20,426,640,26,juce::Justification::left);g.drawText("Empty inputs = playback only. Device rate must match project rate.",20,456,640,26,juce::Justification::left);
@@ -665,8 +665,8 @@ namespace {
 class PreferenceUtilityPage final : public juce::Component {
 public:
     PreferenceUtilityPage(Desktop& desktop,const juce::String& name):owner(desktop){
-        title.setText(name,juce::dontSendNotification);title.setFont(owner.theme.font(22));addAndMakeVisible(title);
-        note.setJustificationType(juce::Justification::topLeft);addAndMakeVisible(note);
+        title.setText(name,juce::dontSendNotification);configureStudioDialogLabel(title,StudioDialogText::heading);addAndMakeVisible(title);
+        configureStudioDialogLabel(note,StudioDialogText::secondary);note.setJustificationType(juce::Justification::topLeft);addAndMakeVisible(note);
         if(name=="MIDI"){
             toggle("Follow playhead",owner.view.midiFollowPlayhead,[this](bool v){owner.view.midiFollowPlayhead=v;owner.syncMidiEditorTools();owner.saveSettings();});
             toggle("Resume playback from stop position",owner.view.midiResumePlayback,[this](bool v){owner.view.midiResumePlayback=v;owner.syncMidiEditorTools();owner.saveSettings();});
@@ -714,15 +714,15 @@ public:
         }
     }
     void resized()override{
-        const int w=getWidth();title.setBounds(24,24,w-48,36);
-        int y=84;for(auto& row:rows){row.label->setBounds(24,y,w-280,32);row.control->setBounds(w-244,y,220,32);y+=52;}
-        note.setBounds(24,y+12,w-48,64);
+        const int w=getWidth();title.setBounds(18,12,w-36,30);
+        int y=56;for(auto& row:rows){row.label->setBounds(18,y,w-256,28);row.control->setBounds(w-230,y,212,28);y+=38;}
+        note.setBounds(18,y+8,w-36,64);
     }
-    void paint(juce::Graphics& g)override{g.fillAll(owner.theme.role(ColourRole::window,panel));g.setColour(owner.theme.role(ColourRole::border,outline));g.drawHorizontalLine(68,24.f,static_cast<float>(getWidth()-24));}
+    void paint(juce::Graphics& g)override{g.fillAll(juce::Colour(studioDialogBackground));g.setColour(juce::Colour(separatorColour));g.drawHorizontalLine(46,18.f,static_cast<float>(getWidth()-18));}
 private:
     struct Row{std::unique_ptr<juce::Label> label;std::unique_ptr<juce::Component> control;};
     template<class Control> Control& addRow(const juce::String& text,std::unique_ptr<Control> control){
-        auto caption=std::make_unique<juce::Label>();caption->setText(text,juce::dontSendNotification);caption->setFont(owner.theme.font(13));
+        auto caption=std::make_unique<juce::Label>();caption->setText(text,juce::dontSendNotification);configureStudioDialogLabel(*caption);
         auto* result=control.get();control->setTitle(text);addAndMakeVisible(*caption);addAndMakeVisible(*control);
         rows.push_back({std::move(caption),std::move(control)});return *result;
     }
@@ -750,7 +750,7 @@ public:
 #if defined(MRS_TRANSCRIPTION_UI) || defined(MRS_SEPARATION_UI)
         addPage("Models & Data");
 #endif
-        setSize(920,640);select(requested.isNotEmpty()?requested:owner.view.preferencesPage);
+        setSize(880,580);select(requested.isNotEmpty()?requested:owner.view.preferencesPage);
     }
     void select(const juce::String& requested){
         auto it=std::find_if(pages.begin(),pages.end(),[&](const auto& p){return p.name==requested;});
@@ -768,11 +768,11 @@ public:
         resized();
     }
     void resized()override{
-        int y=24;for(auto& page:pages){page.button->setBounds(12,y,176,36);y+=42;if(page.content)page.content->setBounds(202,12,getWidth()-214,getHeight()-24);}
+        int y=14;for(auto& page:pages){page.button->setBounds(10,y,168,30);y+=36;if(page.content)page.content->setBounds(190,8,getWidth()-200,getHeight()-16);}
     }
     void paint(juce::Graphics& g)override{
-        g.fillAll(owner.theme.role(ColourRole::window,panel));g.setColour(owner.theme.role(ColourRole::panel,surface));
-        g.fillRoundedRectangle(4.f,8.f,192.f,static_cast<float>(getHeight()-16),6.f);
+        g.fillAll(juce::Colour(studioDialogBackground));g.setColour(juce::Colour(studioDialogSection));
+        g.fillRoundedRectangle(4.f,6.f,180.f,static_cast<float>(getHeight()-12),6.f);
     }
 private:
     struct Page{juce::String name;std::unique_ptr<juce::TextButton> button;std::unique_ptr<juce::Component> content;};
