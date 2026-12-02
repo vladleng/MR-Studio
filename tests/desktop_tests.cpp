@@ -536,6 +536,69 @@ void offline_export() {
     CHECK(app.export_master(0,8,{sink}).completed);
     CHECK(data.size()==16&&std::all_of(data.begin(),data.end(),[](float value){return value==0.f;}));
 }
+void audio_freeze() {
+    for(const auto mode:{FreezeMode::instrument_only,FreezeMode::with_inserts}){
+        Directory dir;const auto file=dir.path/"source.wav";wav(file,2,48000);
+        Application app;app.import_wav(file);
+        const auto track=app.snapshot().project.tracks.front().id;
+        app.set_track_color(track,0xC05533u);
+        const auto input=app.snapshot().project.clips.front();
+        app.set_clip_colors({input.id},0x1166AAu);
+        app.set_clip_fades(app.snapshot().project.clips.front(),32,128,FadeCurves{-40,20});
+        NativeInsert gain;gain.id=new_id();gain.gain=.5f;app.set_inserts(track,{gain});
+        NativeInsert master;master.id=new_id();master.gain=.6f;app.set_inserts(std::nullopt,{master});
+        app.connect(std::make_unique<ManualDevice>(),{0,48000,128,{}, {0,1}});
+        const auto before=app.snapshot().project;
+        const auto length=before.clips.front().length;
+        const auto render=[&]{std::vector<float> output;
+            CHECK(app.export_master(0,length,{[&](std::span<const float> block){output.insert(output.end(),block.begin(),block.end());}}).completed);
+            return output;
+        };
+        const auto baseline=render();
+        CHECK(std::any_of(baseline.begin(),baseline.end(),[](float sample){return sample!=0.f;}));
+        auto cancelled=app.prepare_instrument_freeze(track,mode);
+        app.finish_instrument_freeze(cancelled,false);
+        CHECK(app.snapshot().project==before&&app.audio_running());
+        const auto generation=app.insert_generation();
+        auto plan=app.prepare_instrument_freeze(track,mode);CHECK(plan->render().completed);
+        app.finish_instrument_freeze(plan,true);
+        const auto frozen=app.snapshot().project;
+        const auto* record=frozen.freeze_for(track);
+        const bool baked=mode==FreezeMode::with_inserts;
+        CHECK(record&&record->mode==mode&&record->originals==before.clips);
+        CHECK(frozen.clips.front().color==0xC05533u&&frozen.clips.front().fade_in==0&&frozen.clips.front().fade_out==0);
+        CHECK(frozen.tracks.front().inserts.size()==(baked?0u:1u)&&record->inserts.size()==(baked?1u:0u));
+        const auto after=render();
+        CHECK(after.size()==baseline.size());
+        for(std::size_t i=0;i<after.size();++i)CHECK(std::abs(after[i]-baseline[i])<1e-6f);
+        rejects([&]{app.connect(std::make_unique<ManualDevice>(),{0,48000,128,{}, {0}});});
+        CHECK(app.audio_running());
+        CHECK(app.undo()&&app.snapshot().project==before);
+        CHECK(app.redo()&&app.snapshot().project==frozen);
+        if(!baked)CHECK(app.insert_generation()==generation);
+        app.save_project(dir.path/"first"/"Audio.mrsproject");
+        const auto relocated=dir.path/"second"/"Audio.mrsproject";
+        app.save_project(relocated);
+        const auto saved=persistence::load_project(relocated).project;
+        const auto& original=saved.freeze_for(track)->originals.front();
+        CHECK(original.color==0x1166AAu&&original.fade_curves==before.clips.front().fade_curves);
+        for(const auto& key:{saved.clips.front().source,original.source}){
+            const auto media=std::filesystem::path(std::u8string(key.begin(),key.end()));
+            CHECK(media.is_relative()&&*media.begin()=="Media"&&std::filesystem::exists(relocated.parent_path()/media));
+        }
+        Application reopened;reopened.open_project(relocated);
+        CHECK(reopened.snapshot().project.clips.front().color==0xC05533u);
+        reopened.unfreeze_instrument(track);
+        CHECK(reopened.snapshot().project.clips==std::vector<Clip>{original});
+        CHECK(reopened.snapshot().project.tracks.front().inserts==before.tracks.front().inserts);
+        const auto& key=saved.clips.front().source;
+        const auto frozen_media=relocated.parent_path()/std::filesystem::path(std::u8string(key.begin(),key.end()));
+        CHECK(std::filesystem::remove(frozen_media));
+        Application recovered;recovered.open_project(relocated);
+        CHECK(!recovered.snapshot().project.freeze_for(track));
+        CHECK(recovered.snapshot().project.clips==std::vector<Clip>{original});
+    }
+}
 void offline_worker_export() {
     Directory dir;const auto file=dir.path/"worker.wav";wav(file,2,48000);
     Application app;app.import_wav(file);
@@ -1737,7 +1800,7 @@ int main(int argc, char** argv) {
         if(name=="chords"){chords();std::cout<<"PASS desktop chords\n";return 0;}
         if(name=="markers"){markers();std::cout<<"PASS desktop markers\n";return 0;}
         if(name=="cab_combo")cab_combo();else if(name=="cab_collection")cab_collection();else if(name=="reverb")reverb();else if(name=="cab_ir")cab_ir();else if (name == "inserts") inserts(); else if (name == "multi_input") multi_input(); else if (name == "hardware") hardware(); else if (name == "offline_export") {offline_export();offline_external_ir();offline_wav_file();offline_worker_export();offline_stem_plan();offline_stem_wavs();} else if (name == "profiles") profiles(); else if (name == "sends") sends(); else if (name == "buses") buses(); else if (name == "mixer") mixer(); else if (name == "workspaces") workspaces(); else if (name == "transport") transport();
-        else if (name == "files") files(); else if (name == "freeze_recovery") freeze_recovery(); else if (name == "assets") assets();
+        else if (name == "files") files(); else if (name == "freeze_recovery") freeze_recovery(); else if(name=="audio_freeze") audio_freeze(); else if (name == "assets") assets();
         else if (name == "mono_route") mono_route(); else if (name == "audio") audio_settings(); else if (name == "config") config(); else if (name == "arrangement") arrangement(); else if (name == "waveform") waveform(); else if (name == "nonplaying_edits") nonplaying_edits(); else if (name == "streaming") streaming(); else if (name == "clip_edits") clip_edits(); else if (name == "recording") recording(); else if (name == "project_folders") project_folders(); else throw std::runtime_error("unknown suite");
         std::cout << "PASS desktop " << name << '\n'; return 0;
     } catch (const std::exception& e) { std::cerr << "FAIL: " << e.what() << '\n'; return 1; }

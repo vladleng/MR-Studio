@@ -129,9 +129,10 @@ std::string serialize(const Project& p) {
         std::any_of(p.separation_results.begin(),p.separation_results.end(),has_curve);
     const bool has_freeze=!p.instrument_freezes.empty();
     // Records written before 42 stored the instrument only and had no mode field.
-    const bool freeze_chain=std::any_of(p.instrument_freezes.begin(),p.instrument_freezes.end(),[](const auto& f){return f.mode==FreezeMode::with_inserts;});
+    const bool audio_freeze=std::any_of(p.instrument_freezes.begin(),p.instrument_freezes.end(),[](const auto& f){return !f.originals.front().midi;});
+    const bool freeze_chain=audio_freeze||std::any_of(p.instrument_freezes.begin(),p.instrument_freezes.end(),[](const auto& f){return f.mode==FreezeMode::with_inserts;});
     const bool wire40=fade_curves||has_freeze;
-    out << "MRS_CORE_SNAPSHOT " << (has_freeze ? (freeze_chain ? 42 : 41) : fade_curves ? 40 : clip_mute ? 39 : note_color_views ? 38 : drum_views ? 37 : drum_maps ? 36 : !p.transcription_results.empty()?35:p.separation_results.empty()?32:std::all_of(p.separation_results.begin(),p.separation_results.end(),legacy_separation)?33:34) << '\n';
+    out << "MRS_CORE_SNAPSHOT " << (has_freeze ? (audio_freeze ? 43 : freeze_chain ? 42 : 41) : fade_curves ? 40 : clip_mute ? 39 : note_color_views ? 38 : drum_views ? 37 : drum_maps ? 36 : !p.transcription_results.empty()?35:p.separation_results.empty()?32:std::all_of(p.separation_results.begin(),p.separation_results.end(),legacy_separation)?33:34) << '\n';
     out << "PROJECT " << std::quoted(p.id.value) << ' ' << std::quoted(p.title) << ' '
         << std::quoted(p.artist) << ' ' << p.sample_rate << '\n';
     section(out, "TEMPOS", p.time.tempos);
@@ -229,7 +230,7 @@ std::string serialize(const Project& p) {
             if(freeze_chain)out<<' '<<static_cast<int>(f.mode);
             out<<'\n';
             write_inserts(out,f.inserts);
-            section(out,"ORIGINAL_MIDI",f.originals);
+            section(out,f.originals.front().midi?"ORIGINAL_MIDI":"ORIGINAL_AUDIO",f.originals);
             for(const auto& clip:f.originals)write_clip(out,clip,true,true);
         }
     }
@@ -470,11 +471,18 @@ Project deserialize(std::string_view bytes) {
             if(input_version>=42){int mode{};in>>mode;check_stream(in);if(mode<1||mode>2)throw std::invalid_argument("Invalid freeze mode");f.mode=static_cast<FreezeMode>(mode);}
             check_stream(in);
             auto slots=read_inserts(in,input_version);
-            if(slots.empty()||(input_version<42&&slots.size()!=1))throw std::invalid_argument("Invalid frozen instrument slot");
+            if((input_version<43&&slots.empty())||(input_version<42&&slots.size()!=1))throw std::invalid_argument("Invalid frozen instrument slot");
             f.inserts=std::move(slots);
-            tag(in,"ORIGINAL_MIDI");const auto originals=count(in);
+            std::string kind;in>>kind;check_stream(in);
+            const bool midi=kind=="ORIGINAL_MIDI";
+            if(!midi&&(input_version<43||kind!="ORIGINAL_AUDIO"))throw std::invalid_argument("Invalid original Freeze clip section");
+            const auto originals=count(in);
             if(originals==0||originals>4096)throw std::invalid_argument("Invalid frozen clip count");
-            for(std::size_t j=0;j<originals;++j)f.originals.push_back(read_clip(in,input_version));
+            for(std::size_t j=0;j<originals;++j){
+                auto clip=read_clip(in,input_version);
+                if(clip.midi.has_value()!=midi)throw std::invalid_argument("Invalid original Freeze clip type");
+                f.originals.push_back(std::move(clip));
+            }
             p.instrument_freezes.push_back(std::move(f));
         }
         in>>ending;check_stream(in);

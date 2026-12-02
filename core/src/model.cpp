@@ -230,12 +230,9 @@ void Project::validate() const {
     std::unordered_map<std::string,const InstrumentFreeze*> frozen;
     for(const auto& freeze:instrument_freezes){
         require(frozen.emplace(freeze.track.value,&freeze).second,"Duplicate instrument freeze");
-        require(!freeze.inserts.empty()&&freeze.inserts.front().kind==InsertKind::vst3&&!freeze.inserts.front().bypass,"Invalid frozen instrument");
-        require(freeze.inserts.size()<=8,"frozen insert chain supports up to eight effects");
-        require(freeze.mode!=FreezeMode::instrument_only||freeze.inserts.size()==1,"Invalid frozen insert chain mode");
-        require(!freeze.originals.empty()&&freeze.originals.size()<=4096,"Invalid frozen MIDI clips");
-        for(const auto& insert:freeze.inserts){insert.validate();add_id(insert.id);}
-        require((insert_count+=freeze.inserts.size())<=32,"project supports up to 32 native inserts");
+        require(!freeze.originals.empty()&&freeze.originals.size()<=4096,"Invalid original Freeze clips");
+        require(freeze.mode==FreezeMode::instrument_only||freeze.mode==FreezeMode::with_inserts,"Invalid Freeze mode");
+        inserts(freeze.inserts);
     }
     std::unordered_set<std::string> track_ids;
     for (const auto& track : tracks) {
@@ -258,8 +255,17 @@ void Project::validate() const {
             require(track.kind == TrackKind::instrument, "drum map requires an instrument track");
             track.drum_map->validate();
         }
-        if(frozen.contains(track.id.value))
-            require(track.kind==TrackKind::instrument&&track.inserts.size()<8&&track.midi_output.empty(),"Unfreeze before changing the instrument configuration");
+        if(const auto saved=frozen.find(track.id.value);saved!=frozen.end()){
+            const auto& bake=*saved->second;
+            const bool instrument=track.kind==TrackKind::instrument;
+            require((instrument||track.kind==TrackKind::audio)&&track.midi_output.empty()&&!track.input_monitor,
+                    "Unfreeze before changing the track configuration");
+            require(track.inserts.size()+bake.inserts.size()<=8,"Frozen and live inserts exceed track capacity");
+            require(instrument?(!bake.inserts.empty()&&bake.inserts.front().kind==InsertKind::vst3&&!bake.inserts.front().bypass):true,
+                    "Invalid frozen instrument");
+            if(bake.mode==FreezeMode::with_inserts)require(!bake.inserts.empty()&&track.inserts.empty(),"Unfreeze before editing the baked insert chain");
+            else require(bake.inserts.size()==(instrument?1u:0u),"Invalid frozen insert chain for this track");
+        }
         else
             require(track.kind!=TrackKind::instrument || track.inserts.empty() || track.inserts.front().kind==InsertKind::vst3,"instrument must be the first VST3 insert");
         require(!track.folder || folder_by_id.contains(track.folder->value), "missing track folder");
@@ -346,12 +352,9 @@ void Project::validate() const {
         require(std::any_of(clips.begin(),clips.end(),[&](const auto& c){return c.track==f.track&&c.id==f.rendered_clip;}),
                 "Unfreeze before deleting the rendered clip");
         const auto track=std::find_if(tracks.begin(),tracks.end(),[&](const auto& t){return t.id==f.track;});
-        require(track!=tracks.end()&&track->kind==TrackKind::instrument,"Invalid frozen instrument track");
-        // A baked chain lives only in the freeze record; keeping a live copy would
-        // process the track twice.
-        if(f.mode==FreezeMode::with_inserts)require(track->inserts.empty(),"Unfreeze before editing the baked insert chain");
+        require(track!=tracks.end(),"Missing Freeze track");
         for(const auto& clip:f.originals){
-            require(clip.track==f.track&&clip.midi.has_value(),"Invalid original frozen MIDI clip");
+            require(clip.track==f.track&&clip.midi.has_value()==(track->kind==TrackKind::instrument),"Invalid original Freeze clip");
             validate_clip(clip);
         }
     }

@@ -74,8 +74,8 @@ void Application::set_stretch_workers(unsigned workers){
 void Application::retry_stretch(){
     require_not_playing();stretch_checked_revision_=~std::uint64_t{};poll_stretch();
 }
-bool Application::stretch_ready(bool check_source){
-    for(const auto& c:services_.projects->state().project->clips)if(!c.midi&&processed(c)){
+bool Application::stretch_ready(bool check_source,const Id* track){
+    for(const auto& c:services_.projects->state().project->clips)if((!track||c.track==*track)&&!c.midi&&processed(c)){
         if(stretch_publication_failed_)return false;
         const auto source=asset(c.source);
         const auto entry=stretch_cache_.find(audio::stretch_cache_key(*source,c,clip_stretch_backend(c)));

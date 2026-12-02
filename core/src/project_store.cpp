@@ -98,11 +98,18 @@ void SetInserts::apply(Project& project) const {
 }
 void FreezeInstrument::apply(Project& project) const {
     const auto track=std::find_if(project.tracks.begin(),project.tracks.end(),[&](const auto& t){return t.id==rendered_.track;});
-    if(track==project.tracks.end()||track->kind!=TrackKind::instrument||project.freeze_for(track->id)||
-       track->inserts.empty()||track->inserts.front().kind!=InsertKind::vst3||track->inserts.front().bypass||
-       captured_.empty()||captured_.front().kind!=InsertKind::vst3||captured_.front().bypass||
-       captured_.size()>track->inserts.size()||!track->midi_output.empty())
-        throw std::invalid_argument("Instrument changed or cannot be frozen");
+    if(track==project.tracks.end()||project.freeze_for(track->id)||
+       (track->kind!=TrackKind::instrument&&track->kind!=TrackKind::audio)||
+       (mode_!=FreezeMode::instrument_only&&mode_!=FreezeMode::with_inserts))
+        throw std::invalid_argument("Track changed or cannot be frozen");
+    const bool instrument=track->kind==TrackKind::instrument;
+    if(instrument&&(track->inserts.empty()||track->inserts.front().kind!=InsertKind::vst3||
+                   track->inserts.front().bypass||!track->midi_output.empty()))
+        throw std::invalid_argument("Freeze requires an active VST3 instrument without external MIDI output");
+    if(!instrument&&track->input_monitor)throw std::invalid_argument("Turn off input monitoring before Freeze");
+    const auto count=mode_==FreezeMode::with_inserts?track->inserts.size():instrument?std::size_t{1}:std::size_t{0};
+    if(captured_.size()!=count||(mode_==FreezeMode::with_inserts&&count==0))
+        throw std::invalid_argument("Freeze requires the complete chain for the selected mode");
     // The captured chain must still be the live chain of this track. Plugin state
     // blobs may differ (they come from the runtime), so identity is compared.
     for(std::size_t i=0;i<captured_.size();++i){
@@ -111,17 +118,19 @@ void FreezeInstrument::apply(Project& project) const {
            captured_[i].plugin_path!=live.plugin_path||captured_[i].class_id!=live.class_id)
             throw std::invalid_argument("Instrument changed or cannot be frozen");
     }
-    if(mode_==FreezeMode::instrument_only&&captured_.size()!=1)
-        throw std::invalid_argument("Instrument Freeze without inserts captures the instrument only");
     InstrumentFreeze freeze{track->id,rendered_.id,rendered_.start,rendered_.length,mode_,captured_,{}};
     for(const auto& clip:project.clips)if(clip.track==track->id){
-        if(!clip.midi)throw std::invalid_argument("Freeze does not support audio clips on this instrument track");
+        if(clip.midi.has_value()!=instrument)throw std::invalid_argument("Freeze does not support mixed MIDI and audio on this track");
+        if(!instrument&&std::any_of(project.ara_bindings.begin(),project.ara_bindings.end(),[&](const auto& b){return b.source==clip.source;}))
+            throw std::invalid_argument("Freeze does not support clips with ARA bindings");
         freeze.originals.push_back(clip);
     }
-    if(freeze.originals.empty())throw std::invalid_argument("Freeze requires MIDI clips");
-    if(mode_==FreezeMode::with_inserts)track->inserts.clear();else track->inserts.erase(track->inserts.begin());
+    if(freeze.originals.empty())throw std::invalid_argument("Freeze requires clips on this track");
+    track->inserts.erase(track->inserts.begin(),track->inserts.begin()+static_cast<std::ptrdiff_t>(count));
     std::erase_if(project.clips,[&](const auto& clip){return clip.track==track->id;});
-    project.clips.push_back(rendered_);
+    auto rendered=rendered_;
+    rendered.color=track->color;
+    project.clips.push_back(std::move(rendered));
     project.instrument_freezes.push_back(std::move(freeze));
 }
 std::optional<Project> FreezeInstrument::undo_baseline(const Project& original) const {
@@ -137,8 +146,8 @@ std::optional<Project> FreezeInstrument::undo_baseline(const Project& original) 
 void UnfreezeInstrument::apply(Project& project) const {
     const auto freeze=std::find_if(project.instrument_freezes.begin(),project.instrument_freezes.end(),[&](const auto& f){return f.track==track_;});
     const auto track=std::find_if(project.tracks.begin(),project.tracks.end(),[&](const auto& t){return t.id==track_;});
-    if(freeze==project.instrument_freezes.end()||track==project.tracks.end()||freeze->inserts.empty())
-        throw std::invalid_argument("Instrument is not frozen");
+    if(freeze==project.instrument_freezes.end()||track==project.tracks.end())
+        throw std::invalid_argument("Track is not frozen");
     track->inserts.insert(track->inserts.begin(),freeze->inserts.begin(),freeze->inserts.end());
     std::erase_if(project.clips,[&](const auto& clip){return clip.id==freeze->rendered_clip;});
     project.clips.insert(project.clips.end(),freeze->originals.begin(),freeze->originals.end());

@@ -144,7 +144,7 @@ public:
         std::vector<NativeInsert> inserts_;
         FreezeMode mode_{FreezeMode::instrument_only};
         Sample start_{},length_{};
-        bool completed_{}, keep_file_{};
+        bool completed_{}, keep_file_{}, check_tail_{};
     };
     // Prepare/finish on the control owner; join render before calling finish.
     std::shared_ptr<PreparedInstrumentFreeze> prepare_instrument_freeze(const Id&,FreezeMode=FreezeMode::instrument_only);
@@ -617,7 +617,7 @@ private:
     std::uint64_t stretch_checked_revision_{~std::uint64_t{}};
     void poll_stretch();
     void stop_stretch();
-    bool stretch_ready(bool check_source=false);
+    bool stretch_ready(bool check_source=false,const Id* track=nullptr);
     std::shared_ptr<const audio::AudioData> clip_audio(const Clip&,std::shared_ptr<const audio::AudioData>);
     // Runtime source aliases preserve ProjectStore Undo while archives use Media/... paths.
     std::map<std::string,std::filesystem::path> owned_media_;
