@@ -39,7 +39,9 @@ class StudioAlertWindow : public juce::AlertWindow {
 public:
     StudioAlertWindow(Desktop& owner,const juce::String& title,const juce::String& message,juce::MessageBoxIconType icon)
         :juce::AlertWindow(title,message,icon,&owner){
-        if(owner.assetSkin()){
+        if(!owner.standaloneLive){
+            setLookAndFeel(&dialogTheme);
+        }else if(owner.assetSkin()){
             auto tokens=DesignTokens::target();tokens.colours[static_cast<std::size_t>(ColourRole::raised)]=ConceptSkin::channelButton;
             dialogTheme.applyPreview(tokens);
             dialogTheme.setColour(juce::AlertWindow::backgroundColourId,tokens.colour(ColourRole::window));
@@ -51,7 +53,20 @@ public:
     }
     ~StudioAlertWindow() override {setLookAndFeel(nullptr);}
 private:
-    Theme dialogTheme;
+    Theme dialogTheme{true};
+};
+// Own the scoped theme for the entire progress-window lifetime, including cancel.
+class StudioFreezeProgressWindow : public juce::ThreadWithProgressWindow {
+public:
+    StudioFreezeProgressWindow(Desktop& owner,const juce::String& title)
+        :juce::ThreadWithProgressWindow(title,true,true),dialogTheme(!owner.standaloneLive){
+        if(!owner.standaloneLive)if(auto* alert=getAlertWindow()){
+            alert->setLookAndFeel(&dialogTheme);
+            for(auto* child:alert->getChildren())if(auto* bar=dynamic_cast<juce::ProgressBar*>(child))configureStudioProgressBar(*bar);
+        }
+    }
+    ~StudioFreezeProgressWindow() override{if(auto* alert=getAlertWindow())alert->setLookAndFeel(nullptr);}
+private:Theme dialogTheme;
 };
 juce::String label(const std::string& s){return juce::String::fromUTF8(s.c_str());}
 #if defined(MRS_PROJECT_IMPORT_UI)
@@ -876,13 +891,13 @@ void Desktop::startFreeze(mrs::Id target,mrs::FreezeMode mode){
     catch(const std::exception& e){message=label(e.what());repaint();return;}
     // The worker renders the immutable plan; finish runs on this control thread
     // in threadComplete, exactly once, also after cancellation or failure.
-    struct Render final:public juce::ThreadWithProgressWindow {
+    struct Render final:public StudioFreezeProgressWindow {
         juce::Component::SafePointer<Desktop> owner;
         std::shared_ptr<mrs::desktop::Application::PreparedInstrumentFreeze> plan;
         std::string error;
         bool completed{};
         Render(Desktop& desktop,std::shared_ptr<mrs::desktop::Application::PreparedInstrumentFreeze> shared,mrs::FreezeMode mode)
-            :juce::ThreadWithProgressWindow(mode==mrs::FreezeMode::with_inserts?"Freezing track and inserts":"Freezing track",true,true),
+            :StudioFreezeProgressWindow(desktop,mode==mrs::FreezeMode::with_inserts?"Freezing track and inserts":"Freezing track"),
              owner(&desktop),plan(std::move(shared)){
             setStatusMessage(mode==mrs::FreezeMode::with_inserts?
                 "Rendering the track through its insert chain, including the release tail...":
@@ -957,13 +972,13 @@ void Desktop::startFreezeBatch(std::vector<mrs::Id> targets,mrs::FreezeMode mode
     catch(const std::exception& e){message=label(e.what());repaint();return;}
     // One worker renders every staged track in order; finish publishes the
     // whole batch as one Undo entry, or discards it when cancelled.
-    struct Render final:public juce::ThreadWithProgressWindow {
+    struct Render final:public StudioFreezeProgressWindow {
         juce::Component::SafePointer<Desktop> owner;
         std::shared_ptr<mrs::desktop::Application::PreparedFreezeBatch> batch;
         std::string error;
         bool completed{};
         Render(Desktop& desktop,std::shared_ptr<mrs::desktop::Application::PreparedFreezeBatch> shared)
-            :juce::ThreadWithProgressWindow("Freezing selected tracks",true,true),owner(&desktop),batch(std::move(shared)){
+            :StudioFreezeProgressWindow(desktop,"Freezing selected tracks"),owner(&desktop),batch(std::move(shared)){
             setStatusMessage("Rendering selected tracks...");
         }
         void run()override{
@@ -3332,7 +3347,8 @@ void browserDialogSmoke(Desktop& owner){
         StudioAlertWindow dialog(owner,"MR Studio / project name","",juce::MessageBoxIconType::NoIcon);
         dialog.addTextEditor("value",juce::String::fromUTF8("Название проекта"));dialog.addButton("OK",1,juce::KeyPress(juce::KeyPress::returnKey));dialog.addButton("Cancel",0,juce::KeyPress(juce::KeyPress::escapeKey));
         check(dialog.getTextEditorContents("value")==juce::String::fromUTF8("Название проекта"),"P4 dialog preserves Unicode input");
-        check(dialog.getLookAndFeel().findColour(juce::AlertWindow::backgroundColourId)==DesignTokens::target().colour(ColourRole::window),"P4 dialog scoped palette");
+        check(dialog.getLookAndFeel().findColour(juce::AlertWindow::backgroundColourId)==juce::Colour(studioDialogBackground),"P4 dialog scoped Slate palette (#481)");
+        check(dialog.getLookAndFeel().getAlertWindowMessageFont().getHeight()==HomeDesign::projectPathFont().getHeight(),"Dialog typography matches Studio menu");
         save(dialog,"p4-dialog.png");
     }
     owner.browser->showFiles(false);check(*owner.project()==before,"P4 visuals do not edit project");

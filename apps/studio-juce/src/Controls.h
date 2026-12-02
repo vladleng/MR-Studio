@@ -124,6 +124,7 @@ public:
         setColour(juce::ComboBox::backgroundColourId,juce::Colour(background));setColour(juce::ComboBox::outlineColourId,role(ColourRole::border,outline));
         setColour(juce::TextEditor::backgroundColourId,juce::Colour(surface));setColour(juce::TextEditor::outlineColourId,role(ColourRole::border,outline));
         setColour(juce::TreeView::linesColourId,juce::Colour(0xff858d94));setColour(juce::ScrollBar::thumbColourId,juce::Colour(0xff62686e));
+        if(studioMenus_){setColour(juce::AlertWindow::backgroundColourId,juce::Colour(studioDialogBackground));setColour(juce::AlertWindow::textColourId,juce::Colour(primaryText));setColour(juce::AlertWindow::outlineColourId,juce::Colour(outline));}
     }
     // Explicit instance-only preview. Default construction retains accepted DAW behaviour.
     void applyPreview(const DesignTokens& tokens){tokens.validate();preview_=tokens;
@@ -234,6 +235,8 @@ public:
         if(liveContext_ && static_cast<bool>(editor.getProperties()["liveTableCell"])) { if(editor.hasKeyboardFocus(true)){g.setColour(role(ColourRole::focus,accent));g.drawHorizontalLine(height-1,0.f,static_cast<float>(width));} return; }
         g.setColour(editor.hasKeyboardFocus(true)?role(ColourRole::focus,0xff87ceeb):role(ColourRole::border,outline));g.drawRoundedRectangle(juce::Rectangle<float>(0,0,static_cast<float>(width),static_cast<float>(height)).reduced(.5f),radius(),stroke());
     }
+    juce::Font getAlertWindowTitleFont() override {return usesStudioMenuStyle()?HomeDesign::projectPathFont(14.f):juce::LookAndFeel_V4::getAlertWindowTitleFont();}
+    juce::Font getAlertWindowMessageFont() override {return usesStudioMenuStyle()?HomeDesign::projectPathFont():juce::LookAndFeel_V4::getAlertWindowMessageFont();}
     static juce::Font studioMenuFont() {return HomeDesign::projectPathFont();}
     juce::Font getMenuBarFont(juce::MenuBarComponent&, int, const juce::String&) override {
         return usesStudioMenuStyle()?studioMenuFont():font(13);

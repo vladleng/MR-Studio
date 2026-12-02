@@ -33,6 +33,16 @@ If the user asks for a visible redesign, the implementation must produce a **mea
 - Prefer existing shared components and a consistent design source **when they fit the new design**. It is permitted to modify/refactor them within the agreed scope; do not create a competing global Theme, duplicated host binding or parallel UI framework just to realize a new look.
 - UI must represent genuine functionality and live data; no fake working meters, controls or plugin capabilities. Do not restyle vendor-owned VST3 editors. Respect third-party rights for artwork/branding.
 
+## MR Popup and Studio dialog contract (#481)
+
+For new or modified MR Studio-owned UI, reuse the active helpers and tokens in `apps/studio-juce/src/Controls.h`, rather than introducing a second palette or LookAndFeel. These are Studio defaults, not automatic changes to standalone MR Live or vendor/plugin/OS windows. A later explicit redesign request may revise the defaults centrally.
+
+- A control-triggered popup opens from the actual control bounds (including keyboard activation). A contextual popup opens at the screen coordinate captured from the initiating event; drag-and-drop uses the actual release position. Use `studioPopupOptions` and retain JUCE submenu/monitor placement. For deferred work, capture the initiating coordinate before the async operation; never use the entire desktop as a substitute anchor. Check screen edges, mixed DPI and focus restoration. Independent document/dialog windows may be centred or remember their positions according to their purpose.
+- Keep menu density, typography, radius and opacity governed by the existing Theme; default Studio rows are 28 logical units, the accepted menu font is Segoe UI 11 pt. Preserve readable hit targets, meaningful custom rows and keyboard behavior.
+- For compact dialogs, use `studioDialogBackground`, `studioDialogSection`, `configureStudioDialogLabel` (body 11 pt, secondary 10 pt, heading 14 pt) and the existing shared controls. Avoid unnecessary gaps; size by content and verify text, focus, scrollable content, diagnostic details and minimum layout. Retain the native title bar/ownership where applicable.
+- For operation progress, use `configureStudioProgressBar` / shared Studio progress colours (Slate blue fill, dark track); do not recolour audio meters or semantic error/warning indicators. Preserve true progress, cancellation, elapsed time/chunks and worker lifetime. Use a scoped Theme for detached alerts/progress windows; never change the global JUCE default merely to style a dialog.
+- Audit active call sites before declaring migration complete; static diff or GUI compile alone is not proof of actual positioning/appearance. Keep the remaining inventory and exceptions in the related PR, and verify on Windows with the candidate.
+
 ## SVG and shared assets — when relevant
 
 - The local MR UDS asset root is `assets/ui/mr-uds/`; inspect `manifest.json` and existing `svg/`, `tokens/` and `previews/` **only if assets are involved**. Keep repository-relative paths and manifest references consistent; do not flatten the SVG tree or move the transport icon library without a separate task.
