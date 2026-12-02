@@ -33,6 +33,13 @@ POWERSHELL = ('powershell.exe', '-NoLogo', '-NoProfile', '-NonInteractive', '-Ex
 DETACHED_FLAGS = 0x00000008 | 0x00000200 | 0x01000000  # DETACHED_PROCESS | NEW_PROCESS_GROUP | BREAKAWAY_FROM_JOB
 TASK_NAME = 'MR Studio Local CI'
 
+
+def worker_executable():
+    """Prefer pythonw.exe so the background worker has no console to be interrupted from."""
+    executable = Path(sys.executable)
+    windowed = executable.with_name('pythonw.exe')
+    return str(windowed) if windowed.is_file() else str(executable)
+
 # Targets and build trees per product. Candidate reuses the same profile trees as
 # tools/Build-Local.ps1 so an incremental build stays incremental.
 PRODUCT_SPEC = {
@@ -205,7 +212,7 @@ def install_autostart(repo):
 
 def run_scheduled_worker(repo):
     """Start the worker through Windows Task Scheduler (survives the caller)."""
-    target = f'"{sys.executable}" "{(Path(__file__).resolve())}" work --drain --auto'
+    target = f'"{worker_executable()}" "{(Path(__file__).resolve())}" work --drain --auto'
     subprocess.run(['schtasks', '/Create', '/F', '/TN', TASK_NAME, '/SC', 'ONCE', '/ST', '23:59',
                     '/TR', target], capture_output=True, text=True, check=False)
     result = subprocess.run(['schtasks', '/Run', '/TN', TASK_NAME], capture_output=True, text=True, check=False)
@@ -234,7 +241,7 @@ def start_worker(repo, queue, wait=20.0):
     log_path = queue.root / 'worker.log'
     try:
         with log_path.open('ab') as log:
-            subprocess.Popen([sys.executable, '-u', str(Path(__file__).resolve()), 'work', '--drain', '--auto'],
+            subprocess.Popen([worker_executable(), '-u', str(Path(__file__).resolve()), 'work', '--drain', '--auto'],
                              cwd=str(repo), stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                              creationflags=DETACHED_FLAGS, close_fds=True)
         if wait_for_worker(queue, wait):
@@ -248,10 +255,14 @@ def start_worker(repo, queue, wait=20.0):
                        'it also installs the Windows autostart entry.')
 
 
+CREATE_NEW_PROCESS_GROUP = 0x00000200
+
+
 def execute(command, source, output, env, stage=None, queue=None, job=None):
     print(subprocess.list2cmdline(command), file=output, flush=True)
+    flags = CREATE_NEW_PROCESS_GROUP if os.name == 'nt' else 0
     process = subprocess.Popen(command, cwd=str(source), env=env, stdin=subprocess.DEVNULL,
-                               stdout=output, stderr=subprocess.STDOUT)
+                               stdout=output, stderr=subprocess.STDOUT, creationflags=flags)
     if stage is not None and queue is not None and job is not None:
         stage['pid'] = process.pid
         queue.save(job)
@@ -347,6 +358,7 @@ def check_job(queue, repo, job, scratch_root):
         else:
             status, error = 'pass', None
     except KeyboardInterrupt:
+        stop_running_stages(job)
         status, error = 'interrupted', 'Worker interrupted; submit a new request to retry.'
         raise
     finally:
@@ -452,12 +464,12 @@ def package_environment(versions, product, tests, sha):
     }
 
 
-def devtool(repo, out, env, exe, arguments):
+def devtool(repo, out, env, exe, arguments, stage=None, queue=None, job=None):
     execute([*POWERSHELL, '-File', str(repo / 'tools' / 'ci' / 'Invoke-DevTool.ps1'),
-             '-Exe', exe, '-ArgumentsJson', json.dumps(arguments)], repo, out, env)
+             '-Exe', exe, '-ArgumentsJson', json.dumps(arguments)], repo, out, env, stage, queue, job)
 
 
-def package_script(repo, out, env, output, product, stage_only=False):
+def package_script(repo, out, env, output, product, stage_only=False, stage=None, queue=None, job=None):
     spec = PRODUCT_SPEC[product]
     command = [*POWERSHELL, '-File', str(repo / 'tools' / 'ci' / 'Package-Windows.ps1'),
                '-Output', str(output)]
@@ -469,7 +481,7 @@ def package_script(repo, out, env, output, product, stage_only=False):
         command.append('-LiveOnly')
     elif product == 'studio':
         command.append('-StudioOnly')
-    execute(command, repo, out, env)
+    execute(command, repo, out, env, stage, queue, job)
 
 
 def verify_build_outputs(repo, tree, product, out):
@@ -533,6 +545,7 @@ def candidate_job(queue, repo, job, scratch_root):
         else:
             status, error = 'pass', None
     except KeyboardInterrupt:
+        stop_running_stages(job)
         status, error = 'interrupted', 'Worker interrupted; submit a new request to retry.'
         raise
     finally:
@@ -567,7 +580,8 @@ def run_candidate_stage(name, repo, job, spec, tree, folder, env, out, state, st
         else:
             reason = f'profile key {key} differs' if key else 'build tree not configured yet'
             print(f'Configure required: {reason}.', file=out)
-            devtool(repo, out, env, 'cmake', configure_arguments(repo, tree, job['product']))
+            devtool(repo, out, env, 'cmake', configure_arguments(repo, tree, job['product']),
+                    stage, queue, job)
             matched, key = cache_matches(repo, job['product'], tree)
             if not matched:
                 raise RuntimeError(f'Configure did not produce the expected profile ({key}).')
@@ -580,19 +594,21 @@ def run_candidate_stage(name, repo, job, spec, tree, folder, env, out, state, st
         if not tree.is_dir():
             raise RuntimeError(f'Missing build tree {tree}; run configure first.')
         devtool(repo, out, env, 'cmake', ['--build', str(tree), '--config', 'Release', '--target',
-                                          *spec['targets'], '--parallel', str(job['jobs'])])
+                                          *spec['targets'], '--parallel', str(job['jobs'])],
+                stage, queue, job)
         verify_build_outputs(repo, tree, job['product'], out)
 
     elif name == 'staging':
         package_script(repo, out, env | package_environment(state['versions'], job['product'],
                                                             state['tests'], sha),
-                       folder / 'stage', job['product'], stage_only=True)
+                       folder / 'stage', job['product'], stage_only=True, stage=stage, queue=queue, job=job)
         print('Staging preflight PASS: binaries and package inputs verified before packaging.', file=out)
 
     elif name == 'tests':
         devtool(repo, out, env, 'ctest', ['--test-dir', str(tree), '-C', 'Release',
                                           '--output-on-failure', '--no-tests=error',
-                                          '-R', job['report']['test_regex']])
+                                          '-R', job['report']['test_regex']],
+                stage, queue, job)
         state['tests'] = 'success'
 
     elif name == 'package':
@@ -601,7 +617,8 @@ def run_candidate_stage(name, repo, job, spec, tree, folder, env, out, state, st
         if output.exists():
             output = repo / 'build' / 'deliveries' / f'{label}-run{job["id"]}'
         package_script(repo, out, env | package_environment(state['versions'], job['product'],
-                                                            state['tests'], sha), output, job['product'])
+                                                            state['tests'], sha), output, job['product'],
+                       stage=stage, queue=queue, job=job)
         state['package'] = str(output)
         stage['package'] = str(output)
         manifest = json.loads((output / 'SHA256.json').read_text(encoding='utf-8'))
@@ -647,6 +664,20 @@ def work(queue, repo, drain, scratch_root, auto=False):
             print('Another worker already owns this checkout; nothing to do.', flush=True)
             return 0
         raise
+
+
+def stop_running_stages(job):
+    """Stop only the process trees this job started (used on an explicit worker interrupt)."""
+    for stage in job['report'].get('stages', {}).values():
+        pid = stage.get('pid')
+        if stage.get('status') != 'running' or not pid or os.name != 'nt':
+            continue
+        try:
+            print(f"stopping stage process tree {pid}", flush=True)
+            build_processes.stop_tree(pid, force=True)
+            stage['stopped'] = True
+        except (RuntimeError, OSError) as exc:
+            stage['stop_error'] = str(exc)
 
 
 def describe(job):
