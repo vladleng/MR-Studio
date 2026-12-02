@@ -367,8 +367,10 @@ public:
         wav.setRadioGroupId(721);mp3.setRadioGroupId(721);
         wav.onClick=[this]{selectFormat(1);};mp3.onClick=[this]{selectFormat(2);};
         start.setColour(juce::TextButton::buttonColourId,juce::Colour(0xff496e98));
-        bar.setColour(juce::ProgressBar::foregroundColourId,juce::Colour(0xff648db8));
-        bar.setColour(juce::ProgressBar::backgroundColourId,juce::Colour(background));
+        if(owner.standaloneLive){
+            bar.setColour(juce::ProgressBar::foregroundColourId,juce::Colour(0xff648db8));
+            bar.setColour(juce::ProgressBar::backgroundColourId,juce::Colour(background));
+        }else configureStudioProgressBar(bar);
         const auto p=owner.project();const mrs::Timeline time(p->time,p->sample_rate);
         if(liveExport){
             wav.setVisible(false);mp3.setVisible(false);

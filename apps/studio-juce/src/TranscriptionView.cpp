@@ -113,7 +113,7 @@ public:
     explicit TranscriptionProgress(Desktop& owner):owner_(owner),bar_(value_){
         label(model_,*this,"MuScriptor Medium");model_.setFont(owner.theme.font(20));label(context_,*this,{});label(chunks_,*this,{});label(operation_,*this,{});label(stages_,*this,{});
         context_.setColour(juce::Label::textColourId,owner.theme.role(ColourRole::muted,secondaryText));operation_.setColour(juce::Label::textColourId,owner.theme.role(ColourRole::focus,accent));
-        bar_.setColour(juce::ProgressBar::foregroundColourId,owner.theme.role(ColourRole::focus,accent));bar_.setColour(juce::ProgressBar::backgroundColourId,owner.theme.role(ColourRole::deep,surface));
+        configureStudioProgressBar(bar_);
         addAndMakeVisible(bar_);bar_.setTitle(utf8("Прогресс обработки"));bar_.setPercentageDisplay(false);
     }
     void update(const JobStatus& job,bool stem,const juce::String& source){

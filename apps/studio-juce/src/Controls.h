@@ -40,8 +40,15 @@ constexpr float popupFillAlpha = .95f;
 constexpr float legacyPopupFillAlpha = .85f;
 constexpr float studioPopupCornerRadius = 12.f;
 constexpr float legacyPopupCornerRadius = 4.f;
-constexpr int studioPopupRowHeight = 32;
+constexpr int studioPopupRowHeight = 28;
 constexpr int studioPopupInset = 6;
+// Shared MR Studio operation-progress colours; not audio meters or MR Live controls.
+constexpr auto studioProgressFill = accent;
+constexpr auto studioProgressTrack = background;
+inline void configureStudioProgressBar(juce::ProgressBar& bar){
+    bar.setColour(juce::ProgressBar::foregroundColourId,juce::Colour(studioProgressFill));
+    bar.setColour(juce::ProgressBar::backgroundColourId,juce::Colour(studioProgressTrack));
+}
 inline void configurePopupColours(juce::LookAndFeel& theme,float opacity=popupFillAlpha){
     theme.setColour(juce::PopupMenu::backgroundColourId,juce::Colour(surface).withAlpha(opacity));
     theme.setColour(juce::PopupMenu::textColourId,juce::Colours::whitesmoke);

@@ -53,7 +53,7 @@ public:
         cancel_.onClick=[this]{manager_->cancel();};cache_.onClick=[this]{manager_->root().revealToUser();};
         detailsButton_.onClick=[this]{details_.setVisible(!details_.isVisible());detailsButton_.setButtonText(details_.isVisible()?"Hide details":"Details");update();};
         details_.setMultiLine(true);details_.setReadOnly(true);details_.setCaretVisible(false);details_.setScrollbarsShown(true);details_.setTitle("Model source, capabilities, integrity and local diagnostics");addChildComponent(details_);
-        addAndMakeVisible(progress_);progress_.setColour(juce::ProgressBar::foregroundColourId,theme_.role(ColourRole::focus,accent));progress_.setTitle("Download and installation progress");
+        addAndMakeVisible(progress_);configureStudioProgressBar(progress_);progress_.setTitle("Download and installation progress");
         setSize(840,560);manager_->refreshIfNeeded();startTimerHz(8);update();
     }
     ~ModelsPanel()override{stopTimer();manager_->cancel();}

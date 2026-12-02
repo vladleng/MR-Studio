@@ -48,7 +48,7 @@ public:
         details_.setMultiLine(true);details_.setReadOnly(true);details_.setCaretVisible(false);details_.setScrollbarsShown(true);details_.setTitle("Separation diagnostics and result provenance");addChildComponent(details_);
         addAndMakeVisible(detailsButton_);detailsButton_.setButtonText("Show diagnostics");detailsButton_.setTitle("Show or hide separation diagnostics");detailsButton_.setExplicitFocusOrder(7);
         detailsButton_.onClick=[this]{details_.setVisible(!details_.isVisible());detailsButton_.setButtonText(details_.isVisible()?"Hide diagnostics":"Show diagnostics");update();};
-        addAndMakeVisible(progress_);progress_.setColour(juce::ProgressBar::foregroundColourId,owner_.theme.role(ColourRole::focus,accent));progress_.setTitle("Completed processing chunks");
+        addAndMakeVisible(progress_);configureStudioProgressBar(progress_);progress_.setTitle("Completed processing chunks");
         setSize(960,920);manager_->refreshIfNeeded();startTimerHz(8);tick();
     }
     ~SeparationPanel()override{stopTimer();job_->cancel();}
