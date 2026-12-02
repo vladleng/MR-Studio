@@ -142,6 +142,7 @@ private:Desktop& owner_;double value_{-1.};juce::ProgressBar bar_;juce::Label mo
 class ModelManagerPanel final:public juce::Component,private juce::Timer {
 public:
     ModelManagerPanel(Desktop& owner):owner_(owner),setup_(owner.transcriptionSetup),bar_(progress_){
+        configureStudioDialogPanel(*this);configureStudioDialogPrimary(download_);
         label(title_,*this,"MuScriptor Medium");configureStudioDialogLabel(title_,StudioDialogText::heading);
         label(info_,*this,utf8("CPU · Medium 307M · CC BY-NC 4.0\nВеса устанавливаются отдельно, с официального источника."));
         label(status_,*this,{});terms_.setButtonText(utf8("У меня есть доступ; принимаю условия модели"));addAndMakeVisible(terms_);
@@ -199,6 +200,7 @@ class TranscriptionPanel final:public juce::Component,private juce::Timer,privat
 public:
     TranscriptionPanel(Desktop& owner,std::optional<mrs::Id> source,mrs::TranscriptionPlacement placement)
         :owner_(owner),source_(std::move(source)),placement_(std::move(placement)),progress_(owner){
+        configureStudioDialogPanel(*this);configureStudioDialogPrimary(start_);configureStudioDialogPrimary(place_);
         capture_=owner_.app.services().projects->state();store_=owner_.app.services().projects;
         label(title_,*this,"Convert to MIDI");configureStudioDialogLabel(title_,StudioDialogText::heading);label(source_label_,*this,utf8("Источник"));label(source_info_,*this,{});label(model_label_,*this,utf8("Модель распознавания"));label(stem_label_,*this,utf8("Инструмент партии · один вариант"));label(hint_,*this,placement_.target_track?utf8("Инструмент ограничивает MIDI-декодирование"):utf8("Распознанные партии появятся после обработки"));label(message_,*this,{});label(selection_count_,*this,{});
         model_.addItem("MuScriptor Medium",1);model_.setSelectedId(1);model_.setTitle(utf8("Модель распознавания"));addAndMakeVisible(model_);

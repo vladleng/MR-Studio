@@ -46,10 +46,22 @@ constexpr int studioPopupInset = 6;
 constexpr auto studioDialogBackground = panel;
 constexpr auto studioDialogSection = contentSurface;
 enum class StudioDialogText { body, secondary, heading };
+// Opt-in to the dialog control style on a panel, not on the DAW or Live root.
+inline void configureStudioDialogPanel(juce::Component& panel){panel.getProperties().set("mrStudioDialog",true);}
+inline bool isStudioDialogControl(const juce::Component& component){
+    for(auto* c=&component;c;c=c->getParentComponent())
+        if(static_cast<bool>(c->getProperties()["mrStudioDialog"]))return true;
+    return false;
+}
+inline void configureStudioDialogPrimary(juce::Button& button){button.getProperties().set("mrStudioDialogPrimary",true);}
+inline void drawStudioDialogSection(juce::Graphics& g,juce::Rectangle<int> bounds){
+    auto r=bounds.toFloat().reduced(.5f);g.setColour(juce::Colour(studioDialogSection));g.fillRoundedRectangle(r,6.f);
+    g.setColour(juce::Colour(separatorColour));g.drawRoundedRectangle(r,6.f,1.f);
+}
 inline void configureStudioDialogLabel(juce::Label& label,StudioDialogText role=StudioDialogText::body){
     const bool secondary=role==StudioDialogText::secondary;
     label.getProperties().set("mrExplicitLabelFont",true);
-    label.setFont(HomeDesign::projectPathFont(role==StudioDialogText::heading?14.f:secondary?10.f:11.f));
+    label.setFont(role==StudioDialogText::heading?juce::Font(juce::FontOptions().withName("Segoe UI").withStyleFlags(juce::Font::bold).withPointHeight(14.f)):HomeDesign::projectPathFont(secondary?10.f:11.f));
     label.setColour(juce::Label::textColourId,juce::Colour(secondary?secondaryText:primaryText));
 }
 constexpr auto studioProgressFill = accent;
@@ -196,6 +208,12 @@ public:
                 concept_->draw(g,glyph,area,!button.isEnabled()?.4f:hover||down||button.getToggleState()?1.f:.85f,channel);
                 if(button.hasKeyboardFocus(true)){g.setColour(role(ColourRole::focus,primaryText));g.fillEllipse(area.getCentreX()-1,channel?area.getBottom()-2:area.getBottom()+2,2,2);}
                 return;}}
+        if(usesStudioMenuStyle()&&isStudioDialogControl(button)){
+            const bool primary=static_cast<bool>(button.getProperties()["mrStudioDialogPrimary"]);
+            g.setFont(HomeDesign::projectPathFont());
+            g.setColour((primary?onAccent(juce::Colour(accent)):juce::Colour(primaryText)).withMultipliedAlpha(button.isEnabled()?1.f:.48f));
+            g.drawText(button.getButtonText(),button.getLocalBounds().reduced(5,1),juce::Justification::centred,true);return;
+        }
         const auto text=button.getButtonText();auto area=button.getLocalBounds().toFloat().reduced(8);auto centre=area.getCentre();
         juce::ignoreUnused(centre);
         if(const auto at=transport.find(text.toStdString());at!=transport.end()){
@@ -213,6 +231,7 @@ public:
         }else {g.setFont(getTextButtonFont(button,button.getHeight()));g.setColour(button.findColour(button.getToggleState()?juce::TextButton::textColourOnId:juce::TextButton::textColourOffId).withMultipliedAlpha(button.isEnabled()?1.f:.5f));g.drawText(text,button.getLocalBounds().reduced(3,1),juce::Justification::centred,true);}
     }
     juce::Font getTextButtonFont(juce::TextButton& button, int height) override {
+        if(usesStudioMenuStyle()&&isStudioDialogControl(button))return HomeDesign::projectPathFont();
         if(static_cast<bool>(button.getProperties()["flatMixerButton"])||static_cast<bool>(button.getProperties()["stripFont"]))return preview_?roleFont(2):detailFont();
         if(preview_)return roleFont(height<=22?1:0);
         return height<=22?browserFont().withHeight(13.f):browserFont();
@@ -222,8 +241,16 @@ public:
     static juce::Font browserFont() { return detailFont().withHeight(14.f).withHorizontalScale(1.04f); }
     static juce::Font stripFont() { return detailFont(); }
     static juce::Font channelFont() { return detailFont(); }
-    juce::Font getLabelFont(juce::Label& label) override {if(static_cast<bool>(label.getProperties()["mrExplicitLabelFont"]))return label.getFont();return preview_?roleFont(dynamic_cast<juce::ComboBox*>(label.getParentComponent())?3:2):dynamic_cast<juce::ComboBox*>(label.getParentComponent())?browserFont():detailFont();}
+    juce::Font getLabelFont(juce::Label& label) override {if(static_cast<bool>(label.getProperties()["mrExplicitLabelFont"]))return label.getFont();if(usesStudioMenuStyle()&&isStudioDialogControl(label))return HomeDesign::projectPathFont();return preview_?roleFont(dynamic_cast<juce::ComboBox*>(label.getParentComponent())?3:2):dynamic_cast<juce::ComboBox*>(label.getParentComponent())?browserFont():detailFont();}
     void drawToggleButton(juce::Graphics& g,juce::ToggleButton& button,bool hover,bool down) override {
+        if(usesStudioMenuStyle()&&isStudioDialogControl(button)){
+            const auto checked=button.getToggleState();const float alpha=button.isEnabled()?1.f:.45f;
+            const juce::Rectangle<float> r{3.f,(button.getHeight()-14.f)*.5f,14.f,14.f};
+            g.setColour(juce::Colour(checked?accent:background).brighter(down?.12f:hover?.06f:0.f).withMultipliedAlpha(alpha));g.fillRoundedRectangle(r,3.f);
+            g.setColour(juce::Colour(checked||button.hasKeyboardFocus(true)?accent:outline).withMultipliedAlpha(alpha));g.drawRoundedRectangle(r,3.f,1.f);
+            if(checked){juce::Path tick;tick.startNewSubPath(r.getX()+3,r.getCentreY());tick.lineTo(r.getX()+6,r.getBottom()-4);tick.lineTo(r.getRight()-3,r.getY()+3);g.setColour(onAccent(juce::Colour(accent)).withMultipliedAlpha(alpha));g.strokePath(tick,juce::PathStrokeType(1.5f));}
+            g.setFont(HomeDesign::projectPathFont());g.setColour(juce::Colour(primaryText).withMultipliedAlpha(alpha));g.drawText(button.getButtonText(),button.getLocalBounds().withTrimmedLeft(23).withTrimmedRight(2),juce::Justification::centredLeft,true);return;
+        }
         drawTickBox(g,button,2.f,(button.getHeight()-16.f)*.5f,16.f,16.f,button.getToggleState(),button.isEnabled(),hover,down);
         g.setFont(detailFont());g.setColour(role(ColourRole::text,primaryText).withMultipliedAlpha(button.isEnabled()?1.f:.5f));
         g.drawText(button.getButtonText(),button.getLocalBounds().withTrimmedLeft(24).withTrimmedRight(2),juce::Justification::centredLeft,true);
@@ -270,9 +297,10 @@ public:
     void drawPopupMenuBackground(juce::Graphics& g,int width,int height) override {drawPopupSurface(g,width,height,popupOpacity_,role(ColourRole::window,surface),role(ColourRole::border,menuBorder),popupCornerRadius());}
     void drawPopupMenuBackgroundWithOptions(juce::Graphics& g,int width,int height,const juce::PopupMenu::Options& options)override{PopupBackdrop* best{};double distance=1.e20;const auto target=options.getTargetScreenArea().getCentre();for(auto& candidate:popupBackdrops)if(candidate->owner&&candidate->getWidth()==width&&candidate->getHeight()==height){const auto bounds=candidate->owner->getScreenBounds();const auto centre=bounds.getCentre();const auto dx=static_cast<double>(centre.x)-target.x,dy=static_cast<double>(centre.y)-target.y;const auto score=dx*dx+dy*dy+(bounds.contains(target)?1.e12:0.);if(score<=distance){distance=score;best=candidate.get();}}if(best)best->paint(g);else drawPopupMenuBackground(g,width,height);}
     void preparePopupMenuWindow(juce::Component& window)override{juce::LookAndFeel_V4::preparePopupMenuWindow(window);std::erase_if(popupBackdrops,[](const auto& c){return !c->owner;});popupBackdrops.push_back(std::make_unique<PopupBackdrop>(window,role(ColourRole::window,surface),popupOpacity_,popupCornerRadius()));}
-    juce::Font getComboBoxFont(juce::ComboBox&) override {return preview_?roleFont(3):browserFont();}
+    juce::Font getComboBoxFont(juce::ComboBox& box) override {return usesStudioMenuStyle()&&isStudioDialogControl(box)?HomeDesign::projectPathFont():preview_?roleFont(3):browserFont();}
     void drawComboBox(juce::Graphics& g,int width,int height,bool,int,int,int,int,juce::ComboBox& box) override {
-        if(preview_){auto r=box.getLocalBounds().toFloat().reduced(.5f);g.setColour(box.findColour(juce::ComboBox::backgroundColourId));g.fillRoundedRectangle(r,radius());g.setColour(preview_->colour(ColourRole::border));g.drawRoundedRectangle(r,radius(),stroke());}else drawCard(g,{0.f,0.f,static_cast<float>(width),static_cast<float>(height)},box.findColour(juce::ComboBox::backgroundColourId));
+        if(usesStudioMenuStyle()&&isStudioDialogControl(box)){auto r=box.getLocalBounds().toFloat().reduced(.5f);g.setColour(juce::Colour(background));g.fillRoundedRectangle(r,6.f);g.setColour(juce::Colour(box.hasKeyboardFocus(true)?accent:outline));g.drawRoundedRectangle(r,6.f,1.f);}
+        else if(preview_){auto r=box.getLocalBounds().toFloat().reduced(.5f);g.setColour(box.findColour(juce::ComboBox::backgroundColourId));g.fillRoundedRectangle(r,radius());g.setColour(preview_->colour(ColourRole::border));g.drawRoundedRectangle(r,radius(),stroke());}else drawCard(g,{0.f,0.f,static_cast<float>(width),static_cast<float>(height)},box.findColour(juce::ComboBox::backgroundColourId));
         g.setColour(role(ColourRole::muted,secondaryText));juce::Path arrow;const float x=width-13.f,y=height*.5f;
         arrow.startNewSubPath(x-3,y-2);arrow.lineTo(x,y+1);arrow.lineTo(x+3,y-2);g.strokePath(arrow,juce::PathStrokeType(1.f));
     }
@@ -288,13 +316,21 @@ public:
     }
     void positionComboBoxText(juce::ComboBox& box,juce::Label& label) override{
         juce::LookAndFeel_V4::positionComboBoxText(box,label);
-        label.setFont(browserFont());label.setMinimumHorizontalScale(1.f);
+        label.setFont(getComboBoxFont(box));label.setMinimumHorizontalScale(1.f);
     }
     juce::Font font(float size) const { return juce::Font(juce::FontOptions(face).withPointHeight(size)); }
     void drawButtonBackground(juce::Graphics& g, juce::Button& b, const juce::Colour& c,
                               bool hover, bool down) override {
         if(static_cast<bool>(b.getProperties()["mrLiveTransport"])&&transport.contains(b.getButtonText().toStdString()))return;
         if(b.getProperties()["mrHostIcon"].toString().isNotEmpty())return;
+        if(usesStudioMenuStyle()&&isStudioDialogControl(b)){
+            const bool primary=static_cast<bool>(b.getProperties()["mrStudioDialogPrimary"]);
+            auto fill=primary?juce::Colour(accent):b.getToggleState()?DesignTokens::slateAccentDim():juce::Colour(raised);
+            if(!b.isEnabled())fill=fill.interpolatedWith(juce::Colour(studioDialogBackground),.55f);
+            else if(down)fill=fill.darker(.12f);else if(hover)fill=fill.brighter(.10f);
+            const auto r=b.getLocalBounds().toFloat().reduced(.5f);g.setColour(fill);g.fillRoundedRectangle(r,6.f);
+            g.setColour(juce::Colour(b.hasKeyboardFocus(true)||b.getToggleState()?accent:outline));g.drawRoundedRectangle(r,6.f,1.f);return;
+        }
         if(concept_){
             if(static_cast<bool>(b.getProperties()["mrChannelPlate"])){
                 g.setColour(juce::Colour(ConceptSkin::channelButton).brighter(down?.12f:hover?.06f:0.f));g.fillRoundedRectangle(b.getLocalBounds().toFloat().reduced(1),4);

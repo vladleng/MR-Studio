@@ -359,6 +359,7 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
 public:
     explicit ExportAudioPanel(Desktop& d,bool forLive=false):owner(d),liveExport(forLive){
         setComponentID(liveExport?"export-to-live":"export-audio");
+        if(!owner.standaloneLive){configureStudioDialogPanel(*this);configureStudioDialogPrimary(start);}
         labelText(heading,liveExport?"Export to MR Live":"Stereo mixdown",false);if(owner.standaloneLive)heading.setFont(Theme::browserFont().withHeight(23.f));else configureStudioDialogLabel(heading,StudioDialogText::heading);
         labelText(subheading,liveExport?"Constant tempo / meter only. Export begins at a bar boundary.":"Render the Master signal directly to disk.");
         labelText(formatLabel,liveExport?"STEREO WAV  /  48 kHz  /  24 bit":"OUTPUT FORMAT");labelText(nameLabel,liveExport?"ITEM / FOLDER NAME":"FILE NAME");

@@ -581,9 +581,10 @@ public:
         mrs::audio::DeviceConfig c{infos.at(static_cast<std::size_t>(i)).index,parse(rate.getText()),parse(buffer.getText()),{},mrs::desktop::parse_outputs(outputs.getText().toStdString()),static_cast<std::uint32_t>(workers.getSelectedId()),processFrames()};
         if(!inputs.getText().trim().isEmpty())c.inputs=mrs::desktop::parse_outputs(inputs.getText().toStdString());mrs::audio::validate_device_config(infos.at(static_cast<std::size_t>(i)),c);return c;
     }
-    void resized() override{devices.setBounds(180,20,470,28);rate.setBounds(180,62,180,28);buffer.setBounds(470,62,180,28);inputs.setBounds(180,110,470,28);outputs.setBounds(180,155,470,28);connect.setBounds(20,205,130,30);disconnect.setBounds(160,205,130,30);panelButton.setBounds(300,205,150,30);
+    void resized() override{if(!owner.standaloneLive){devices.setBounds(180,14,470,28);rate.setBounds(180,50,180,28);buffer.setBounds(470,50,180,28);inputs.setBounds(180,86,470,28);outputs.setBounds(180,122,470,28);connect.setBounds(20,162,130,28);disconnect.setBounds(160,162,130,28);panelButton.setBounds(300,162,150,28);reconnect.setBounds(20,202,450,28);workers.setBounds(555,202,95,28);processBuffer.setBounds(180,238,180,28);profiles.setBounds(180,274,300,28);load.setBounds(490,274,70,28);remove.setBounds(570,274,80,28);profileName.setBounds(180,310,300,28);save.setBounds(490,310,160,28);return;}devices.setBounds(180,20,470,28);rate.setBounds(180,62,180,28);buffer.setBounds(470,62,180,28);inputs.setBounds(180,110,470,28);outputs.setBounds(180,155,470,28);connect.setBounds(20,205,130,30);disconnect.setBounds(160,205,130,30);panelButton.setBounds(300,205,150,30);
         reconnect.setBounds(20,248,450,28);workers.setBounds(555,248,95,28);processBuffer.setBounds(180,290,180,28);profiles.setBounds(180,334,300,28);load.setBounds(490,334,70,28);remove.setBounds(570,334,80,28);profileName.setBounds(180,374,300,28);save.setBounds(490,374,160,28);}
     void paint(juce::Graphics& g) override{g.fillAll(juce::Colour(owner.standaloneLive?background:studioDialogBackground));g.setColour(juce::Colours::whitesmoke);g.setFont(owner.standaloneLive?Theme::detailFont():HomeDesign::projectPathFont());
+        if(!owner.standaloneLive){drawStudioDialogSection(g,{8,6,getWidth()-16,186});drawStudioDialogSection(g,{8,196,getWidth()-16,74});drawStudioDialogSection(g,{8,272,getWidth()-16,72});g.setColour(juce::Colour(primaryText));g.setFont(HomeDesign::projectPathFont());g.drawText("Device",20,14,150,28,juce::Justification::left);g.drawText("Sample rate",20,50,150,28,juce::Justification::left);g.drawText("Device buf",380,50,85,28,juce::Justification::left);g.drawText("Inputs (1,2...)",20,86,150,28,juce::Justification::left);g.drawText("Outputs (1,2...)",20,122,150,28,juce::Justification::left);g.drawText("Workers",480,202,75,28,juce::Justification::left);g.drawText("Process Buffer",20,238,150,28,juce::Justification::left);g.drawText("Saved profiles",20,274,150,28,juce::Justification::left);g.drawText("Profile name",20,310,150,28,juce::Justification::left);g.setFont(HomeDesign::projectPathFont(10.f));g.setColour(juce::Colour(secondaryText));g.drawText("Playback ahead; live/shared DSP direct.",370,238,280,28,juce::Justification::left);g.drawText("Load stages settings; Connect activates audio. Profiles support one monitor input.",20,350,getWidth()-40,26,juce::Justification::left);g.drawText("Empty inputs = playback only. Device rate must match project rate.",20,378,getWidth()-40,26,juce::Justification::left);g.setColour(juce::Colours::orange);g.drawText(owner.message,20,420,getWidth()-40,24,juce::Justification::left);return;}
         g.drawText("Device",20,20,150,28,juce::Justification::left);g.drawText("Sample rate",20,62,150,28,juce::Justification::left);g.drawText("Device buf",380,62,85,28,juce::Justification::left);g.drawText("Inputs (1,2...)",20,110,150,28,juce::Justification::left);g.drawText("Outputs (1,2...)",20,155,150,28,juce::Justification::left);
         g.drawText("Workers",480,248,75,28,juce::Justification::left);g.drawText("Process Buffer",20,290,150,28,juce::Justification::left);g.drawText("Playback ahead; live/shared DSP direct.",370,290,280,28,juce::Justification::left);g.drawText("Saved profiles",20,334,150,28,juce::Justification::left);g.drawText("Profile name",20,374,150,28,juce::Justification::left);
         g.drawText("Load stages settings; Connect activates audio. Profiles support one monitor input.",20,426,640,26,juce::Justification::left);g.drawText("Empty inputs = playback only. Device rate must match project rate.",20,456,640,26,juce::Justification::left);
@@ -740,6 +741,7 @@ private:
 class PreferencesPanel final : public juce::Component {
 public:
     explicit PreferencesPanel(Desktop& desktop,const juce::String& requested):owner(desktop){
+        configureStudioDialogPanel(*this);
         addPage("Audio");addPage("MIDI");addPage("Plugins");addPage("Time / Pitch");addPage("MR Live");
 #if defined(MRS_TRANSCRIPTION_UI)
         addPage("Audio-to-MIDI");
@@ -750,7 +752,7 @@ public:
 #if defined(MRS_TRANSCRIPTION_UI) || defined(MRS_SEPARATION_UI)
         addPage("Models & Data");
 #endif
-        setSize(880,580);select(requested.isNotEmpty()?requested:owner.view.preferencesPage);
+        setSize(860,500);select(requested.isNotEmpty()?requested:owner.view.preferencesPage);
     }
     void select(const juce::String& requested){
         auto it=std::find_if(pages.begin(),pages.end(),[&](const auto& p){return p.name==requested;});
