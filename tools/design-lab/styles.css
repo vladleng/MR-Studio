@@ -39,3 +39,27 @@
 .properties-form{flex:1 1 auto}
 .empty-properties{margin:28px 20px}
 @media(max-width:930px){.layer-list{max-height:250px}}
+
+/* The Track Header is a web page, not a fixed-height native window.
+   Bound the desktop grid row so the catalog cannot expand it past the viewport.
+   Short windows can scroll the document; each pane retains its own scroll area. */
+body.track-header-editor{height:auto;min-height:100vh;overflow-y:auto;overflow-x:hidden}
+.track-header-editor .sidebar{min-height:0;overflow-y:auto}
+.track-header-editor .sidebar>.pane-header,
+.track-header-editor .sidebar>.library-search,
+.track-header-editor .sidebar>.category-tabs,
+.track-header-editor .sidebar>.library-hint,
+.track-header-editor .sidebar>.sidebar-footer,
+.track-header-editor .sidebar>.right-footer{flex-shrink:0}
+.track-header-editor .asset-grid{flex:1 1 0;min-height:120px}
+.track-header-editor .properties-form{min-height:160px}
+.track-header-editor .editor-center>*{flex-shrink:0}
+.track-header-editor .asset-grid>.button{grid-column:1/-1}
+@media(min-width:931px){
+  .track-header-editor .workspace{height:max(700px,calc(100vh - 76px));height:max(700px,calc(100dvh - 76px));min-height:700px;grid-template-rows:minmax(0,1fr)}
+}
+@media(max-width:930px){
+  .track-header-editor .sidebar{overflow:visible}
+  .track-header-editor .asset-grid{flex:0 1 auto}
+  .track-header-editor .properties-form{overflow:visible;min-height:0}
+}
