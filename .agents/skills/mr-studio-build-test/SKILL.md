@@ -7,7 +7,7 @@ description: Select proportionate build, test and candidate checks for MR Studio
 
 Этот Skill определяет **объём проверки**, а не полномочия. Активный режим, источник задач, Git, публикацию и приёмку определяет [AGENTS.md](../../../AGENTS.md). Не переключай режим сам. Открой только справочник активного режима, если нужна процедура запуска:
 
-- **LOCAL:** [адресные команды и Local CI](references/command-discovery.md); [Windows/JUCE диагностика](references/windows-juce-validation.md) — только по необходимости.
+- **LOCAL:** [адресные команды](references/command-discovery.md), [Local CI и локальный кандидат](references/local-ci.md); [Windows/JUCE диагностика](references/windows-juce-validation.md) — только по необходимости.
 - **CLOUD:** [GitHub Actions и проверки кандидата](references/cloud-validation.md).
 
 ## Выбор минимально достаточного уровня
@@ -31,7 +31,7 @@ description: Select proportionate build, test and candidate checks for MR Studio
 
 ## Кандидат и приёмка
 
-Перед **порученной** подготовкой пакета читай нужные положения `docs/VERSIONING.md`; сверяй версию приложения, имени пакета, manifest и symbols. Пакеты храни вне checkout, не перезаписывай принятые версии и не включай SDK, fixtures, секреты, сторонние плагины или пользовательские данные. Проверяй launch/Save/Open/Undo/editor lifetime, только когда это затронуто.
+Перед **порученной** подготовкой пакета читай нужные положения `docs/VERSIONING.md`; сверяй версию приложения, имени пакета, manifest и symbols. Локальный пакет собирай профилем Local CI `candidate` (см. [Local CI](references/local-ci.md)); он не заменяет CLOUD-кандидата. Пакеты храни вне checkout, не перезаписывай принятые версии и не включай SDK, fixtures, секреты, сторонние плагины или пользовательские данные. Проверяй launch/Save/Open/Undo/editor lifetime, только когда это затронуто.
 
 Статусы: **READY** — обязательные проверки выполнены; **READY WITH MANUAL CHECK** — остались только явно указанные ручные/аппаратные проверки; **NOT VALIDATED/BLOCKED** — обязательные проверки не выполнены либо есть ошибка. `PASS` не означает пользовательскую приёмку, `done`, merge, push или публикацию.
 

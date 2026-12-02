@@ -28,7 +28,8 @@
 | --- | --- |
 | `-Product Core\|Studio\|Live\|Both` | По умолчанию Studio; Core собирает `mrs_core_tests` без явно выбранного target. Both собирает Studio с существующей зависимостью от Live. |
 | `-Step Configure\|Build\|Test\|All` | Build делает configure и собирает target/приложение; Test не делает configure/build; All — configure, адресная сборка и выбранные тесты. |
-| `-Target`, `-Jobs`, `-Configuration` | Цель, параллелизм, `Release`/`Debug`/`RelWithDebInfo`. |
+| `-Target`, `-Jobs`, `-Configuration` | Цель, параллелизм (`auto` = половина логических CPU, 4…12; на 16 ядрах 8), `Release`/`Debug`/`RelWithDebInfo`. |
+| `-ForceConfigure` | Повторный configure, даже если дерево уже совпадает с профилем. Без этого флага `Build`/`All` переиспользуют совпадающее дерево и не тратят время на configure. |
 | `-BuildDir` | Отдельное дерево сборки; относительный путь считается от корня checkout. |
 | `-NoAra` | Отдельное диагностическое дерево Studio/Both без ARA. |
 | `-TestRegex` или `-Full` | Для Test обязателен выбор тестов; `-Full` сам по себе **не собирает** все тестовые targets. |
@@ -52,6 +53,27 @@ Studio — **ARA ON**, Live standalone — **ARA OFF**; в совместной 
 - Для fixtures скрипт временно перенаправляет `TEMP`/`TMP` в `<build-dir>/Testing/Temp` и восстанавливает исходные значения даже при ошибке.
 - ARA render/model-проверки требуют `-AraFixture` при configure/build/test. Fixture конфигурируется отдельно, при Build/All собирается до конфигурации продукта; для обеих suite используется один plugin с ожидаемым gain `0.5`. Configure только подготавливает деревья: **перед тестами fixture необходимо собрать**. Полный ARA-прогон требует `-AraFixture`; для Core/Live параметр недопустим.
 - Статические проверки интерфейса локального скрипта: `& .\tools\tests\Local-Workflow.Tests.ps1`.
+
+## Local CI — прогон по SHA и локальный кандидат
+
+Worker — отдельный процесс Windows. Открывать терминалы вручную не нужно: `submit` сам
+поднимает worker (отсоединённый процесс, при запрете — Windows Task Scheduler/автозапуск)
+и переиспользует уже живой экземпляр. Ручной запуск — только для отладки:
+`tools/Start-LocalCI.cmd`, он же ставит автозапуск. Подробности и порядок этапов —
+[Local CI reference](../.agents/skills/mr-studio-build-test/references/local-ci.md).
+
+```powershell
+python tools/ci/local_ci.py submit --profile candidate --product auto
+python tools/ci/local_ci.py status 7
+python tools/ci/local_ci.py stop 7
+```
+
+- `--profile check` — Source Preflight → Fast Core → GUI Compile → Packaging Contracts по коммиту; пакета не создаёт.
+- `--profile candidate` — пакет: Source Preflight → Configure (пропускается при совпадении профиля) → Configured Resources → инкрементальная сборка в `build/local-windows/<product>` → Staging Preflight → Package + Verify. Пакет и его манифест — в `build/deliveries`; путь, версия и число файлов есть в `status`.
+- `--product auto` (по умолчанию) собирает только затронутый продукт: `apps/studio` → Studio, `apps/live` → Live, общий код → Both.
+- `--jobs auto` (по умолчанию) — половина логических CPU, 4…12. Значение попадает в отчёт прогона.
+- LOCAL-проверка версий читает `apps/studio-desktop/include/mrs/version.hpp` и не требует синхронного `run-name` workflow; в CLOUD сверка с `run-name` остаётся обязательной. Целостность пакета (SHA256, PE-версии, allowlist) проверяется в обоих режимах.
+- Очередь и логи — `build/local-ci`, временные каталоги прогона — `build/ci-t`. Worker останавливает только дерево процессов своего этапа. Прерванный прогон не получает PASS и не повторяется автоматически; локальный пакет не заменяет CLOUD-кандидата и не означает приёмку.
 
 ## Границы проверки и выпуска
 
