@@ -305,6 +305,7 @@ jobs:
           & ctest @args
           $profileExit=$LASTEXITCODE
           if($profileExit){
+            if(Test-Path 'build/windows/note-grid-failure.txt'){Get-Content 'build/windows/note-grid-failure.txt'}
             if(Test-Path 'build/windows/separation-project-failure.txt'){Get-Content 'build/windows/separation-project-failure.txt'}
             if(Test-Path 'build/windows/separation-models-failure.txt'){Get-Content 'build/windows/separation-models-failure.txt'}
             if(Test-Path 'build/windows/midi-groove-drop-failure.txt'){Get-Content 'build/windows/midi-groove-drop-failure.txt'}

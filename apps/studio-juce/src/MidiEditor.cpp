@@ -639,7 +639,9 @@ void noteGridSmoke(){
     check(popupImage.getPixelAt(0,30).getAlpha()==255,"Studio popup keeps a thin opaque outline");
     int itemWidth{},itemHeight{};
     themedPopup.getIdealPopupMenuItemSize("Open project",false,22,itemWidth,itemHeight);
-    check(itemHeight==32,"Standard Studio popup rows are 32 pixels tall");
+    check(itemWidth>0&&itemHeight==28,"Standard Studio popup rows are 28 logical units tall (#481)");
+    themedPopup.getIdealPopupMenuItemSize("Open project",false,36,itemWidth,itemHeight);
+    check(itemHeight==36,"Studio popup preserves explicitly taller rows");
     NoteGridMenu gridMenu(NoteGridSpec{},true);
     const auto gridImage=gridMenu.createComponentSnapshot(gridMenu.getLocalBounds(),true,1.f,juce::SoftwareImageType{});
     check(std::abs(gridImage.getPixelAt(4,18).getFloatAlpha()-.95f)<.01f,"Studio note-grid menu uses the same background opacity");
