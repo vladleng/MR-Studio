@@ -39,6 +39,10 @@ jobs:
       - name: Prepare allowlisted Pages snapshot
         run: |
           python3 tools/design-lab/prepare_pages.py --source . --legacy legacy-pages --output pages-site --revision "$GITHUB_SHA"
+      - name: Browser scrolling regression
+        run: |
+          python3 -m pip install --user playwright==1.51.0
+          python3 tools/design-lab/scroll-smoke.py pages-site
       - name: Upload browser preview for PR acceptance
         if: github.event_name == 'pull_request'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
