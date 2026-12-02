@@ -79,8 +79,8 @@ public:
         update();if(manager_->status().error.isNotEmpty()||!download_.isEnabled()||download_.getButtonText()!="Verify model"||!remove_.isEnabled())throw std::runtime_error("Model Manager download/verify action state");
         download_.onClick();for(int i=0;i<300&&manager_->status().busy;++i)std::this_thread::sleep_for(std::chrono::milliseconds(5));
         update();if(manager_->status().error.isNotEmpty()||manager_->status().models.front().state!=InstallationState::installed)throw std::runtime_error("Explicit model Verify binding");
-        detailsButton_.onClick();if(!details_.isVisible()||!details_.getText().contains("Source")||!details_.getText().contains("Weights license"))throw std::runtime_error("Model Manager details");
-        for(const auto size:{juce::Point<int>{800,540},juce::Point<int>{840,560},juce::Point<int>{1280,900}}){
+        const int compactHeight=getHeight();detailsButton_.onClick();if(getHeight()<=compactHeight||details_.getHeight()<80)throw std::runtime_error("Model Manager diagnostics expansion");if(!details_.isVisible()||!details_.getText().contains("Source")||!details_.getText().contains("Weights license"))throw std::runtime_error("Model Manager details");
+        for(const auto size:{juce::Point<int>{640,600},juce::Point<int>{680,600},juce::Point<int>{800,540},juce::Point<int>{840,560},juce::Point<int>{1280,900}}){
             setSize(size.x,size.y);
             for(auto* component:getChildren())if(component->isVisible()&&!getLocalBounds().contains(component->getBounds()))throw std::runtime_error("Model Manager control outside panel");
             for(const float scale:{1.0f,1.25f,1.5f,2.0f}){

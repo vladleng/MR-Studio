@@ -211,7 +211,7 @@ public:
         if(usesStudioMenuStyle()&&isStudioDialogControl(button)){
             const bool primary=static_cast<bool>(button.getProperties()["mrStudioDialogPrimary"]);
             g.setFont(HomeDesign::projectPathFont());
-            g.setColour((primary?onAccent(juce::Colour(accent)):juce::Colour(primaryText)).withMultipliedAlpha(button.isEnabled()?1.f:.48f));
+            g.setColour((primary&&button.isEnabled()?onAccent(juce::Colour(accent)):juce::Colour(primaryText)).withMultipliedAlpha(button.isEnabled()?1.f:.48f));
             g.drawText(button.getButtonText(),button.getLocalBounds().reduced(5,1),juce::Justification::centred,true);return;
         }
         const auto text=button.getButtonText();auto area=button.getLocalBounds().toFloat().reduced(8);auto centre=area.getCentre();
@@ -316,7 +316,7 @@ public:
     }
     void positionComboBoxText(juce::ComboBox& box,juce::Label& label) override{
         juce::LookAndFeel_V4::positionComboBoxText(box,label);
-        label.setFont(getComboBoxFont(box));label.setMinimumHorizontalScale(1.f);
+        label.setFont(usesStudioMenuStyle()&&isStudioDialogControl(box)?HomeDesign::projectPathFont():browserFont());label.setMinimumHorizontalScale(1.f);
     }
     juce::Font font(float size) const { return juce::Font(juce::FontOptions(face).withPointHeight(size)); }
     void drawButtonBackground(juce::Graphics& g, juce::Button& b, const juce::Colour& c,

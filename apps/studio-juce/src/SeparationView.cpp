@@ -56,7 +56,7 @@ public:
     }
     ~SeparationPanel()override{stopTimer();job_->cancel();}
     void setSource(std::optional<mrs::Id> clip){if(job_->status().state!=State::running){source_=std::move(clip);message_.clear();update();}}
-    void paint(juce::Graphics& g)override{g.fillAll(juce::Colour(studioDialogBackground));const int w=getWidth();for(auto r:{juce::Rectangle<int>{12,72,w-24,96},{12,174,w-24,84},{12,264,w-24,104},{12,374,w-24,126}})drawStudioDialogSection(g,r);}
+    void paint(juce::Graphics& g)override{g.fillAll(juce::Colour(studioDialogBackground));const int w=getWidth();drawStudioDialogSection(g,{12,72,w-24,96});drawStudioDialogSection(g,{12,174,w-24,84});drawStudioDialogSection(g,{12,264,w-24,104});drawStudioDialogSection(g,{12,374,w-24,126});}
     void resized()override{
         const auto w=getWidth();title_.setBounds(16,6,w-32,28);sourceInfo_.setBounds(16,36,w-32,32);mode_.setBounds(20,76,w-40,22);
         models_.setBounds(20,100,w-198,28);managerButton_.setBounds(w-170,100,150,28);help_.setBounds(20,130,w-40,34);
@@ -207,6 +207,7 @@ void separationProjectSmoke(){
     ensure(!panelView->details_.isVisible(),"Diagnostics must start collapsed");
     ensure(panelView->getWidth()<=700&&panelView->getHeight()<=580,"Compact separation window at actual opening (#481)");
     ensure(isStudioDialogControl(panelView->start_)&&static_cast<bool>(panelView->start_.getProperties()["mrStudioDialogPrimary"]),"Separation primary action uses dialog style");
+    {const auto image=panelView->createComponentSnapshot(panelView->getLocalBounds(),true,1.f);auto stream=juce::File::getCurrentWorkingDirectory().getChildFile("separation-project-compact-open.png").createOutputStream();ensure(stream&&juce::PNGImageFormat().writeImageToStream(image,*stream),"Actual compact separation screenshot");}
     const auto compactHeight=panelView->getHeight();panelView->detailsButton_.onClick();ensure(panelView->details_.isVisible()&&panelView->getHeight()>compactHeight&&panelView->details_.getHeight()>=80,"Expand diagnostics only on demand");panelView->detailsButton_.onClick();ensure(!panelView->details_.isVisible()&&panelView->getHeight()==compactHeight,"Collapse diagnostics restores compact height");
     const auto revision=owner.app.services().projects->state().revision;
     const auto cpuPreference=[&](){
@@ -252,7 +253,7 @@ void separationProjectSmoke(){
     cpu->setSelectedId(2,juce::dontSendNotification);cpu->onChange();owner.preferencesWindow->setVisible(false);
     ensure(panelView->sourceInfo_.getText().contains("Duration: 0.100 s"),"Exact trimmed clip duration");
     ensure(owner.project()->separation_results.size()==1&&owner.project()->tracks.size()==1&&owner.project()->clips.front()==clip,"Hidden result/default source integrity");
-    for(const auto size:{juce::Point<int>{800,720},juce::Point<int>{840,740},juce::Point<int>{800,820},juce::Point<int>{960,920},juce::Point<int>{1280,1200}}){panelView->setSize(size.x,size.y);for(auto* component:panelView->getChildren())if(component->isVisible())ensure(panelView->getLocalBounds().contains(component->getBounds()),"Separation control bounds");for(float scale:{1.f,1.25f,1.5f,2.f}){const auto image=panelView->createComponentSnapshot(panelView->getLocalBounds(),true,scale);const auto name="separation-project-"+juce::String(size.x)+"x"+juce::String(size.y)+"-"+juce::String(juce::roundToInt(scale*100))+".png";auto out=juce::File::getCurrentWorkingDirectory().getChildFile(name).createOutputStream();ensure(out&&juce::PNGImageFormat().writeImageToStream(image,*out),"Separation GUI snapshot");}}
+    for(const auto size:{juce::Point<int>{640,550},juce::Point<int>{680,550},juce::Point<int>{800,720},juce::Point<int>{840,740},juce::Point<int>{800,820},juce::Point<int>{960,920},juce::Point<int>{1280,1200}}){panelView->setSize(size.x,size.y);for(auto* component:panelView->getChildren())if(component->isVisible())ensure(panelView->getLocalBounds().contains(component->getBounds()),"Separation control bounds");for(float scale:{1.f,1.25f,1.5f,2.f}){const auto image=panelView->createComponentSnapshot(panelView->getLocalBounds(),true,scale);const auto name="separation-project-"+juce::String(size.x)+"x"+juce::String(size.y)+"-"+juce::String(juce::roundToInt(scale*100))+".png";auto out=juce::File::getCurrentWorkingDirectory().getChildFile(name).createOutputStream();ensure(out&&juce::PNGImageFormat().writeImageToStream(image,*out),"Separation GUI snapshot");}}
     Status counted{State::running,{},"inference",{},"cpu"};counted.cpuThreads=8;counted.elapsedSeconds=1.25;counted.cpuCapability="AVX2 (fixture)";counted.completed=5;counted.total=10;counted.currentPass=1;counted.passes=1;panelView->update(counted);
     ensure(panelView->timing_.getText().contains("1.25 s")&&panelView->timing_.getText().contains("8 CPU threads")&&!panelView->timing_.getText().contains("AVX2"),"Primary UI shows timing/threads without debugging details");
     ensure(panelView->progressValue_==0.5&&panelView->status_.getText().contains("chunks 5/10"),"Chunk progress GUI binding");

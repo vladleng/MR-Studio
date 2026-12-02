@@ -642,6 +642,19 @@ void noteGridSmoke(){
     check(itemWidth>0&&itemHeight==28,"Standard Studio popup rows are 28 logical units tall (#481)");
     themedPopup.getIdealPopupMenuItemSize("Open project",false,36,itemWidth,itemHeight);
     check(itemHeight==36,"Studio popup preserves explicitly taller rows");
+    // The new dialog control style is opt-in; previously accepted popup/Live
+    // and ordinary Studio controls keep their existing appearance.
+    {
+        juce::Component dialog;juce::TextButton action("Separate"),ordinary("Separate");juce::ComboBox chooser;
+        configureStudioDialogPanel(dialog);dialog.addAndMakeVisible(action);dialog.addAndMakeVisible(chooser);
+        configureStudioDialogPrimary(action);
+        check(isStudioDialogControl(action)&&!isStudioDialogControl(ordinary),"Dialog styling stays scoped to marked panels");
+        check(themedPopup.getTextButtonFont(action,28)==pathFont&&themedPopup.getComboBoxFont(chooser)==pathFont,"Dialog controls share menu typography");
+        Theme live(false);check(live.getTextButtonFont(action,28)==live.getTextButtonFont(ordinary,28),"Live ignores Studio dialog control opt-in");
+        action.setSize(144,28);juce::Image image(juce::Image::ARGB,144,28,true,juce::SoftwareImageType{});
+        {juce::Graphics g(image);themedPopup.drawButtonBackground(g,action,juce::Colour(raised),false,false);}
+        check(image.getPixelAt(72,14)==juce::Colour(accent),"Dialog primary action actually paints Slate blue");
+    }
     NoteGridMenu gridMenu(NoteGridSpec{},true);
     const auto gridImage=gridMenu.createComponentSnapshot(gridMenu.getLocalBounds(),true,1.f,juce::SoftwareImageType{});
     check(std::abs(gridImage.getPixelAt(4,18).getFloatAlpha()-.95f)<.01f,"Studio note-grid menu uses the same background opacity");
