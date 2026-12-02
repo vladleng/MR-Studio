@@ -451,6 +451,7 @@ public:
     std::future<std::vector<AraCandidate>> araScanner;
     std::shared_ptr<std::atomic<bool>> araScanCancel{std::make_shared<std::atomic<bool>>(false)};
     std::optional<mrs::Id> araScanClip;
+    juce::Point<int> araScanPopupPoint;
     std::shared_ptr<mrs::IProjectStore> araScanStore;
     std::shared_ptr<mrs::IProjectStore> araPreparationStore;
     std::uint64_t araPreparationModel{},araPreparationContent{};

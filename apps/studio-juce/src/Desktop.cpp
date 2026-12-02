@@ -38,7 +38,7 @@ constexpr int mixerNameExtra=18;
 class StudioAlertWindow : public juce::AlertWindow {
 public:
     StudioAlertWindow(Desktop& owner,const juce::String& title,const juce::String& message,juce::MessageBoxIconType icon)
-        :juce::AlertWindow(title,message,icon,&owner){
+        :juce::AlertWindow(title,message,icon,&owner),dialogTheme(!owner.standaloneLive){
         if(!owner.standaloneLive){
             setLookAndFeel(&dialogTheme);
         }else if(owner.assetSkin()){
@@ -53,7 +53,7 @@ public:
     }
     ~StudioAlertWindow() override {setLookAndFeel(nullptr);}
 private:
-    Theme dialogTheme{true};
+    Theme dialogTheme;
 };
 // Own the scoped theme for the entire progress-window lifetime, including cancel.
 class StudioFreezeProgressWindow : public juce::ThreadWithProgressWindow {

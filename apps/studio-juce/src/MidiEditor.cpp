@@ -342,9 +342,9 @@ private:
                     binding=mrs::DrumMapBinding{std::move(*profile),{}};
                 }else if(choice!=1)return;
                 safe->owner.app.set_track_drum_map(trackId,std::move(binding));safe->owner.refresh();safe->roll.sync();safe->reload();
-            }catch(const std::exception& e){juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,"Drum Grid",juce::String::fromUTF8(e.what()));}
+            }catch(const std::exception& e){juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,"Drum Grid",juce::String::fromUTF8(e.what()),"OK",safe.getComponent());}
         });
-    }catch(const std::exception& e){juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,"Drum Grid",juce::String::fromUTF8(e.what()));}}
+    }catch(const std::exception& e){juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,"Drum Grid",juce::String::fromUTF8(e.what()),"OK",this);}}
 #endif
     struct VelocityPane final:juce::Component {
         MidiClipPanel& panel;
