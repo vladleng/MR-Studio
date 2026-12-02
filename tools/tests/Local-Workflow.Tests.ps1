@@ -51,4 +51,11 @@ $failed = $false
 try { & $scriptPath -Product Live -AraFixture -DryRun | Out-Null } catch { $failed = $_.Exception.Message -like '*ARA*' }
 Assert-True $failed 'Live must reject the ARA fixture.'
 
-Write-Output 'PASS: local workflow scope, ARA separation, SDK paths, fixture order and test selection.'
+$auto = & $scriptPath -Product Studio -Jobs auto -DryRun
+Assert-True ([int]$auto.Jobs -ge 4 -and [int]$auto.Jobs -le 12) 'Jobs auto must use half the logical CPUs within 4..12.'
+$default = & $scriptPath -Product Studio -DryRun
+Assert-True ([int]$default.Jobs -eq [int]$auto.Jobs) 'Build-Local must default to automatic parallelism.'
+$forced = & $scriptPath -Product Studio -ForceConfigure -DryRun
+Assert-True ($forced.ConfigureArguments.Count -gt 0) 'ForceConfigure must keep the configure plan available.'
+
+Write-Output 'PASS: local workflow scope, ARA separation, SDK paths, fixture order, test selection and automatic jobs.'

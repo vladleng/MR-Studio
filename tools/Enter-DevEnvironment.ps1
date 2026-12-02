@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
-    [string]$VsInstallationPath
+    [string]$VsInstallationPath,
+    [switch]$BuildToolsOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -53,7 +54,9 @@ foreach ($relativePath in @(
     }
 }
 
-$commands = foreach ($name in @('cl.exe', 'link.exe', 'rc.exe', 'msbuild.exe', 'cmake.exe', 'ctest.exe', 'ninja.exe', 'git.exe', 'gh.exe', 'python.exe')) {
+$tools = @('cl.exe', 'link.exe', 'rc.exe', 'msbuild.exe', 'cmake.exe', 'ctest.exe', 'ninja.exe', 'git.exe', 'python.exe')
+if (!$BuildToolsOnly) { $tools += 'gh.exe' }
+$commands = foreach ($name in $tools) {
     $command = Get-Command $name -CommandType Application -ErrorAction Stop | Select-Object -First 1
     [pscustomobject]@{ Tool = $name; Path = $command.Source }
 }

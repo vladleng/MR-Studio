@@ -12,8 +12,8 @@ param(
     [switch]$AraFixture,
     [ValidateSet('Release', 'Debug', 'RelWithDebInfo')]
     [string]$Configuration = 'Release',
-    [ValidateRange(1, 32)]
-    [int]$Jobs = 2,
+    [string]$Jobs = 'auto',
+    [switch]$ForceConfigure,
     [switch]$DryRun
 )
 
@@ -28,6 +28,12 @@ if ($Step -in @('Test', 'All')) {
     if (!$Full -and !$TestRegex) { throw 'Specify -TestRegex for focused tests or -Full for an acceptance candidate.' }
     if ($Full -and $useAra -and !$AraFixture) { throw 'Full ARA checks require -AraFixture so render tests are registered.' }
 }
+$jobCount = if ("$Jobs".ToLowerInvariant() -eq 'auto') {
+    [int][Math]::Max(4, [Math]::Min(12, [Math]::Floor([Environment]::ProcessorCount / 2)))
+} else {
+    [int]$Jobs
+}
+if ($jobCount -lt 1 -or $jobCount -gt 32) { throw 'Jobs must be auto or between 1 and 32.' }
 if (!$BuildDir) {
     $profile = $Product.ToLowerInvariant()
     if ($NoAra) { $profile += '-noara' }
@@ -75,6 +81,25 @@ foreach ($key in @('MRS_ARA_RENDER_TEST_PLUGIN', 'MRS_ARA_TEST_PLUGIN')) {
 }
 $configureArguments += "-DMRS_ARA_TEST_PLUGIN_GAIN=$(if ($AraFixture) { '0.5' } else { '1' })"
 
+function Read-CMakeCache([string]$Path) {
+    $cache = @{}
+    if (!(Test-Path -LiteralPath $Path)) { return $cache }
+    foreach ($line in Get-Content -LiteralPath $Path) {
+        if ($line -match '^([^#/:][^:]*):[^=]+=(.*)$') { $cache[$Matches[1]] = $Matches[2] }
+    }
+    return $cache
+}
+
+function Test-ProfileMatches([string]$Path, $Expected) {
+    $cache = Read-CMakeCache (Join-Path $Path 'CMakeCache.txt')
+    foreach ($key in $Expected.Keys) {
+        $actual = ([string]$cache[$key]).Replace('\', '/').TrimEnd('/')
+        $wanted = ([string]$Expected[$key]).Replace('\', '/').TrimEnd('/')
+        if (!$cache.ContainsKey($key) -or $actual -ne $wanted) { return $false }
+    }
+    return $true
+}
+
 if (!$Target) {
     $Target = switch ($Product) {
         'Core' { @('mrs_core_tests') }
@@ -95,7 +120,7 @@ if ($Step -in @('Configure', 'Build', 'All')) {
         ) }
         if ($Step -ne 'Configure') {
             $commands += [pscustomobject]@{ Role = 'FixtureBuild'; Tool = 'cmake.exe'; Arguments = @(
-                '--build', $fixtureBuild, '--config', $Configuration, '--target', 'MRSAraRenderFixture', '--parallel', "$Jobs"
+                '--build', $fixtureBuild, '--config', $Configuration, '--target', 'MRSAraRenderFixture', '--parallel', "$jobCount"
             ) }
         }
     }
@@ -104,7 +129,7 @@ if ($Step -in @('Configure', 'Build', 'All')) {
 if ($Step -in @('Build', 'All')) {
     $commands += [pscustomobject]@{ Role = 'Build'; Tool = 'cmake.exe'; Arguments = @(
         '--build', $BuildDir, '--config', $Configuration, '--target'
-    ) + $Target + @('--parallel', "$Jobs") }
+    ) + $Target + @('--parallel', "$jobCount") }
 }
 if ($Step -in @('Test', 'All')) {
     $testArguments = @('--test-dir', $BuildDir, '-C', $Configuration, '--output-on-failure', '--no-tests=error')
@@ -112,7 +137,7 @@ if ($Step -in @('Test', 'All')) {
     $commands += [pscustomobject]@{ Role = 'Test'; Tool = 'ctest.exe'; Arguments = $testArguments }
 }
 $plan = [pscustomobject]@{
-    Product = $Product; BuildDirectory = $BuildDir; Targets = @($Target)
+    Product = $Product; BuildDirectory = $BuildDir; Targets = @($Target); Jobs = $jobCount
     ConfigureArguments = $configureArguments; Commands = @($commands)
 }
 if ($DryRun) { return $plan }
@@ -132,20 +157,17 @@ if ($useAra -and !(Test-Path -LiteralPath "$sdk/ara/ARA_API/ARAInterface.h")) { 
 
 # Test never silently reconfigures an unrelated or differently profiled build tree.
 if ($Step -eq 'Test') {
-    $cachePath = Join-Path $BuildDir 'CMakeCache.txt'
-    if (!(Test-Path -LiteralPath $cachePath)) { throw 'Configure and build this profile first.' }
-    $cache = @{}
-    foreach ($line in Get-Content -LiteralPath $cachePath) {
-        if ($line -match '^([^#/:][^:]*):[^=]+=(.*)$') { $cache[$Matches[1]] = $Matches[2] }
-    }
-    foreach ($key in $expected.Keys) {
-        $actual = ([string]$cache[$key]).Replace('\', '/').TrimEnd('/')
-        $wanted = ([string]$expected[$key]).Replace('\', '/').TrimEnd('/')
-        if (!$cache.ContainsKey($key) -or $actual -ne $wanted) { throw "Build profile mismatch ($key); configure/build with the same options first." }
-    }
+    if (!(Test-Path -LiteralPath (Join-Path $BuildDir 'CMakeCache.txt'))) { throw 'Configure and build this profile first.' }
+    if (!(Test-ProfileMatches $BuildDir $expected)) { throw 'Build profile mismatch; configure/build with the same options first.' }
     if (!(Test-Path -LiteralPath (Join-Path $BuildDir 'CTestTestfile.cmake'))) { throw 'This profile has no configured tests.' }
 }
 foreach ($command in $commands) {
+    # Configure on every build is wasted work: reuse a tree that already matches the profile.
+    if ($command.Role -eq 'Configure' -and !$ForceConfigure -and $Step -in @('Build', 'All') -and
+        (Test-ProfileMatches $BuildDir $expected)) {
+        Write-Host '[Configure] skipped: the build tree already matches the selected profile (-ForceConfigure to redo it).'
+        continue
+    }
     Write-Host "[$($command.Role)] $($command.Tool) $($command.Arguments | ConvertTo-Json -Compress)"
     $commandArguments = $command.Arguments
     $isTest = $command.Role -eq 'Test'
