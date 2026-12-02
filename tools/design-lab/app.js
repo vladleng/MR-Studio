@@ -1,7 +1,8 @@
 // MR Design Lab v1 — standalone static browser editor. No JUCE or DSP coupling.
 // Assets are referenced from ../../assets/ui/mr-uds; never copied or inlined.
 const ROOT = new URL('../../assets/ui/mr-uds/', import.meta.url);
-const STORE = 'mr-design-lab.track-panel.v1';
+import {normalizeLayout,baselineKey,validAssetPath} from './layout-model.mjs';
+const LEGACY_STORE = 'mr-design-lab.track-panel.v1';
 const MODES = ['compact', 'medium', 'expanded'];
 // Layout units are Strip logical pixels; Arrangement track height is Strip height + 2.
 const HEIGHT_LIMITS = {compact:[38,83],medium:[84,123],expanded:[124,358]};
@@ -13,50 +14,23 @@ const canvas = document.querySelector('.canvas-surface');
 const stageWrap = document.querySelector('.stage-wrap');
 const stageFrame = $('stage-frame');
 const properties = $('properties-form');
-const initial = () => ({
-  schemaVersion:1,
-  editor:'MR Design Lab / Track Panel',
-  component:'arrangement.trackHeader',
-  assetLibrary:'assets/ui/mr-uds/manifest.json',
-  width:244,
-  profiles:{
-    compact:{height:60,elements:[
-      {id:'compact-icon',kind:'asset',x:7,y:3,w:20,h:20,assetId:'icons/concept_pack/track_guitar_compact',label:'Guitar',visible:true},
-      {id:'compact-name',kind:'label',x:31,y:3,w:90,h:20,label:'GUITAR 01',visible:true},
-      {id:'compact-mute',kind:'button',x:139,y:4,w:20,h:19,label:'M',visible:true},
-      {id:'compact-solo',kind:'button',x:164,y:4,w:20,h:19,label:'S',visible:true},
-      {id:'compact-record',kind:'button',x:189,y:4,w:20,h:19,label:'R',visible:true},
-      {id:'compact-monitor',kind:'button',x:214,y:4,w:20,h:19,label:'I',visible:true},
-      {id:'compact-gain',kind:'fader',x:8,y:30,w:224,h:16,label:'Gain',style:'micro',visible:true}
-    ]},
-    medium:{height:110,elements:[
-      {id:'medium-icon',kind:'asset',x:7,y:3,w:20,h:20,assetId:'icons/concept_pack/track_guitar',label:'Guitar',visible:true},
-      {id:'medium-name',kind:'label',x:32,y:3,w:96,h:20,label:'GUITAR 01',visible:true},
-      {id:'medium-mute',kind:'button',x:139,y:4,w:20,h:20,label:'M',visible:true},
-      {id:'medium-solo',kind:'button',x:164,y:4,w:20,h:20,label:'S',visible:true},
-      {id:'medium-record',kind:'button',x:189,y:4,w:20,h:20,label:'R',visible:true},
-      {id:'medium-monitor',kind:'button',x:214,y:4,w:20,h:20,label:'I',visible:true},
-      {id:'medium-gain',kind:'fader',x:8,y:32,w:166,h:28,label:'Gain',style:'slide',visible:true},
-      {id:'medium-pan',kind:'badge',x:180,y:32,w:54,h:28,label:'PAN 0',visible:true},
-      {id:'medium-meter',kind:'meter',x:9,y:66,w:155,h:12,label:'Meter',visible:true},
-      {id:'medium-input',kind:'badge',x:8,y:85,w:226,h:19,label:'Input: Stereo',visible:true}
-    ]},
-    expanded:{height:166,elements:[
-      {id:'expanded-icon',kind:'asset',x:7,y:3,w:20,h:20,assetId:'icons/concept_pack/track_guitar',label:'Guitar',visible:true},
-      {id:'expanded-name',kind:'label',x:32,y:3,w:96,h:20,label:'GUITAR 01',visible:true},
-      {id:'expanded-mute',kind:'button',x:139,y:4,w:20,h:20,label:'M',visible:true},
-      {id:'expanded-solo',kind:'button',x:164,y:4,w:20,h:20,label:'S',visible:true},
-      {id:'expanded-record',kind:'button',x:189,y:4,w:20,h:20,label:'R',visible:true},
-      {id:'expanded-monitor',kind:'button',x:214,y:4,w:20,h:20,label:'I',visible:true},
-      {id:'expanded-gain',kind:'fader',x:8,y:36,w:226,h:36,label:'Gain',style:'precision',visible:true},
-      {id:'expanded-pan',kind:'badge',x:174,y:79,w:60,h:22,label:'PAN 0',visible:true},
-      {id:'expanded-meter',kind:'meter',x:9,y:81,w:155,h:14,label:'Meter',visible:true},
-      {id:'expanded-input',kind:'badge',x:8,y:133,w:226,h:24,label:'Input: Stereo',visible:true},
-      {id:'expanded-output',kind:'badge',x:8,y:105,w:226,h:22,label:'Output: Master',visible:true}
-    ]}
-  }
-});
-let doc = loadDraft();
+// No handwritten baseline: the same approved JSON is bundled by the native app.
+let baseline, STORE;
+try {
+  const response=await fetch(new URL('layouts/mr-track-panel-layout-v1.json',ROOT),{cache:'no-cache'});
+  if(!response.ok)throw Error('HTTP '+response.status);
+  baseline=normalizeLayout(await response.json());
+  STORE=baselineKey(baseline);
+  $('baseline-status').textContent='Baseline: approved Track Header JSON · 244 px';
+} catch(error) {
+  $('baseline-status').textContent='Baseline недоступен: '+error.message;
+  $('save-status').textContent='Редактор заблокирован';
+  document.querySelector('.workspace').inert=true;
+  $('import-btn').disabled=true;$('export-btn').disabled=true;
+  throw error;
+}
+const initial=()=>deepCopy(baseline);
+let doc=loadDraft();
 let mode = 'medium';
 let chosen = null;
 let assetMap = new Map();
@@ -73,46 +47,44 @@ function selected(){return elements().find(el=>el.id===chosen)||null;}
 function clamp(v,a,b){return Math.max(a,Math.min(b,v));}
 function snap(v){return $('snap-toggle').checked?Math.round(v/4)*4:Math.round(v);}
 function safeNumber(v,def=0){const n=Number(v);return Number.isFinite(n)?n:def;}
-function validAssetPath(path){return typeof path==='string' && /^svg\/[a-z0-9_/-]+\.svg$/i.test(path) && !path.includes('..');}
 function assetUrl(id){
   const found=assetMap.get(id);
   if(!found||!validAssetPath(found.file))return null;
   return new URL(found.file,ROOT).href;
 }
 function deepCopy(v){return JSON.parse(JSON.stringify(v));}
-function validateImport(value){
-  if(!value||typeof value!=='object'||value.schemaVersion!==1||value.component!=='arrangement.trackHeader'||!value.profiles)throw Error('Неверный формат Track Panel Layout v1');
-  const clean=initial();
-  for(const key of MODES){
-    const p=value.profiles[key];
-    if(!p||!Array.isArray(p.elements)||p.elements.length>100)throw Error('Некорректный профиль '+key);
-    const ids=new Set();
-    const [lo,hi]=HEIGHT_LIMITS[key];
-    const height=clamp(Math.round(safeNumber(p.height,clean.profiles[key].height)),lo,hi);
-    const arr=p.elements.map((e,i)=>{
-      if(!e||typeof e!=='object'||!TYPES.has(e.kind))throw Error('Неподдерживаемый элемент '+key);
-      const id=String(e.id||'item-'+i);
-      if(id.length>100||ids.has(id))throw Error('Повторяющийся или слишком длинный ID');
-      ids.add(id);
-      const w=clamp(Math.round(safeNumber(e.w,20)),8,244);
-      const h=clamp(Math.round(safeNumber(e.h,20)),8,height);
-      return {id,kind:e.kind,x:clamp(Math.round(safeNumber(e.x)),0,244-w),y:clamp(Math.round(safeNumber(e.y)),0,height-h),w,h,
-        label:String(e.label||'').slice(0,80),visible:e.visible!==false,style:['micro','slide','precision'].includes(e.style)?e.style:'slide',
-        assetId:typeof e.assetId==='string'&&e.assetId.length<150?e.assetId:''};
-    });
-    clean.profiles[key]={height,elements:arr};
-  }
-  return clean;
-}
+function validateImport(value){return normalizeLayout(value);}
 function loadDraft(){
-  try{const saved=localStorage.getItem(STORE);return saved?validateImport(JSON.parse(saved)):initial();}
-  catch(error){console.warn('Draft ignored:',error);return initial();}
+  try{
+    const saved=localStorage.getItem(STORE);
+    if(!saved)return initial();
+    const record=JSON.parse(saved);
+    return record.baseline===JSON.stringify(baseline)?validateImport(record.layout):initial();
+  }catch(error){console.warn('Draft ignored:',error);return initial();}
 }
+function refreshRecovery(){
+  const select=$('old-drafts'),button=$('recover-draft');
+  try{
+    const keys=Array.from({length:localStorage.length},(_,i)=>localStorage.key(i)).filter(k=>k!==STORE&&(k===LEGACY_STORE||k?.startsWith('mr-design-lab.track-panel.v2.')));
+    select.replaceChildren();
+    for(const key of keys){const opt=document.createElement('option');opt.value=key;opt.textContent=key===LEGACY_STORE?'Прежний черновик v1':key.split('.').pop();select.append(opt);}
+    select.hidden=button.hidden=!keys.length;
+  }catch(error){console.warn('Draft recovery unavailable',error);}
+}
+$('recover-draft').addEventListener('click',()=>{
+  try{
+    const key=$('old-drafts').value;
+    if(!key||!confirm('Загрузить прежний черновик вместо текущего? Сначала экспортируй текущий макет.'))return;
+    const saved=JSON.parse(localStorage.getItem(key));
+    doc=validateImport(key===LEGACY_STORE?saved:saved.layout);
+    chosen=null;queueSave();setMode('medium');toast('Прежний черновик загружен');
+  }catch(error){toast('Черновик сохранён, но не загружен: '+error.message);}
+});
 function queueSave(){
   $('save-status').textContent='Есть изменения';
   clearTimeout(saveTimer);
   saveTimer=setTimeout(()=>{
-    try{localStorage.setItem(STORE,JSON.stringify(doc));$('save-status').textContent='Сохранено в браузере';}
+    try{localStorage.setItem(STORE,JSON.stringify({baseline:JSON.stringify(baseline),layout:doc}));$('save-status').textContent='Сохранено в браузере';}
     catch(error){$('save-status').textContent='Экспортируй JSON';console.warn(error);}
   },250);
 }
@@ -129,7 +101,7 @@ async function loadAssets(){
     if(!manifestResponse.ok)throw Error('HTTP '+manifestResponse.status);
     const manifest=await manifestResponse.json();
     if(!Array.isArray(manifest.assets))throw Error('В manifest нет массива assets');
-    assetList=manifest.assets.filter(a=>a && typeof a.id==='string' && validAssetPath(a.file) && a.pack!=='octicons');
+    assetList=manifest.assets.filter(a=>a && typeof a.id==='string' && validAssetPath(a.file));
     assetMap=new Map(assetList.map(a=>[a.id,a]));
     $('asset-source').textContent='Подключено: assets/ui/mr-uds';
     $('asset-count').textContent=String(assetList.length);
@@ -147,7 +119,7 @@ async function loadAssets(){
 function messageNode(message){const box=document.createElement('div');box.className='empty-library';box.textContent=message;return box;}
 function renderLibrary(){
   const q=$('asset-search').value.trim().toLowerCase();
-  const matches=assetList.filter(a=>(category==='all'||a.id.startsWith(category+'/')) && (a.id.toLowerCase().includes(q)||a.file.toLowerCase().includes(q)));
+  const matches=assetList.filter(a=>(category==='all'||(category==='octicons'?a.pack==='octicons':a.pack!=='octicons'&&a.id.startsWith(category+'/'))) && (a.id.toLowerCase().includes(q)||a.file.toLowerCase().includes(q)));
   const grid=$('asset-grid');
   const frag=document.createDocumentFragment();
   for(const a of matches.slice(0,300)){
@@ -158,6 +130,7 @@ function renderLibrary(){
     b.addEventListener('dragstart',event=>{event.dataTransfer.setData('application/x-mruds-id',a.id);event.dataTransfer.effectAllowed='copy';});
     frag.append(b);
   }
+  if(matches.length>300)frag.append(messageNode('Показано 300 из '+matches.length+' · уточни поиск или категорию.'));
   grid.replaceChildren(frag);
   if(!matches.length)grid.replaceChildren(messageNode('Не найдено. Измени поисковый запрос.'));
 }
@@ -179,7 +152,7 @@ function useAsset(id,x=null,y=null){
   const size=id.startsWith('icons/')?24:44;
   const nx=x===null?Math.round((doc.width-size)/2):x;
   const ny=y===null?Math.round((profile().height-size)/2):y;
-  const el={id:'svg-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,5),kind:'asset',x:clamp(snap(nx),0,244-size),y:clamp(snap(ny),0,profile().height-Math.min(size,profile().height)),w:size,h:Math.min(size,profile().height),label:id.split('/').pop(),assetId:id,visible:true};
+  const el={id:mode+'-svg-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,5),kind:'asset',x:clamp(snap(nx),0,244-size),y:clamp(snap(ny),0,profile().height-Math.min(size,profile().height)),w:size,h:Math.min(size,profile().height),label:id.split('/').pop(),assetId:id,visible:true};
   elements().push(el);chosen=el.id;queueSave();renderStage();renderProperties();toast('SVG добавлен в '+MODE_LABELS[mode]);
 }
 function renderLayers(){
@@ -289,7 +262,7 @@ stage.addEventListener('drop',event=>{
 stage.addEventListener('pointerdown',event=>{if(event.target===stage){chosen=null;renderStage();renderProperties();}});
 function elementKey(event,el){
   if(event.key==='Delete'||event.key==='Backspace'){
-    if(el.kind==='asset'){event.preventDefault();elements().splice(elements().indexOf(el),1);chosen=null;queueSave();renderStage();renderProperties();}
+    if(el.kind==='asset'&&el.id!==mode+'-icon'){event.preventDefault();elements().splice(elements().indexOf(el),1);chosen=null;queueSave();renderStage();renderProperties();}
     return;
   }
   const dir={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]}[event.key];
@@ -312,7 +285,7 @@ function renderProperties(){
   $('prop-asset').value=assetMap.has(el.assetId)?el.assetId:'';
   $('prop-style').parentElement.hidden=el.kind!=='fader';
   $('prop-asset').parentElement.hidden=el.kind!=='asset';
-  $('delete-btn').disabled=el.kind!=='asset';
+  $('delete-btn').disabled=el.kind!=='asset'||el.id===mode+'-icon';
   $('duplicate-btn').disabled=el.kind!=='asset';
 }
 function updateElement(prop,value){
@@ -336,11 +309,11 @@ $('prop-style').addEventListener('change',event=>updateElement('style',event.tar
 $('prop-asset').addEventListener('change',event=>updateElement('assetId',event.target.value));
 $('duplicate-btn').addEventListener('click',()=>{
   const el=selected();if(!el||el.kind!=='asset')return;
-  const copy=deepCopy(el);copy.id='svg-'+Date.now().toString(36);copy.x=clamp(el.x+8,0,244-el.w);copy.y=clamp(el.y+8,0,profile().height-el.h);
+  const copy=deepCopy(el);copy.id=mode+'-svg-'+Date.now().toString(36);copy.x=clamp(el.x+8,0,244-el.w);copy.y=clamp(el.y+8,0,profile().height-el.h);
   elements().push(copy);chosen=copy.id;queueSave();renderStage();renderProperties();
 });
 $('delete-btn').addEventListener('click',()=>{
-  const el=selected();if(!el||el.kind!=='asset')return;elements().splice(elements().indexOf(el),1);chosen=null;queueSave();renderStage();renderProperties();
+  const el=selected();if(!el||el.kind!=='asset'||el.id===mode+'-icon')return;elements().splice(elements().indexOf(el),1);chosen=null;queueSave();renderStage();renderProperties();
 });
 function setMode(key){
   if(!MODES.includes(key))return;
@@ -404,4 +377,5 @@ $('import-file').addEventListener('change',async event=>{
   catch(err){toast('Импорт не выполнен: '+err.message);}
 });
 setMode('medium');
+refreshRecovery();
 loadAssets();

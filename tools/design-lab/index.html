@@ -15,8 +15,9 @@
       <div class="mark" aria-hidden="true"><span class="moon"></span><span class="reflection"></span></div>
       <div><div class="brand-title">MR <strong>DESIGN LAB</strong> <span class="version">01</span></div><div class="brand-subtitle">MOON RIVER · UNIFIED DESIGN SYSTEM</div></div>
     </div>
-    <div class="header-center"><span class="header-indicator"></span> Track Panel / Layout Editor <span class="separator">/</span> <span class="muted">Independent prototype</span></div>
+    <div class="header-center"><span class="header-indicator"></span> Track Panel / Layout Editor <span class="separator">/</span> <span class="muted">Approved layout · browser rendering</span></div>
     <div class="header-actions">
+      <a class="button secondary" href="./components.html">Components</a>
       <a class="button secondary" href="./icons.html">Icons</a>
       <a class="button secondary" href="./live/">MR Live Editor</a>
       <span id="save-status" class="status-pill" role="status">Локальный черновик</span>
@@ -33,6 +34,7 @@
       <div id="category-tabs" class="category-tabs" role="group" aria-label="Категории SVG">
         <button type="button" data-category="all" class="selected">Все</button>
         <button type="button" data-category="icons">Иконки</button>
+        <button type="button" data-category="octicons">Octicons</button>
         <button type="button" data-category="controls">Контролы</button>
         <button type="button" data-category="rig">Rig</button>
         <button type="button" data-category="reverb">Reverb</button>
@@ -44,7 +46,7 @@
 
     <main class="editor-center">
       <div class="editor-toolbar">
-        <div><div class="eyebrow">ARRANGEMENT · TRACK HEADER</div><h1>Адаптивная панель трека</h1><p>Три макета для трёх уровней высоты · без компиляции JUCE</p></div>
+        <div><div class="eyebrow">ARRANGEMENT · TRACK HEADER</div><h1>Адаптивная панель трека</h1><p id="baseline-status" role="status">Загрузка утверждённого макета…</p></div>
         <button id="reset-btn" type="button" class="button ghost">Сбросить режим</button>
       </div>
       <div class="mode-switcher" role="tablist" aria-label="Режимы панели трека">
@@ -75,7 +77,7 @@
         <div class="canvas-bottom"><span>Перетаскивай элементы · стрелки ±1 px · Shift+стрелка ±4 px · Delete для пользовательского SVG</span><span id="selected-counter">Нет выделения</span></div>
       </section>
       <section class="info-row">
-        <div class="info-icon">↕</div><div><strong>Адаптивное поведение сохранено.</strong><p>Высота панели следует за треком. Режим определяется существующими границами 84 / 124 px; макеты редактируются независимо. Предпросмотр иллюстративный: связь с реальным JUCE появится следующим этапом.</p></div>
+        <div class="info-icon">↕</div><div><strong>Адаптивное поведение сохранено.</strong><p>Высота панели следует за треком. Режим определяется существующими границами 84 / 124 px; макеты редактируются независимо. Геометрия загружается из утверждённого JSON. HTML-предпросмотр не является нативной отрисовкой JUCE; произвольные SVG и новые декоративные слои пока только для браузерного макета.</p></div>
       </section>
     </main>
 
@@ -100,7 +102,7 @@
         </div>
         <div class="inspector-section"><h3>Действия</h3><div class="inspector-actions"><button type="button" id="duplicate-btn" class="button secondary">Дублировать</button><button type="button" id="delete-btn" class="button danger">Удалить</button></div></div>
       </form>
-      <div class="right-footer"><span class="eyebrow">LAYOUT DATA</span><p>Все изменения автоматически сохраняются в этом браузере. Экспорт JSON не затрагивает код, аудиодвижок и принятые интерфейсы.</p><button id="restore-all-btn" class="text-button" type="button">Восстановить все три макета</button></div>
+      <div class="right-footer"><span class="eyebrow">LAYOUT DATA</span><p>Все изменения автоматически сохраняются в этом браузере. Экспорт JSON не затрагивает код, аудиодвижок и принятые интерфейсы.</p><select id="old-drafts" aria-label="Прежние черновики" hidden></select><button id="recover-draft" class="text-button" type="button" hidden>Загрузить прежний черновик</button><button id="restore-all-btn" class="text-button" type="button">Восстановить все три макета</button></div>
     </aside>
   </div>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>

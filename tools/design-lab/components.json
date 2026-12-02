@@ -1,0 +1,141 @@
+{
+  "schemaVersion": 1,
+  "sourceRevision": "7939b407b549d092c0023429bf1d4c0b38784a3d",
+  "components": [
+    {
+      "id": "arrangement.trackHeader",
+      "name": "Track Header",
+      "status": "layout",
+      "source": "apps/studio-juce/src/Desktop.cpp",
+      "symbol": "Strip::resized",
+      "detail": "Три профиля. Утверждённый JSON; native mapping только для существующих ролей, а не произвольных SVG.",
+      "roles": [
+        "M/S/R/I",
+        "Gain",
+        "Pan",
+        "Meter",
+        "Input/Output",
+        "Name",
+        "Track icon"
+      ]
+    },
+    {
+      "id": "studio.transport",
+      "name": "Toolbar / Transport",
+      "status": "native",
+      "source": "apps/studio-juce/src/Desktop.cpp",
+      "symbol": "Desktop::Desktop",
+      "detail": "Кнопки добавляются в Desktop; отдельного layout-адаптера ещё нет.",
+      "roles": [
+        "Play/Pause/Stop",
+        "Record",
+        "Previous/Next",
+        "Loop",
+        "Metronome",
+        "Count-in",
+        "Undo/Redo",
+        "Snap"
+      ]
+    },
+    {
+      "id": "studio.arrangement",
+      "name": "Arrangement",
+      "status": "native",
+      "source": "apps/studio-juce/src/Desktop.cpp",
+      "symbol": "Arrangement::resized",
+      "detail": "Активный Arrangement в Desktop; геометрия и paint вычисляются в C++.",
+      "roles": [
+        "Track rows",
+        "Timeline",
+        "Sections",
+        "Chords",
+        "Markers",
+        "Tempo",
+        "Meter"
+      ]
+    },
+    {
+      "id": "studio.mixer",
+      "name": "Mixer",
+      "status": "native",
+      "source": "apps/studio-juce/src/Desktop.cpp",
+      "symbol": "Strip::resized",
+      "detail": "Нативный Strip в mixerViewport, отдельный от mini Track Header.",
+      "roles": [
+        "Gain",
+        "Pan",
+        "M/S",
+        "Inserts",
+        "Sends",
+        "Output",
+        "Master"
+      ]
+    },
+    {
+      "id": "studio.inspector",
+      "name": "Channel Inspector",
+      "status": "native",
+      "source": "apps/studio-juce/src/Desktop.cpp",
+      "symbol": "ChannelInspector",
+      "detail": "Инспектор создаётся Desktop; layout adapter не подключён.",
+      "roles": [
+        "Gain",
+        "Pan",
+        "Mute/Solo",
+        "Instrument",
+        "Inserts",
+        "Sends",
+        "Output"
+      ]
+    },
+    {
+      "id": "studio.browser",
+      "name": "Browser",
+      "status": "native",
+      "source": "apps/studio-juce/src/Desktop.cpp",
+      "symbol": "Browser::resized",
+      "detail": "Вкладки создаются в Browser; независимые адаптеры ещё не реализованы.",
+      "roles": [
+        "VST",
+        "Files",
+        "AI",
+        "Library"
+      ]
+    },
+    {
+      "id": "studio.clipEditors",
+      "name": "Piano Roll / Audio Editor",
+      "status": "native",
+      "source": "apps/studio-juce/src/MidiEditor.cpp",
+      "symbol": "EditorWindow",
+      "detail": "Нативные окна редакторов клипов; отдельная визуальная интеграция ожидается.",
+      "roles": [
+        "MIDI clip editor",
+        "Audio clip editor"
+      ]
+    },
+    {
+      "id": "studio.preferences",
+      "name": "Preferences",
+      "status": "native",
+      "source": "apps/studio-juce/src/Editors.cpp",
+      "symbol": "PreferencesPanel",
+      "detail": "Нативное окно Preferences; унификация popup отдельно в #481.",
+      "roles": [
+        "Preferences pages",
+        "Audio settings"
+      ]
+    },
+    {
+      "id": "studio.rig",
+      "name": "MR Rig",
+      "status": "native",
+      "source": "apps/studio-juce/src/Editors.cpp",
+      "symbol": "FxPanel",
+      "detail": "FxPanel создаёт RigPanel; пока нет браузерного layout adapter.",
+      "roles": [
+        "RigPanel"
+      ]
+    }
+  ]
+}
