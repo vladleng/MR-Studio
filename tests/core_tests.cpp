@@ -97,10 +97,51 @@ void instrument_freeze_model_with_inserts(){
     rejects([&]{ProjectStore s(source);s.execute(FreezeInstrument{printed,{gain},FreezeMode::with_inserts});});
     rejects([&]{ProjectStore s(source);s.execute(FreezeInstrument{printed,{synth,gain},FreezeMode::instrument_only});});
 }
+void group_freeze_model(){
+    using namespace mrs;
+    Project source;source.id=new_id();
+    NativeInsert gain_a;gain_a.id=new_id();gain_a.gain=.5f;
+    NativeInsert gain_b;gain_b.id=new_id();gain_b.gain=.4f;
+    Track a{new_id(),"Audio A",TrackKind::audio,{}};a.inserts={gain_a};
+    Track b{new_id(),"Audio B",TrackKind::audio,{}};b.inserts={gain_b};
+    source.tracks={a,b};
+    Clip ca{new_id(),a.id,"A",0,4800,0,"Audio/a.wav"};
+    Clip cb{new_id(),b.id,"B",0,4800,0,"Audio/b.wav"};
+    source.clips={ca,cb};source.validate();
+    Clip pa{new_id(),a.id,"Freeze",0,4800,0,"Audio/fa.wav"};
+    Clip pb{new_id(),b.id,"Freeze",0,4800,0,"Audio/fb.wav"};
+    NativeInsert baked_a=gain_a;baked_a.gain=.75f;
+    NativeInsert baked_b=gain_b;baked_b.gain=.25f;
+    const auto steps=std::vector<FreezeInstrument>{
+        FreezeInstrument{pa,{baked_a},FreezeMode::with_inserts},
+        FreezeInstrument{pb,{baked_b},FreezeMode::with_inserts}};
+    ProjectStore store(source);
+    store.execute(FreezeTracks{steps});
+    CHECK(store.state().command=="Freeze selected tracks");
+    const auto frozen=*store.state().project;
+    CHECK(frozen.freeze_for(a.id)&&frozen.freeze_for(b.id));
+    CHECK(frozen.tracks[0].inserts.empty()&&frozen.tracks[1].inserts.empty());
+    CHECK(frozen.clips==std::vector<Clip>{pa,pb});
+    CHECK(deserialize(serialize(frozen))==frozen);
+    // One Undo restores both tracks: original clips plus the live captured chains.
+    CHECK(store.undo());
+    const auto undone=*store.state().project;
+    CHECK(undone.instrument_freezes.empty()&&undone.clips==source.clips);
+    CHECK(undone.tracks[0].inserts[0].gain==.75f&&undone.tracks[1].inserts[0].gain==.25f);
+    CHECK(store.redo()&&*store.state().project==frozen);
+    ProjectStore reopened(deserialize(serialize(frozen)));
+    reopened.execute(UnfreezeInstrument{a.id});
+    reopened.execute(UnfreezeInstrument{b.id});
+    CHECK(reopened.state().project->clips==source.clips&&reopened.state().project->instrument_freezes.empty());
+    // A batch may not freeze the same track twice or an already frozen one.
+    rejects([&]{ProjectStore s(source);s.execute(FreezeTracks{{FreezeInstrument{pa,{baked_a},FreezeMode::with_inserts},
+        FreezeInstrument{pa,{baked_b},FreezeMode::with_inserts}}});});
+}
 void inserts() {
     marker_colors();
     instrument_freeze_model();
     instrument_freeze_model_with_inserts();
+    group_freeze_model();
     using namespace mrs;
     auto p=demo_project(); const auto track=p.tracks.front().id; ProjectStore store{p};
     NativeInsert gain{};gain.id=new_id();gain.gain=.5f;

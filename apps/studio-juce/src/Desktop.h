@@ -96,11 +96,15 @@ public:
     void choose(int,std::function<void(const juce::File&)>,juce::String pattern="*");
     void textDialog(juce::String,juce::String,std::function<void(juce::String)>);
     void renameTrack(mrs::Id);
-    // Freeze/unfreeze one instrument track with a cancellable progress window.
-    // Rendering runs on a worker; prepare/finish stay on this control thread.
+    // Freeze/unfreeze tracks with a cancellable progress window. The Freeze
+    // selection is prepared and rendered as a batch; publish commits it as one
+    // Undo entry, cancellation discards every staged render.
     void freezeTrack(std::optional<mrs::Id>,bool unfreeze);
+    // Freeze every selected track that supports it, asking one mode for the batch.
+    void freezeSelection();
     // Renders the instrument alone or through its pre-fader insert chain.
     void startFreeze(mrs::Id,mrs::FreezeMode);
+    void startFreezeBatch(std::vector<mrs::Id>,mrs::FreezeMode);
     bool freezeAvailable(const mrs::Track&) const;
     void editClipStretch(mrs::Id);
     void renameClips(std::vector<mrs::Id>);

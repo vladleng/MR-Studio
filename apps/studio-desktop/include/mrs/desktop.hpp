@@ -128,12 +128,14 @@ public:
     // unsupported selections before stopping the device.
     std::shared_ptr<PreparedMasterExport> prepare_stem_export(Sample begin,Sample end,std::span<const Id> tracks);
     void finish_master_export(const std::shared_ptr<PreparedMasterExport>&);
-    bool export_active()const noexcept{return static_cast<bool>(active_export_);}
+    bool export_active()const noexcept{return static_cast<bool>(active_export_)||static_cast<bool>(active_freeze_batch_);}
     class PreparedInstrumentFreeze {
     public:
         ~PreparedInstrumentFreeze();
         audio::WavExportResult render(const audio::WavExportCallbacks& = {});
         FreezeMode mode() const noexcept { return mode_; }
+        Id track() const noexcept { return track_; }
+        bool completed() const noexcept { return completed_; }
         // Read on the control owner only after render has returned / joined.
         bool tail_not_silent() const noexcept { return tail_not_silent_; }
     private:
@@ -150,7 +152,30 @@ public:
     };
     // Prepare/finish on the control owner; join render before calling finish.
     std::shared_ptr<PreparedInstrumentFreeze> prepare_instrument_freeze(const Id&,FreezeMode=FreezeMode::instrument_only);
+    std::shared_ptr<PreparedInstrumentFreeze> make_instrument_freeze_plan(const Id&,FreezeMode);
     void finish_instrument_freeze(const std::shared_ptr<PreparedInstrumentFreeze>&,bool publish);
+    // Grouping Freeze across the current track selection: every track is
+    // prepared and rendered first; publish commits all of them as ONE edit.
+    // Cancellation or a failed render discards every staged plan, so the
+    // project never keeps a partially frozen selection.
+    class PreparedFreezeBatch {
+    public:
+        std::size_t size() const noexcept { return plans_.size(); }
+        Id track(std::size_t) const;
+        std::string_view track_name(std::size_t) const;
+        // Worker-only: render one staged track; the plan is immutable.
+        audio::WavExportResult render(std::size_t,const audio::WavExportCallbacks& = {});
+        // Read on the control owner after the worker has joined.
+        bool completed() const noexcept;
+        bool tail_not_silent() const noexcept;
+    private:
+        friend class Application;
+        std::vector<std::shared_ptr<PreparedInstrumentFreeze>> plans_;
+        std::shared_ptr<const Project> project_;
+        std::uint64_t graph_revision_{};
+    };
+    std::shared_ptr<PreparedFreezeBatch> prepare_freeze_batch(const std::vector<Id>&,FreezeMode=FreezeMode::instrument_only);
+    void finish_freeze_batch(const std::shared_ptr<PreparedFreezeBatch>&,bool publish);
     void unfreeze_instrument(const Id&);
     audio::WavExportResult export_wav(const std::filesystem::path&,Sample begin,Sample end,
                                      const audio::WavExportCallbacks& = {});
@@ -642,10 +667,12 @@ private:
     std::vector<std::shared_ptr<audio::AudioEngine::PreparedTransition>> clip_updates_;
     std::shared_ptr<PreparedMasterExport> prepare_audio_export(Sample begin,Sample end,std::span<const Id> stem_tracks);
     std::shared_ptr<PreparedMasterExport> active_export_;
+    std::shared_ptr<PreparedFreezeBatch> active_freeze_batch_;
     // Unsaved projects render into private temp folders; keep them available
     // for Undo and the next Save As, then reclaim when the document closes.
     std::vector<std::shared_ptr<PreparedInstrumentFreeze>> temporary_freezes_;
     void commit_freeze_change(const Project&,const ICommand*,std::optional<bool> history={});
+    void commit_freeze_batch(std::span<const FreezeInstrument>);
     bool export_restart_device_{};
     void require_not_playing() const;
     void rebuild_audio(bool retain_inserts=false);

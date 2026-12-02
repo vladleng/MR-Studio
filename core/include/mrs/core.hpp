@@ -653,12 +653,24 @@ public:
     FreezeInstrument(Clip rendered, std::vector<NativeInsert> captured, FreezeMode mode = FreezeMode::instrument_only)
         : rendered_(std::move(rendered)), captured_(std::move(captured)), mode_(mode) {}
     std::string_view name() const override { return mode_ == FreezeMode::with_inserts ? "Freeze instrument with inserts" : "Freeze instrument"; }
+    const Id& track() const noexcept { return rendered_.track; }
     void apply(Project&) const override;
     std::optional<Project> undo_baseline(const Project&) const override;
 private:
     Clip rendered_;
     std::vector<NativeInsert> captured_;
     FreezeMode mode_;
+};
+// Freezes several tracks as one edit: a single Undo/Redo entry restores every
+// rendered clip, original clip and captured insert chain together.
+class FreezeTracks final : public ICommand {
+public:
+    explicit FreezeTracks(std::vector<FreezeInstrument> steps) : steps_(std::move(steps)) {}
+    std::string_view name() const override { return steps_.size() > 1 ? "Freeze selected tracks" : "Freeze track"; }
+    void apply(Project&) const override;
+    std::optional<Project> undo_baseline(const Project&) const override;
+private:
+    std::vector<FreezeInstrument> steps_;
 };
 class UnfreezeInstrument final : public ICommand {
 public:

@@ -143,6 +143,23 @@ std::optional<Project> FreezeInstrument::undo_baseline(const Project& original) 
     if(mode_==FreezeMode::with_inserts)chain.resize(captured_.size());
     return before;
 }
+void FreezeTracks::apply(Project& project) const {
+    for(const auto& step:steps_)step.apply(project);
+}
+std::optional<Project> FreezeTracks::undo_baseline(const Project& original) const {
+    std::optional<Project> before;
+    for(const auto& step:steps_){
+        const auto captured=step.undo_baseline(original);
+        if(!captured)continue;
+        if(!before)before=original;
+        const auto track=std::find_if(before->tracks.begin(),before->tracks.end(),[&](const auto& t){return t.id==step.track();});
+        if(track==before->tracks.end())throw std::invalid_argument("Missing Freeze track");
+        const auto authored=std::find_if(captured->tracks.begin(),captured->tracks.end(),[&](const auto& t){return t.id==step.track();});
+        if(authored==captured->tracks.end())throw std::invalid_argument("Missing Freeze baseline");
+        track->inserts=authored->inserts;
+    }
+    return before;
+}
 void UnfreezeInstrument::apply(Project& project) const {
     const auto freeze=std::find_if(project.instrument_freezes.begin(),project.instrument_freezes.end(),[&](const auto& f){return f.track==track_;});
     const auto track=std::find_if(project.tracks.begin(),project.tracks.end(),[&](const auto& t){return t.id==track_;});

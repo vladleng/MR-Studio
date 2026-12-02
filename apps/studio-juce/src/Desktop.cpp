@@ -917,6 +917,95 @@ void Desktop::startFreeze(mrs::Id target,mrs::FreezeMode mode){
     };
     (new Render(*this,std::move(plan),mode))->launchThread();
 }
+void Desktop::freezeSelection(){
+    if(app.export_active())return;
+    const auto p=project();
+    std::vector<mrs::Id> targets;
+    bool chain=false;
+    for(const auto& id:folderSelection(selectedTrack)){
+        const auto at=std::find_if(p->tracks.begin(),p->tracks.end(),[&](const auto& t){return t.id==id;});
+        if(at==p->tracks.end()||!freezeAvailable(*at))continue;
+        targets.push_back(id);
+        if(at->inserts.size()>(at->kind==mrs::TrackKind::instrument?1u:0u))chain=true;
+    }
+    if(targets.empty()){
+        message="Choose audio tracks with clips and monitoring off, or active VST3 instruments without external MIDI output";
+        repaint();return;
+    }
+    const bool group=targets.size()>1;
+    if(!chain){group?startFreezeBatch(std::move(targets),mrs::FreezeMode::instrument_only):
+        startFreeze(targets.front(),mrs::FreezeMode::instrument_only);return;}
+    juce::PopupMenu modes;
+    modes.addItem(1,group?"Freeze selected tracks without inserts":"Freeze without inserts");
+    modes.addItem(2,group?"Freeze selected tracks with inserts":"Freeze with inserts");
+    modes.addSeparator();
+    modes.addItem(3,"Cancel");
+    juce::Component::SafePointer<Desktop> safe(this);
+    modes.showMenuAsync(juce::PopupMenu::Options().withMousePosition(),[safe,modeTargets=std::move(targets)](int choice){
+        if(!safe||(choice!=1&&choice!=2))return;
+        const auto mode=choice==2?mrs::FreezeMode::with_inserts:mrs::FreezeMode::instrument_only;
+        if(modeTargets.size()==1)safe->startFreeze(modeTargets.front(),mode);
+        else safe->startFreezeBatch(modeTargets,mode);
+    });
+}
+void Desktop::startFreezeBatch(std::vector<mrs::Id> targets,mrs::FreezeMode mode){
+    if(app.export_active())return;
+    std::shared_ptr<mrs::desktop::Application::PreparedFreezeBatch> batch;
+    try{batch=app.prepare_freeze_batch(targets,mode);}
+    catch(const std::exception& e){message=label(e.what());repaint();return;}
+    // One worker renders every staged track in order; finish publishes the
+    // whole batch as one Undo entry, or discards it when cancelled.
+    struct Render final:public juce::ThreadWithProgressWindow {
+        juce::Component::SafePointer<Desktop> owner;
+        std::shared_ptr<mrs::desktop::Application::PreparedFreezeBatch> batch;
+        std::string error;
+        bool completed{};
+        Render(Desktop& desktop,std::shared_ptr<mrs::desktop::Application::PreparedFreezeBatch> shared)
+            :juce::ThreadWithProgressWindow("Freezing selected tracks",true,true),owner(&desktop),batch(std::move(shared)){
+            setStatusMessage("Rendering selected tracks...");
+        }
+        void run()override{
+            try{
+                const auto count=batch->size();
+                completed=true;
+                for(std::size_t i=0;i<count;++i){
+                    if(threadShouldExit()){completed=false;return;}
+                    const auto name=batch->track_name(i);
+                    setStatusMessage(juce::String("Freezing track ")+juce::String(static_cast<int>(i+1))+
+                        juce::String(" of ")+juce::String(static_cast<int>(count))+": "+
+                        juce::String::fromUTF8(name.data(),static_cast<int>(name.size())));
+                    mrs::audio::WavExportCallbacks callbacks;
+                    callbacks.continue_render=[this,i,count](const auto& progress){
+                        const auto total=juce::jmax<mrs::Sample>(1,progress.total);
+                        const auto overall=(static_cast<double>(i)+static_cast<double>(progress.processed)/static_cast<double>(total))/
+                            static_cast<double>(juce::jmax<std::size_t>(1,count));
+                        setProgress(juce::jlimit(0.0,1.0,overall));
+                        return !threadShouldExit();
+                    };
+                    if(!batch->render(i,callbacks).completed){completed=false;return;}
+                }
+            }catch(const std::exception& e){completed=false;error=e.what();}
+        }
+        void threadComplete(bool userPressedCancel)override{
+            bool ok=completed&&!userPressedCancel&&error.empty();
+            if(owner){
+                std::string failure=error;
+                try{owner->app.finish_freeze_batch(batch,ok);}
+                catch(const std::exception& e){failure=e.what();ok=false;}
+                if(!failure.empty()){owner->message=label(failure);owner->repaint();}
+                else if(ok){
+                    owner->message=batch->tail_not_silent()?
+                        "Tracks frozen. Signal remains at the end of at least one render; use fade-out if needed.":
+                        "Selected tracks frozen";
+                    owner->refresh(true);
+                }
+                else {owner->message="Freeze cancelled";owner->repaint();}
+            }
+            delete this;
+        }
+    };
+    (new Render(*this,std::move(batch)))->launchThread();
+}
 void Desktop::confirmDiscard(std::function<void()> nextAction,bool songOnly){if(app.export_active())return;if(app.recording()){run([&]{app.pause();});if(app.recording()||!message.isEmpty())return;}if(!projectSessionStarted||!(songOnly?songDirty():documentDirty())){nextAction();return;}
     auto* alert=new StudioAlertWindow(*this,songOnly?"Save song changes?":liveDocument?"Save show changes?":"Save project changes?",liveDocument?liveDocument->title:label(project()->title),juce::MessageBoxIconType::NoIcon);
     alert->addButton("Save",1);alert->addButton("Discard",2);alert->addButton("Cancel",0,juce::KeyPress(juce::KeyPress::escapeKey));
@@ -1003,10 +1092,17 @@ juce::PopupMenu Desktop::getMenuForIndex(int n,const juce::String&){juce::PopupM
     if(originalIndex==1){m.addItem(10,"Undo",app.services().projects->state().can_undo);m.addItem(11,"Redo",app.services().projects->state().can_redo);m.addItem(24,"Split selected clip (S)");m.addItem(25,"Delete selected clip (Backspace)");m.addItem(43,"Create MIDI clip at cursor",selectedTrack.has_value());m.addItem(44,"Edit MIDI clip notes",selectedClip.has_value());m.addItem(45,"Duplicate selected clip (D)",selectedClip.has_value());m.addItem(52,"Merge MIDI clips (G)",selectedClips.size()>=2);m.addItem(46,"Loop selected clip",selectedClip.has_value());}
     if(originalIndex==1&&!standaloneLive){m.addSeparator();m.addItem(717,"Preferences... (Ctrl+,)",!app.recording());}
     if(originalIndex==2){m.addItem(20,"Add audio track");m.addItem(28,"Add instrument track");m.addItem(21,"Add bus");m.addItem(22,"Rename track");m.addItem(23,folderSelection(selectedTrack).size()>1?"Delete selected tracks":"Delete track",selectedTrack.has_value()&&!app.recording());m.addItem(26,"Move track up");m.addItem(27,"Move track down");
-        m.addSeparator();const auto freeze=selectedTrack?std::find_if(project()->tracks.begin(),project()->tracks.end(),[&](const auto& t){return t.id==*selectedTrack;}):project()->tracks.end();
-        const bool frozen=freeze!=project()->tracks.end()&&project()->freeze_for(freeze->id)!=nullptr;
+        m.addSeparator();
+        const auto selection=folderSelection(selectedTrack);
+        std::size_t freezeable=0;bool frozen=false;
+        for(const auto& id:selection){
+            const auto at=std::find_if(project()->tracks.begin(),project()->tracks.end(),[&](const auto& t){return t.id==id;});
+            if(at==project()->tracks.end())continue;
+            if(freezeAvailable(*at))++freezeable;
+            if(project()->freeze_for(id))frozen=true;
+        }
         const bool enabled=!app.recording()&&!app.export_active()&&app.engine()->state().playback!=mrs::PlaybackState::playing;
-        m.addItem(60,"Freeze track...",enabled&&freeze!=project()->tracks.end()&&freezeAvailable(*freeze));
+        m.addItem(60,selection.size()>1?"Freeze selected tracks...":"Freeze track...",enabled&&freezeable>0);
         m.addItem(61,"Unfreeze track",enabled&&frozen);}
     if(originalIndex==3){m.addItem(30,"Play");m.addItem(31,"Pause");m.addItem(32,"Stop");m.addItem(33,"Record");m.addItem(34,"Previous section");m.addItem(35,"Next section");m.addItem(36,"Toggle loop");m.addItem(48,"Previous marker",!app.recording());m.addItem(49,"Next marker",!app.recording());m.addItem(50,"Go to section...",!app.recording());m.addItem(51,"Go to marker...",!app.recording());if(standaloneLive)m.addItem(40,"Audio settings...");m.addItem(41,"Engine profiling...");m.addItem(42,"MIDI panic / all notes off");m.addItem(47,"Project tempo...");
         const auto c=app.click_settings();juce::PopupMenu click,count,level;const bool enabled=!app.recording();
@@ -1056,10 +1152,17 @@ juce::PopupMenu Desktop::channelMenu(std::optional<mrs::Id> target){
     juce::PopupMenu channelPopup;channelPopup.setLookAndFeel(&theme);const bool enabled=!app.recording()&&!busyGesture();
     channelPopup.addItem(20,"Add audio channel",enabled);channelPopup.addItem(29,"Add FX channel",enabled);channelPopup.addItem(21,"Add Bus channel",enabled);
     if(target){for(const auto& t:project()->tracks)if(t.id==*target){channelPopup.addSeparator();channelPopup.addItem(23,folderSelection(target).size()>1?"Delete selected channels":t.fx_channel?"Del FX channel":t.kind==mrs::TrackKind::bus?"Del Bus channel":"Del channel",enabled);
-            if(t.kind==mrs::TrackKind::instrument){
-                const bool frozen=project()->freeze_for(t.id)!=nullptr;
+            if(t.kind==mrs::TrackKind::instrument||t.kind==mrs::TrackKind::audio){
                 const bool ready=enabled&&app.engine()->state().playback!=mrs::PlaybackState::playing;
-                channelPopup.addItem(60,"Freeze track...",ready&&freezeAvailable(t));
+                const auto selection=folderSelection(target);
+                std::size_t freezeable=0;bool frozen=false;
+                for(const auto& id:selection){
+                    const auto found=std::find_if(project()->tracks.begin(),project()->tracks.end(),[&](const auto& c){return c.id==id;});
+                    if(found==project()->tracks.end())continue;
+                    if(freezeAvailable(*found))++freezeable;
+                    if(project()->freeze_for(id))frozen=true;
+                }
+                channelPopup.addItem(60,selection.size()>1?"Freeze selected tracks...":"Freeze track...",ready&&freezeable>0);
                 channelPopup.addItem(61,"Unfreeze track",ready&&frozen);
             }
             break;}}
@@ -1073,6 +1176,9 @@ void Desktop::showChannelMenu(std::optional<mrs::Id> target,juce::Point<int> pos
         if(choice==70){safe->textDialog("Group tracks in folder","Tracks",[safe,store,members](auto text){if(safe&&safe->app.services().projects==store&&text.trim().isNotEmpty())safe->app.create_track_folder(text.trim().toStdString(),members);});return;}
         if(choice==71){safe->run([&]{safe->app.move_tracks_to_folder(members,{});});return;}
         if(choice>=2000&&choice<2000+static_cast<int>(folderIds.size())){safe->run([&]{safe->app.move_tracks_to_folder(members,folderIds[static_cast<std::size_t>(choice-2000)]);});return;}
+        if((choice==60||choice==61)&&target&&!safe->selectedTracks.contains(target->value)){
+            safe->selectedTracks.clear();safe->selectedTracks.insert(target->value);safe->selectedTrack=target;
+        }
         if(choice==23){if(!target)return;const auto p=safe->project();if(std::none_of(p->tracks.begin(),p->tracks.end(),[&](const auto& t){return t.id==*target;}))return;safe->selectedTrack=target;}safe->action(choice);});
 }
 void Desktop::navigationMenu(bool sections){
@@ -1200,7 +1306,7 @@ void Desktop::action(int n){
     else if(n==29)selectedTrack=app.add_fx_channel("FX "+std::to_string(project()->tracks.size()+1));
     else if(n==21)selectedTrack=app.add_bus("Bus "+std::to_string(project()->tracks.size()+1));
     else if(n==22 && selectedTrack)renameTrack(*selectedTrack);
-    else if(n==60)freezeTrack(selectedTrack,false);
+    else if(n==60)freezeSelection();
     else if(n==61)freezeTrack(selectedTrack,true);
     else if(n==23 && selectedTrack){const auto tracks=folderSelection(selectedTrack);closeEditors();app.remove_tracks(tracks);selectedTracks.clear();selectedTrack.reset();selectedClip.reset();}
     else if((n==26 || n==27) && selectedTrack){const auto p=project();for(std::size_t i=0;i<p->tracks.size();++i)if(p->tracks[i].id==selectedTrack && ((n==26&&i>0)||(n==27&&i+1<p->tracks.size())))app.reorder_track(*selectedTrack,n==26?i-1:i+1);}

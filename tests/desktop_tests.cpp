@@ -599,6 +599,43 @@ void audio_freeze() {
         CHECK(recovered.snapshot().project.clips==std::vector<Clip>{original});
     }
 }
+void freeze_batch() {
+    Directory dir;const auto file=dir.path/"source.wav";wav(file,2,48000);
+    Application app;app.import_wav(file);
+    const auto first=app.snapshot().project.tracks.front().id;
+    app.set_track_color(first,0xC05533u);
+    const auto second=app.add_audio_track("Bass");
+    app.import_wavs({file},second);
+    NativeInsert gain_a;gain_a.id=new_id();gain_a.gain=.5f;app.set_inserts(first,{gain_a});
+    NativeInsert gain_b;gain_b.id=new_id();gain_b.gain=.4f;app.set_inserts(second,{gain_b});
+    app.connect(std::make_unique<ManualDevice>(),{0,48000,128,{}, {0,1}});
+    const auto before=app.snapshot().project;
+    CHECK(before.clips.size()==2&&before.freeze_for(first)==nullptr&&before.freeze_for(second)==nullptr);
+    // Cancelling the batch after one rendered track keeps the project unchanged.
+    auto cancelled=app.prepare_freeze_batch({first,second},FreezeMode::with_inserts);
+    CHECK(app.export_active()&&cancelled->size()==2);
+    CHECK(cancelled->render(0).completed);
+    app.finish_freeze_batch(cancelled,false);
+    CHECK(app.snapshot().project==before&&app.audio_running());
+    // Publishing commits both tracks as one Undo entry.
+    auto batch=app.prepare_freeze_batch({first,second},FreezeMode::with_inserts);
+    for(std::size_t i=0;i<batch->size();++i)CHECK(batch->render(i).completed);
+    CHECK(batch->completed());
+    app.finish_freeze_batch(batch,true);
+    const auto frozen=app.snapshot().project;
+    CHECK(frozen.freeze_for(first)&&frozen.freeze_for(second));
+    CHECK(frozen.tracks[0].inserts.empty()&&frozen.tracks[1].inserts.empty());
+    CHECK(frozen.clips.size()==2);
+    CHECK(app.undo());
+    const auto undone=app.snapshot().project;
+    CHECK(undone.instrument_freezes.empty()&&undone.clips.size()==2);
+    CHECK(undone.tracks[0].inserts.size()==1&&undone.tracks[1].inserts.size()==1);
+    CHECK(app.redo()&&app.snapshot().project==frozen);
+    app.save_project(dir.path/"Batch.mrsproject");
+    Application reopened;reopened.open_project(dir.path/"Batch.mrsproject");
+    const auto reopened_project=reopened.snapshot().project;
+    CHECK(reopened_project.freeze_for(first)&&reopened_project.freeze_for(second));
+}
 void offline_worker_export() {
     Directory dir;const auto file=dir.path/"worker.wav";wav(file,2,48000);
     Application app;app.import_wav(file);
@@ -1800,7 +1837,7 @@ int main(int argc, char** argv) {
         if(name=="chords"){chords();std::cout<<"PASS desktop chords\n";return 0;}
         if(name=="markers"){markers();std::cout<<"PASS desktop markers\n";return 0;}
         if(name=="cab_combo")cab_combo();else if(name=="cab_collection")cab_collection();else if(name=="reverb")reverb();else if(name=="cab_ir")cab_ir();else if (name == "inserts") inserts(); else if (name == "multi_input") multi_input(); else if (name == "hardware") hardware(); else if (name == "offline_export") {offline_export();offline_external_ir();offline_wav_file();offline_worker_export();offline_stem_plan();offline_stem_wavs();} else if (name == "profiles") profiles(); else if (name == "sends") sends(); else if (name == "buses") buses(); else if (name == "mixer") mixer(); else if (name == "workspaces") workspaces(); else if (name == "transport") transport();
-        else if (name == "files") files(); else if (name == "freeze_recovery") freeze_recovery(); else if(name=="audio_freeze") audio_freeze(); else if (name == "assets") assets();
+        else if (name == "files") files(); else if (name == "freeze_recovery") freeze_recovery(); else if(name=="audio_freeze") audio_freeze(); else if(name=="freeze_batch") freeze_batch(); else if (name == "assets") assets();
         else if (name == "mono_route") mono_route(); else if (name == "audio") audio_settings(); else if (name == "config") config(); else if (name == "arrangement") arrangement(); else if (name == "waveform") waveform(); else if (name == "nonplaying_edits") nonplaying_edits(); else if (name == "streaming") streaming(); else if (name == "clip_edits") clip_edits(); else if (name == "recording") recording(); else if (name == "project_folders") project_folders(); else throw std::runtime_error("unknown suite");
         std::cout << "PASS desktop " << name << '\n'; return 0;
     } catch (const std::exception& e) { std::cerr << "FAIL: " << e.what() << '\n'; return 1; }

@@ -246,7 +246,7 @@ Application::~Application() {
     for (auto& capture : captures_) try { (void)capture.recorder->finish(); } catch (const std::exception&) {}
     for (auto& [key,value] : assets_) { (void)key; *value.cancel = true; }
 }
-void Application::workspace(Workspace w) { require(!active_export_,"Audio export in progress");(void)workspace_name(w); workspace_ = w; }
+void Application::workspace(Workspace w) { require(!export_active(),"Audio export in progress");(void)workspace_name(w); workspace_ = w; }
 void Application::replace(persistence::ProjectDocument next) {
     cancel_wav_import();
     cancel_transcription();
@@ -696,7 +696,7 @@ void Application::rename_track(const Id& id, std::string name) {
     services_.projects->execute(RenameTrack{id,std::move(name)});
 }
 void Application::require_not_recording() const {
-    require(!active_export_,"Audio export in progress");
+    require(!export_active(),"Audio export in progress");
     require(!recording(),"End recording before changing project, files or device");
 }
 void Application::sync_arm() {
@@ -2822,12 +2822,34 @@ std::shared_ptr<Application::PreparedInstrumentFreeze> Application::prepare_inst
             staged_insert_graphs_.empty()&&retained_insert_keys_.empty(),"Wait for pending graph changes before Freeze");
     poll_clip_updates();
     require(clip_updates_.empty(),"Wait for pending clip edits before Freeze");
+    const auto phase=device_?device_->status().phase:audio::DevicePhase::closed;
+    require(phase!=audio::DevicePhase::error,"Recover audio device before Freeze");
+    const bool restart=phase==audio::DevicePhase::running;
+    if(restart)device_->stop();
+    try{
+        if(device_)engine_->quiesce();
+        require(!engine_->state().count_remaining,"End count-in before Freeze");
+        auto plan=make_instrument_freeze_plan(id,mode);
+        export_restart_device_=restart;
+        active_export_=plan->offline_;
+        return plan;
+    }catch(...){if(restart)device_->start();throw;}
+}
+std::shared_ptr<Application::PreparedInstrumentFreeze> Application::make_instrument_freeze_plan(const Id& id,FreezeMode mode){
+    require(workspace_!=Workspace::live&&!performance_plan_,"Instrument Freeze is Studio-only");
+    require(!preparing_project_&&!pending_live_insert_switch_.transition&&!staged_insert_target_&&
+            staged_insert_graphs_.empty()&&retained_insert_keys_.empty(),"Wait for pending graph changes before Freeze");
+    poll_clip_updates();
+    require(clip_updates_.empty(),"Wait for pending clip edits before Freeze");
     require(!track_armed(id),"Disarm the track before freezing it");
     const auto original=services_.projects->state().project;
     const auto at=std::find_if(original->tracks.begin(),original->tracks.end(),[&](const auto& t){return t.id==id;});
     require(at!=original->tracks.end()&&!original->freeze_for(id)&&
             (at->kind==TrackKind::instrument||at->kind==TrackKind::audio),"Choose an unfrozen audio or instrument track");
     const bool instrument=at->kind==TrackKind::instrument;
+    // A group Freeze can mix tracks with and without insert chains: a track
+    // without a chain is baked without inserts instead of failing the batch.
+    if(mode==FreezeMode::with_inserts&&at->inserts.empty())mode=FreezeMode::instrument_only;
     require(!instrument||(!at->inserts.empty()&&at->inserts.front().kind==InsertKind::vst3&&!at->inserts.front().bypass),
             "Freeze requires an active VST3 instrument");
     require(mode==FreezeMode::instrument_only||(mode==FreezeMode::with_inserts&&!at->inserts.empty()),"Freeze with inserts requires an insert chain");
@@ -2862,14 +2884,7 @@ std::shared_ptr<Application::PreparedInstrumentFreeze> Application::prepare_inst
     }
     require(begin<end&&end<=max_sample,"Freeze requires a non-empty clip range");
     if(!instrument)require(stretch_ready(true,&id),"Wait for current time / pitch preparation before Freeze");
-    const auto phase=device_?device_->status().phase:audio::DevicePhase::closed;
-    require(phase!=audio::DevicePhase::error,"Recover audio device before Freeze");
-    const bool restart=phase==audio::DevicePhase::running;
-    if(restart)device_->stop();
-    try{
-        if(device_)engine_->quiesce();
-        require(!engine_->state().count_remaining,"End count-in before Freeze");
-        capture_insert_state(isolated,{},true);
+    capture_insert_state(isolated,{},true);
         const auto& chain=isolated.tracks.front().inserts;
         constexpr std::uint32_t block=512;
         audio::RenderGraph graph;
@@ -2922,8 +2937,7 @@ std::shared_ptr<Application::PreparedInstrumentFreeze> Application::prepare_inst
         auto file=folder/"Instrument Freeze.wav";
         require(std::filesystem::create_directory(folder),"Cannot create a private Freeze directory");
         prepared->directory_=std::move(folder);prepared->file_=std::move(file);
-        export_restart_device_=restart;active_export_=std::move(offline);return prepared;
-    }catch(...){if(restart)device_->start();throw;}
+        return prepared;
 }
 void Application::finish_instrument_freeze(const std::shared_ptr<PreparedInstrumentFreeze>& plan,bool publish){
     require_ai_owner();
@@ -2952,6 +2966,246 @@ void Application::finish_instrument_freeze(const std::shared_ptr<PreparedInstrum
     }catch(...){
         if(const auto at=assets_.find(source);at!=assets_.end()){*at->second.cancel=true;assets_.erase(at);}
         throw;
+    }
+}
+Id Application::PreparedFreezeBatch::track(std::size_t index) const {
+    require(index<plans_.size(),"Invalid Freeze track");
+    return plans_[index]->track();
+}
+std::string_view Application::PreparedFreezeBatch::track_name(std::size_t index) const {
+    require(index<plans_.size(),"Invalid Freeze track");
+    const auto at=std::find_if(project_->tracks.begin(),project_->tracks.end(),[&](const auto& t){return t.id==plans_[index]->track();});
+    return at!=project_->tracks.end()?std::string_view{at->name}:std::string_view{};
+}
+audio::WavExportResult Application::PreparedFreezeBatch::render(std::size_t index,const audio::WavExportCallbacks& callbacks) {
+    require(index<plans_.size(),"Invalid Freeze track");
+    return plans_[index]->render(callbacks);
+}
+bool Application::PreparedFreezeBatch::completed() const noexcept {
+    return std::all_of(plans_.begin(),plans_.end(),[](const auto& plan){return plan->completed();});
+}
+bool Application::PreparedFreezeBatch::tail_not_silent() const noexcept {
+    return std::any_of(plans_.begin(),plans_.end(),[](const auto& plan){return plan->tail_not_silent();});
+}
+std::shared_ptr<Application::PreparedFreezeBatch> Application::prepare_freeze_batch(const std::vector<Id>& tracks,FreezeMode mode){
+    require_ai_owner();require_not_playing();
+    require(workspace_!=Workspace::live&&!performance_plan_,"Instrument Freeze is Studio-only");
+    require(!tracks.empty(),"Select at least one track to freeze");
+    require(tracks.size()<=audio::max_mixer_tracks,"Too many tracks to freeze");
+    require(!preparing_project_&&!pending_live_insert_switch_.transition&&!staged_insert_target_&&
+            staged_insert_graphs_.empty()&&retained_insert_keys_.empty(),"Wait for pending graph changes before Freeze");
+    poll_clip_updates();
+    require(clip_updates_.empty(),"Wait for pending clip edits before Freeze");
+    const auto phase=device_?device_->status().phase:audio::DevicePhase::closed;
+    require(phase!=audio::DevicePhase::error,"Recover audio device before Freeze");
+    const bool restart=phase==audio::DevicePhase::running;
+    if(restart)device_->stop();
+    try{
+        if(device_)engine_->quiesce();
+        require(!engine_->state().count_remaining,"End count-in before Freeze");
+        auto batch=std::make_shared<PreparedFreezeBatch>();
+        batch->project_=services_.projects->state().project;
+        batch->graph_revision_=graphs_->state().revision;
+        batch->plans_.reserve(tracks.size());
+        std::set<std::string> seen;
+        for(const auto& id:tracks){
+            require(seen.insert(id.value).second,"Duplicate Freeze track");
+            batch->plans_.push_back(make_instrument_freeze_plan(id,mode));
+        }
+        export_restart_device_=restart;
+        active_freeze_batch_=batch;
+        return batch;
+    }catch(...){if(restart)device_->start();throw;}
+}
+void Application::finish_freeze_batch(const std::shared_ptr<PreparedFreezeBatch>& batch,bool publish){
+    require_ai_owner();
+    require(batch&&active_freeze_batch_==batch,"Freeze plan is not active");
+    // Join the worker before destroying its processors, on this owner.
+    for(auto& plan:batch->plans_)if(plan->offline_){
+        plan->offline_->used_.store(true);
+        plan->offline_->graph_=audio::RenderGraph{};
+        plan->offline_.reset();
+    }
+    active_freeze_batch_.reset();
+    const bool restart=std::exchange(export_restart_device_,false);
+    if(restart)device_->start();
+    if(!publish)return;
+    const auto current=services_.projects->state().project;
+    require(current==batch->project_&&graphs_->state().revision==batch->graph_revision_,"Project changed during Freeze; render again");
+    require(batch->completed(),"Freeze render was not completed");
+    for(const auto& plan:batch->plans_){
+        if(const auto live=insert_runtime_.find(plan->track_.value);live!=insert_runtime_.end()&&live->second.graph&&live->second.graph->consume_edits()){
+            unsaved_=true;++plugin_edit_revision_;
+            throw std::runtime_error("Instrument or insert editor changed during Freeze; render again");
+        }
+    }
+    std::vector<FreezeInstrument> steps;
+    std::vector<std::string> sources;
+    const bool temporary=asset_root_.empty();
+    try{
+        for(const auto& plan:batch->plans_){
+            const auto source=utf8(plan->file_);
+            const auto data=asset(source);
+            require(data->sample_rate==current->sample_rate&&data->channels==2&&data->frames()==plan->length_,"Freeze WAV has unexpected format or length");
+            steps.emplace_back(Clip{new_id(),plan->track_,"Freeze",plan->start_,plan->length_,0,source},plan->inserts_,plan->mode_);
+            sources.push_back(source);
+        }
+        if(temporary)temporary_freezes_.reserve(temporary_freezes_.size()+batch->plans_.size());
+        commit_freeze_batch(steps);
+        for(const auto& plan:batch->plans_){
+            if(temporary)temporary_freezes_.push_back(plan);else plan->keep_file_=true;
+        }
+    }catch(...){
+        for(const auto& source:sources)if(const auto at=assets_.find(source);at!=assets_.end()){*at->second.cancel=true;assets_.erase(at);}
+        throw;
+    }
+}
+void Application::commit_freeze_batch(std::span<const FreezeInstrument> steps){
+    require_not_playing();poll_clip_updates();
+    require(!steps.empty(),"Select at least one track to freeze");
+    require(clip_updates_.empty()&&!preparing_project_&&!staged_insert_target_&&staged_insert_graphs_.empty()&&
+            retained_insert_keys_.empty()&&!pending_live_insert_switch_.transition,"Wait for pending graph or clip changes");
+    const auto before=services_.projects->state().project;
+    const auto find_track=[&](const Project& p,const Id& id)->const Track&{
+        const auto at=std::find_if(p.tracks.begin(),p.tracks.end(),[&](const auto& t){return t.id==id;});
+        require(at!=p.tracks.end(),"Missing Freeze track");
+        return *at;
+    };
+    const auto track_index=[&](const Project& p,const Id& id)->std::size_t{
+        const auto at=std::find_if(p.tracks.begin(),p.tracks.end(),[&](const auto& t){return t.id==id;});
+        require(at!=p.tracks.end(),"Missing Freeze track");
+        return static_cast<std::size_t>(at-p.tracks.begin());
+    };
+    std::vector<Id> changed;
+    for(const auto& step:steps){
+        require(!before->freeze_for(step.track()),"Track is already frozen");
+        require(std::none_of(changed.begin(),changed.end(),[&](const auto& id){return id==step.track();}),"Duplicate Freeze track");
+        changed.push_back(step.track());
+    }
+    // Live plugin states become the Undo baseline even when the model was stale.
+    auto baseline=*before;
+    if(device_)for(const auto& id:changed){
+        staged_insert_target_=id.value;
+        capture_insert_state(baseline,{},true);
+    }
+    staged_insert_target_.reset();
+    for(const auto& step:steps)if(auto captured=step.undo_baseline(*before))
+        baseline.tracks[track_index(baseline,step.track())].inserts=find_track(*captured,step.track()).inserts;
+    auto candidate=baseline;
+    for(const auto& step:steps)step.apply(candidate);
+    candidate.validate();
+    const auto check_audio=[&](const Project& p){
+        for(const auto& id:changed)if(const auto* freeze=p.freeze_for(id)){
+            const auto clip=std::find_if(p.clips.begin(),p.clips.end(),[&](const auto& c){return c.id==freeze->rendered_clip;});
+            require(clip!=p.clips.end(),"Missing Freeze clip");
+            const auto data=asset(clip->source);
+            require(data->sample_rate==p.sample_rate&&data->channels==2&&data->frames()==freeze->length,"Invalid Freeze WAV");
+        }
+    };
+    check_audio(candidate);
+    class FreezeBatchEdit final:public ICommand {
+        const Project& after_;const Project& before_;std::string_view name_;
+    public:
+        FreezeBatchEdit(const Project& after,const Project& before,std::string_view name):after_(after),before_(before),name_(name){}
+        std::string_view name()const override{return name_;}
+        void apply(Project& p)const override{p=after_;}
+        std::optional<Project> undo_baseline(const Project& p)const override{return p==before_?std::nullopt:std::optional<Project>{before_};}
+    };
+    FreezeBatchEdit edit(candidate,baseline,"Freeze selected tracks");
+    if(!device_){
+        auto transaction=services_.projects->prepare_transaction(&edit);
+        require(transaction!=nullptr,"Project store cannot stage Freeze");
+        transaction->commit();transaction->finish();unsaved_=true;sync_arm();return;
+    }
+    const auto c=*device_config_;
+    const auto phase=device_->status().phase;
+    require(phase!=audio::DevicePhase::error,"Recover audio device before Freeze");
+    const bool restart=phase==audio::DevicePhase::running;
+    const bool silent=audio_name_=="Offline clock (no sound)";
+    const bool bootstrapped=insert_runtime_.contains(std::string{})&&std::all_of(before->tracks.begin(),before->tracks.end(),
+        [&](const auto& t){return t.kind==TrackKind::midi||insert_runtime_.contains(t.id.value);});
+    std::vector<bool> retain(changed.size(),false);
+    for(std::size_t i=0;i<changed.size();++i){
+        const auto* freeze=candidate.freeze_for(changed[i]);
+        retain[i]=bootstrapped&&find_track(*before,changed[i]).kind==TrackKind::audio&&freeze&&
+            freeze->mode==FreezeMode::instrument_only&&find_track(*before,changed[i]).inserts==find_track(candidate,changed[i]).inserts;
+    }
+    const bool retain_graph=bootstrapped&&std::all_of(retain.begin(),retain.end(),[](bool value){return value;});
+    const auto loader_replaced=[&](const ReverbRuntime& r){
+        if(!bootstrapped)return true;
+        if(!r.track)return false;
+        for(std::size_t i=0;i<changed.size();++i)if(changed[i]==*r.track&&!retain[i])return true;
+        return false;
+    };
+    auto saved_runtime=insert_runtime_;
+    auto saved_errors=instrument_errors_;
+    auto saved_loaders=reverb_runtime_;
+    std::unique_ptr<IProjectTransaction> transaction;
+    bool changed_graph=false;
+    bool snapped_position=false;
+    audio::RealtimeState position;
+    if(restart)device_->stop();
+    try{
+        engine_->quiesce();
+        position=engine_->state();snapped_position=true;
+        require(!engine_->state().count_remaining,"End count-in before changing Freeze");
+        changed_graph=true;
+        if(bootstrapped){
+            // Only chains whose model changed are rebuilt; other channels keep
+            // their processors, state and IR loaders.
+            for(std::size_t i=0;i<changed.size();++i)if(!retain[i]){
+                const auto& effects=find_track(candidate,changed[i]).inserts;
+                std::shared_ptr<processing::PreparedGraph> chain;
+                if(!effects.empty()){
+                    const bool instrument=find_track(candidate,changed[i]).kind==TrackKind::instrument&&!candidate.freeze_for(changed[i]);
+                    chain=std::make_shared<processing::PreparedGraph>(
+                        processing::GraphSnapshot{std::make_shared<const processing::GraphState>(processing::insert_graph(effects)),0,false,false},
+                        processing::ProcessConfig{c.sample_rate,static_cast<std::uint32_t>(c.outputs.size()),c.buffer_frames,c.buffer_frames,instrument}
+#ifdef MRS_HAS_VST3
+                        ,processing::hosted_factory
+#endif
+                    );
+                }
+                staged_insert_graphs_[changed[i].value]=chain;
+            }
+        }else{
+            insert_runtime_.clear();instrument_errors_.clear();
+        }
+        std::erase_if(reverb_runtime_,loader_replaced);
+        transaction=services_.projects->prepare_transaction(&edit);
+        require(transaction!=nullptr,"Project store cannot stage Freeze");
+        preparing_project_=&candidate;
+        audio::RenderGraph graph;
+        if(silent){prepare_mixer(graph);prepare_midi_clips(graph);graph.click=mapped_click(click_settings_,c.outputs);prepare_inserts(graph,c,retain_graph);}
+        else graph=render(c,retain_graph);
+        for(const auto& id:changed)require(!instrument_errors_.contains(id.value),"Could not restore the VST3 instrument");
+        preparing_project_=nullptr;
+        staged_insert_target_.reset();staged_insert_graph_.reset();staged_insert_graphs_.clear();
+        engine_->prepare({c.sample_rate,static_cast<std::uint32_t>(c.inputs.size()),
+            static_cast<std::uint32_t>(c.outputs.size()),8192,c.buffer_frames,c.processing_workers},std::move(graph),position);
+        transaction->commit();
+        if(restart)device_->start();
+        transaction->finish();
+        unsaved_=true;sync_arm();midi_route_revision_=~std::uint64_t{};
+        for(auto& loader:saved_loaders)if(loader_replaced(loader))loader.loader->shutdown();
+    }catch(...){
+        const auto error=std::current_exception();
+        preparing_project_=nullptr;staged_insert_target_.reset();staged_insert_graph_.reset();staged_insert_graphs_.clear();
+        if(transaction)transaction->rollback();
+        try{
+            if(changed_graph){
+                device_->stop();engine_->quiesce();
+                for(auto& loader:saved_loaders)if(loader_replaced(loader))loader.loader->shutdown();
+                insert_runtime_=std::move(saved_runtime);instrument_errors_=std::move(saved_errors);reverb_runtime_=std::move(saved_loaders);
+                audio::RenderGraph graph;
+                if(silent){prepare_mixer(graph);prepare_midi_clips(graph);graph.click=mapped_click(click_settings_,c.outputs);if(bootstrapped)prepare_inserts(graph,c,true);}
+                else graph=render(c,bootstrapped);
+                if(snapped_position)engine_->prepare({c.sample_rate,static_cast<std::uint32_t>(c.inputs.size()),
+                    static_cast<std::uint32_t>(c.outputs.size()),8192,c.buffer_frames,c.processing_workers},std::move(graph),position);
+            }
+            if(restart)device_->start();
+        }catch(...){disconnect();throw std::runtime_error("Freeze change rolled back; audio could not restart");}
+        std::rethrow_exception(error);
     }
 }
 void Application::unfreeze_instrument(const Id& id){
@@ -3423,7 +3677,7 @@ void Application::disconnect() {
     staged_playback_.reset();
 }
 void Application::poll() {
-    if(active_export_)return;
+    if(export_active())return;
     poll_clip_updates();
     const auto processing=engine_->metrics();
     bool timedOut=false;
@@ -3501,7 +3755,7 @@ void Application::stop_library_preview() noexcept {engine_->stop_library_preview
 audio::AudioEngine::LibraryPreviewState Application::library_preview_state() const noexcept {
     return engine_->library_preview_state();
 }
-void Application::play() { require(!active_export_,"Audio export in progress");require(audio_running(),"connect audio or choose Offline clock first");
+void Application::play() { require(!export_active(),"Audio export in progress");require(audio_running(),"connect audio or choose Offline clock first");
     if(!stretch_ready(true)){
         if(stretch_publication_failed_)throw std::runtime_error(stretch_status_.message);
         throw std::invalid_argument("Time / pitch is not ready. Wait for preparation, apply again after cancellation, or reopen a changed source.");
@@ -3511,8 +3765,8 @@ void Application::play() { require(!active_export_,"Audio export in progress");r
 #endif
     transport_->play(); }
 void Application::set_click_settings(audio::ClickSettings settings){settings.validate();require_not_recording();if(settings==click_settings_)return;const auto mapped = mapped_click(settings, active_outputs());require(engine_->enqueue({audio::ControlKind::click,mapped.control_flags(),settings.level}),"transport control queue full");click_settings_=settings;}
-void Application::pause() { require(!active_export_,"Audio export in progress");if (recording()) (void)stop_recording(); else transport_->pause(); }
-void Application::stop() { require(!active_export_,"Audio export in progress");if (recording()) (void)stop_recording(); transport_->stop(); }
+void Application::pause() { require(!export_active(),"Audio export in progress");if (recording()) (void)stop_recording(); else transport_->pause(); }
+void Application::stop() { require(!export_active(),"Audio export in progress");if (recording()) (void)stop_recording(); transport_->stop(); }
 void Application::seek(Sample sample) { require_not_recording(); transport_->seek(sample); }
 
 void Application::set_track_armed(const Id& id, bool enabled) {
