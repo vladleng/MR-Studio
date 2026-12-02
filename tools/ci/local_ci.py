@@ -686,6 +686,8 @@ def describe(job):
     info = {'id': job['id'], 'profile': job['profile'], 'product': job['product'], 'sha': job['sha'],
             'status': job['status'], 'queued': job['queued'], 'started': job['started'],
             'finished': job['finished'], 'jobs': job['jobs'], 'stages': {}, 'error': report.get('error')}
+    if job.get('worker'):
+        info['worker'] = job['worker']
     if report.get('build_dir'):
         info['build_dir'] = report['build_dir']
     if report.get('package'):
