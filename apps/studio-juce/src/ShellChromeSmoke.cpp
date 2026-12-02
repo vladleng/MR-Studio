@@ -27,6 +27,8 @@ void channel213Smoke(){
         const juce::Point<int> cursor{75,91};
         check(studioPopupOptions(&anchor,cursor).getTargetScreenArea()==juce::Rectangle<int>(75,91,1,1),"Context popup uses event point, not control bounds");
         check(studioPopupOptions(nullptr,cursor).getTargetScreenArea()==juce::Rectangle<int>(75,91,1,1),"Independent popup uses event point");
+        juce::Label caption;configureStudioDialogLabel(caption,StudioDialogText::secondary);
+        check(caption.getProperties()["mrExplicitLabelFont"]==juce::var(true)&&caption.getFont().getHeight()==HomeDesign::projectPathFont(10.f).getHeight()&&caption.findColour(juce::Label::textColourId)==juce::Colour(secondaryText),"Common secondary dialog typography");
         double value=.5;juce::ProgressBar progress(value);configureStudioProgressBar(progress);
         check(progress.findColour(juce::ProgressBar::foregroundColourId)==juce::Colour(studioProgressFill)&&progress.findColour(juce::ProgressBar::backgroundColourId)==juce::Colour(studioProgressTrack)&&value==.5,"Common Studio progress colours preserve value");
     }

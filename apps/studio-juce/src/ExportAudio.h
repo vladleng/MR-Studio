@@ -123,8 +123,9 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
     }
     void labelText(juce::Label& l,const juce::String& text,bool secondary=true){
         l.setText(text,juce::dontSendNotification);
-        l.setFont(secondary?Theme::detailFont():Theme::browserFont());
-        l.setColour(juce::Label::textColourId,juce::Colour(secondary?secondaryText:primaryText));
+        if(owner.standaloneLive){l.setFont(secondary?Theme::detailFont():Theme::browserFont());
+            l.setColour(juce::Label::textColourId,juce::Colour(secondary?secondaryText:primaryText));}
+        else configureStudioDialogLabel(l,secondary?StudioDialogText::secondary:StudioDialogText::body);
         l.setJustificationType(juce::Justification::centredLeft);addAndMakeVisible(l);
     }
     std::optional<mrs::LoopRange> selectedRange()const{
@@ -358,7 +359,7 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
 public:
     explicit ExportAudioPanel(Desktop& d,bool forLive=false):owner(d),liveExport(forLive){
         setComponentID(liveExport?"export-to-live":"export-audio");
-        labelText(heading,liveExport?"Export to MR Live":"Stereo mixdown",false);heading.setFont(Theme::browserFont().withHeight(23.f));
+        labelText(heading,liveExport?"Export to MR Live":"Stereo mixdown",false);if(owner.standaloneLive)heading.setFont(Theme::browserFont().withHeight(23.f));else configureStudioDialogLabel(heading,StudioDialogText::heading);
         labelText(subheading,liveExport?"Constant tempo / meter only. Export begins at a bar boundary.":"Render the Master signal directly to disk.");
         labelText(formatLabel,liveExport?"STEREO WAV  /  48 kHz  /  24 bit":"OUTPUT FORMAT");labelText(nameLabel,liveExport?"ITEM / FOLDER NAME":"FILE NAME");
         labelText(folderLabel,"DESTINATION");labelText(rangeLabel,"EXPORT RANGE");
@@ -482,7 +483,7 @@ public:
         range.onChange=[this]{updateRange();};name.onTextChange=[this]{updateRange();};
         start.onClick=[this]{begin();};cancel.onClick=[this]{requestClose();};
         reveal.onClick=[this]{if(finished){if(liveExport)output.revealToUser();else output.getParentDirectory().revealToUser();}};reveal.setVisible(false);
-        selectFormat(liveExport?1:owner.view.exportFormat);setSize(liveExport?640:580,liveExport?590:540);
+        selectFormat(liveExport?1:owner.view.exportFormat);setSize(liveExport?640:580,liveExport?590:500);
     }
     ~ExportAudioPanel()override{
         stopTimer();chooser.reset();if(progress)progress->stop.request_stop();
@@ -495,8 +496,8 @@ public:
         if(auto* window=findParentComponentOfClass<juce::DocumentWindow>()){window->exitModalState(0);window->setVisible(false);}
     }
     void paint(juce::Graphics& g)override{
-        g.fillAll(juce::Colour(0xff242529));g.setColour(juce::Colour(separatorColour));
-        g.drawHorizontalLine(86,20.f,static_cast<float>(getWidth()-20));
+        g.fillAll(juce::Colour(owner.standaloneLive?0xff242529:studioDialogBackground));g.setColour(juce::Colour(separatorColour));
+        g.drawHorizontalLine(liveExport?69:72,16.f,static_cast<float>(getWidth()-16));
     }
     void resized()override{
         if(liveExport){
@@ -533,26 +534,26 @@ public:
             }
             return;
         }
-        auto area=getLocalBounds().reduced(20);
-        heading.setBounds(area.removeFromTop(32));subheading.setBounds(area.removeFromTop(28));area.removeFromTop(18);
-        formatLabel.setBounds(area.removeFromTop(20));
+        auto area=getLocalBounds().reduced(16);
+        heading.setBounds(area.removeFromTop(28));subheading.setBounds(area.removeFromTop(22));area.removeFromTop(10);
+        formatLabel.setBounds(area.removeFromTop(18));
         if(!liveExport){
-            auto formats=area.removeFromTop(50);
+            auto formats=area.removeFromTop(36);
             wav.setBounds(formats.removeFromLeft(formats.getWidth()/2-4));formats.removeFromLeft(8);mp3.setBounds(formats);
         }
         if(liveExport){liveDestination.setBounds(area.removeFromTop(28));}
-        area.removeFromTop(12);
+        area.removeFromTop(8);
         const auto itemControls=[&]{
-            nameLabel.setBounds(area.removeFromTop(20));
-            const auto bounds=area.removeFromTop(32);
+            nameLabel.setBounds(area.removeFromTop(18));
+            const auto bounds=area.removeFromTop(28);
             if(updateMode())updateItem.setBounds(bounds);else name.setBounds(bounds);
-            area.removeFromTop(10);
+            area.removeFromTop(8);
         };
         if(!updateMode())itemControls();
-        folderLabel.setBounds(area.removeFromTop(20));auto destination=area.removeFromTop(32);
-        browse.setBounds(destination.removeFromRight(92));destination.removeFromRight(8);folder.setBounds(destination);area.removeFromTop(10);
+        folderLabel.setBounds(area.removeFromTop(18));auto destination=area.removeFromTop(28);
+        browse.setBounds(destination.removeFromRight(92));destination.removeFromRight(8);folder.setBounds(destination);area.removeFromTop(8);
         if(updateMode())itemControls();
-        rangeLabel.setBounds(area.removeFromTop(20));range.setBounds(area.removeFromTop(32));durationLabel.setBounds(area.removeFromTop(27));
+        rangeLabel.setBounds(area.removeFromTop(18));range.setBounds(area.removeFromTop(28));durationLabel.setBounds(area.removeFromTop(24));
         if(directMode()){
             auto musical=area.removeFromTop(26);
             transferSections.setBounds(musical.removeFromLeft(110));transferChords.setBounds(musical.removeFromLeft(110));
@@ -568,7 +569,7 @@ public:
             trackList.setSize(std::max(1,trackViewport.getWidth()-18),std::max(1,static_cast<int>(stemRows.size())*30));
             layoutStemRows(30);
         }
-        area.removeFromTop(6);operation.setBounds(area.removeFromTop(25));bar.setBounds(area.removeFromTop(15));metrics.setBounds(area.removeFromTop(25));detail.setBounds(area);
+        area.removeFromTop(6);operation.setBounds(area.removeFromTop(23));bar.setBounds(area.removeFromTop(12));metrics.setBounds(area.removeFromTop(23));detail.setBounds(area);
     }
 };
 }

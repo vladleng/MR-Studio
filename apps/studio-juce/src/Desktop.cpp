@@ -4027,7 +4027,7 @@ void ui::Desktop::showExportAudio(bool forLive){
     exportWindow.reset();
     auto* content=new ExportAudioPanel(*this,forLive);
     exportWindow=std::make_unique<EditorWindow>(forLive?"Export to MR Live":"Export Audio",content,false);
-    exportWindow->setLookAndFeel(&theme);exportWindow->setResizable(true,false);exportWindow->setResizeLimits(forLive?600:520,forLive?610:570,1000,900);
+    exportWindow->setLookAndFeel(&theme);exportWindow->setResizable(true,false);exportWindow->setResizeLimits(forLive?600:520,forLive?610:530,1000,900);
     exportWindow->setOwner(*this);exportWindow->getProperties().set("mrs-hide-on-close",false);
     exportWindow->onClose=[content]{content->requestClose();};
     exportWindow->setVisible(true);applyGraphiteWindowCaption(*exportWindow);exportWindow->enterModalState(true,nullptr,false);

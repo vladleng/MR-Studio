@@ -134,8 +134,8 @@ public:
         const auto mark=[&](Phase phase){return job.phase>phase?juce::String(utf8("✓  ")):job.phase==phase?juce::String(utf8("●  ")):juce::String(utf8("○  "));};
         stages_.setText(mark(Phase::loading_model)+utf8("Загрузка модели        ")+mark(Phase::recognizing)+utf8("Декодирование нот\n")+mark(Phase::preparing_audio)+utf8("Подготовка аудио       ")+mark(Phase::processing_midi)+utf8("Формирование MIDI"),juce::dontSendNotification);
     }
-    void resized()override{const int w=getWidth();model_.setBounds(0,0,w,32);context_.setBounds(0,38,w,24);bar_.setBounds(0,92,w,12);chunks_.setBounds(12,136,140,52);operation_.setBounds(160,136,w-172,52);stages_.setBounds(0,220,w,52);}
-    void paint(juce::Graphics& g)override{g.setColour(juce::Colour(studioDialogSection));g.fillRoundedRectangle(0,128,static_cast<float>(getWidth()),64,6);}
+    void resized()override{const int w=getWidth();model_.setBounds(0,0,w,28);context_.setBounds(0,30,w,24);bar_.setBounds(0,64,w,12);chunks_.setBounds(12,94,140,42);operation_.setBounds(160,94,w-172,42);stages_.setBounds(0,152,w,52);}
+    void paint(juce::Graphics& g)override{g.setColour(juce::Colour(studioDialogSection));g.fillRoundedRectangle(0,88,static_cast<float>(getWidth()),54,6);}
 private:Desktop& owner_;double value_{-1.};juce::ProgressBar bar_;juce::Label model_,context_,chunks_,operation_,stages_;
 };
 
@@ -222,10 +222,10 @@ public:
     }
     ~TranscriptionPanel()override{stopTimer();owner_.app.cancel_transcription();parts_.setModel(nullptr);}
     void resized()override{
-        const int w=getWidth(),h=getHeight();title_.setBounds(24,16,w-48,40);const int sourceX=placement_.target_track?24:36,sourceY=placement_.target_track?76:80;source_label_.setBounds(sourceX,sourceY,w-2*sourceX,24);source_info_.setBounds(sourceX,sourceY+28,w-2*sourceX,40);model_label_.setBounds(24,160,w-48,24);model_.setBounds(24,192,w-48,36);stem_label_.setBounds(24,244,w-48,24);stem_.setBounds(24,276,w-48,36);hint_.setBounds(24,placement_.target_track?324:244,w-48,32);
-        progress_.setBounds(24,84,w-48,280);selection_count_.setBounds(24,72,w-48,24);parts_.setBounds(24,104,w-48,h-280);all_.setBounds(24,h-160,144,32);none_.setBounds(176,h-160,144,32);place_.setBounds(w-280,h-76,256,36);start_.setBounds(w-248,h-76,224,36);cancel_.setBounds(w-384,h-76,128,36);preferences_.setBounds(24,h-36,w-48,28);message_.setBounds(24,h-124,w-48,36);diagnostics_.setBounds(24,h-76,128,36);
+        const int w=getWidth(),h=getHeight();title_.setBounds(18,10,w-36,32);const int sourceX=placement_.target_track?18:28,sourceY=placement_.target_track?52:56;source_label_.setBounds(sourceX,sourceY,w-2*sourceX,20);source_info_.setBounds(sourceX,sourceY+22,w-2*sourceX,32);model_label_.setBounds(18,116,w-36,20);model_.setBounds(18,138,w-36,28);stem_label_.setBounds(18,178,w-36,20);stem_.setBounds(18,200,w-36,28);hint_.setBounds(18,placement_.target_track?236:178,w-36,32);
+        progress_.setBounds(18,54,w-36,210);selection_count_.setBounds(18,52,w-36,24);parts_.setBounds(18,80,w-36,h-246);all_.setBounds(18,h-158,144,28);none_.setBounds(170,h-158,144,28);place_.setBounds(w-274,h-66,256,30);start_.setBounds(w-242,h-66,224,30);cancel_.setBounds(w-378,h-66,128,30);preferences_.setBounds(18,h-32,w-36,26);message_.setBounds(18,h-116,w-36,40);diagnostics_.setBounds(18,h-66,128,30);
     }
-    void paint(juce::Graphics& g)override{g.fillAll(juce::Colour(studioDialogBackground));if(!placement_.target_track&&!progress_.isVisible()&&!parts_.isVisible()){g.setColour(juce::Colour(studioDialogSection));g.fillRoundedRectangle(24,72,static_cast<float>(getWidth()-48),80,6);}g.setColour(owner_.theme.role(ColourRole::border,outline));g.drawHorizontalLine(64,24.f,static_cast<float>(getWidth()-24));}
+    void paint(juce::Graphics& g)override{g.fillAll(juce::Colour(studioDialogBackground));if(!placement_.target_track&&!progress_.isVisible()&&!parts_.isVisible()){g.setColour(juce::Colour(studioDialogSection));g.fillRoundedRectangle(18,48,static_cast<float>(getWidth()-36),64,6);}g.setColour(owner_.theme.role(ColourRole::border,outline));g.drawHorizontalLine(46,18.f,static_cast<float>(getWidth()-18));}
 private:
     friend void ::ui::transcriptionSmoke(const juce::File&);
     template<class F>void invoke(F f){try{message_.setText({},juce::dontSendNotification);f();}catch(const std::exception& e){message_.setText(failure(e.what()),juce::dontSendNotification);}update();}
@@ -249,7 +249,7 @@ private:
         if(job.state==JobState::failed||job.state==JobState::timeout)message_.setText(failure(job.error),juce::dontSendNotification);
         if(job.state==JobState::stale)message_.setText(utf8("Проект или источник изменён. Запустите конвертацию снова."),juce::dontSendNotification);
         if(started_&&job.state==JobState::placed)message_.setText(utf8("MIDI создан · Undo / Redo доступны"),juce::dontSendNotification);
-        const int height=running?480:results?560:placement_.target_track?520:400;
+        const int height=running?400:results?500:placement_.target_track?410:350;
         if(requested_height_!=height){requested_height_=height;if(auto* window=findParentComponentOfClass<juce::DocumentWindow>()){window->setContentComponentSize(640,height);if(auto* display=juce::Desktop::getInstance().getDisplays().getDisplayForRect(window->getBounds()))window->setBounds(window->getBounds().constrainedWithin(display->userBounds.toNearestInt()));}else setSize(640,height);}
 
     }
