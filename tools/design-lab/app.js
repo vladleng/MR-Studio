@@ -21,7 +21,12 @@ let baseline, baselineSource, STORE;
 let faderPresets=[], lastSavedDesign=null;
 const cloudUrl=await cloudConfig();
 const cloud=cloudUrl ? cloudSaveClient(cloudUrl,$('cloud-auth')) : null;
-let cloudBaseline;
+let cloudBaseline, cloudSource=false;
+function showCloudSource(commit){
+  cloudSource=true;
+  const suffix=/^[a-f0-9]{40}$/.test(commit??'')?' · '+commit.slice(0,8):'';
+  $('baseline-status').textContent='Макет из GitHub · 244 px'+suffix;
+}
 if(cloud){
   $('save-design-btn').textContent='Сохранить в GitHub';
   $('save-design-btn').title='Сохранить макет в ветку дизайна';
@@ -54,7 +59,7 @@ try {
         baseline=remoteLayout;
         STORE=baselineKey(baseline);
         baselineSource=JSON.stringify(remote.layout);
-        if(remote.draft)$('baseline-status').textContent='Макет из ветки дизайна · 244 px';
+        if(remote.draft)showCloudSource(remote.commit);
       }
     }catch(error){console.warn('Cloud layout unavailable:',error);}
     cloudBaseline=await layoutDigest(JSON.parse(baselineSource));
@@ -491,6 +496,7 @@ $('cloud-load').addEventListener('click',async()=>{
     baseline=next;
     baselineSource=JSON.stringify(remote.layout);
     cloudBaseline=digest;
+    showCloudSource(remote.commit);
     STORE=baselineKey(baseline);
     doc=loadDraft();
     chosen=null;
@@ -512,6 +518,7 @@ $('save-design-btn').addEventListener('click',async()=>{
       baseline=next;
       baselineSource=JSON.stringify(next);
       cloudBaseline=result.digest;
+      if(result.commit)showCloudSource(result.commit);
       STORE=baselineKey(baseline);
       queueSave();
       refreshRecovery();
@@ -564,4 +571,4 @@ $('import-file').addEventListener('change',async event=>{
 setMode('medium');
 refreshRecovery();
 loadAssets();
-fetch('./revision.json',{cache:'no-cache'}).then(async response=>{if(!response.ok)return;const value=await response.json();if(/^[a-f0-9]{40}$/.test(value.commit||''))$('baseline-status').textContent+=' · '+value.commit.slice(0,8);}).catch(()=>{});
+fetch('./revision.json',{cache:'no-cache'}).then(async response=>{if(!response.ok)return;const value=await response.json();if(!cloudSource&&/^[a-f0-9]{40}$/.test(value.commit||''))$('baseline-status').textContent+=' · '+value.commit.slice(0,8);}).catch(()=>{});

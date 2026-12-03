@@ -16,7 +16,7 @@ export function cloudSaveClient(url, dialog) {
 
   async function request(path, method = 'GET', data) {
     const response = await fetch(url + path, {
-      method, redirect: 'error', signal: AbortSignal.timeout(30000),
+      method, redirect: 'error', signal: AbortSignal.timeout(method === 'GET' ? 3500 : 30000),
       headers: {
         ...(session ? {Authorization: 'Bearer ' + session} : {}),
         ...(data ? {'Content-Type': 'application/json'} : {})

@@ -49,7 +49,7 @@ async function handle(req) {
   const route = req.method + ' ' + req.url;
   if (route === 'GET /layout') {
     const target = await readTarget(githubClient());
-    return {layout: target.layout, draft: target.head !== null && target.head !== target.main};
+    return {layout: target.layout, commit: target.head ?? target.main, draft: target.head !== null && target.head !== target.main};
   }
   if (route === 'POST /auth/start') {
     if (sessions.size >= 16) throw new RequestError(429, 'Слишком много попыток. Попробуйте позже');
