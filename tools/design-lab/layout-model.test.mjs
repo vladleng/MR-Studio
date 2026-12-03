@@ -10,3 +10,17 @@ test('baseline-specific drafts',()=>{const next=structuredClone(base);next.profi
 test('native required controls and bounds',()=>{const invalid=structuredClone(base);invalid.profiles.compact.elements.shift();assert.throws(()=>normalizeLayout(invalid));const outside=structuredClone(base);outside.profiles.medium.elements[0].x=-1;assert.throws(()=>normalizeLayout(outside));});
 test('legacy decorative SVG IDs migrated without altering baseline roles',()=>{const next=structuredClone(base);next.profiles.medium.elements.push({id:'svg-old',kind:'asset',x:0,y:0,w:8,h:8,visible:true,assetId:'icons/octicons/star-16'});assert.equal(normalizeLayout(next).profiles.medium.elements.at(-1).id,'medium-svg-old');});
 test('all catalog paths and Octicons accepted',()=>{assert.equal(manifest.assets.filter(a=>validAssetPath(a.file)).length,manifest.assets.length);assert.ok(manifest.assets.some(a=>a.pack==='octicons'));assert.equal(validAssetPath('svg/../evil.svg'),false);});
+
+test('current native roles are in every canonical profile and old v1 drafts migrate',()=>{
+ for(const [key,p] of Object.entries(base.profiles)){
+  for(const role of ['freeze','frozen','color'])assert.ok(p.elements.some(e=>e.id===key+'-'+role));
+ }
+ const legacy=structuredClone(base);
+ for(const p of Object.values(legacy.profiles))p.elements=p.elements.filter(e=>!['freeze','frozen','color'].some(role=>e.id.endsWith('-'+role)));
+ assert.deepEqual(normalizeLayout(legacy),normalizeLayout(base));
+});
+test('color strip permits six px width, other roles do not',()=>{
+ const next=structuredClone(base);
+ next.profiles.compact.elements.find(e=>e.id==='compact-gain').w=6;
+ assert.throws(()=>normalizeLayout(next));
+});

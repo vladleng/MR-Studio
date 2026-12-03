@@ -75,10 +75,11 @@ public:
                 const auto x = integer(node, "x"), y = integer(node, "y");
                 const auto w = integer(node, "w"), height = integer(node, "h");
                 const auto visible = node.getProperty("visible", {});
+                const int minimumWidth = el.id == prefix + "color" ? 6 : 8;
                 if (el.id.length() > 100 || !el.id.startsWith(prefix) || !ids.insert(el.id).second
                     || ! (el.kind == "button" || el.kind == "label" || el.kind == "fader"
                           || el.kind == "badge" || el.kind == "meter" || el.kind == "asset")
-                    || !x || !y || !w || !height || *x < 0 || *y < 0 || *w < 8 || *height < 8
+                    || !x || !y || !w || !height || *x < 0 || *y < 0 || *w < minimumWidth || *height < 8
                     || *x + *w > 244 || *y + *height > *h || !visible.isBool()
                     || el.assetId.length() > 150 || (el.kind == "fader" && el.style != "micro"
                         && el.style != "slide" && el.style != "precision")) {
@@ -100,6 +101,14 @@ public:
                 const auto* found = profile.find(prefix + role);
                 if (!found || found->kind != kind) {
                     error = "Missing semantic control: " + prefix + role;
+                    return std::nullopt;
+                }
+            }
+            // Additive v1 roles; old exports keep their native fallbacks.
+            for (const auto* role : {"freeze", "frozen", "color"}) {
+                const auto* found = profile.find(prefix + role);
+                if (found && found->kind != (juce::String(role) == "frozen" ? "badge" : "button")) {
+                    error = "Invalid visual role: " + prefix + role;
                     return std::nullopt;
                 }
             }
@@ -144,21 +153,24 @@ public:
         const int difference = width - 244;
         const juce::String name(role);
         if (name == "mute" || name == "solo" || name == "record"
-            || name == "monitor" || name == "pan") x += difference;
+            || name == "monitor" || name == "pan" || name == "freeze"
+            || name == "frozen" || name == "color") x += difference;
         else if (name == "gain" || name == "meter" || name == "input" || name == "output") w += difference;
 
         // Keep the first row at native hit-target size. Fit the lower controls to
         // the current Strip height without overlapping its header. Exact at the
         // saved 60/110/166 heights, responsive between profile boundaries.
-        if (y >= 25 && reference.referenceHeight > 24) {
+        if (name == "color") h += height - reference.referenceHeight;
+        else if (y >= 25 && reference.referenceHeight > 24) {
             const float scale = static_cast<float>(juce::jmax(1, height - 24))
                               / static_cast<float>(reference.referenceHeight - 24);
             y = 24 + juce::roundToInt(static_cast<float>(y - 24) * scale);
             h = juce::jmax(8, juce::roundToInt(static_cast<float>(h) * scale));
         }
-        x = juce::jlimit(0, juce::jmax(0, width - 8), x);
+        const int minimumWidth = name == "color" ? 6 : 8;
+        x = juce::jlimit(0, juce::jmax(0, width - minimumWidth), x);
         y = juce::jlimit(0, juce::jmax(0, height - 8), y);
-        w = juce::jlimit(8, juce::jmax(8, width - x), w);
+        w = juce::jlimit(minimumWidth, juce::jmax(minimumWidth, width - x), w);
         h = juce::jlimit(8, juce::jmax(8, height - y), h);
         return {x, y, w, h};
     }

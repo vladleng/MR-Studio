@@ -1,7 +1,7 @@
 // MR Design Lab v1 — standalone static browser editor. No JUCE or DSP coupling.
 // Assets are referenced from ../../assets/ui/mr-uds; never copied or inlined.
 const ROOT = new URL('../../assets/ui/mr-uds/', import.meta.url);
-import {normalizeLayout,baselineKey,validAssetPath} from './layout-model.mjs';
+import {normalizeLayout,baselineKey,validAssetPath,minElementWidth} from './layout-model.mjs';
 const LEGACY_STORE = 'mr-design-lab.track-panel.v1';
 const MODES = ['compact', 'medium', 'expanded'];
 // Layout units are Strip logical pixels; Arrangement track height is Strip height + 2.
@@ -196,10 +196,22 @@ function renderStage(){
   for(const el of p.elements){
     if(!el.visible)continue;
     const node=document.createElement('div');
-    node.className='track-element kind-'+el.kind;node.dataset.id=el.id;node.tabIndex=0;
+    node.className='track-element kind-'+el.kind;node.dataset.id=el.id;node.dataset.role=el.id.slice(mode.length+1);node.tabIndex=0;
     node.setAttribute('role','button');node.setAttribute('aria-label',el.label||el.kind);node.setAttribute('aria-selected',String(el.id===chosen));
     node.style.cssText='left:'+el.x+'px;top:'+el.y+'px;width:'+el.w+'px;height:'+el.h+'px;';
-    if(el.kind==='fader'){
+    if(node.dataset.role==='freeze'){
+      const url=assetUrl('icons/octicons/north-star-16');
+      if(url){const img=document.createElement('img');img.src=url;img.alt='';img.draggable=false;node.append(img);}else node.textContent='✳';
+      node.dataset.state=$('preview-state').value;
+    }else if(node.dataset.role==='frozen'){
+      if($('preview-state').value==='frozen'||el.id===chosen){
+        const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg');svg.setAttribute('viewBox','0 0 12 12');
+        for(let i=0;i<3;i++){const a=i*Math.PI/3,line=document.createElementNS(ns,'line');for(const [k,v] of Object.entries({x1:6-5.5*Math.cos(a),y1:6-5.5*Math.sin(a),x2:6+5.5*Math.cos(a),y2:6+5.5*Math.sin(a)}))line.setAttribute(k,String(v));svg.append(line);}
+        node.append(svg);
+      }else node.hidden=true;
+    }else if(node.dataset.role==='color'){
+      node.title='Track color (пример цвета проекта)';
+    }else if(el.kind==='fader'){
       node.dataset.style=el.style||'slide';
       const rail=document.createElement('div');rail.className='fader-rail';
       const fill=document.createElement('div');fill.className='fader-fill';
@@ -239,7 +251,7 @@ stage.addEventListener('pointermove',event=>{
   const {el,node,x,y,start,resize,ratio}=activePointer;
   const dx=(event.clientX-x)*ratio,dy=(event.clientY-y)*ratio;
   if(resize){
-    el.w=clamp(snap(start.w+dx),8,doc.width-start.x);
+    el.w=clamp(snap(start.w+dx),minElementWidth(el),doc.width-start.x);
     el.h=clamp(snap(start.h+dy),8,profile().height-start.y);
     node.style.width=el.w+'px';node.style.height=el.h+'px';
   }else{
@@ -282,6 +294,7 @@ function renderProperties(){
   $('selection-title').textContent=el.label||el.id;
   $('selection-type').textContent=el.kind.toUpperCase()+' · '+MODE_LABELS[mode];
   for(const prop of ['x','y','w','h'])$('prop-'+prop).value=el[prop];
+  $('prop-w').min=String(minElementWidth(el));
   $('prop-label').value=el.label||'';
   $('prop-visible').checked=el.visible;
   $('prop-style').value=el.style||'slide';
@@ -297,7 +310,7 @@ function updateElement(prop,value){
     const n=Math.round(safeNumber(value,el[prop]));
     if(prop==='x')el.x=clamp(n,0,doc.width-el.w);
     if(prop==='y')el.y=clamp(n,0,profile().height-el.h);
-    if(prop==='w'){el.w=clamp(n,8,doc.width-el.x);}
+    if(prop==='w'){el.w=clamp(n,minElementWidth(el),doc.width-el.x);}
     if(prop==='h'){el.h=clamp(n,8,profile().height-el.y);}
   }else if(prop==='visible')el.visible=Boolean(value);
   else if(prop==='label')el.label=String(value).slice(0,80);
@@ -350,6 +363,7 @@ $('track-height').addEventListener('input',event=>{
   $('track-height-label').textContent=(panelHeight+2)+' px';
   queueSave();renderStage();renderProperties();applyFit();
 });
+$('preview-state').addEventListener('change',renderStage);
 $('zoom-fit').addEventListener('click',applyFit);
 window.addEventListener('resize',applyFit);
 $('asset-search').addEventListener('input',()=>{libraryLimit=300;renderLibrary();});

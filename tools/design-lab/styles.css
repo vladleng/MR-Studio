@@ -63,3 +63,12 @@ body.track-header-editor{height:auto;min-height:100vh;overflow-y:auto;overflow-x
   .track-header-editor .asset-grid{flex:0 1 auto}
   .track-header-editor .properties-form{overflow:visible;min-height:0}
 }
+
+/* Track-state samples are design previews, not live DAW state. */
+.track-element[data-role="freeze"]{background:transparent;border-color:transparent;padding:2px;color:#8fd8ff}
+.track-element[data-role="freeze"] img{width:100%;height:100%;object-fit:contain;filter:brightness(0) saturate(100%) invert(83%) sepia(24%) saturate(1082%) hue-rotate(168deg)}
+.track-element[data-role="freeze"][data-state="unavailable"]{opacity:.5}
+.track-element[data-role="freeze"][data-state="frozen"] img{filter:brightness(0) invert(1)}
+.track-element[data-role="frozen"]{border:0;background:transparent;padding:0}
+.track-element[data-role="frozen"] svg{width:100%;height:100%;stroke:#8fd8ff;stroke-width:1.3}
+.track-element[data-role="color"]{background:#6599b9;border:none;border-radius:0}
