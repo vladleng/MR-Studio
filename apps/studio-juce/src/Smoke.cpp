@@ -377,8 +377,8 @@ void trackFolderSmoke(){
         check(findSecondFolder().height==(typedFolder?360:36),"collapsed folder uses the active layout height");
         constexpr float folderFraction=.25f;
         const float folderAnchor=findSecondFolder().y+folderFraction*findSecondFolder().height;
-        const float folderViewportY=std::min({80.f,folderAnchor*.5f,
-            static_cast<float>(view.getHeight()-view.headerHeight()-2)});
+        const float folderViewportY=juce::jmin(juce::jmin(80.f,folderAnchor*.5f),
+            static_cast<float>(view.getHeight()-view.headerHeight()-2));
         check(folderViewportY>0.f,"folder zoom fixture is inside the visible viewport");
         view.vertical=folderAnchor-folderViewportY;
         view.resized();
@@ -401,7 +401,7 @@ void trackFolderSmoke(){
         // The last lane is a regular track. Choose an interior point that is
         // visible in both fixed and dynamic folder layouts.
         const float trackCursor=static_cast<float>(view.getHeight())-
-            std::min(180.f,static_cast<float>(view.getHeight()-view.headerHeight())*.5f);
+            juce::jmin(180.f,static_cast<float>(view.getHeight()-view.headerHeight())*.5f);
         const int anchorTrack=view.trackAt(trackCursor);
         check(anchorTrack>=0&&anchorTrack<static_cast<int>(view.rows.size()),"zoom cursor is on a regular track");
         const float trackFraction=(trackCursor-view.headerHeight()+view.vertical-view.trackY(anchorTrack))/view.trackHeight;
