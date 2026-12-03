@@ -467,6 +467,7 @@ public:
     std::vector<AudioRecordingPreview> audio_recording_preview() const;
     Sample recording_start() const { return recording()?recording_visible_start_:0; }
     const std::string& recording_error() const { return recording_error_; }
+    const std::string& recording_stop_report() const { return recording_stop_report_; }
     const std::vector<std::filesystem::path>& last_takes() const { return last_takes_; }
     const std::filesystem::path& last_take() const { return last_take_; }
     void monitoring(bool);
@@ -555,7 +556,7 @@ private:
     std::vector<std::filesystem::path> last_takes_;
     struct MidiCapture {Id track;std::shared_ptr<audio::MidiRecorder> recorder;};
     std::vector<MidiCapture> midi_captures_;
-    std::string recording_error_;
+    std::string recording_error_,recording_stop_report_;
     std::filesystem::path last_take_;
     audio::RecordStatus last_recording_status_{};
     bool monitoring_{true};

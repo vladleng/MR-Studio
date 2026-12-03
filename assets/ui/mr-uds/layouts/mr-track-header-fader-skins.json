@@ -1,0 +1,45 @@
+{
+  "schemaVersion": 1,
+  "component": "arrangement.trackHeader.gain",
+  "presets": [
+    {
+      "preset": "micro",
+      "trackHeight": 3,
+      "fillHeight": 3,
+      "thumbWidth": 5,
+      "thumbHeight": 8,
+      "radius": 2,
+      "trackColor": "#263749",
+      "fillColor": "#00B8EF",
+      "thumbColor": "#A9BFDC",
+      "scaleColor": "#7188AB",
+      "scaleVisible": true
+    },
+    {
+      "preset": "slide",
+      "trackHeight": 6,
+      "fillHeight": 3,
+      "thumbWidth": 12,
+      "thumbHeight": 12,
+      "radius": 3,
+      "trackColor": "#111720",
+      "fillColor": "#00B8EF",
+      "thumbColor": "#A9BFDC",
+      "scaleColor": "#DAE5F4",
+      "scaleVisible": true
+    },
+    {
+      "preset": "precision",
+      "trackHeight": 7,
+      "fillHeight": 5,
+      "thumbWidth": 16,
+      "thumbHeight": 18,
+      "radius": 2,
+      "trackColor": "#192333",
+      "fillColor": "#6FA9FF",
+      "thumbColor": "#DAE5F4",
+      "scaleColor": "#A9BFDC",
+      "scaleVisible": true
+    }
+  ]
+}

@@ -91,6 +91,42 @@
           "visible": true,
           "style": "micro",
           "assetId": ""
+        },
+        {
+          "id": "compact-freeze",
+          "kind": "button",
+          "x": 119,
+          "y": 5,
+          "w": 16,
+          "h": 16,
+          "label": "Freeze",
+          "visible": true,
+          "style": "slide",
+          "assetId": "icons/octicons/north-star-16"
+        },
+        {
+          "id": "compact-frozen",
+          "kind": "badge",
+          "x": 231,
+          "y": 6,
+          "w": 12,
+          "h": 12,
+          "label": "Frozen",
+          "visible": true,
+          "style": "slide",
+          "assetId": ""
+        },
+        {
+          "id": "compact-color",
+          "kind": "button",
+          "x": 238,
+          "y": 2,
+          "w": 6,
+          "h": 56,
+          "label": "Track color",
+          "visible": true,
+          "style": "slide",
+          "assetId": ""
         }
       ]
     },
@@ -213,6 +249,42 @@
           "w": 192,
           "h": 16,
           "label": "Input: Stereo",
+          "visible": true,
+          "style": "slide",
+          "assetId": ""
+        },
+        {
+          "id": "medium-freeze",
+          "kind": "button",
+          "x": 119,
+          "y": 6,
+          "w": 16,
+          "h": 16,
+          "label": "Freeze",
+          "visible": true,
+          "style": "slide",
+          "assetId": "icons/octicons/north-star-16"
+        },
+        {
+          "id": "medium-frozen",
+          "kind": "badge",
+          "x": 231,
+          "y": 6,
+          "w": 12,
+          "h": 12,
+          "label": "Frozen",
+          "visible": true,
+          "style": "slide",
+          "assetId": ""
+        },
+        {
+          "id": "medium-color",
+          "kind": "button",
+          "x": 238,
+          "y": 2,
+          "w": 6,
+          "h": 106,
+          "label": "Track color",
           "visible": true,
           "style": "slide",
           "assetId": ""
@@ -350,6 +422,42 @@
           "w": 196,
           "h": 16,
           "label": "Output: Master",
+          "visible": true,
+          "style": "slide",
+          "assetId": ""
+        },
+        {
+          "id": "expanded-freeze",
+          "kind": "button",
+          "x": 119,
+          "y": 6,
+          "w": 16,
+          "h": 16,
+          "label": "Freeze",
+          "visible": true,
+          "style": "slide",
+          "assetId": "icons/octicons/north-star-16"
+        },
+        {
+          "id": "expanded-frozen",
+          "kind": "badge",
+          "x": 231,
+          "y": 6,
+          "w": 12,
+          "h": 12,
+          "label": "Frozen",
+          "visible": true,
+          "style": "slide",
+          "assetId": ""
+        },
+        {
+          "id": "expanded-color",
+          "kind": "button",
+          "x": 238,
+          "y": 2,
+          "w": 6,
+          "h": 162,
+          "label": "Track color",
           "visible": true,
           "style": "slide",
           "assetId": ""
