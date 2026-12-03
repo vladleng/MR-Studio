@@ -268,16 +268,27 @@ void assetDesignSmoke(){
                 auto& row=**at;require(row.headerType()==type,"Correct native type including FX and Folder Bus");
                 checkControl(row,"gain",row.gain);checkControl(row,"mute",row.mute);
                 checkControl(row,"color",row.colorField);require(row.gain.trackHeaderVisual.has_value(),"Resolved v5 fader");
+                const auto* valueRole=d.trackLayout()->find(row.getHeight(),"gain-value",type);
+                require(valueRole!=nullptr&&valueRole->visible==(height!=62),"Independent gain-value visibility");
+                require(row.gainValueText()==juce::String(-60+row.gain.value*72,1)+" dB","Live Gain value text");
                 if(type==Type::instrument)checkControl(row,"instrument-editor",row.piano);
                 if(type==Type::folderBus){checkControl(row,"folder-toggle",row.folderToggle);checkControl(row,"folder-menu",row.folderMenuButton);}
                 if(type==Type::bus||type==Type::fx||type==Type::folderBus)require(!row.arm.isVisible()&&!row.monitor.isVisible()&&!row.input.isVisible(),"Bus/FX do not acquire record/MIDI routing");
             }
-            auto* header=d.arrangement->rowsBody.findChildWithID("track-folder-"+label(plain.value));
+            auto* header=d.arrangement->rowsBody.findChildWithID("track-folder-"+juce::String(plain.value));
             require(header!=nullptr,"Unlinked native folder header");
             auto* disabledGain=header->findChildWithID("folder-gain");
             require(disabledGain&&disabledGain->isVisible()&&!disabledGain->isEnabled(),"Unlinked Folder gain is visible but disabled");
-            require(d.arrangement->rowsBody.findChildWithID("track-folder-"+label(linked.value))==nullptr,"Folder Bus has no duplicate header");
+            require(d.arrangement->rowsBody.findChildWithID("track-folder-"+juce::String(linked.value))==nullptr,"Folder Bus has no duplicate header");
         }
+        // Verify a real host change and Undo feed the displayed value, not the sample JSON label.
+        auto busRow=std::find_if(d.arrangement->rows.begin(),d.arrangement->rows.end(),[&](const auto& row){return row->target==bus;});
+        const auto busBefore=*d.project();
+        (*busRow)->gain.commit(54./72.);d.refresh(true);
+        busRow=std::find_if(d.arrangement->rows.begin(),d.arrangement->rows.end(),[&](const auto& row){return row->target==bus;});
+        require((*busRow)->gainValueText()=="-6.0 dB","Gain value follows actual Bus mix");
+        require(d.app.undo()&&*d.project()==busBefore,"Typed Gain Undo preserves project");
+        d.refresh(true);
     }
     // Preserve the original P2 non-folder fixture for the remaining regression cases.
     d.app.remove_track_folder(plain);d.app.remove_track_folder(linked);d.refresh(true);

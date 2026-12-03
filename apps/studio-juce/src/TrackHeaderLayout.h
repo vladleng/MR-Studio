@@ -82,74 +82,74 @@ public:
             const bool recordable = types[type] == Type::audio || types[type] == Type::instrument;
             const bool folder = types[type] == Type::folder || types[type] == Type::folderBus;
             for (std::size_t i = 0; i < names.size(); ++i) {
-            const auto data = group.getProperty(names[i], {});
-            const auto h = integer(data, "height");
-            const auto list = data.getProperty("elements", {});
-            const auto* arr = list.getArray();
-            if (!h || *h < low[i] || *h > high[i] || arr == nullptr || arr->size() > 100) {
-                error = "Invalid profile height/elements: " + juce::String(names[i]);
-                return std::nullopt;
-            }
-            auto& profile = result.profiles_[type][i];
-            profile.referenceHeight = *h;
-            std::set<juce::String> ids;
-            const juce::String prefix = juce::String(names[i]) + "-";
-            for (const auto& node : *arr) {
-                if (!node.isObject()) { error = "Invalid layout element"; return std::nullopt; }
-                Element el;
-                el.id = node.getProperty("id", {}).toString();
-                el.kind = node.getProperty("kind", {}).toString();
-                el.style = node.getProperty("style", {}).toString();
-                el.assetId = node.getProperty("assetId", {}).toString();
-                const auto x = integer(node, "x"), y = integer(node, "y");
-                const auto w = integer(node, "w"), height = integer(node, "h");
-                const auto visible = node.getProperty("visible", {});
-                const int minimumWidth = el.id == prefix + "color" ? 6 : 8;
-                if (el.id.length() > 100 || !el.id.startsWith(prefix) || !ids.insert(el.id).second
-                    || ! (el.kind == "button" || el.kind == "label" || el.kind == "fader"
-                          || el.kind == "badge" || el.kind == "meter" || el.kind == "asset")
-                    || !x || !y || !w || !height || *x < 0 || *y < 0 || *w < minimumWidth || *height < 8
-                    || *x + *w > 244 || *y + *height > *h || !visible.isBool()
-                    || el.assetId.length() > 150 || (el.kind == "fader" && el.style != "micro"
-                        && el.style != "slide" && el.style != "precision")) {
-                    error = "Invalid layout element: " + el.id;
+                const auto data = group.getProperty(names[i], {});
+                const auto h = integer(data, "height");
+                const auto list = data.getProperty("elements", {});
+                const auto* arr = list.getArray();
+                if (!h || *h < low[i] || *h > high[i] || arr == nullptr || arr->size() > 100) {
+                    error = "Invalid profile height/elements: " + juce::String(names[i]);
                     return std::nullopt;
                 }
-                if (auto* object = node.getDynamicObject(); object && object->hasProperty("faderVisual")) {
-                    if (el.id != prefix + "gain" || el.kind != "fader"
-                        || !(el.faderVisual = TrackHeaderFaderVisual::parse(node.getProperty("faderVisual", {})))) {
-                        error = "Invalid Track Header fader visual: " + el.id;
+                auto& profile = result.profiles_[type][i];
+                profile.referenceHeight = *h;
+                std::set<juce::String> ids;
+                const juce::String prefix = juce::String(names[i]) + "-";
+                for (const auto& node : *arr) {
+                    if (!node.isObject()) { error = "Invalid layout element"; return std::nullopt; }
+                    Element el;
+                    el.id = node.getProperty("id", {}).toString();
+                    el.kind = node.getProperty("kind", {}).toString();
+                    el.style = node.getProperty("style", {}).toString();
+                    el.assetId = node.getProperty("assetId", {}).toString();
+                    const auto x = integer(node, "x"), y = integer(node, "y");
+                    const auto w = integer(node, "w"), height = integer(node, "h");
+                    const auto visible = node.getProperty("visible", {});
+                    const int minimumWidth = el.id == prefix + "color" ? 6 : 8;
+                    if (el.id.length() > 100 || !el.id.startsWith(prefix) || !ids.insert(el.id).second
+                        || ! (el.kind == "button" || el.kind == "label" || el.kind == "fader"
+                              || el.kind == "badge" || el.kind == "meter" || el.kind == "asset")
+                        || !x || !y || !w || !height || *x < 0 || *y < 0 || *w < minimumWidth || *height < 8
+                        || *x + *w > 244 || *y + *height > *h || !visible.isBool()
+                        || el.assetId.length() > 150 || (el.kind == "fader" && el.style != "micro"
+                            && el.style != "slide" && el.style != "precision")) {
+                        error = "Invalid layout element: " + el.id;
                         return std::nullopt;
                     }
+                    if (auto* object = node.getDynamicObject(); object && object->hasProperty("faderVisual")) {
+                        if (el.id != prefix + "gain" || el.kind != "fader"
+                            || !(el.faderVisual = TrackHeaderFaderVisual::parse(node.getProperty("faderVisual", {})))) {
+                            error = "Invalid Track Header fader visual: " + el.id;
+                            return std::nullopt;
+                        }
+                    }
+                    el.bounds = {*x, *y, *w, *height};
+                    el.visible = static_cast<bool>(visible);
+                    profile.elements.push_back(std::move(el));
                 }
-                el.bounds = {*x, *y, *w, *height};
-                el.visible = static_cast<bool>(visible);
-                profile.elements.push_back(std::move(el));
-            }
-            // Validate semantic roles per track type. Optional legacy visual roles
-            // retain the previous native fallback, but an explicitly supplied variant
-            // must describe its real controls and cannot rebind a decorative asset.
-            const auto role = [&](const char* name, const char* kind, bool required) {
-                const auto* el = profile.find(prefix + name);
-                if ((!el && required) || (el && el->kind != kind)) {
-                    error = "Missing or invalid " + juce::String(typeNames[type]) + " role: " + prefix + name;
-                    return false;
-                }
-                return true;
-            };
-            if (!role("icon", "asset", types[type] != Type::instrument)
-                || !role("instrument-editor", "button", types[type] == Type::instrument)
-                || !role("name", "label", true) || !role("mute", "button", true)
-                || !role("solo", "button", true) || !role("gain", "fader", true)
-                || !role("record", "button", recordable) || !role("monitor", "button", recordable)
-                || !role("folder-toggle", "button", folder) || !role("folder-menu", "button", folder)
-                || !role("freeze", "button", false) || !role("frozen", "badge", false)
-                || !role("color", "button", false) || !role("gain-value", "label", false)
-                || !role("link-bus", "label", false) || !role("pan", "badge", i > 0)
-                || !role("meter", "meter", i > 0 && types[type] != Type::folder)
-                || !role("input", "badge", i > 0 && recordable)
-                || !role("output", "badge", i == 2 && types[type] != Type::folder))
-                return std::nullopt;
+                // Validate semantic roles per track type. Optional legacy visual roles
+                // retain the previous native fallback, but an explicitly supplied variant
+                // must describe its real controls and cannot rebind a decorative asset.
+                const auto role = [&](const char* name, const char* kind, bool required) {
+                    const auto* el = profile.find(prefix + name);
+                    if ((!el && required) || (el && el->kind != kind)) {
+                        error = "Missing or invalid " + juce::String(typeNames[type]) + " role: " + prefix + name;
+                        return false;
+                    }
+                    return true;
+                };
+                if (!role("icon", "asset", types[type] != Type::instrument)
+                    || !role("instrument-editor", "button", types[type] == Type::instrument)
+                    || !role("name", "label", true) || !role("mute", "button", true)
+                    || !role("solo", "button", true) || !role("gain", "fader", true)
+                    || !role("record", "button", recordable) || !role("monitor", "button", recordable)
+                    || !role("folder-toggle", "button", folder) || !role("folder-menu", "button", folder)
+                    || !role("freeze", "button", false) || !role("frozen", "badge", false)
+                    || !role("color", "button", false) || !role("gain-value", "label", false)
+                    || !role("link-bus", "label", false) || !role("pan", "badge", i > 0)
+                    || !role("meter", "meter", i > 0 && types[type] != Type::folder)
+                    || !role("input", "badge", i > 0 && recordable)
+                    || !role("output", "badge", i == 2 && types[type] != Type::folder))
+                    return std::nullopt;
             }
         }
         return result;
@@ -192,8 +192,8 @@ public:
         else if (name == "gain" || name == "meter" || name == "input" || name == "output") w += difference;
 
         // Keep the first row at native hit-target size. Fit the lower controls to
-        // the current Strip height without overlapping its header. Exact at the
-        // saved 60/110/166 heights, responsive between profile boundaries.
+        // the current Strip height without overlapping its header. Exact at each
+        // saved reference height, responsive between profile boundaries.
         if (name == "color") h += height - reference.referenceHeight;
         else if (y >= 25 && reference.referenceHeight > 24) {
             const float scale = static_cast<float>(juce::jmax(1, height - 24))

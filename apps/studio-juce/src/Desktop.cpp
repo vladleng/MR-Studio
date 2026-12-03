@@ -2077,6 +2077,10 @@ void Strip::resized(){const int w=getWidth(),h=getHeight()-(mini?0:mixerNameExtr
         apply("gain",gain,true);apply("pan",pan,true);
         apply("input",input,recordable);apply("output",output,true);
         apply("freeze",freeze,recordable,true);apply("color",colorField,true,true);
+        if(!layout->find(h,"freeze",type)&&recordable){
+            const auto anchorBounds=mute.getBounds();
+            freeze.setBounds(juce::jmax(2,anchorBounds.getX()-20),anchorBounds.getY()+(anchorBounds.getHeight()-16)/2,16,16);
+        }
         apply("instrument-editor",piano,t.kind==mrs::TrackKind::instrument,!typed);
         if(folder && typed){apply("folder-toggle",folderToggle,true);apply("folder-menu",folderMenuButton,true);}
         else if(folder){folderToggle.setVisible(true);folderMenuButton.setVisible(true);}
@@ -2089,7 +2093,7 @@ void Strip::resized(){const int w=getWidth(),h=getHeight()-(mini?0:mixerNameExtr
 }
 void Strip::paint(juce::Graphics& g){const int footerBase=getHeight()-(mini?0:mixerNameExtra);const bool selected=target&&(owner.selectedTrack==target||owner.selectedTracks.contains(target->value));
     const auto* trackDesign = (mini && target) ? owner.trackLayout() : nullptr;
-    const auto type=headerType();
+    const auto type=trackDesign?headerType():TrackHeaderLayout::Type::audio;
     const auto* skin=owner.assetSkin();const auto base=juce::Colour(skin?ConceptSkin::channel:panel);
     drawCard(g,getLocalBounds().toFloat(),base);if(selected){g.setColour(owner.selectionColour());g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(.5f),cornerRadius,borderWidth);}
     if(!mini){g.setColour(skin?base.interpolatedWith(owner.selectionColour(),selected?.08f:0.f):juce::Colour(selected?raised:panel));g.fillRoundedRectangle(juce::Rectangle<float>(1,1,static_cast<float>(getWidth()-2),22),cornerRadius);
@@ -2102,7 +2106,8 @@ void Strip::paint(juce::Graphics& g){const int footerBase=getHeight()-(mini?0:mi
     if (skin && trackDesign && t.kind != mrs::TrackKind::instrument) {
         if (const auto* item = trackDesign->find(getHeight(), "icon", type); item && item->visible) {
             const auto id = item->assetId.fromLastOccurrenceOf("/", false, false);
-            const auto icon = folder && !trackDesign->hasVariant(type) ? juce::String("bus") : id;
+            const auto icon = !trackDesign->hasVariant(type)
+                ? juce::String(t.fx_channel?"plugin_fx":t.kind==mrs::TrackKind::bus?"bus":"wave") : id;
             skin->draw(g,icon,trackDesign->rectangle(getHeight(),getWidth(),*item,"icon",type).toFloat());
         }
     } else if(skin&&mini&&t.kind!=mrs::TrackKind::instrument){
@@ -2209,12 +2214,13 @@ std::size_t Strip::pluginInsertionAt(juce::Point<int> point) const {
     // Translate the visible FX boundary to the existing chain's instrument offset.
     return position+offset;
 }
+juce::String Strip::gainValueText()const{return juce::String(-60+gain.value*72,1)+" dB";}
 void Strip::paintOverChildren(juce::Graphics& g){
     if(mini&&target)if(const auto* layout=owner.trackLayout()){
         const auto type=headerType();
         if(const auto* item=layout->find(getHeight(),"gain-value",type);item&&item->visible){
             g.setColour(juce::Colours::whitesmoke);g.setFont(Theme::stripFont());
-            g.drawFittedText(juce::String(-60+gain.value*72,1)+" dB",
+            g.drawFittedText(gainValueText(),
                 layout->rectangle(getHeight(),getWidth(),*item,"gain-value",type),juce::Justification::centredLeft,1,.6f);
         }
     }
@@ -2478,7 +2484,7 @@ void Arrangement::resized(){if(layoutTrackHeight!=trackHeight)rebuildFolderLayou
     for(int i=0;i<5;++i){const bool visible=laneVisible(i);lanes[i]->setVisible(visible);lanes[i]->setBounds(0,laneY,getWidth(),visible?heights[i]:0);if(visible)laneY+=heights[i];laneButtons[i]->setBounds(112+i*26,0,24,20);laneButtons[i]->setToggleState(visible,juce::dontSendNotification);}
     rowsBody.setBounds(0,headerHeight(),left-6,getHeight()-headerHeight());
     for(std::size_t i=0;i<rows.size();++i){const int y=trackY(static_cast<int>(i))-static_cast<int>(vertical);rows[i]->setBounds(0,y,left-6,trackHeight-2);rows[i]->setVisible(y+trackHeight>0 && y<rowsBody.getHeight());}
-    for(std::size_t i=0;i<folderRows.size();++i){if(folderRows[i].header<0)continue;auto& folderHeader=folderHeaders[static_cast<std::size_t>(folderRows[i].header)];const int y=folderRows[i].y-static_cast<int>(vertical);folderHeader->setBounds(0,y,left-6,folderRows[i].height-1);folderHeader->setVisible(y+folderRows[i].height>0&&y<rowsBody.getHeight());}playhead.update();}
+    for(std::size_t i=0;i<folderRows.size();++i){if(folderRows[i].header<0)continue;auto& folderHeader=folderHeaders[static_cast<std::size_t>(folderRows[i].header)];const int y=folderRows[i].y-static_cast<int>(vertical);const bool typed=owner.trackLayout()&&owner.trackLayout()->hasVariant(TrackHeaderLayout::Type::folder);folderHeader->setBounds(0,y,left-6,folderRows[i].height-(typed?2:1));folderHeader->setVisible(y+folderRows[i].height>0&&y<rowsBody.getHeight());}playhead.update();}
 int Arrangement::trackAt(float y) const{const float local=y-headerHeight()+vertical;if(local<0)return -1;for(std::size_t i=0;i<trackPositions.size();++i)if(trackPositions[i]>=0&&local>=trackPositions[i]&&local<trackPositions[i]+trackHeight)return static_cast<int>(i);return local>=contentHeight?static_cast<int>(trackPositions.size()):-1;}
 namespace {
 juce::MouseCursor bracketCursor(bool right,bool stretch=false){
