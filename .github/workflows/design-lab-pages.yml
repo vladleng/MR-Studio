@@ -5,18 +5,20 @@ on:
     paths:
       - 'tools/design-lab/**'
       - 'assets/ui/mr-uds/**'
+      - 'tools/ci/design_scope.py'
       - '.github/workflows/design-lab-pages.yml'
   push:
     branches: [main]
     paths:
       - 'tools/design-lab/**'
       - 'assets/ui/mr-uds/**'
+      - 'tools/ci/design_scope.py'
       - '.github/workflows/design-lab-pages.yml'
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: design-lab-pages-${{ github.event_name == 'pull_request' && github.ref || 'production' }}
+  group: design-lab-pages-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   validate:
@@ -25,6 +27,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+      - name: Classify design diff
+        run: python3 tools/ci/design_scope.py
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: gh-pages
@@ -32,24 +38,30 @@ jobs:
           persist-credentials: false
       - name: Validate Track Header contract and browser source
         run: |
-          node --test tools/design-lab/layout-model.test.mjs
+          python3 -m unittest discover -s tools/design-lab -p 'test_*.py' -v
+          python3 tools/design-lab/validate_assets.py
+          node --test tools/design-lab/*.test.mjs
           node --input-type=module --check < tools/design-lab/app.js
           node --check tools/design-lab/components.mjs
           node --input-type=module --check < tools/design-lab/icons.js
       - name: Prepare allowlisted Pages snapshot
         run: |
-          python3 tools/design-lab/prepare_pages.py --source . --legacy legacy-pages --output pages-site --revision "$GITHUB_SHA"
-      - name: Browser scrolling regression
+          python3 tools/design-lab/prepare_pages.py --source . --legacy legacy-pages --output pages-site --revision "$(git rev-parse HEAD)"
+      - name: Chromium editor, persistence and JSON roundtrip
         run: |
           python3 -m pip install --user playwright==1.51.0
+          if ! command -v chromium >/dev/null && ! command -v google-chrome >/dev/null && ! command -v chromium-browser >/dev/null; then
+            python3 -m playwright install chromium
+          fi
           python3 tools/design-lab/scroll-smoke.py pages-site
       - name: Upload browser preview for PR acceptance
-        if: github.event_name == 'pull_request'
+        if: github.ref != 'refs/heads/main' || github.event_name == 'pull_request'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: design-lab-preview
+          name: design-lab-preview-${{ github.event.pull_request.head.sha || github.sha }}
           path: pages-site
           retention-days: 7
+          if-no-files-found: error
       - name: Publish Pages artifact
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa

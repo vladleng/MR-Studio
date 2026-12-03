@@ -1,5 +1,6 @@
 import unittest
-from candidate_request import resolve
+from candidate_request import resolve, enforce_design_scope
+from unittest.mock import patch
 
 SHA = 'a'*40
 
@@ -60,3 +61,16 @@ class CandidateRequestTests(unittest.TestCase):
         result = resolve('workflow_dispatch', {}, self.env)
         self.assertEqual(result['sha'], 'b'*40)
         self.assertEqual(result['automatic'], 'false')
+
+    def test_ui_scope_is_checked_before_release_planning(self):
+        self.event['pull_request']['title'] = '[candidate:studio-ui] Title'
+        request = resolve('pull_request', self.event, self.env)
+        for scope in ('normal', 'design-assets', 'design-ui'):
+            with patch('candidate_request.scope_for_event', return_value=scope) as classifier:
+                result = enforce_design_scope(request, self.event, 'pull_request')
+                self.assertEqual(result['scope'], 'profile' if scope == 'normal' else 'studio-ui')
+                classifier.assert_called_once_with(self.event, SHA)
+        request['integration'] = 'true'
+        with patch('candidate_request.scope_for_event') as classifier:
+            self.assertEqual(enforce_design_scope(request, self.event, 'pull_request'), request)
+            classifier.assert_not_called()

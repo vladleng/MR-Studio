@@ -41,3 +41,22 @@ test('new native roles cannot be repurposed as arbitrary assets',()=>{
  next.profiles.medium.elements.find(e=>e.id==='medium-freeze').kind='asset';
  assert.throws(()=>normalizeLayout(next));
 });
+
+
+test('all registered Gain presets keep the native role and normalize each supported part',()=>{
+ const library=JSON.parse(readFileSync(new URL('layouts/mr-track-header-fader-skins.json',root),'utf8'));
+ assert.equal(library.schemaVersion,1);
+ assert.equal(library.component,'arrangement.trackHeader.gain');
+ assert.deepEqual(library.presets.map(p=>p.preset).sort(),['micro','precision','slide']);
+ for(const preset of library.presets){
+  const next=structuredClone(base);
+  for(const [key,p] of Object.entries(next.profiles))p.elements.find(e=>e.id===key+'-gain').faderVisual=normalizeFaderVisual(preset);
+  const clean=normalizeLayout(next);
+  for(const [key,p] of Object.entries(clean.profiles)){
+   const gain=p.elements.find(e=>e.id===key+'-gain');
+   assert.deepEqual(gain.faderVisual,normalizeFaderVisual(preset));
+   assert.equal(gain.style,base.profiles[key].elements.find(e=>e.id===gain.id).style);
+  }
+  assert.deepEqual(normalizeLayout(JSON.parse(JSON.stringify(clean))),clean);
+ }
+});
