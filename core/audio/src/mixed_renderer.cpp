@@ -95,6 +95,10 @@ bool MixedRenderer::start() {
     try{producer_=std::thread([this]{run();});}
     catch(...){stop();throw;}
     if(!signals_->ready.wait_for(1000)){stop();throw std::runtime_error("mixed process priming timed out");}
+    // Play was consumed on the control thread, before the hardware starts.
+    // Publish the accepted device transport now: the first callback may
+    // publish raw recording frames long before its DSP finishes.
+    device_->publish();
     return true;
 }
 void MixedRenderer::stop() noexcept {

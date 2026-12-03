@@ -1445,6 +1445,9 @@ void frozen_recording() {
             const auto target=dir.path/("Take-"+std::to_string(process_buffer)+"-"+std::to_string(take)+".wav");
             app.start_recording(target);
             CHECK(app.engine()->metrics().mixed_anticipation==(process_buffer!=0));
+            if(process_buffer)CHECK(app.engine()->state().playback==PlaybackState::playing);
+            CHECK(app.recording_status().frames==0);
+            app.poll();CHECK(app.recording());
             for(int block=0;block<16;++block) {
                 driver->process(in.data(),out.data(),256);app.poll();
                 CHECK(app.recording());

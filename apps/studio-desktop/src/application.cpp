@@ -3736,11 +3736,15 @@ void Application::poll() {
         }
     }
     publish_mix();
-    // Hidden pre-record capture runs while pre-count deliberately holds playback.
-    // Read the coherent transport snapshot once; only a real stop ends the take.
+    // Capture publication may race this control-thread poll. Read progress
+    // BEFORE the transport snapshot: a new frame count must never be paired
+    // with an older Stop/Pause snapshot from before the take's accepted Play.
+    // Hidden pre-record capture deliberately runs while pre-count holds playback.
+    const bool captured=recording_?recording_->status().frames>0:
+        !midi_captures_.empty()&&midi_captures_.front().recorder->end()>midi_captures_.front().recorder->start();
     const auto recording_transport = engine_->state();
     if (recording() && (std::any_of(captures_.begin(),captures_.end(),[](const auto& capture) { return capture.recorder->status().fault != audio::RecordFault::none; }) ||
-        ((recording_?recording_->status().frames>0:!midi_captures_.empty()&&midi_captures_.front().recorder->end()>midi_captures_.front().recorder->start()) && recording_transport.playback != PlaybackState::playing && recording_transport.count_remaining == 0) || std::any_of(midi_captures_.begin(),midi_captures_.end(),[](const auto& c){return c.recorder->fault();}) ||
+        (captured && recording_transport.playback != PlaybackState::playing && recording_transport.count_remaining == 0) || std::any_of(midi_captures_.begin(),midi_captures_.end(),[](const auto& c){return c.recorder->fault();}) ||
         device_status().phase != audio::DevicePhase::running)) {
         // Capture diagnostics on the control thread before stop_recording()
         // detaches the sinks and resets the audio engine counters.

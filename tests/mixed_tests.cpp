@@ -153,13 +153,42 @@ void capture(){
     Traces traces;const auto path=std::filesystem::temp_directory_path()/("mrs-mixed-"+new_id().value+".wav");
     struct Cleanup {std::filesystem::path p;~Cleanup(){std::error_code e;std::filesystem::remove(p,e);}} cleanup{path};
     auto recorder=std::make_shared<Recorder>(path,48000,0,std::vector<std::uint32_t>{0,1});auto g=graph(traces);g.recording=recorder;
-    auto e=engine(g,2);e->enqueue({ControlKind::play});AheadRenderer renderer(e,128,1024);renderer.start();check(renderer.active(),"recording prevented independent playback anticipation");settle();
+    auto e=engine(g,2);e->enqueue({ControlKind::play});AheadRenderer renderer(e,128,1024);renderer.start();check(renderer.active(),"recording prevented independent playback anticipation");
+    check(e->state().playback==PlaybackState::playing&&e->state().sample==0&&recorder->status().frames==0,
+          "Mixed startup did not publish accepted Play before the first capture block");
+    settle();
     std::array<float,256> in{},out{};in[0]=.125f;in[1]=.25f;renderer.process(in.data(),out.data(),128);renderer.stop();
     e->prepare({48000,0,2,512},{});check(recorder->finish().frames==128,"raw capture count");const auto raw=load_wav(path);
     check(raw.samples[0]==in[0]&&raw.samples[1]==in[1],"raw capture acquired effects/PDC/process delay");
     std::weak_ptr<PreparedGraph> retired=g.inserts[0];g={};auto pure=graph(traces);pure.monitor.clear();pure.inserts.clear();pure.master_inserts.reset();
     e->prepare({48000,0,2,512,128,2},pure);e->enqueue({ControlKind::play});renderer.start();settle();
     check(renderer.active()&&!e->metrics().mixed_anticipation&&retired.expired(),"mixed-to-P2 switch retained old DSP/queue ownership");renderer.process(nullptr,out.data(),128);renderer.stop();
+    // Deterministically pause the first Direct callback inside its DSP,
+    // after raw capture has already published the first block. The control
+    // thread must observe Playing before the callback completes.
+    {
+        Traces direct_traces;
+        const auto direct_path=std::filesystem::temp_directory_path()/("mrs-direct-capture-"+new_id().value+".wav");
+        Cleanup direct_cleanup{direct_path};
+        auto direct_recorder=std::make_shared<Recorder>(direct_path,48000,0,std::vector<std::uint32_t>{0,1});
+        auto direct_graph=graph(direct_traces,false);direct_graph.recording=direct_recorder;
+        auto direct=engine(std::move(direct_graph),1);
+        check(direct->enqueue({ControlKind::play}),"Direct capture Play queue");
+        direct_traces[1].entered=false;direct_traces[1].hold=true;
+        std::jthread callback([&]{direct->process(in.data(),out.data(),128);});
+        const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+        while(!direct_traces[1].entered.load()&&std::chrono::steady_clock::now()<until)
+            std::this_thread::yield();
+        const auto entered=direct_traces[1].entered.load();
+        const auto captured=direct_recorder->status().frames;
+        RealtimeState observed;const bool snapshot=direct->try_state(observed);
+        direct_traces[1].hold=false;callback.join();
+        check(entered&&captured==128,"Direct capture race fixture did not reach first-block DSP");
+        check(snapshot&&observed.playback==PlaybackState::playing,
+              "Direct first-block capture visible before accepted Play");
+        direct->prepare({48000,0,2,512},{});
+        check(direct_recorder->finish().frames==128,"Direct capture frame count");
+    }
     auto serial=engine(graph(traces),1);AheadRenderer fallback(serial,128,1024);fallback.start();check(!fallback.active(),"one-worker mixed mode violated participant budget");fallback.stop();
     auto wired_graph=graph(traces);wired_graph.monitor.resize(1);
     auto wired=std::make_shared<AudioEngine>();wired->prepare({48000,1,2,512,128,2},wired_graph);

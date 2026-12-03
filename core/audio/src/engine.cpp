@@ -1208,6 +1208,13 @@ void AudioEngine::process(const float* input, float* output, std::uint32_t frame
     if(!output||!frames||frames>config_.max_block){process_block(input,output,frames,input_flags);return;}
     if(!speculative_){const auto minimum=min_frames_.load(std::memory_order_relaxed);if(!minimum||frames<minimum)min_frames_=frames;if(frames>max_frames_.load(std::memory_order_relaxed))max_frames_=frames;}
     consume_controls();
+    // In Direct mode the callback itself consumes the initial Play. Make
+    // that transition visible before any raw capture can publish frames,
+    // not only at the end of potentially expensive DSP processing.
+    if(!speculative_&&(!graph_.recordings.empty()||!graph_.midi_recordings.empty())&&
+       rt_.playback==PlaybackState::playing&&
+       published_playback_.load(std::memory_order_relaxed)!=static_cast<int>(PlaybackState::playing))
+        publish();
     if(pending_velocity_.load(std::memory_order_acquire)) adopt_midi_velocities();
     if(!graph_.performance&&(mixed_owner_||pending_transition_.load(std::memory_order_relaxed)))adopt_voice_transition();
     // Mixed PCM edits have a known delivered-sample boundary, independent of
