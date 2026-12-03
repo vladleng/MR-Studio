@@ -55,12 +55,17 @@ void assetDesignSmoke(){
         d.browser->showFiles(scene==2);d.setWorkspace(scene==0?mrs::desktop::Workspace::mix:mrs::desktop::Workspace::arrange);
         for(const auto size:std::array<juce::Point<int>,3>{{{1200,700},{1400,850},{1800,1000}}}){
             d.setSize(size.x,size.y);
-            // Asset skin intentionally keeps accepted neutral surface colours, not the target UDS background.
-            const auto window=DesignTokens{}.colour(ColourRole::window);
+            // The approved Slate shell owns the window background, not the older
+            // 0.4f token palette. Check the actual unoccupied mixer area.
+            const auto window=DesignTokens::slate().colour(ColourRole::window);
             const auto desktopImage=d.createComponentSnapshot(d.getLocalBounds());
             if(scene==0){
                 require(d.mixerViewport.isVisible(),"Mix workspace exposes the mixer");
-                require(desktopImage.getPixelAt(d.mixArea.getCentreX(),d.mixArea.getCentreY())==window,"Empty mixer matches transport background");
+                const auto blank=d.mixerViewport.getBounds().withTrimmedLeft(d.mixerColumnCount*88).reduced(3);
+                require(!blank.isEmpty(),"Mixer background fixture needs a genuinely empty area");
+                const auto sample=blank.getCentre();
+                require(desktopImage.getPixelAt(sample.x,sample.y)==window
+                    &&desktopImage.getPixelAt(0,d.getHeight()-10)==window,"Empty mixer matches Slate transport background");
             }else require(!d.mixerViewport.isVisible(),"Arrange workspace hides the mixer");
             const auto browserImage=d.browser->createComponentSnapshot(d.browser->getLocalBounds());
             require(browserImage.getPixelAt(12,d.browser->getHeight()-28)==window,"Browser matches transport background");

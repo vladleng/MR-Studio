@@ -204,9 +204,10 @@ void trackFolderSmoke(){
     d.app.link_folder_bus(fxFolder,{});d.refresh();
     check(!d.mixer[busIndex]->folder&&d.project()->tracks[busIndex]==busTrack,"detach keeps Bus FX and sends intact");
     checkBusFx();checkFxRows();
-    {   // Detaching the Bus returns the folder to the slim Arrange header.
+    {   // Detaching the Bus restores the ordinary Folder header, using the active layout.
         int folderRow=-1;for(std::size_t i=0;i<view.folderRows.size();++i)if(view.folderRows[i].folder.id==fxFolder){folderRow=static_cast<int>(i);break;}
-        check(folderRow>=0&&view.folderRows[static_cast<std::size_t>(folderRow)].channel==-1&&view.folderRows[static_cast<std::size_t>(folderRow)].height==36,"detached folder is a slim header again");
+        const int expectedFolderHeight=d.trackLayout()&&d.trackLayout()->hasVariant(TrackHeaderLayout::Type::folder)?view.trackHeight:36;
+        check(folderRow>=0&&view.folderRows[static_cast<std::size_t>(folderRow)].channel==-1&&view.folderRows[static_cast<std::size_t>(folderRow)].height==expectedFolderHeight,"detached folder restores ordinary header at active layout height");
         check(view.rowsBody.findChildWithID("track-folder-"+juce::String(fxFolder.value))!=nullptr,"detached folder has its own header component");
     }
     // Channel inspector: Bus settings stay editable without the mixer dock.

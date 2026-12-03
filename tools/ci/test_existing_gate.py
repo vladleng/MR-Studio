@@ -53,6 +53,16 @@ class ExistingEvidenceTests(unittest.TestCase):
         self.assertIn('MRLiveJuce.vcxproj', workflow)
         self.assertIn("steps.coverage.outputs.live == 'true' && 'gui-live' || ''", workflow)
 
+    def test_targeted_studio_runtime_precedes_gui_evidence(self):
+        workflow = Path('.github/workflows/windows-juce-gui-compile.yml').read_text()
+        self.assertIn("startsWith(github.event.pull_request.title, '[studio-ui-runtime]')", workflow)
+        self.assertIn('cmake --build build/gui-compile --config Release --parallel 2 --target MoonRiverStudioJuce', workflow)
+        self.assertIn("$required=@('juce_track_header_layout','juce_svg_runtime','juce_track_folders','juce_track_rename')", workflow)
+        self.assertLess(workflow.index('name: Targeted Studio Track Header runtime tests'),
+                        workflow.index('name: Record successful source and profile evidence'))
+        self.assertIn("steps.coverage.outputs.studio_runtime == 'true' && 'studio-ui-runtime' || ''", workflow)
+        self.assertNotIn('Package-Windows.ps1', workflow)
+
     def test_integration_overrides_live(self):
         self.data['gui']['checks'].append('gui-live')
         self.runs=[r for r in self.runs if 'runtime' not in r['path']]
