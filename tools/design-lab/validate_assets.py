@@ -62,6 +62,8 @@ def main():
         path = ASSETS / relative
         if path.is_symlink() or not path.is_file():
             raise ValueError(f'Missing/unsafe asset: {relative}')
+    if manifest.get('total_asset_svg') != len(ids):
+        raise ValueError('Manifest asset count differs from registered IDs')
     svgs = list((ASSETS / 'svg').rglob('*.svg'))
     for path in svgs:
         if path.is_symlink():

@@ -42,6 +42,19 @@ def classify(changes):
             continue
         if path.startswith(ROOT + 'tokens/') and PurePosixPath(path).suffix == '.json':
             continue
+        if path == ROOT + 'manifest.json' and before is not None:
+            try:
+                old, new = json.loads(before), json.loads(after)
+                old_assets, new_assets = old.pop('assets'), new.pop('assets')
+                old.pop('total_asset_svg', None)
+                new.pop('total_asset_svg', None)
+                indexed = {entry['id']: entry for entry in new_assets}
+                # Adding art is safe; removing/rebinding existing IDs is not.
+                if (old == new and len(indexed) == len(new_assets)
+                        and all(indexed.get(entry['id']) == entry for entry in old_assets)):
+                    continue
+            except (ValueError, KeyError, TypeError):
+                pass
         if path == SKINS and before is not None:
             try:
                 def preset_roles(data):

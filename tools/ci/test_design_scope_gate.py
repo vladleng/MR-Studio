@@ -41,6 +41,19 @@ class DesignScopeTests(unittest.TestCase):
         self.assertEqual(classify([self.change(LAYOUT, old, json.dumps(value).encode())]), 'normal')
         self.assertEqual(classify([self.change(LAYOUT, old, b'broken')]), 'normal')
 
+    def test_manifest_additions_but_not_removed_or_rebound_ids(self):
+        path = 'assets/ui/mr-uds/manifest.json'
+        old = json.dumps({'version': 1, 'total_asset_svg': 1,
+                          'assets': [{'id': 'play', 'file': 'svg/play.svg'}]}).encode()
+        value = json.loads(old)
+        value['assets'].append({'id': 'stop', 'file': 'svg/stop.svg'})
+        value['total_asset_svg'] = 2
+        self.assertEqual(classify([self.change(path, old, json.dumps(value).encode())]), 'design-assets')
+        value['assets'][0]['file'] = 'svg/stop.svg'
+        self.assertEqual(classify([self.change(path, old, json.dumps(value).encode())]), 'normal')
+        value['assets'].pop(0)
+        self.assertEqual(classify([self.change(path, old, json.dumps(value).encode())]), 'normal')
+
     def test_missing_base_fails_closed(self):
         self.assertEqual(scope_for_event({}, 'a'*40), 'normal')
 
