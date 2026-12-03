@@ -1,4 +1,5 @@
 // Browser-side Track Header v1 validation; mirrors TrackHeaderLayout.h semantic roles.
+export const TRACK_TYPES=["audio","bus","folder","fx"];
 const MODES=["compact","medium","expanded"];
 const HEIGHT_LIMITS={"compact":[38,83],"medium":[84,123],"expanded":[124,358]};
 const TYPES=new Set(["label","button","badge","fader","meter","asset"]);
@@ -34,8 +35,45 @@ function migrateRoles(key,height,elements){
 export function normalizeLayout(value){
   if(!value||value.schemaVersion!==1||value.component!=="arrangement.trackHeader"||value.width!==244||!value.profiles)throw Error("Неверный формат Track Header v1");
   const clean={schemaVersion:1,editor:"MR Design Lab / Track Panel",component:"arrangement.trackHeader",assetLibrary:"assets/ui/mr-uds/manifest.json",width:244,profiles:{}};
+  clean.profiles=normalizeProfiles(value.profiles,"audio");
+  if(value.trackTypes!==undefined&&(!value.trackTypes||typeof value.trackTypes!=="object"||Array.isArray(value.trackTypes)
+      ||Object.keys(value.trackTypes).some(type=>!TRACK_TYPES.slice(1).includes(type))))
+    throw Error("Неверные варианты Track Header");
+  clean.trackTypes={};
+  for(const type of TRACK_TYPES.slice(1)){
+    const profiles=value.trackTypes?.[type]??Object.fromEntries(MODES.map(key=>[key,variantProfile(clean.profiles[key],key,type)]));
+    clean.trackTypes[type]=normalizeProfiles(profiles,type);
+  }
+  return clean;
+}
+
+function variantProfile(profile,key,type){
+  const excluded=type==="folder"
+    ? ["record","monitor","input","output","freeze","frozen","color","meter","gain-value"]
+    : ["record","monitor","input","freeze","frozen"];
+  const icon={bus:"bus",folder:"folder",fx:"plugin_fx"}[type];
+  const name={bus:"Bus 01",folder:"Folder 01",fx:"FX 01"}[type];
+  const elements=profile.elements.filter(e=>!excluded.includes(e.id.slice(key.length+1))).map(e=>{
+    if(e.id===key+"-icon")return {...e,label:name,assetId:"icons/concept_pack/"+icon};
+    if(e.id===key+"-name")return {...e,label:name};
+    if(e.id===key+"-gain-value")return {...e,label:"0.0 dB"};
+    return {...e};
+  });
+  if(type==="folder"){
+    const label=elements.find(e=>e.id===key+"-name");
+    Object.assign(label,{x:58,w:75});
+    const graphic=elements.find(e=>e.id===key+"-icon");
+    Object.assign(graphic,{x:32,y:3});
+    for(const [role,x,label] of [["folder-toggle",6,"⌄"],["folder-menu",216,"⋯"]])
+      elements.push({id:key+"-"+role,kind:"button",x,y:3,w:22,h:20,label,visible:true,style:"slide",assetId:""});
+  }
+  return {height:profile.height,elements};
+}
+
+function normalizeProfiles(profiles,type){
+  const clean={};
   for(const key of MODES){
-    const p=value.profiles[key], [lo,hi]=HEIGHT_LIMITS[key];
+    const p=profiles?.[key], [lo,hi]=HEIGHT_LIMITS[key];
     if(!p||!Number.isInteger(p.height)||p.height<lo||p.height>hi||!Array.isArray(p.elements)||p.elements.length>100)throw Error("Некорректный профиль "+key);
     const ids=new Map();
     const elements=p.elements.map(e=>{
@@ -55,17 +93,34 @@ export function normalizeLayout(value){
       }
       return clean;
     });
-    const roles={icon:"asset",name:"label",mute:"button",solo:"button",record:"button",monitor:"button",gain:"fader"};
+    const roles={icon:"asset",name:"label",mute:"button",solo:"button",gain:"fader"};
+    if(type==="audio")Object.assign(roles,{record:"button",monitor:"button"});
+    if(type==="folder")Object.assign(roles,{"folder-toggle":"button","folder-menu":"button"});
     for(const [role,kind] of Object.entries(roles))if(ids.get(key+"-"+role)!==kind)throw Error("Отсутствует обязательный контрол: "+key+"-"+role);
-    for(const role of key==="compact"?[]:key==="medium"?["pan","meter","input"]:["pan","meter","input","output"])if(!ids.has(key+"-"+role))throw Error("Отсутствует контрол: "+key+"-"+role);
-    migrateRoles(key,p.height,elements);
+    const extra=key==="compact"?[]:type==="folder"?["pan"]:["pan","meter"];
+    if(type==="audio"&&key!=="compact")extra.push("input");
+    if(type!=="folder"&&key==="expanded")extra.push("output");
+    for(const role of extra)if(!ids.has(key+"-"+role))throw Error("Отсутствует контрол: "+key+"-"+role);
+    if(type==="audio")migrateRoles(key,p.height,elements);
+    if(type!=="folder"){
+      const id=key+"-gain-value";
+      if(ids.has(id)&&ids.get(id)!=="label")throw Error("Неверная роль: "+id);
+      if(!ids.has(id))elements.push({id,kind:"label",x:208,y:Math.min(p.height-10,key==="compact"?48:65),w:34,h:10,
+        label:type==="audio"?"−1.8 dB":"0.0 dB",visible:key!=="compact",style:"slide",assetId:""});
+    }
     if(elements.length>100)throw Error("Слишком много элементов после миграции");
-    clean.profiles[key]={height:p.height,elements};
+    clean[key]={height:p.height,elements};
   }
   return clean;
 }
-export function baselineKey(layout){
-  const signature=JSON.stringify(normalizeLayout(layout));let hash=2166136261;
+export function oldEditorBaseline(layout){
+  const old=normalizeLayout(layout);
+  delete old.trackTypes;
+  for(const [key,p] of Object.entries(old.profiles))p.elements=p.elements.filter(e=>e.id!==key+"-gain-value");
+  return old;
+}
+export function baselineKey(layout,{previousEditor=false}={}){
+  const signature=JSON.stringify(previousEditor?oldEditorBaseline(layout):normalizeLayout(layout));let hash=2166136261;
   for(let i=0;i<signature.length;i++)hash=Math.imul(hash^signature.charCodeAt(i),16777619)>>>0;
   return "mr-design-lab.track-panel.v2."+hash.toString(16);
 }

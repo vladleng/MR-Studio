@@ -1,6 +1,7 @@
 """Browser regression for Track Header scrolling (existing Playwright test stack)."""
 import functools
 import http.server
+import json
 import shutil
 import sys
 import threading
@@ -63,6 +64,28 @@ try:
         page.reload()
         page.wait_for_selector('[data-role="gain"].resolved-fader')
         assert page.locator('[data-role="gain"]').evaluate("(e)=>e.style.getPropertyValue('--thumb-width')")=='11px'
+        page.locator('#track-type').select_option('bus')
+        assert page.locator('[data-role="gain-value"]').is_visible()
+        assert page.locator('[data-role="record"]').count() == 0
+        page.locator('#layer-list .layer-select[title="medium-gain-value"]').click()
+        page.locator('#prop-visible').uncheck()
+        page.locator('#track-type').select_option('folder')
+        assert page.locator('[data-role="folder-toggle"]').is_visible()
+        assert page.locator('[data-role="folder-menu"]').is_visible()
+        page.locator('#track-type').select_option('fx')
+        assert page.locator('[data-role="gain-value"]').is_visible()
+        assert page.locator('[data-role="input"]').count() == 0
+        with page.expect_download() as downloaded:
+            page.locator('#export-btn').click()
+        payload = Path(downloaded.value.path()).read_bytes()
+        layouts = json.loads(payload)['trackTypes']
+        def gain_visible(track):
+            return next(e['visible'] for e in layouts[track]['medium']['elements'] if e['id'] == 'medium-gain-value')
+        assert not gain_visible('bus') and gain_visible('fx')
+        page.locator('#import-file').set_input_files({'name': 'types.json', 'mimeType': 'application/json', 'buffer': payload})
+        page.wait_for_function("document.getElementById('toast').textContent.includes('импортированы')")
+        page.locator('#track-type').select_option('bus')
+        assert page.locator('[data-role="gain-value"]').count() == 0
         assert not errors, errors
         browser.close()
 finally:
