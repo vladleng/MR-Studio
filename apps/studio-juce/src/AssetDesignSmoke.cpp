@@ -180,13 +180,13 @@ void assetDesignSmoke(){
         using Type=TrackHeaderLayout::Type;
         for(const auto type:TrackHeaderLayout::types)for(const int height:{60,110,166}){
             const auto* layout=d.trackLayout();require(layout->hasVariant(type),"Bundled Track Header type");
-            const auto& p=layout->profile(height,type);
-            for(const auto& element:p.elements){
+            const auto& referenceProfile=layout->profile(height,type);
+            for(const auto& element:referenceProfile.elements){
                 const auto role=element.id.fromFirstOccurrenceOf("-",false,false);
-                require(layout->rectangle(p.referenceHeight,244,element,role.toRawUTF8(),type)==element.bounds,"Exact bundled visual geometry");
+                require(layout->rectangle(referenceProfile.referenceHeight,244,element,role.toRawUTF8(),type)==element.bounds,"Exact bundled visual geometry");
             }
             if(const auto* color=layout->find(height,"color",type)){
-                require(layout->rectangle(p.referenceHeight,280,*color,"color",type).getX()==color->bounds.getX(),"Left color strip stays left");
+                require(layout->rectangle(referenceProfile.referenceHeight,280,*color,"color",type).getX()==color->bounds.getX(),"Left color strip stays left");
             }
         }
         int bytes{};
@@ -263,8 +263,8 @@ void assetDesignSmoke(){
         };
         for(const int height:{62,112,168}){
             d.arrangement->trackHeight=height;d.arrangement->resized();
-            for(const auto& [id,type]:fixtures){
-                auto at=std::find_if(d.arrangement->rows.begin(),d.arrangement->rows.end(),[&](const auto& row){return row->target==id;});
+            for(const auto& [fixtureId,type]:fixtures){
+                auto at=std::find_if(d.arrangement->rows.begin(),d.arrangement->rows.end(),[&](const auto& row){return row->target==fixtureId;});
                 require(at!=d.arrangement->rows.end(),"Native typed row exists");
                 auto& row=**at;require(row.headerType()==type,"Correct native type including FX and Folder Bus");
                 checkControl(row,"gain",row.gain);checkControl(row,"mute",row.mute);
