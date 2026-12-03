@@ -15,12 +15,13 @@ const stageWrap = document.querySelector('.stage-wrap');
 const stageFrame = $('stage-frame');
 const properties = $('properties-form');
 // No handwritten baseline: the same approved JSON is bundled by the native app.
-let baseline, STORE;
+let baseline, baselineSource, STORE;
 let faderPresets=[], lastSavedDesign=null;
 try {
   const response=await fetch(new URL('layouts/mr-track-panel-layout-v1.json',ROOT),{cache:'no-cache'});
   if(!response.ok)throw Error('HTTP '+response.status);
-  baseline=normalizeLayout(await response.json());
+  const source=await response.json();
+  baselineSource=JSON.stringify(source);baseline=normalizeLayout(source);
   const presetResponse=await fetch(new URL('layouts/mr-track-header-fader-skins.json',ROOT),{cache:'no-cache'});
   if(!presetResponse.ok)throw Error('Fader presets HTTP '+presetResponse.status);
   const presetDoc=await presetResponse.json();
@@ -150,7 +151,7 @@ function paintFaderVisual(node,visual,compact=false){
 }
 function chooseSkin(preset){
   const el=selected();
-  if(!el||el.kind!=='fader'){toast('Сначала выбери Gain в Track Header');return;}
+  if(!el||el.id!==mode+'-gain'||el.kind!=='fader'){toast('Сначала выбери Gain в Track Header');return;}
   if(preset==='native')delete el.faderVisual;
   else{
     const found=faderPresets.find(v=>v.preset===preset);
@@ -356,7 +357,7 @@ function renderProperties(){
   $('fader-parts').hidden=!el.faderVisual;
   if(el.faderVisual){for(const k of [...Object.keys(FADER_NUMBERS),...FADER_COLORS])$('skin-'+k).value=el.faderVisual[k];$('skin-scaleVisible').checked=el.faderVisual.scaleVisible;}
   $('prop-asset').value=assetMap.has(el.assetId)?el.assetId:'';
-  $('prop-style').parentElement.hidden=el.kind!=='fader';
+  $('prop-style').parentElement.hidden=el.id!==mode+'-gain'||el.kind!=='fader';
   $('prop-asset').parentElement.hidden=el.kind!=='asset';
   $('delete-btn').disabled=el.kind!=='asset'||el.id===mode+'-icon';
   $('duplicate-btn').disabled=el.kind!=='asset';
@@ -419,9 +420,11 @@ $('track-height').addEventListener('input',event=>{
   const panelHeight=clamp(Number(event.target.value)-2,HEIGHT_LIMITS.compact[0],HEIGHT_LIMITS.expanded[1]);
   const next=modeOf(panelHeight);
   if(next!==mode){setMode(next);}
+  const previousHeight=profile().height;
   profile().height=panelHeight;
   for(const el of elements()){
-    el.h=clamp(el.h,8,panelHeight);
+    if(el.id===mode+'-color')el.h=clamp(el.h+panelHeight-previousHeight,8,panelHeight);
+    else el.h=clamp(el.h,8,panelHeight);
     el.y=clamp(el.y,0,panelHeight-el.h);
   }
   $('track-height').value=panelHeight+2;
@@ -452,13 +455,15 @@ $('save-design-btn').addEventListener('click',async()=>{
     let dir=root;
     for(const part of ['assets','ui','mr-uds','layouts'])dir=await dir.getDirectoryHandle(part);
     const handle=await dir.getFileHandle('mr-track-panel-layout-v1.json');
-    const before=JSON.stringify(validateImport(JSON.parse(await (await handle.getFile()).text())));
-    if(before!==JSON.stringify(baseline)&&before!==lastSavedDesign){
+    const raw=JSON.parse(await (await handle.getFile()).text());
+    validateImport(raw);
+    const before=JSON.stringify(raw);
+    if(before!==baselineSource&&before!==lastSavedDesign){
       toast('Checkout отличается от загруженной базы. Синхронизируй или импортируй дизайн; файл не изменён.');return;
     }
     if(!confirm('Сохранить дизайн в '+root.name+'/assets/ui/mr-uds/layouts/mr-track-panel-layout-v1.json?'))return;
     // Refuse to overwrite a file changed while the confirmation was open.
-    const recheck=JSON.stringify(validateImport(JSON.parse(await (await handle.getFile()).text())));
+    const recheck=JSON.stringify(JSON.parse(await (await handle.getFile()).text()));
     if(before!==recheck){toast('Файл изменился. Сохранение отменено.');return;}
     const writer=await handle.createWritable();await writer.write(json);await writer.close();
     lastSavedDesign=JSON.stringify(next);toast('Файл сохранён. Для релиза требуется commit/merge.');

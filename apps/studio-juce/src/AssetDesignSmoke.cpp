@@ -1,5 +1,6 @@
 #include "Desktop.h"
 #include "AssetDesign.h"
+#include <MRTrackHeaderAssets.h>
 
 namespace ui {
 void pluginChromeSmoke(Desktop&,std::optional<mrs::Id>,mrs::Id);
@@ -170,6 +171,54 @@ void assetDesignSmoke(){
     d.setWorkspace(mrs::desktop::Workspace::arrange);
     const auto beforeSlide=gainValue();d.arrangement->rows.front()->gain.keyPressed(juce::KeyPress(juce::KeyPress::upKey));
     require(gainValue()!=beforeSlide,"Arrange Slide controls same host gain");
+    // #247: actual bundled role geometry, resolved skin import and legacy fallback.
+    {
+        require(d.trackLayout()!=nullptr,"Bundled Track Header contract");
+        for(const int height:{60,110,166}){
+            const auto* layout=d.trackLayout();
+            for(const auto* role:{"freeze","frozen","color"})require(layout->find(height,role)!=nullptr,"Missing bundled visual role");
+            const auto* color=layout->find(height,"color");
+            require(layout->rectangle(height,244,*color,"color")==juce::Rectangle<int>(238,2,6,height-4),"Color strip reference geometry");
+            require(layout->rectangle(height,280,*color,"color")==juce::Rectangle<int>(274,2,6,height-4),"Color strip right anchor");
+        }
+        int bytes{};
+        const auto* data=MRTrackHeaderAssets::getNamedResource(MRTrackHeaderAssets::namedResourceList[0],bytes);
+        require(data&&bytes>0,"Bundled Track Header bytes");
+        auto json=juce::JSON::parse(juce::String::fromUTF8(data,bytes));
+        auto profiles=json.getProperty("profiles",{});
+        auto visual=juce::JSON::parse(R"json({"preset":"precision","trackHeight":7,"fillHeight":5,"thumbWidth":11,"thumbHeight":18,"radius":2,"trackColor":"#192333","fillColor":"#6FA9FF","thumbColor":"#DAE5F4","scaleColor":"#A9BFDC","scaleVisible":true})json");
+        require(TrackHeaderFaderVisual::parse(visual).has_value(),"Valid resolved skin");
+        for(const auto* profile:{"compact","medium","expanded"}){
+            auto elements=profiles.getProperty(profile,{}).getProperty("elements",{});
+            auto* list=elements.getArray();require(list!=nullptr,"Profile elements");
+            for(auto& node:*list)if(node.getProperty("id",{}).toString()==juce::String(profile)+"-gain")
+                node.getDynamicObject()->setProperty("faderVisual",visual);
+        }
+        const auto serialized=juce::JSON::toString(json);
+        juce::String error;auto parsed=TrackHeaderLayout::parse(serialized,error);
+        require(parsed.has_value(),"Native layout parses resolved skin");
+        require(parsed->find(110,"gain")->faderVisual->thumbWidth==11,"Native skin values preserved");
+        juce::TemporaryFile fixture(".json");
+        require(fixture.getFile().replaceWithText(serialized),"Write layout smoke fixture");
+        d.arrangement->trackHeight=112;d.arrangement->resized();
+        const auto beforeRevision=revision();
+        const auto beforeProject=*d.project();
+        const auto beforeGain=d.arrangement->rows.front()->gain.createComponentSnapshot(d.arrangement->rows.front()->gain.getLocalBounds());
+        require(d.enableTrackHeaderLayout(fixture.getFile(),error),"Apply resolved skin through native import");
+        auto& handle=d.arrangement->rows.front()->gain;
+        require(handle.trackHeaderVisual.has_value()&&handle.trackHeaderVisual->thumbWidth==11,"Actual Arrange Handle receives resolved skin");
+        require(!same(beforeGain,handle.createComponentSnapshot(handle.getLocalBounds())),"Resolved skin changes actual Handle paint");
+        require(revision()==beforeRevision&&*d.project()==beforeProject,"Applying design must not enter project history");
+        saveImage(handle.createComponentSnapshot(handle.getLocalBounds(),true,2),"track-header-resolved-gain");
+        const auto v=gainValue();handle.keyPressed(juce::KeyPress(juce::KeyPress::downKey));
+        require(gainValue()!=v&&d.app.undo()&&*d.project()==beforeProject,"Skinned Gain preserves native key binding and Undo");
+        d.refresh();
+        visual.getDynamicObject()->setProperty("thumbWidth",1000);
+        require(!TrackHeaderFaderVisual::parse(visual),"Reject invalid skin");
+        require(!TrackHeaderLayout::parse(juce::JSON::toString(json),error),"Reject invalid skin in layout");
+        d.restoreBundledTrackHeaderLayout();
+        require(!d.arrangement->rows.front()->gain.trackHeaderVisual.has_value(),"Restore original native gain design");
+    }
     d.app.add_audio_track("SVG rebuild fixture");d.refresh();
     require(&d.mixer.back()->getLookAndFeel()==d.assetLookAndFeel(),"Rebuilt strips retain Theme");
     // P2: actual stereo data and MIDI notes, not decorative waveform art.

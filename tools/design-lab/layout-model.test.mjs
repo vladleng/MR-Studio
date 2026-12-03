@@ -35,3 +35,9 @@ test('resolved fader design roundtrips without changing gain role or gesture sty
  gain.faderVisual.thumbWidth=1000;assert.throws(()=>normalizeLayout(next));
  gain.faderVisual.thumbWidth=11;gain.faderVisual.fillColor='url(https://example.invalid)';assert.throws(()=>normalizeLayout(next));
 });
+
+test('new native roles cannot be repurposed as arbitrary assets',()=>{
+ const next=structuredClone(base);
+ next.profiles.medium.elements.find(e=>e.id==='medium-freeze').kind='asset';
+ assert.throws(()=>normalizeLayout(next));
+});

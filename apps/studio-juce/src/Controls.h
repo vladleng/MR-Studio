@@ -411,6 +411,13 @@ public:
                                16.f, 18.f};
         return {8.f + static_cast<float>(value)*travel(), 8.f, 18.f, static_cast<float>(getHeight()-16)};
     }
+    juce::Rectangle<float> trackHeaderThumb() const {
+        if(!trackHeaderVisual || vertical_ || rotary)return knob();
+        const auto& skin=*trackHeaderVisual;
+        return juce::Rectangle<float>(0.f,0.f,static_cast<float>(skin.thumbWidth),
+            juce::jmin(static_cast<float>(skin.thumbHeight),static_cast<float>(getHeight())))
+            .withCentre(juce::Point<float>(knob().getCentreX(),getHeight()*.5f));
+    }
     void paint(juce::Graphics& g) override {
         if(trackHeaderVisual && !vertical_ && !rotary){
             const auto& skin=*trackHeaderVisual;
@@ -430,10 +437,7 @@ public:
                 const auto top=juce::jmax(0.f,y-trackHeight*.5f-4.f);
                 g.drawLine(unity,top,unity,juce::jmax(top+1.f,y-trackHeight*.5f-1.f),1.f);
             }
-            const auto thumb=knob();
-            const auto visualThumb=juce::Rectangle<float>(0.f,0.f,static_cast<float>(skin.thumbWidth),
-                juce::jmin(static_cast<float>(skin.thumbHeight),static_cast<float>(getHeight())))
-                .withCentre(juce::Point<float>(thumb.getCentreX(),y));
+            const auto visualThumb=trackHeaderThumb();
             g.setColour(skin.thumbColour.brighter(active?.2f:isMouseOver(true)?.1f:0.f).withAlpha(alpha));
             const auto radius=juce::jmin(static_cast<float>(skin.radius),juce::jmin(visualThumb.getWidth(),visualThumb.getHeight())*.5f);
             g.fillRoundedRectangle(visualThumb,radius);
@@ -467,7 +471,8 @@ public:
     }
     void mouseDown(const juce::MouseEvent& e) override {
         if(e.mods.isLeftButtonDown()){pointerFocus_=true;repaint();}
-        if (!e.mods.isLeftButtonDown() || !knob().contains(e.position)) return;
+        // A larger painted thumb is also draggable; the original target and gain law stay intact.
+        if (!e.mods.isLeftButtonDown() || !(knob().contains(e.position)||trackHeaderThumb().contains(e.position))) return;
         if(rotary && e.position.getDistanceFrom(knob().getCentre())>knob().getWidth()/2)return;
         pointerFocus_=true;grabKeyboardFocus(); active=true; origin=value; lastX=e.position.x; lastY=e.position.y;
     }

@@ -27,7 +27,7 @@ function migrateRoles(key,height,elements){
     if(existing){if(existing.kind!==kind)throw Error("Неверная роль: "+id);return;}
     elements.push({id,kind,x,y,w,h,label,visible:true,style:"slide",assetId});
   };
-  add("freeze","button",Math.max(0,Math.min(228,mute.x-20)),Math.max(0,Math.min(height-16,mute.y+Math.trunc((mute.h-16)/2))),16,16,"Freeze","icons/octicons/north-star-16");
+  add("freeze","button",Math.max(2,Math.min(228,mute.x-20)),Math.max(0,Math.min(height-16,mute.y+Math.trunc((mute.h-16)/2))),16,16,"Freeze","icons/octicons/north-star-16");
   add("frozen","badge",231,6,12,12,"Frozen");
   add("color","button",238,2,6,height-4,"Track color");
 }
