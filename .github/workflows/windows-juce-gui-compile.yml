@@ -172,11 +172,10 @@ jobs:
   compile:
     needs: scope
     if: ${{ github.workflow != 'Windows JUCE GUI compile' || needs.scope.outputs.scope != 'design-assets' || needs.scope.outputs.design_ui == 'true' }}
-    name: Compile JUCE GUI / optional cached Design UI EXE
+    name: Compile JUCE GUI with MSVC (no link/package)
     runs-on: windows-2022
     timeout-minutes: 45
     env:
-      SCCACHE_DIR: ${{ runner.temp }}/mrs-design-sccache
       SCCACHE_CACHE_SIZE: 2G
       SCCACHE_IGNORE_SERVER_IO_ERROR: '1'
     steps:
@@ -218,6 +217,8 @@ jobs:
           . ./tools/ci/Initialize-DesignCompiler.ps1
           $compiler=(Get-Command cl.exe).Source
           $linker=(Get-Command link.exe).Source
+          if(!$env:WindowsSDKVersion){throw 'Windows SDK version unavailable'}
+          "SCCACHE_DIR=$(Join-Path $env:RUNNER_TEMP 'mrs-design-sccache')" >> $env:GITHUB_ENV
           $key=('{0}-{1}-{2}' -f (Get-FileHash $compiler -Algorithm SHA256).Hash.Substring(0,16), (Get-FileHash $linker -Algorithm SHA256).Hash.Substring(0,16), $env:WindowsSDKVersion.TrimEnd([char]92))
           "key=$key" >> $env:GITHUB_OUTPUT
           sccache --version
@@ -287,6 +288,7 @@ jobs:
           if($LASTEXITCODE){Write-Warning 'Cache statistics unavailable; do not infer cache hits'}
           sccache --stop-server
           if($LASTEXITCODE){Write-Warning 'Cache server already stopped or unavailable'}
+          exit 0
       - name: Save reusable compiled object cache
         if: always() && needs.scope.outputs.design_ui == 'true' && steps.design_build.outcome == 'success'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
