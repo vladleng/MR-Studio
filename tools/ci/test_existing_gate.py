@@ -94,7 +94,7 @@ class ExistingEvidenceTests(unittest.TestCase):
         self.assertIn("'[candidate:studio-ui]'",release)
         self.assertIn("'studio-ui','separation-ui'",release)
         self.assertIn("elseif($env:CHECK_SCOPE -eq 'studio-ui'){$args+=@('--target','MoonRiverStudioJuce'",release)
-        self.assertIn("$requiredUiTests=@('juce_note_grid','juce_drum_grid','midi_live','midi_recording','midi_clips')",release)
+        self.assertIn("$requiredUiTests=@('juce_note_grid','juce_drum_grid','midi_live','midi_recording','midi_clips','juce_track_header_layout','juce_svg_runtime')",release)
         self.assertIn('Missing required MIDI/UI test:',release)
         self.assertIn("steps.test.outcome == 'success'",release)
         self.assertIn('add_test(NAME juce_note_grid COMMAND MoonRiverStudioJuce --note-grid-smoke)',Path('cmake/Juce.cmake').read_text())

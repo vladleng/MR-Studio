@@ -52,6 +52,7 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
       - name: Resolve explicit candidate
         id: request
         env:
@@ -290,7 +291,7 @@ jobs:
           if($env:CHECK_SCOPE -eq 'separation'){$args+=@('-R','^separation_(host|models)$')}
           elseif($env:CHECK_SCOPE -eq 'separation-ui'){$args+=@('-R','^juce_separation_(models|project)$')}
           elseif($env:CHECK_SCOPE -eq 'studio-ui'){
-            $requiredUiTests=@('juce_note_grid','juce_drum_grid','midi_live','midi_recording','midi_clips')
+            $requiredUiTests=@('juce_note_grid','juce_drum_grid','midi_live','midi_recording','midi_clips','juce_track_header_layout','juce_svg_runtime')
             $testList=ctest --test-dir build/windows -C Release --show-only=json-v1
             if($LASTEXITCODE){throw 'MIDI/UI test enumeration failed'}
             $registered=($testList | Out-String | ConvertFrom-Json).tests.name
@@ -427,6 +428,8 @@ jobs:
             build/windows/library256-benchmark.csv
             build/windows/*failure*.txt
             build/windows/validation/**/*failure*.txt
+            build/windows/validation/svg-runtime/*.png
+            build/windows/validation/svg-runtime/runtime-results.txt
           if-no-files-found: warn
 
   package:

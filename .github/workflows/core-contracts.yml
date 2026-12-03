@@ -25,7 +25,22 @@ concurrency:
   group: ${{ github.workflow }}-fast-core-${{ github.event.pull_request.number || github.ref }}-${{ inputs.checks || 'profile' }}-${{ github.workflow == 'Windows Studio Release' && github.run_id || '' }}
   cancel-in-progress: true
 jobs:
+  scope:
+    runs-on: ubuntu-24.04
+    outputs:
+      scope: ${{ steps.diff.outputs.scope }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+      - name: Classify complete diff (unknown means normal checks)
+        id: diff
+        run: python3 tools/ci/design_scope.py
   contracts:
+    needs: scope
+    if: ${{ github.workflow != 'Fast Core contracts' || needs.scope.outputs.scope == 'normal' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:

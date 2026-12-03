@@ -27,6 +27,8 @@ on:
       - 'CMakeLists.txt'
       - 'tools/ci/Prepare-Sdks.ps1'
       - 'tools/ci/sdk-lock.json'
+      - 'tools/ci/design_scope.py'
+      - 'tools/ci/test_design_scope_gate.py'
       - '.github/workflows/windows-juce-gui-compile.yml'
   push:
     branches: [main]
@@ -48,6 +50,8 @@ on:
       - 'CMakeLists.txt'
       - 'tools/ci/Prepare-Sdks.ps1'
       - 'tools/ci/sdk-lock.json'
+      - 'tools/ci/design_scope.py'
+      - 'tools/ci/test_design_scope_gate.py'
       - '.github/workflows/windows-juce-gui-compile.yml'
   workflow_dispatch:
     inputs:
@@ -65,7 +69,22 @@ concurrency:
   group: ${{ github.workflow }}-windows-juce-gui-compile-${{ github.event.pull_request.number || github.ref }}-${{ github.workflow == 'Windows Studio Release' && github.run_id || '' }}
   cancel-in-progress: true
 jobs:
+  scope:
+    runs-on: ubuntu-24.04
+    outputs:
+      scope: ${{ steps.diff.outputs.scope }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+      - name: Classify complete diff (unknown means normal checks)
+        id: diff
+        run: python3 tools/ci/design_scope.py
   midi-host:
+    needs: scope
+    if: ${{ github.workflow != 'Windows JUCE GUI compile' || needs.scope.outputs.scope == 'normal' }}
     name: Native MIDI recording, clips and live contracts (no app package)
     runs-on: windows-2022
     timeout-minutes: 25
@@ -131,6 +150,8 @@ jobs:
           if(Test-Path build/windows/export-audio-failure.txt){Get-Content build/windows/export-audio-failure.txt}
           if($testExit){throw 'Live runtime regression failed'}
   compile:
+    needs: scope
+    if: ${{ github.workflow != 'Windows JUCE GUI compile' || needs.scope.outputs.scope != 'design-assets' }}
     name: Compile JUCE GUI with MSVC (no link/package)
     runs-on: windows-2022
     timeout-minutes: 35

@@ -1,4 +1,5 @@
 """Browser regression for Track Header scrolling (existing Playwright test stack)."""
+import json
 import functools
 import http.server
 import shutil
@@ -63,8 +64,24 @@ try:
         page.reload()
         page.wait_for_selector('[data-role="gain"].resolved-fader')
         assert page.locator('[data-role="gain"]').evaluate("(e)=>e.style.getPropertyValue('--thumb-width')")=='11px'
+        # Export the actual edited document, re-import it and reject malformed input.
+        with page.expect_download() as exported:
+            page.locator('#export-btn').click()
+        payload = Path(exported.value.path()).read_bytes()
+        layout = json.loads(payload)
+        gain = next(e for e in layout['profiles']['medium']['elements'] if e['id'] == 'medium-gain')
+        assert gain['faderVisual']['thumbWidth'] == 11
+        page.locator('#import-file').set_input_files({'name': 'roundtrip.json', 'mimeType': 'application/json', 'buffer': payload})
+        page.wait_for_function("document.getElementById('toast').textContent.includes('Три макета импортированы')")
+        assert page.locator('[data-role="gain"]').evaluate("(e)=>e.style.getPropertyValue('--thumb-width')") == '11px'
+        page.locator('#import-file').set_input_files({'name': 'invalid.json', 'mimeType': 'application/json', 'buffer': b'{}'})
+        page.wait_for_function("document.getElementById('toast').textContent.includes('Импорт не выполнен')")
+        assert page.locator('[data-role="gain"]').evaluate("(e)=>e.style.getPropertyValue('--thumb-width')") == '11px'
+        page.goto(url + 'components.html')
+        page.wait_for_selector('.component-card')
+        assert page.locator('.component-card').count() == 9
         assert not errors, errors
         browser.close()
 finally:
     server.shutdown()
-print("PASS: real Chromium page/asset scrolling and inspector reachability at 1280x600, 1600x900, 800x600")
+print("PASS: real Chromium page/asset scrolling inspector, persisted skin, export/import, invalid JSON retention and component inventory at 1280x600, 1600x900, 800x600")
