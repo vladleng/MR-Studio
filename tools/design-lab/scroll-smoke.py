@@ -22,6 +22,13 @@ try:
         page.on("pageerror", lambda e: errors.append(str(e)))
         page.goto(url)
         page.wait_for_selector("#track-stage > *")
+        revision_file = root / "tools/design-lab/revision.json"
+        if revision_file.is_file():
+            revision = json.loads(revision_file.read_text(encoding="utf-8"))["commit"]
+            resources = page.evaluate("performance.getEntriesByType('resource').map(e => e.name)")
+            for filename in ("app.js", "layout-model.mjs", "styles.css"):
+                assert f"{url}{filename}?v={revision}" in resources, f"{filename} must use the current Pages revision"
+
         page.wait_for_selector("#asset-grid .asset-card")
         assert page.evaluate("getComputedStyle(document.body).overflowY") == "auto"
         assert page.evaluate("document.scrollingElement.scrollHeight > innerHeight"), "short desktop document must scroll"
