@@ -1,7 +1,7 @@
 // MR Design Lab v1 — standalone static browser editor. No JUCE or DSP coupling.
 // Assets are referenced from ../../assets/ui/mr-uds; never copied or inlined.
 const ROOT = new URL('../../assets/ui/mr-uds/', import.meta.url);
-import {normalizeLayout,baselineKey,validAssetPath,minElementWidth,normalizeFaderVisual,FADER_NUMBERS,FADER_COLORS} from './layout-model.mjs';
+import {normalizeLayout,baselineKey,oldEditorBaseline,validAssetPath,minElementWidth,normalizeFaderVisual,FADER_NUMBERS,FADER_COLORS} from './layout-model.mjs';
 const LEGACY_STORE = 'mr-design-lab.track-panel.v1';
 const MODES = ['compact', 'medium', 'expanded'];
 // Layout units are Strip logical pixels; Arrangement track height is Strip height + 2.
@@ -40,6 +40,7 @@ try {
 const initial=()=>deepCopy(baseline);
 let doc=loadDraft();
 let mode = 'medium';
+let trackType = 'audio';
 let chosen = null;
 let assetMap = new Map();
 let assetList = [];
@@ -50,7 +51,8 @@ let toastTimer = null;
 let activePointer = null;
 
 function modeOf(panelHeight){return panelHeight<HEIGHT_LIMITS.medium[0]?'compact':panelHeight<HEIGHT_LIMITS.expanded[0]?'medium':'expanded';}
-function profile(){return doc.profiles[mode];}
+function profiles(layout){return trackType==='audio'?layout.profiles:layout.trackTypes[trackType];}
+function profile(){return profiles(doc)[mode];}
 function elements(){return profile().elements;}
 function selected(){return elements().find(el=>el.id===chosen)||null;}
 function clamp(v,a,b){return Math.max(a,Math.min(b,v));}
@@ -66,7 +68,12 @@ function validateImport(value){return normalizeLayout(value);}
 function loadDraft(){
   try{
     const saved=localStorage.getItem(STORE);
-    if(!saved)return initial();
+    if(!saved){
+      const previous=localStorage.getItem(baselineKey(baseline,{previousEditor:true}));
+      if(!previous)return initial();
+      const record=JSON.parse(previous);
+      return record.baseline===JSON.stringify(oldEditorBaseline(baseline))?validateImport(record.layout):initial();
+    }
     const record=JSON.parse(saved);
     return record.baseline===JSON.stringify(baseline)?validateImport(record.layout):initial();
   }catch(error){console.warn('Draft ignored:',error);return initial();}
@@ -245,7 +252,8 @@ function renderStage(){
   stage.style.width=doc.width+'px';
   $('stage-size').textContent=doc.width+' × '+p.height;
   $('stage-height-caption').textContent='↕ '+p.height+' px';
-  $('canvas-mode-label').textContent='TRACK / '+MODE_LABELS[mode];
+  $('canvas-mode-label').textContent=$('track-type').selectedOptions[0].textContent+' / '+MODE_LABELS[mode];
+  stage.dataset.trackType=trackType;
   const frag=document.createDocumentFragment();
   for(const el of p.elements){
     if(!el.visible)continue;
@@ -415,6 +423,10 @@ function applyFit(){
   stageFrame.style.width=Math.ceil(280*scale)+'px';
   stageFrame.style.height=Math.ceil(height*scale)+'px';
 }
+$('track-type').addEventListener('change',event=>{
+  trackType=event.target.value;
+  setMode(mode);
+});
 document.querySelectorAll('[data-mode]').forEach(b=>b.addEventListener('click',()=>setMode(b.dataset.mode)));
 $('track-height').addEventListener('input',event=>{
   const panelHeight=clamp(Number(event.target.value)-2,HEIGHT_LIMITS.compact[0],HEIGHT_LIMITS.expanded[1]);
@@ -440,11 +452,11 @@ document.querySelectorAll('[data-category]').forEach(b=>b.addEventListener('clic
 }));
 $('reset-btn').addEventListener('click',()=>{
   if(!confirm('Восстановить исходный макет только для режима '+MODE_LABELS[mode]+'?'))return;
-  doc.profiles[mode]=initial().profiles[mode];chosen=null;queueSave();setMode(mode);toast('Макет режима восстановлен');
+  profiles(doc)[mode]=profiles(initial())[mode];chosen=null;queueSave();setMode(mode);toast('Макет режима восстановлен');
 });
 $('restore-all-btn').addEventListener('click',()=>{
-  if(!confirm('Заменить все три макета исходными настройками? Сначала экспортируй JSON для резервной копии.'))return;
-  doc=initial();chosen=null;queueSave();setMode('medium');toast('Все три макета восстановлены');
+  if(!confirm('Восстановить исходные макеты всех типов? Сначала экспортируй JSON для резервной копии.'))return;
+  doc=initial();chosen=null;queueSave();setMode('medium');toast('Исходные макеты восстановлены');
 });
 $('save-design-btn').addEventListener('click',async()=>{
   try{
@@ -481,7 +493,7 @@ $('import-btn').addEventListener('click',()=>$('import-file').click());
 $('import-file').addEventListener('change',async event=>{
   const file=event.target.files[0];event.target.value='';if(!file)return;
   if(file.size>1024*1024){toast('Файл должен быть меньше 1 МБ');return;}
-  try{const next=validateImport(JSON.parse(await file.text()));doc=next;chosen=null;queueSave();setMode('medium');toast('Три макета импортированы');}
+  try{const next=validateImport(JSON.parse(await file.text()));doc=next;chosen=null;queueSave();setMode('medium');toast('Макеты Track Header импортированы');}
   catch(err){toast('Импорт не выполнен: '+err.message);}
 });
 setMode('medium');

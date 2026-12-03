@@ -60,6 +60,7 @@
         <div class="canvas-toolbar">
           <div class="canvas-caption"><span class="live-point"></span> LIVE PREVIEW <span class="divider">·</span> <span id="canvas-mode-label">TRACK / MEDIUM</span></div>
           <div class="canvas-controls">
+            <label class="toolbar-field">Тип трека <select id="track-type"><option value="audio">Audio</option><option value="bus">Bus</option><option value="folder">Folder</option><option value="fx">FX</option></select></label>
             <label class="toolbar-field">Preview <select id="preview-state"><option value="normal">Normal</option><option value="frozen">Frozen</option><option value="unavailable">Unavailable</option></select></label>
             <label class="toggle-label"><input id="snap-toggle" type="checkbox" checked> Шаг 4 px</label>
             <label class="toolbar-field">Высота <input id="track-height" type="range" min="40" max="360" value="112" step="1"> <output id="track-height-label">112 px</output></label>
@@ -71,7 +72,7 @@
           <div id="stage-frame" class="stage-frame">
           <div class="stage-wrap">
             <div class="ruler-row"><span>0</span><span>50</span><span>100</span><span>150</span><span>200</span><span>244 px</span></div>
-            <div class="stage-meta"><span>TRACK 01 <span class="muted">/ AUDIO</span></span><span id="stage-size">244 × 110</span></div>
+            <div class="stage-meta"><span>TRACK HEADER</span><span id="stage-size">244 × 110</span></div>
             <div id="track-stage" class="track-stage" tabindex="0" aria-label="Макет панели трека. Выбирайте и перетаскивайте элементы."></div>
             <div class="stage-measure"><span>↔ 244 logical px</span><span id="stage-height-caption">↕ 110 px</span></div>
           </div>
@@ -120,7 +121,7 @@
         </div>
         <div class="inspector-section"><h3>Действия</h3><div class="inspector-actions"><button type="button" id="duplicate-btn" class="button secondary">Дублировать</button><button type="button" id="delete-btn" class="button danger">Удалить</button></div></div>
       </form>
-      <div class="right-footer"><span class="eyebrow">LAYOUT DATA</span><p>Черновик автоматически сохраняется в браузере. Save Design записывает JSON в выбранный локальный checkout (assets/ui/mr-uds/layouts/mr-track-panel-layout-v1.json). Для следующих релизов нужны commit и принятый merge. Прямой записи в GitHub пока нет.</p><select id="old-drafts" aria-label="Прежние черновики" hidden></select><button id="recover-draft" class="text-button" type="button" hidden>Загрузить прежний черновик</button><button id="restore-all-btn" class="text-button" type="button">Восстановить все три макета</button></div>
+      <div class="right-footer"><span class="eyebrow">LAYOUT DATA</span><p>Черновик автоматически сохраняется в браузере. Save Design записывает JSON в выбранный локальный checkout (assets/ui/mr-uds/layouts/mr-track-panel-layout-v1.json). Для следующих релизов нужны commit и принятый merge. Прямой записи в GitHub пока нет.</p><select id="old-drafts" aria-label="Прежние черновики" hidden></select><button id="recover-draft" class="text-button" type="button" hidden>Загрузить прежний черновик</button><button id="restore-all-btn" class="text-button" type="button">Восстановить все макеты</button></div>
     </aside>
   </div>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>

@@ -17,3 +17,10 @@ For PR acceptance, download the **design-lab-preview** artifact from the Pages w
 ### Track Header — первый срез #247
 
 Канонический v1 layout дополнен ролями freeze/frozen/color; прежние v1 exports поддерживаются (в native — fallback, в браузере — additive migration). Gain skin — опциональный resolved `faderVisual`, библиотека horizontal presets лежит в `assets/ui/mr-uds/layouts/mr-track-header-fader-skins.json`. Изменение skin не меняет `style` существующего Handle, жесты, dB mapping или Undo. Presets — параметрический дизайн, а не произвольные SVG-скины. Native default сохраняет прежнюю отрисовку. Preview состояния не подключены к DAW. Save Design использует явный браузерный directory picker: выберите корень локального checkout. Сохранение блокируется, если канонический файл не совпадает с базой или последней сохранённой версией. Далее commit/PR по AGENTS.md. Экспорт JSON остаётся fallback. Прямой GitHub save, полноценный Bridge и миграция остальных ролей остаются следующими срезами.
+
+
+### Варианты Track Header
+
+Переключатель «Тип трека» открывает Audio, Bus, Folder и FX в трёх профилях высоты. Число Gain в dB в предпросмотре является примером. Положение и видимость его слоя сохраняются в JSON. Вариант Folder показывает папку без связанного Bus: есть сворачивание и меню, канальные регуляторы показаны приглушёнными. У Bus и FX отсутствуют вход, Monitor, Record и Freeze.
+
+Экспорт сохраняет прежние `profiles` для совместимости и отдельные варианты в `trackTypes`. В существующих EXE эти варианты не подключены. Новый адаптер JUCE должен применить варианты по типу дорожки и показать фактическое значение Gain. Удаление прежних надписей AUDIO и INSTRUMENT относится к изменению нативного приложения.
