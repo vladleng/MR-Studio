@@ -139,10 +139,16 @@ endif()
 # Compile our translation unit with /WX; do not impose it on the framework.
 if(MSVC)
   set(mrs_debug_records /Zi)
-  if(MRS_DESIGN_COMPILE_CACHE)
-    if(MRS_BUILD_ASIO OR MRS_BUILD_ARA OR MRS_BUILD_LIVE OR NOT CMAKE_GENERATOR STREQUAL "Ninja Multi-Config"
-       OR NOT CMAKE_CXX_COMPILER_LAUNCHER)
-      message(FATAL_ERROR "Compile cache is restricted to public Ninja Design UI diagnostics")
+  if(MRS_DESIGN_COMPILE_CACHE OR MRS_RELEASE_COMPILE_CACHE)
+    if(NOT CMAKE_GENERATOR STREQUAL "Ninja Multi-Config" OR NOT CMAKE_CXX_COMPILER_LAUNCHER
+       OR NOT CMAKE_C_COMPILER_LAUNCHER)
+      message(FATAL_ERROR "Compile cache requires Ninja Multi-Config and both compiler launchers")
+    endif()
+    if(MRS_DESIGN_COMPILE_CACHE AND (MRS_BUILD_ASIO OR MRS_BUILD_ARA OR MRS_BUILD_LIVE))
+      message(FATAL_ERROR "Design cache is restricted to public Studio diagnostics")
+    endif()
+    if(MRS_RELEASE_COMPILE_CACHE AND (NOT MRS_BUILD_ASIO OR NOT MRS_BUILD_ARA OR MRS_BUILD_LIVE OR NOT BUILD_TESTING))
+      message(FATAL_ERROR "Release cache requires Studio-only ASIO/ARA build with tests")
     endif()
     # sccache cannot reuse shared compiler PDB writes (/Zi). Embed debug
     # records in the object; the final linker still writes its normal PDB.

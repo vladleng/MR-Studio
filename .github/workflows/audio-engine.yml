@@ -151,6 +151,8 @@ jobs:
       INTEGRATION: ${{ needs.plan.outputs.integration }}
       SOURCE_SHA: ${{ needs.plan.outputs.sha }}
       SOURCE_REF: ${{ needs.plan.outputs.ref }}
+      SCCACHE_CACHE_SIZE: 2G
+      SCCACHE_IGNORE_SERVER_IO_ERROR: '1'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -245,9 +247,39 @@ jobs:
           if($LASTEXITCODE){throw 'Python MIDI interchange tests failed'}
           python tools/separation/probe_cpu.py --output build/separation-cpu-runtime.json
           if($LASTEXITCODE){throw 'Torch CPU dispatch probe failed'}
+      - name: Install pinned compiler cache for Studio UI Release
+        if: env.CHECK_SCOPE == 'studio-ui' && env.BUILD_ARA == 'true'
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.16.0
+      - name: Verify Release compiler and cache identity
+        if: env.CHECK_SCOPE == 'studio-ui' && env.BUILD_ARA == 'true'
+        id: release_toolchain
+        shell: pwsh
+        run: |
+          . ./tools/ci/Initialize-DesignCompiler.ps1
+          $compiler=(Get-Command cl.exe).Source
+          $linker=(Get-Command link.exe).Source
+          if(!$env:WindowsSDKVersion){throw 'Windows SDK version unavailable'}
+          "SCCACHE_DIR=$(Join-Path $env:RUNNER_TEMP 'mrs-release-sccache')" >> $env:GITHUB_ENV
+          $key=('{0}-{1}-{2}' -f (Get-FileHash $compiler -Algorithm SHA256).Hash.Substring(0,16), (Get-FileHash $linker -Algorithm SHA256).Hash.Substring(0,16), $env:WindowsSDKVersion.TrimEnd([char]92))
+          "key=$key" >> $env:GITHUB_OUTPUT
+          sccache --version
+          if($LASTEXITCODE){throw 'sccache unavailable'}
+          ninja --version
+          if($LASTEXITCODE){throw 'Ninja unavailable'}
+      - name: Restore Studio UI Release compiled object cache
+        if: env.CHECK_SCOPE == 'studio-ui' && env.BUILD_ARA == 'true'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        continue-on-error: true
+        with:
+          path: ${{ env.SCCACHE_DIR }}
+          key: mrs-release-objects-v1-studio-ara-${{ runner.os }}-${{ runner.arch }}-${{ steps.release_toolchain.outputs.key }}-${{ hashFiles('tools/ci/sdk-lock.json') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            mrs-release-objects-v1-studio-ara-${{ runner.os }}-${{ runner.arch }}-${{ steps.release_toolchain.outputs.key }}-${{ hashFiles('tools/ci/sdk-lock.json') }}-
       - name: Configure JUCE VST3 ASIO
         shell: pwsh
-        run: ./tools/ci/Configure-Windows.ps1 -Ara:($env:BUILD_ARA -eq 'true') -StudioOnly:($env:STUDIO_ONLY -eq 'true')
+        run: ./tools/ci/Configure-Windows.ps1 -Ara:($env:BUILD_ARA -eq 'true') -StudioOnly:($env:STUDIO_ONLY -eq 'true') -CompileCache:($env:CHECK_SCOPE -eq 'studio-ui' -and $env:BUILD_ARA -eq 'true')
       - name: Packaging configure preflight
         if: env.CHECK_SCOPE != 'separation'
         shell: pwsh
@@ -260,6 +292,9 @@ jobs:
         id: build
         shell: pwsh
         run: |
+          if($env:CHECK_SCOPE -eq 'studio-ui' -and $env:BUILD_ARA -eq 'true'){
+            . ./tools/ci/Initialize-DesignCompiler.ps1
+          }
           $args=@('--build','build/windows','--config','Release','--parallel','2')
           if($env:CHECK_SCOPE -eq 'separation'){$args+=@('--target','mrs_separation_check')}
           elseif($env:CHECK_SCOPE -eq 'separation-ui'){$args+=@('--target','MoonRiverStudioJuce')}
@@ -281,6 +316,22 @@ jobs:
           }
           & cmake @args
           if($LASTEXITCODE){throw 'Release build failed'}
+      - name: Record actual Release compiler-cache hits and misses
+        if: always() && env.CHECK_SCOPE == 'studio-ui' && env.BUILD_ARA == 'true' && steps.build.outcome != 'skipped' && steps.release_toolchain.outcome == 'success'
+        shell: pwsh
+        run: |
+          sccache --show-stats
+          if($LASTEXITCODE){Write-Warning 'Release cache statistics unavailable; do not infer cache hits'}
+          sccache --stop-server
+          if($LASTEXITCODE){Write-Warning 'Release cache server already stopped or unavailable'}
+          exit 0
+      - name: Save reusable Release compiled object cache
+        if: always() && env.CHECK_SCOPE == 'studio-ui' && env.BUILD_ARA == 'true' && steps.build.outcome == 'success'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        continue-on-error: true
+        with:
+          path: ${{ env.SCCACHE_DIR }}
+          key: mrs-release-objects-v1-studio-ara-${{ runner.os }}-${{ runner.arch }}-${{ steps.release_toolchain.outputs.key }}-${{ hashFiles('tools/ci/sdk-lock.json') }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Stage and verify package binaries before tests
         id: stage
         if: env.CHECK_SCOPE != 'separation'

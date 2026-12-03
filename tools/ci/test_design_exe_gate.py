@@ -55,6 +55,36 @@ class DesignExeTests(unittest.TestCase):
         self.assertEqual(workflow.count('path: ${{ env.SCCACHE_DIR }}'), 2)
         self.assertNotIn('MRS_DESIGN_COMPILE_CACHE', Path('.github/workflows/audio-engine.yml').read_text())
 
+    def test_release_cache_is_separate_and_never_weakens_packaging_or_asio_policy(self):
+        workflow = Path('.github/workflows/audio-engine.yml').read_text()
+        configure = Path('tools/ci/Configure-Windows.ps1').read_text()
+        cmake = Path('CMakeLists.txt').read_text()
+        juce = Path('cmake/Juce.cmake').read_text()
+        self.assertIn('option(MRS_RELEASE_COMPILE_CACHE', cmake)
+        self.assertIn('if(MRS_DESIGN_COMPILE_CACHE AND MRS_RELEASE_COMPILE_CACHE)', cmake)
+        self.assertIn('set_target_properties(portaudio mrs_asio PROPERTIES', cmake)
+        self.assertIn('C_COMPILER_LAUNCHER "" CXX_COMPILER_LAUNCHER ""', cmake)
+        self.assertIn('if(MRS_RELEASE_COMPILE_CACHE AND (NOT MRS_BUILD_ASIO OR NOT MRS_BUILD_ARA OR MRS_BUILD_LIVE OR NOT BUILD_TESTING))', juce)
+        self.assertIn("'-DMRS_BUILD_ASIO=ON'", configure)
+        self.assertIn("'-DBUILD_TESTING=ON'", configure)
+        self.assertIn("'-G','Ninja Multi-Config'", configure)
+        self.assertIn("'-DMRS_RELEASE_COMPILE_CACHE=ON'", configure)
+        self.assertIn("$generator=@('-G','Visual Studio 17 2022','-A','x64')", configure)
+        self.assertIn('if(!$StudioOnly -or !$Ara)', configure)
+        self.assertIn("env.CHECK_SCOPE == 'studio-ui' && env.BUILD_ARA == 'true'", workflow)
+        self.assertIn("mrs-release-sccache", workflow)
+        self.assertIn("mrs-release-objects-v1-studio-ara-", workflow)
+        self.assertNotIn("mrs-design-objects-v1-", workflow)
+        self.assertEqual(workflow.count('path: ${{ env.SCCACHE_DIR }}'), 2)
+        self.assertIn("key: windows-sdk-", workflow)
+        self.assertIn("Verify SDKs; never cache ASIO", workflow)
+        self.assertLess(workflow.index('name: Packaging configure preflight'),
+                        workflow.index('name: Build Release'))
+        self.assertLess(workflow.index('name: Stage and verify package binaries before tests'),
+                        workflow.index('name: Test profile'))
+        self.assertIn('python tools/ci/studio_ui_profile.py tests', workflow)
+        self.assertIn('needs.studio.result == \'success\'', workflow)
+
     def test_staging_allowlist_hashes_and_diagnostic_identity(self):
         previous = Path.cwd()
         with tempfile.TemporaryDirectory() as directory:
