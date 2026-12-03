@@ -49,7 +49,7 @@ public:
         rowName_.setMultiLine(true, false); aliases_.setMultiLine(true, false);
         field(rowName_, "Row name"); field(note_, "MIDI notes (first = default)");
         field(channel_, "Channel 1-16 (blank: any)"); field(aliases_, "Aliases separated by | (optional)");
-        status_.setJustificationType(Justification::topLeft);
+        configureStudioDialogLabel(status_,StudioDialogText::secondary);status_.setJustificationType(Justification::topLeft);
         profile_.onChange = [this] { switchProfile(); };
         new_.onClick = [this] { run([&] { requireClean(); mrs::DrumMapProfile p; p.id = mrs::new_id(); p.name = "New drum map"; open(std::move(p), false); }); };
         import_.onClick = [this] { run([&] { requireClean(); choose(false); }); };
@@ -121,7 +121,7 @@ public:
         auto output = file.createOutputStream();
         check(output && output->setPosition(0) && output->truncate().wasOk() && PNGImageFormat().writeImageToStream(image, *output), "Write editor snapshot");
     }
-    void paint(Graphics& g) override { g.fillAll(Colour(0xff212630)); }
+    void paint(Graphics& g) override { g.fillAll(Colour(studioDialogBackground)); }
     void resized() override {
         auto area = getLocalBounds().reduced(14);
         auto header = area.removeFromTop(30); profile_.setBounds(header.removeFromLeft(250));
@@ -527,7 +527,7 @@ private:
 class DrumMapWindow final : public DocumentWindow {
 public:
     DrumMapWindow(Component& owner, std::filesystem::path library, std::function<bool(int, int)> audition, std::optional<mrs::DrumMapProfile> initial, std::function<int()> feedback)
-        : DocumentWindow("Drum Maps", Colour(0xff212630), DocumentWindow::closeButton), editor_(new Editor(std::move(library), std::move(audition), std::move(initial), std::move(feedback))) {
+        : DocumentWindow("Drum Maps", Colour(studioDialogBackground), DocumentWindow::closeButton), editor_(new Editor(std::move(library), std::move(audition), std::move(initial), std::move(feedback))) {
         setUsingNativeTitleBar(true);
         setAlwaysOnTop(true);
         setResizable(false, false);

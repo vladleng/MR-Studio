@@ -9,6 +9,30 @@
 namespace ui {
 void channel213Smoke(){
     const auto check=[](bool ok,const char* text){if(!ok)throw std::runtime_error(text);};
+    // #481: shared Studio menu density, existing type scale and isolated Live style.
+    {
+        Theme studio,legacy(false);int w{},h{};
+        studio.getIdealPopupMenuItemSize("Popup item",false,0,w,h);
+        check(w>0&&h==28,"Studio popup row is compact");
+        studio.getIdealPopupMenuItemSize("Popup item",false,36,w,h);
+        check(h==36,"Explicit larger popup row remains supported");
+        check(studio.getPopupMenuFont().getHeight()==HomeDesign::projectPathFont().getHeight(),"Studio popup font unchanged");
+        legacy.getIdealPopupMenuItemSize("Popup item",false,0,w,h);
+        check(h==22,"Legacy popup geometry unchanged");
+        legacy.useLiveContextStyle(true);
+        legacy.getIdealPopupMenuItemSize("Popup item",false,0,w,h);
+        check(h==30,"Live popup geometry unchanged");
+        juce::Component anchor;anchor.setBounds(20,30,120,28);
+        check(studioPopupOptions(&anchor).getTargetScreenArea()==anchor.getScreenBounds(),"Popup uses control bounds");
+        const juce::Point<int> cursor{75,91};
+        check(studioPopupOptions(&anchor,cursor).getTargetScreenArea()==juce::Rectangle<int>(75,91,1,1),"Context popup uses event point, not control bounds");
+        check(studioPopupOptions(nullptr,cursor).getTargetScreenArea()==juce::Rectangle<int>(75,91,1,1),"Independent popup uses event point");
+        check(studio.findColour(juce::AlertWindow::backgroundColourId)==juce::Colour(studioDialogBackground)&&studio.getAlertWindowTitleFont().getHeight()==HomeDesign::projectPathFont(14.f).getHeight(),"Common alert palette and typography");
+        juce::Label caption;configureStudioDialogLabel(caption,StudioDialogText::secondary);
+        check(caption.getProperties()["mrExplicitLabelFont"]==juce::var(true)&&caption.getFont().getHeight()==HomeDesign::projectPathFont(10.f).getHeight()&&caption.findColour(juce::Label::textColourId)==juce::Colour(secondaryText),"Common secondary dialog typography");
+        double value=.5;juce::ProgressBar progress(value);configureStudioProgressBar(progress);
+        check(progress.findColour(juce::ProgressBar::foregroundColourId)==juce::Colour(studioProgressFill)&&progress.findColour(juce::ProgressBar::backgroundColourId)==juce::Colour(studioProgressTrack)&&value==.5,"Common Studio progress colours preserve value");
+    }
     const auto pump=[](){for(int i=0;i<20;++i){MSG message{};while(PeekMessageW(&message,nullptr,0,0,PM_REMOVE)){TranslateMessage(&message);DispatchMessageW(&message);}juce::Thread::sleep(1);}};
     Desktop d(true);d.app.new_project(48000);const auto audio=d.app.add_audio_track("Audio / Гитара"),keys=d.app.add_instrument_track("Keys"),bus=d.app.add_bus("Bus");
     d.app.set_track_output(audio,bus);d.app.set_track_sends(audio,{{bus,.5f,false}});mrs::NativeInsert fx;fx.id=mrs::new_id();fx.kind=mrs::InsertKind::gain;d.app.set_inserts(audio,{fx});

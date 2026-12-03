@@ -53,7 +53,7 @@ private:
         if(overrideFolder!=juce::File())getProperties().set("mrs-popup-count",static_cast<int>(getProperties()["mrs-popup-count"])+1);
         menu.setLookAndFeel(menuTheme.get());menu.addSeparator();menu.addItem(10001,"New folder...");menu.addItem(10002,"Load file...");
         juce::Component::SafePointer<PresetSelector> safe(this);
-        auto options=juce::PopupMenu::Options().withTargetComponent(this).withMinimumWidth(280).withStandardItemHeight(owner.standaloneLive?22:studioPopupRowHeight).withMaximumNumColumns(1);if(overrideFolder!=juce::File())options=options.withParentComponent(&owner);
+        auto options=studioPopupOptions(this).withMinimumWidth(280).withStandardItemHeight(owner.standaloneLive?22:studioPopupRowHeight).withMaximumNumColumns(1);if(overrideFolder!=juce::File())options=options.withParentComponent(&owner);
         menu.showMenuAsync(options,[safe,found,root,theme=menuTheme](int id){if(!safe)return;safe->hidePopup();if(!id)return;
             if(id==10002){safe->owner.loadPreset(safe->target,safe->slot);return;}
             if(id==10001){safe->owner.textDialog("New preset folder (relative path)","Folder",[safe,root](auto name){if(!safe)return;auto directory=presetChild(root,name,false);if(directory.existsAsFile()||directory.createDirectory().failed())throw std::runtime_error("Cannot create preset folder");});return;}
@@ -287,15 +287,15 @@ void Desktop::insertContextMenu(std::optional<mrs::Id> target,mrs::Id slot,juce:
     insertPopup.addItem(1,"Remove",!app.recording()&&app.engine()->state().playback!=mrs::PlaybackState::playing);
     insertPopup.addItem(2,"Editor");insertPopup.addItem(3,"Bypass",!app.recording(),at->bypass);
     const auto store=app.services().projects;juce::Component::SafePointer<Desktop> safe(this);
-    insertPopup.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withTargetScreenArea({point.x,point.y,1,1}),[safe,store,target,slot](int choice){
+    insertPopup.showMenuAsync(studioPopupOptions(this,point),[safe,store,target,slot](int choice){
         if(!safe||!choice||safe->app.services().projects!=store)return;
         safe->run([&]{safe->applyInsertChoice(target,slot,choice);});
     });
 }
-void Desktop::insertMenu(std::optional<mrs::Id> target){juce::PopupMenu m;m.setLookAndFeel(&theme);m.addItem(1,"Add Gain");m.addItem(2,"Add Channel EQ");m.addItem(3,"Add MR Rig");m.addItem(4,"Add MR Reverb");
+void Desktop::insertMenu(std::optional<mrs::Id> target,juce::Component* anchor){juce::PopupMenu m;m.setLookAndFeel(&theme);m.addItem(1,"Add Gain");m.addItem(2,"Add Channel EQ");m.addItem(3,"Add MR Rig");m.addItem(4,"Add MR Reverb");
     const auto existing=chain(target);for(std::size_t i=0;i<existing.size();++i)m.addItem(1000+static_cast<int>(i),"Edit insert "+juce::String(static_cast<int>(i)+1));
     m.addSeparator();auto vendors=pluginMenu();for(juce::PopupMenu::MenuItemIterator it(vendors);it.next();)m.addItem(it.getItem());
-    juce::Component::SafePointer<Desktop> safe(this);m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this),[safe,target](int n){if(!safe||!n)return;safe->run([&]{
+    juce::Component::SafePointer<Desktop> safe(this);m.showMenuAsync(standaloneLive?juce::PopupMenu::Options().withTargetComponent(this):studioPopupOptions(anchor),[safe,target](int n){if(!safe||!n)return;safe->run([&]{
         if(n>=10000){safe->addPlugin(target,static_cast<std::size_t>(n-10000));return;}if(n>=1000){auto effects=safe->chain(target);safe->openInsert(target,effects.at(static_cast<std::size_t>(n-1000)).id);return;}
 
         auto effects=safe->chain(target);mrs::NativeInsert effect;effect.id=mrs::new_id();effect.kind=n==3?mrs::InsertKind::rig:n==1?mrs::InsertKind::gain:n==4?mrs::InsertKind::reverb:mrs::InsertKind::channel_eq;effects.push_back(effect);safe->closeEditors();safe->applyChain(target,effects);safe->openInsert(target,effect.id);
@@ -581,9 +581,10 @@ public:
         mrs::audio::DeviceConfig c{infos.at(static_cast<std::size_t>(i)).index,parse(rate.getText()),parse(buffer.getText()),{},mrs::desktop::parse_outputs(outputs.getText().toStdString()),static_cast<std::uint32_t>(workers.getSelectedId()),processFrames()};
         if(!inputs.getText().trim().isEmpty())c.inputs=mrs::desktop::parse_outputs(inputs.getText().toStdString());mrs::audio::validate_device_config(infos.at(static_cast<std::size_t>(i)),c);return c;
     }
-    void resized() override{devices.setBounds(180,20,470,28);rate.setBounds(180,62,180,28);buffer.setBounds(470,62,180,28);inputs.setBounds(180,110,470,28);outputs.setBounds(180,155,470,28);connect.setBounds(20,205,130,30);disconnect.setBounds(160,205,130,30);panelButton.setBounds(300,205,150,30);
+    void resized() override{if(!owner.standaloneLive){devices.setBounds(180,14,470,28);rate.setBounds(180,50,180,28);buffer.setBounds(470,50,180,28);inputs.setBounds(180,86,470,28);outputs.setBounds(180,122,470,28);connect.setBounds(20,162,130,28);disconnect.setBounds(160,162,130,28);panelButton.setBounds(300,162,150,28);reconnect.setBounds(20,202,450,28);workers.setBounds(555,202,95,28);processBuffer.setBounds(180,238,180,28);profiles.setBounds(180,274,300,28);load.setBounds(490,274,70,28);remove.setBounds(570,274,80,28);profileName.setBounds(180,310,300,28);save.setBounds(490,310,160,28);return;}devices.setBounds(180,20,470,28);rate.setBounds(180,62,180,28);buffer.setBounds(470,62,180,28);inputs.setBounds(180,110,470,28);outputs.setBounds(180,155,470,28);connect.setBounds(20,205,130,30);disconnect.setBounds(160,205,130,30);panelButton.setBounds(300,205,150,30);
         reconnect.setBounds(20,248,450,28);workers.setBounds(555,248,95,28);processBuffer.setBounds(180,290,180,28);profiles.setBounds(180,334,300,28);load.setBounds(490,334,70,28);remove.setBounds(570,334,80,28);profileName.setBounds(180,374,300,28);save.setBounds(490,374,160,28);}
-    void paint(juce::Graphics& g) override{g.fillAll(juce::Colour(background));g.setColour(juce::Colours::whitesmoke);g.setFont(Theme::detailFont());
+    void paint(juce::Graphics& g) override{g.fillAll(juce::Colour(owner.standaloneLive?background:studioDialogBackground));g.setColour(juce::Colours::whitesmoke);g.setFont(owner.standaloneLive?Theme::detailFont():HomeDesign::projectPathFont());
+        if(!owner.standaloneLive){drawStudioDialogSection(g,{8,6,getWidth()-16,186});drawStudioDialogSection(g,{8,196,getWidth()-16,74});drawStudioDialogSection(g,{8,272,getWidth()-16,72});g.setColour(juce::Colour(primaryText));g.setFont(HomeDesign::projectPathFont());g.drawText("Device",20,14,150,28,juce::Justification::left);g.drawText("Sample rate",20,50,150,28,juce::Justification::left);g.drawText("Device buf",380,50,85,28,juce::Justification::left);g.drawText("Inputs (1,2...)",20,86,150,28,juce::Justification::left);g.drawText("Outputs (1,2...)",20,122,150,28,juce::Justification::left);g.drawText("Workers",480,202,75,28,juce::Justification::left);g.drawText("Process Buffer",20,238,150,28,juce::Justification::left);g.drawText("Saved profiles",20,274,150,28,juce::Justification::left);g.drawText("Profile name",20,310,150,28,juce::Justification::left);g.setFont(HomeDesign::projectPathFont(10.f));g.setColour(juce::Colour(secondaryText));g.drawText("Playback ahead; live/shared DSP direct.",370,238,280,28,juce::Justification::left);g.drawText("Load stages settings; Connect activates audio. Profiles support one monitor input.",20,350,getWidth()-40,26,juce::Justification::left);g.drawText("Empty inputs = playback only. Device rate must match project rate.",20,378,getWidth()-40,26,juce::Justification::left);g.setColour(juce::Colours::orange);g.drawText(owner.message,20,420,getWidth()-40,24,juce::Justification::left);return;}
         g.drawText("Device",20,20,150,28,juce::Justification::left);g.drawText("Sample rate",20,62,150,28,juce::Justification::left);g.drawText("Device buf",380,62,85,28,juce::Justification::left);g.drawText("Inputs (1,2...)",20,110,150,28,juce::Justification::left);g.drawText("Outputs (1,2...)",20,155,150,28,juce::Justification::left);
         g.drawText("Workers",480,248,75,28,juce::Justification::left);g.drawText("Process Buffer",20,290,150,28,juce::Justification::left);g.drawText("Playback ahead; live/shared DSP direct.",370,290,280,28,juce::Justification::left);g.drawText("Saved profiles",20,334,150,28,juce::Justification::left);g.drawText("Profile name",20,374,150,28,juce::Justification::left);
         g.drawText("Load stages settings; Connect activates audio. Profiles support one monitor input.",20,426,640,26,juce::Justification::left);g.drawText("Empty inputs = playback only. Device rate must match project rate.",20,456,640,26,juce::Justification::left);
@@ -665,8 +666,8 @@ namespace {
 class PreferenceUtilityPage final : public juce::Component {
 public:
     PreferenceUtilityPage(Desktop& desktop,const juce::String& name):owner(desktop){
-        title.setText(name,juce::dontSendNotification);title.setFont(owner.theme.font(22));addAndMakeVisible(title);
-        note.setJustificationType(juce::Justification::topLeft);addAndMakeVisible(note);
+        title.setText(name,juce::dontSendNotification);configureStudioDialogLabel(title,StudioDialogText::heading);addAndMakeVisible(title);
+        configureStudioDialogLabel(note,StudioDialogText::secondary);note.setJustificationType(juce::Justification::topLeft);addAndMakeVisible(note);
         if(name=="MIDI"){
             toggle("Follow playhead",owner.view.midiFollowPlayhead,[this](bool v){owner.view.midiFollowPlayhead=v;owner.syncMidiEditorTools();owner.saveSettings();});
             toggle("Resume playback from stop position",owner.view.midiResumePlayback,[this](bool v){owner.view.midiResumePlayback=v;owner.syncMidiEditorTools();owner.saveSettings();});
@@ -714,15 +715,15 @@ public:
         }
     }
     void resized()override{
-        const int w=getWidth();title.setBounds(24,24,w-48,36);
-        int y=84;for(auto& row:rows){row.label->setBounds(24,y,w-280,32);row.control->setBounds(w-244,y,220,32);y+=52;}
-        note.setBounds(24,y+12,w-48,64);
+        const int w=getWidth();title.setBounds(18,12,w-36,30);
+        int y=56;for(auto& row:rows){row.label->setBounds(18,y,w-256,28);row.control->setBounds(w-230,y,212,28);y+=38;}
+        note.setBounds(18,y+8,w-36,64);
     }
-    void paint(juce::Graphics& g)override{g.fillAll(owner.theme.role(ColourRole::window,panel));g.setColour(owner.theme.role(ColourRole::border,outline));g.drawHorizontalLine(68,24.f,static_cast<float>(getWidth()-24));}
+    void paint(juce::Graphics& g)override{g.fillAll(juce::Colour(studioDialogBackground));g.setColour(juce::Colour(separatorColour));g.drawHorizontalLine(46,18.f,static_cast<float>(getWidth()-18));}
 private:
     struct Row{std::unique_ptr<juce::Label> label;std::unique_ptr<juce::Component> control;};
     template<class Control> Control& addRow(const juce::String& text,std::unique_ptr<Control> control){
-        auto caption=std::make_unique<juce::Label>();caption->setText(text,juce::dontSendNotification);caption->setFont(owner.theme.font(13));
+        auto caption=std::make_unique<juce::Label>();caption->setText(text,juce::dontSendNotification);configureStudioDialogLabel(*caption);
         auto* result=control.get();control->setTitle(text);addAndMakeVisible(*caption);addAndMakeVisible(*control);
         rows.push_back({std::move(caption),std::move(control)});return *result;
     }
@@ -740,6 +741,7 @@ private:
 class PreferencesPanel final : public juce::Component {
 public:
     explicit PreferencesPanel(Desktop& desktop,const juce::String& requested):owner(desktop){
+        configureStudioDialogPanel(*this);
         addPage("Audio");addPage("MIDI");addPage("Plugins");addPage("Time / Pitch");addPage("MR Live");
 #if defined(MRS_TRANSCRIPTION_UI)
         addPage("Audio-to-MIDI");
@@ -750,7 +752,7 @@ public:
 #if defined(MRS_TRANSCRIPTION_UI) || defined(MRS_SEPARATION_UI)
         addPage("Models & Data");
 #endif
-        setSize(920,640);select(requested.isNotEmpty()?requested:owner.view.preferencesPage);
+        setSize(860,500);select(requested.isNotEmpty()?requested:owner.view.preferencesPage);
     }
     void select(const juce::String& requested){
         auto it=std::find_if(pages.begin(),pages.end(),[&](const auto& p){return p.name==requested;});
@@ -768,11 +770,11 @@ public:
         resized();
     }
     void resized()override{
-        int y=24;for(auto& page:pages){page.button->setBounds(12,y,176,36);y+=42;if(page.content)page.content->setBounds(202,12,getWidth()-214,getHeight()-24);}
+        int y=14;for(auto& page:pages){page.button->setBounds(10,y,168,30);y+=36;if(page.content)page.content->setBounds(190,8,getWidth()-200,getHeight()-16);}
     }
     void paint(juce::Graphics& g)override{
-        g.fillAll(owner.theme.role(ColourRole::window,panel));g.setColour(owner.theme.role(ColourRole::panel,surface));
-        g.fillRoundedRectangle(4.f,8.f,192.f,static_cast<float>(getHeight()-16),6.f);
+        g.fillAll(juce::Colour(studioDialogBackground));g.setColour(juce::Colour(studioDialogSection));
+        g.fillRoundedRectangle(4.f,6.f,180.f,static_cast<float>(getHeight()-12),6.f);
     }
 private:
     struct Page{juce::String name;std::unique_ptr<juce::TextButton> button;std::unique_ptr<juce::Component> content;};

@@ -33,6 +33,7 @@ std::shared_ptr<ModelManager> productionManager() {
 class ModelsPanel final : public juce::Component,private juce::Timer {
 public:
     explicit ModelsPanel(std::shared_ptr<ModelManager> manager,Theme& theme):manager_(std::move(manager)),theme_(theme),progress_(progressValue_) {
+        configureStudioDialogPanel(*this);configureStudioDialogPrimary(download_);
         title_.setText("Separation Models",juce::dontSendNotification);
         lead_.setText("Install the processing runtime and a model once, then work offline.",juce::dontSendNotification);
         runtimeTitle_.setText("Processing runtime - CPU",juce::dontSendNotification);
@@ -40,8 +41,9 @@ public:
         for(auto* label:{&title_,&lead_,&runtimeTitle_,&runtimeInfo_,&runtimeState_,&modelInfo_,&modelState_,&phase_,&error_}) {
             addAndMakeVisible(label);label->setColour(juce::Label::textColourId,theme_.role(ColourRole::text,primaryText));label->setMinimumHorizontalScale(1.0f);
         }
-        title_.setFont(theme_.font(21.0f));lead_.setFont(theme_.font(13.0f));lead_.setColour(juce::Label::textColourId,theme_.role(ColourRole::muted,secondaryText));
-        runtimeInfo_.setFont(theme_.font(13.0f));modelInfo_.setFont(theme_.font(13.0f));
+        configureStudioDialogLabel(title_,StudioDialogText::heading);
+        for(auto* label:{&lead_,&runtimeInfo_,&modelInfo_})configureStudioDialogLabel(*label,StudioDialogText::secondary);
+        for(auto* label:{&runtimeTitle_,&runtimeState_,&modelState_,&phase_,&error_})configureStudioDialogLabel(*label);
         const auto snapshot=manager_->status();for(std::size_t i=0;i<snapshot.models.size();++i)models_.addItem(snapshot.models[i].record.title,static_cast<int>(i)+1);
         addAndMakeVisible(models_);models_.setSelectedId(1,juce::dontSendNotification);models_.setTitle("Separation model");models_.onChange=[this]{update();};
         struct Action{juce::TextButton* button;const char* text;};
@@ -51,35 +53,34 @@ public:
         download_.onClick=[this]{const auto s=manager_->status();const auto i=selected(s);if(i>=0){const auto& m=s.models[static_cast<std::size_t>(i)];if(m.state==InstallationState::installed||m.state==InstallationState::corrupt)manager_->verifyModel(m.record.id);else manager_->installModel(m.record.id);}update();};
         remove_.onClick=[this]{const auto s=manager_->status();const auto i=selected(s);if(i>=0)manager_->removeModel(s.models[static_cast<std::size_t>(i)].record.id);update();};
         cancel_.onClick=[this]{manager_->cancel();};cache_.onClick=[this]{manager_->root().revealToUser();};
-        detailsButton_.onClick=[this]{details_.setVisible(!details_.isVisible());detailsButton_.setButtonText(details_.isVisible()?"Hide details":"Details");update();};
+        detailsButton_.onClick=[this]{const bool expand=!details_.isVisible();if(expand)collapsedHeight_=getHeight();details_.setVisible(expand);detailsButton_.setButtonText(expand?"Hide details":"Details");const int h=expand?juce::jmax(getHeight(),600):juce::jmax(440,collapsedHeight_);if(auto* window=findParentComponentOfClass<juce::DocumentWindow>()){window->setContentComponentSize(getWidth(),h);if(auto* display=juce::Desktop::getInstance().getDisplays().getDisplayForRect(window->getBounds()))window->setBounds(window->getBounds().constrainedWithin(display->userBounds.toNearestInt()));}else setSize(getWidth(),h);resized();update();};
         details_.setMultiLine(true);details_.setReadOnly(true);details_.setCaretVisible(false);details_.setScrollbarsShown(true);details_.setTitle("Model source, capabilities, integrity and local diagnostics");addChildComponent(details_);
-        addAndMakeVisible(progress_);progress_.setColour(juce::ProgressBar::foregroundColourId,theme_.role(ColourRole::focus,accent));progress_.setTitle("Download and installation progress");
-        setSize(840,560);manager_->refreshIfNeeded();startTimerHz(8);update();
+        addAndMakeVisible(progress_);configureStudioProgressBar(progress_);progress_.setTitle("Download and installation progress");
+        setSize(680,440);manager_->refreshIfNeeded();startTimerHz(8);update();
     }
     ~ModelsPanel()override{stopTimer();manager_->cancel();}
     void paint(juce::Graphics& g)override {
-        g.fillAll(theme_.role(ColourRole::window,panel));g.setColour(theme_.role(ColourRole::panel,contentSurface));
-        g.fillRoundedRectangle(16.0f,76.0f,static_cast<float>(getWidth()-32),120.0f,6.0f);
-        g.fillRoundedRectangle(16.0f,208.0f,static_cast<float>(getWidth()-32),144.0f,6.0f);
+        g.fillAll(juce::Colour(studioDialogBackground));const int w=getWidth();
+        drawStudioDialogSection(g,{12,60,w-24,102});drawStudioDialogSection(g,{12,168,w-24,126});drawStudioDialogSection(g,{12,300,w-24,68});
     }
     void resized()override {
-        const int width=getWidth();title_.setBounds(24,12,width-48,30);lead_.setBounds(24,44,width-48,24);
-        runtimeTitle_.setBounds(28,84,width-320,24);runtimeInfo_.setBounds(28,112,width-320,42);runtimeState_.setBounds(28,158,width-320,28);
-        installRuntime_.setBounds(width-268,88,236,28);verifyRuntime_.setBounds(width-268,124,112,28);removeRuntime_.setBounds(width-148,124,116,28);
-        models_.setBounds(28,220,width-56,28);modelInfo_.setBounds(28,260,width-320,44);modelState_.setBounds(28,310,width-320,28);
-        download_.setBounds(width-268,260,236,28);remove_.setBounds(width-268,300,112,28);detailsButton_.setBounds(width-148,300,116,28);
-        phase_.setBounds(24,360,width-256,24);progress_.setBounds(24,390,width-48,16);cancel_.setBounds(width-216,356,192,28);
-        details_.setBounds(24,416,width-48,juce::jmax(24,getHeight()-492));error_.setBounds(24,getHeight()-72,width-48,28);cache_.setBounds(24,getHeight()-40,136,28);
+        const int width=getWidth();title_.setBounds(16,8,width-32,28);lead_.setBounds(16,36,width-32,22);
+        runtimeTitle_.setBounds(20,64,width-258,22);runtimeInfo_.setBounds(20,88,width-258,40);runtimeState_.setBounds(20,130,width-258,24);
+        installRuntime_.setBounds(width-228,68,208,28);verifyRuntime_.setBounds(width-228,104,100,28);removeRuntime_.setBounds(width-120,104,100,28);
+        models_.setBounds(20,176,width-40,28);modelInfo_.setBounds(20,210,width-258,48);modelState_.setBounds(20,262,width-258,24);
+        download_.setBounds(width-228,210,208,28);remove_.setBounds(width-228,246,100,28);detailsButton_.setBounds(width-120,246,100,28);
+        phase_.setBounds(20,306,width-194,28);cancel_.setBounds(width-166,306,146,28);progress_.setBounds(20,346,width-40,12);
+        error_.setBounds(16,374,width-32,28);cache_.setBounds(16,404,120,28);details_.setBounds(16,440,width-32,juce::jmax(0,getHeight()-452));
     }
     void smoke() {
-        update();if(!installRuntime_.isEnabled()||!download_.isEnabled()||remove_.isEnabled())throw std::runtime_error("Model Manager initial controls");
+        update();if(getWidth()>700||getHeight()>470||details_.isVisible())throw std::runtime_error("Compact Model Manager at opening (#481)");if(!installRuntime_.isEnabled()||!download_.isEnabled()||remove_.isEnabled())throw std::runtime_error("Model Manager initial controls");
         download_.onClick();
         for(int i=0;i<300&&manager_->status().busy;++i){std::this_thread::sleep_for(std::chrono::milliseconds(5));}
         update();if(manager_->status().error.isNotEmpty()||!download_.isEnabled()||download_.getButtonText()!="Verify model"||!remove_.isEnabled())throw std::runtime_error("Model Manager download/verify action state");
         download_.onClick();for(int i=0;i<300&&manager_->status().busy;++i)std::this_thread::sleep_for(std::chrono::milliseconds(5));
         update();if(manager_->status().error.isNotEmpty()||manager_->status().models.front().state!=InstallationState::installed)throw std::runtime_error("Explicit model Verify binding");
-        detailsButton_.onClick();if(!details_.isVisible()||!details_.getText().contains("Source")||!details_.getText().contains("Weights license"))throw std::runtime_error("Model Manager details");
-        for(const auto size:{juce::Point<int>{800,540},juce::Point<int>{840,560},juce::Point<int>{1280,900}}){
+        const int compactHeight=getHeight();detailsButton_.onClick();if(getHeight()<=compactHeight||details_.getHeight()<80)throw std::runtime_error("Model Manager diagnostics expansion");if(!details_.isVisible()||!details_.getText().contains("Source")||!details_.getText().contains("Weights license"))throw std::runtime_error("Model Manager details");
+        for(const auto size:{juce::Point<int>{640,600},juce::Point<int>{680,600},juce::Point<int>{800,540},juce::Point<int>{840,560},juce::Point<int>{1280,900}}){
             setSize(size.x,size.y);
             for(auto* component:getChildren())if(component->isVisible()&&!getLocalBounds().contains(component->getBounds()))throw std::runtime_error("Model Manager control outside panel");
             for(const float scale:{1.0f,1.25f,1.5f,2.0f}){
@@ -121,13 +122,13 @@ private:
     juce::Label title_,lead_,runtimeTitle_,runtimeInfo_,runtimeState_,modelInfo_,modelState_,phase_,error_;
     juce::ComboBox models_;
     juce::TextButton installRuntime_,verifyRuntime_,removeRuntime_,download_,remove_,detailsButton_,cache_,cancel_;
-    juce::TextEditor details_;
+    juce::TextEditor details_;int collapsedHeight_{440};
     double progressValue_{-1.0};juce::ProgressBar progress_;
 };
 class ModelsWindow final:public juce::DocumentWindow {
 public:
     ModelsWindow(Desktop& owner,std::shared_ptr<ModelManager> manager):DocumentWindow("Separation Models",juce::Colour(panel),closeButton),owner_(owner){
-        setUsingNativeTitleBar(true);setLookAndFeel(&owner.theme);setContentOwned(new ModelsPanel(std::move(manager),owner.theme),true);setResizable(true,false);setResizeLimits(800,540,1280,900);centreAroundComponent(&owner,840,560);setVisible(true);applyGraphiteWindowCaption(*this);
+        setUsingNativeTitleBar(true);setLookAndFeel(&owner.theme);setContentOwned(new ModelsPanel(std::move(manager),owner.theme),true);setResizable(true,false);setResizeLimits(640,440,1280,900);centreAroundComponent(&owner,getWidth(),getHeight());setVisible(true);applyGraphiteWindowCaption(*this);
     }
     ~ModelsWindow()override{setLookAndFeel(nullptr);}
     void closeButtonPressed()override{owner_.separationModelsWindow.reset();}

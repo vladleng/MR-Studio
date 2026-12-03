@@ -38,8 +38,10 @@ constexpr int mixerNameExtra=18;
 class StudioAlertWindow : public juce::AlertWindow {
 public:
     StudioAlertWindow(Desktop& owner,const juce::String& title,const juce::String& message,juce::MessageBoxIconType icon)
-        :juce::AlertWindow(title,message,icon,&owner){
-        if(owner.assetSkin()){
+        :juce::AlertWindow(title,message,icon,&owner),dialogTheme(!owner.standaloneLive){
+        if(!owner.standaloneLive){
+            setLookAndFeel(&dialogTheme);
+        }else if(owner.assetSkin()){
             auto tokens=DesignTokens::target();tokens.colours[static_cast<std::size_t>(ColourRole::raised)]=ConceptSkin::channelButton;
             dialogTheme.applyPreview(tokens);
             dialogTheme.setColour(juce::AlertWindow::backgroundColourId,tokens.colour(ColourRole::window));
@@ -52,6 +54,19 @@ public:
     ~StudioAlertWindow() override {setLookAndFeel(nullptr);}
 private:
     Theme dialogTheme;
+};
+// Own the scoped theme for the entire progress-window lifetime, including cancel.
+class StudioFreezeProgressWindow : public juce::ThreadWithProgressWindow {
+public:
+    StudioFreezeProgressWindow(Desktop& owner,const juce::String& title)
+        :juce::ThreadWithProgressWindow(title,true,true),dialogTheme(!owner.standaloneLive){
+        if(!owner.standaloneLive)if(auto* alert=getAlertWindow()){
+            alert->setLookAndFeel(&dialogTheme);
+            for(auto* child:alert->getChildren())if(auto* bar=dynamic_cast<juce::ProgressBar*>(child))configureStudioProgressBar(*bar);
+        }
+    }
+    ~StudioFreezeProgressWindow() override{if(auto* alert=getAlertWindow())alert->setLookAndFeel(nullptr);}
+private:Theme dialogTheme;
 };
 juce::String label(const std::string& s){return juce::String::fromUTF8(s.c_str());}
 #if defined(MRS_PROJECT_IMPORT_UI)
@@ -125,7 +140,7 @@ juce::String insertName(const mrs::NativeInsert& n){
     if(n.kind==mrs::InsertKind::lowpass)return "Low pass";
     return n.kind==mrs::InsertKind::eq ? "EQ" : "Gain";
 }
-juce::PopupMenu::Options popup(juce::Component* c){return juce::PopupMenu::Options().withTargetComponent(c);}
+juce::PopupMenu::Options popup(juce::Component* c){return studioPopupOptions(c);}
 }
 EditorWindow::EditorWindow(juce::String name,juce::Component* content,bool show)
     :DocumentWindow(name,juce::Colour(background),closeButton){
@@ -177,7 +192,7 @@ public:
         gain.cancel=pan.cancel=[this]{owner.cancelPreview();sync();};
         mute.onClick=[this]{if(!targetTrack)return;const auto id=*targetTrack;owner.run([&]{auto mix=readMix();mix.mute=!mix.mute;owner.app.set_track_mix(id,mix);});};
         solo.onClick=[this]{if(!targetTrack)return;const auto id=*targetTrack;owner.run([&]{auto mix=readMix();mix.solo=!mix.solo;owner.app.set_track_mix(id,mix);});};
-        output.onClick=[this]{if(targetTrack)owner.routeMenu(*targetTrack);};
+        output.onClick=[this]{if(targetTrack)owner.routeMenu(*targetTrack,&output);};
         stretchLabel.setText("Time stretch",juce::dontSendNotification);
         stretchLabel.setFont(ui::Theme::detailFont());stretchLabel.setColour(juce::Label::textColourId,juce::Colour(secondaryText));
         stretchLabel.setInterceptsMouseClicks(false,false);addAndMakeVisible(stretchLabel);
@@ -197,8 +212,8 @@ public:
             // The header button is also the Unfreeze affordance while frozen:
             // the instrument itself is not instantiated and its editor is gone.
             if(owner.project()->freeze_for(id)){owner.freezeTrack(id,true);return;}
-            const auto chain=owner.chain(id);if(chain.empty())owner.insertMenu(id);else owner.openInsert(id,chain.front().id);};
-        addInsert.onClick=[this]{if(targetTrack)owner.insertMenu(*targetTrack);};
+            const auto chain=owner.chain(id);if(chain.empty())owner.insertMenu(id,&instrument);else owner.openInsert(id,chain.front().id);};
+        addInsert.onClick=[this]{if(targetTrack)owner.insertMenu(*targetTrack,&addInsert);};
         addSend.onClick=[this]{if(targetTrack)owner.sendsMenu(*targetTrack,{},&addSend);};
         linkBus.onClick=[this]{if(!targetFolder)return;const auto id=*targetFolder;owner.run([&]{owner.closeEditors();owner.app.link_folder_bus(id,{},true);});};
         folderMenu.onClick=[this]{if(targetFolder)owner.showFolderMenu(*targetFolder,folderMenu.getScreenBounds().getBottomLeft());};
@@ -834,7 +849,7 @@ bool Desktop::freezeAvailable(const mrs::Track& track) const{
     return track.kind==mrs::TrackKind::instrument&&!track.inserts.empty()&&track.inserts.front().kind==mrs::InsertKind::vst3&&
         !track.inserts.front().bypass&&track.midi_output.empty();
 }
-void Desktop::freezeTrack(std::optional<mrs::Id> target,bool unfreeze){
+void Desktop::freezeTrack(std::optional<mrs::Id> target,bool unfreeze,juce::Component* anchor){
     if(app.export_active())return;
     if(!target)return;
     const auto store=app.services().projects;const auto expected=app.services().projects->state().revision;
@@ -859,7 +874,8 @@ void Desktop::freezeTrack(std::optional<mrs::Id> target,bool unfreeze){
         modes.addItem(2,"Freeze with inserts");
         modes.addSeparator();
         modes.addItem(3,"Cancel");
-        modes.showMenuAsync(juce::PopupMenu::Options().withMousePosition(),[safe,store,target](int choice){
+        if(!standaloneLive)modes.setLookAndFeel(&theme);
+        modes.showMenuAsync(standaloneLive?juce::PopupMenu::Options().withMousePosition():studioPopupOptions(anchor),[safe,store,target](int choice){
             if(!safe||(choice!=1&&choice!=2))return;
             if(store!=safe->app.services().projects)return;
             safe->startFreeze(*target,choice==2?mrs::FreezeMode::with_inserts:mrs::FreezeMode::instrument_only);
@@ -875,13 +891,13 @@ void Desktop::startFreeze(mrs::Id target,mrs::FreezeMode mode){
     catch(const std::exception& e){message=label(e.what());repaint();return;}
     // The worker renders the immutable plan; finish runs on this control thread
     // in threadComplete, exactly once, also after cancellation or failure.
-    struct Render final:public juce::ThreadWithProgressWindow {
+    struct Render final:public StudioFreezeProgressWindow {
         juce::Component::SafePointer<Desktop> owner;
         std::shared_ptr<mrs::desktop::Application::PreparedInstrumentFreeze> plan;
         std::string error;
         bool completed{};
         Render(Desktop& desktop,std::shared_ptr<mrs::desktop::Application::PreparedInstrumentFreeze> shared,mrs::FreezeMode mode)
-            :juce::ThreadWithProgressWindow(mode==mrs::FreezeMode::with_inserts?"Freezing track and inserts":"Freezing track",true,true),
+            :StudioFreezeProgressWindow(desktop,mode==mrs::FreezeMode::with_inserts?"Freezing track and inserts":"Freezing track"),
              owner(&desktop),plan(std::move(shared)){
             setStatusMessage(mode==mrs::FreezeMode::with_inserts?
                 "Rendering the track through its insert chain, including the release tail...":
@@ -941,7 +957,8 @@ void Desktop::freezeSelection(){
     modes.addSeparator();
     modes.addItem(3,"Cancel");
     juce::Component::SafePointer<Desktop> safe(this);
-    modes.showMenuAsync(juce::PopupMenu::Options().withMousePosition(),[safe,modeTargets=std::move(targets)](int choice){
+    if(!standaloneLive)modes.setLookAndFeel(&theme);
+    modes.showMenuAsync(studioPopupOptions(),[safe,modeTargets=std::move(targets)](int choice){
         if(!safe||(choice!=1&&choice!=2))return;
         const auto mode=choice==2?mrs::FreezeMode::with_inserts:mrs::FreezeMode::instrument_only;
         if(modeTargets.size()==1)safe->startFreeze(modeTargets.front(),mode);
@@ -955,13 +972,13 @@ void Desktop::startFreezeBatch(std::vector<mrs::Id> targets,mrs::FreezeMode mode
     catch(const std::exception& e){message=label(e.what());repaint();return;}
     // One worker renders every staged track in order; finish publishes the
     // whole batch as one Undo entry, or discards it when cancelled.
-    struct Render final:public juce::ThreadWithProgressWindow {
+    struct Render final:public StudioFreezeProgressWindow {
         juce::Component::SafePointer<Desktop> owner;
         std::shared_ptr<mrs::desktop::Application::PreparedFreezeBatch> batch;
         std::string error;
         bool completed{};
         Render(Desktop& desktop,std::shared_ptr<mrs::desktop::Application::PreparedFreezeBatch> shared)
-            :juce::ThreadWithProgressWindow("Freezing selected tracks",true,true),owner(&desktop),batch(std::move(shared)){
+            :StudioFreezeProgressWindow(desktop,"Freezing selected tracks"),owner(&desktop),batch(std::move(shared)){
             setStatusMessage("Rendering selected tracks...");
         }
         void run()override{
@@ -1138,7 +1155,7 @@ void Desktop::showFolderMenu(mrs::Id id,juce::Point<int> position){
     folderPopup.addSubMenu("Link existing Bus",buses,enabled&&!busIds.empty());folderPopup.addItem(5,"Detach Bus (keep routing)",enabled&&folder.bus.has_value());
     folderPopup.addSeparator();folderPopup.addItem(6,"Dissolve folder (keep tracks and routing)",enabled);
     juce::Component::SafePointer<Desktop> safe(this);const auto store=app.services().projects;
-    folderPopup.showMenuAsync(juce::PopupMenu::Options().withTargetScreenArea({position.x,position.y,1,1}),[safe,store,folder,busIds](int choice){if(!safe||!choice||safe->app.services().projects!=store)return;safe->run([&]{
+    folderPopup.showMenuAsync(studioPopupOptions(nullptr,position),[safe,store,folder,busIds](int choice){if(!safe||!choice||safe->app.services().projects!=store)return;safe->run([&]{
         if(choice==1)safe->app.update_track_folder(folder.id,folder.name,!folder.collapsed);
         else if(choice==2)safe->textDialog("Rename track folder",label(folder.name),[safe,store,folder](auto text){if(safe&&safe->app.services().projects==store&&text.trim().isNotEmpty())safe->app.update_track_folder(folder.id,text.trim().toStdString(),folder.collapsed);});
         else if(choice==3)safe->app.move_tracks_to_folder(safe->folderSelection(safe->selectedTrack),folder.id);
@@ -1172,7 +1189,7 @@ juce::PopupMenu Desktop::channelMenu(std::optional<mrs::Id> target){
 }
 void Desktop::showChannelMenu(std::optional<mrs::Id> target,juce::Point<int> position){
     auto channelPopup=channelMenu(target);juce::Component::SafePointer<Desktop> safe(this);const auto store=app.services().projects;std::vector<mrs::Id> folderIds;for(const auto& f:project()->folders)folderIds.push_back(f.id);const auto members=folderSelection(target?target:selectedTrack);
-    channelPopup.showMenuAsync(juce::PopupMenu::Options().withTargetScreenArea({position.x,position.y,1,1}),[safe,target,store,folderIds,members](int choice){if(!safe||!choice||safe->app.services().projects!=store)return;
+    channelPopup.showMenuAsync(studioPopupOptions(nullptr,position),[safe,target,store,folderIds,members](int choice){if(!safe||!choice||safe->app.services().projects!=store)return;
         if(choice==70){safe->textDialog("Group tracks in folder","Tracks",[safe,store,members](auto text){if(safe&&safe->app.services().projects==store&&text.trim().isNotEmpty())safe->app.create_track_folder(text.trim().toStdString(),members);});return;}
         if(choice==71){safe->run([&]{safe->app.move_tracks_to_folder(members,{});});return;}
         if(choice>=2000&&choice<2000+static_cast<int>(folderIds.size())){safe->run([&]{safe->app.move_tracks_to_folder(members,folderIds[static_cast<std::size_t>(choice-2000)]);});return;}
@@ -1816,13 +1833,13 @@ Strip::Strip(Desktop& d,std::optional<mrs::Id> id,bool small,std::optional<mrs::
         if(!target||owner.app.export_active())return;
         const auto id=*target;
         // Frozen channels offer the same affordance as Unfreeze in the menu.
-        if(owner.project()->freeze_for(id))owner.freezeTrack(id,true);else owner.freezeTrack(id,false);
+        if(owner.project()->freeze_for(id))owner.freezeTrack(id,true);else owner.freezeTrack(id,false,&freeze);
     };
     mute.setColour(juce::TextButton::buttonOnColourId,juce::Colour(0xffd94747));solo.setColour(juce::TextButton::buttonOnColourId,juce::Colour(0xffd5b63e));solo.setColour(juce::TextButton::textColourOnId,juce::Colour(0xff212830));
     arm.setColour(juce::TextButton::buttonOnColourId,juce::Colour(0xffd94747));
     arm.setTooltip("Arm recording (enables input monitoring)");monitor.setTooltip("Input monitoring");add.setTooltip("Add insert");
-    input.onClick=[this]{inputMenu();};add.onClick=[this]{owner.insertMenu(target);};
-    for(auto* b:{&instrument,&piano}){addAndMakeVisible(b);b->onClick=[this]{openInstrument();};}
+    input.onClick=[this]{inputMenu();};add.onClick=[this]{owner.insertMenu(target,&add);};
+    for(auto* b:{&instrument,&piano}){addAndMakeVisible(b);b->onClick=[this,b]{openInstrument(b);};}
     instrument.setComponentID("channel-instrument");piano.setComponentID("channel-piano");piano.setTitle("Open instrument");piano.setTooltip("Open or raise this channel's instrument");
     instrument.getProperties().set("stripFont",true);instrument.getProperties().set("flatMixerButton",true);
     // The instrument shortcut uses the same flat mixer chrome in normal mode.
@@ -1830,7 +1847,7 @@ Strip::Strip(Desktop& d,std::optional<mrs::Id> id,bool small,std::optional<mrs::
     colorField.setComponentID("channel-color");colorField.setTitle("Channel color");colorField.setTooltip(mini?"Choose channel color (32 colors)":"Click to choose channel color; double-click to rename");addAndMakeVisible(colorField);colorField.chooseColor=[this]{colorMenu();};
     colorField.getProperties().set("stripFont",true);
     if(!mini)colorField.rename=[this]{beginNameEdit();};
-    output.onClick=[this]{if(target)owner.routeMenu(*target);else owner.textDialog("Master hardware outputs (1,2...)","1,2",[this](auto s){owner.app.set_hardware_output({},mrs::desktop::parse_outputs(s.toStdString()));});};
+    output.onClick=[this]{if(target)owner.routeMenu(*target,&output);else owner.textDialog("Master hardware outputs (1,2...)","1,2",[this](auto s){owner.app.set_hardware_output({},mrs::desktop::parse_outputs(s.toStdString()));});};
     sends.getProperties().set("stripFont",true);sends.getProperties().set("flatMixerButton",true);
     sends.setComponentID("mixer-add-send");sends.setTooltip("Add send; choose destination");sendBody.addAndMakeVisible(sends);
     sends.onClick=[this]{owner.run([&]{if(target)owner.sendsMenu(*target,{},&sends);});};
@@ -2138,12 +2155,12 @@ void Strip::colorMenu(){if(!target||owner.app.recording())return;
     auto palette=std::make_unique<MenuColourPalette>(owner.theme,*color,color,true,true);palette->setName("Channel colors");menu.addCustomItem(10,std::move(palette),nullptr,"Channel colors (32)");
     juce::Component::SafePointer<Strip> safe(this);menu.showMenuAsync(popup(&colorField),[safe,id,store,color](int result){if(!safe||!result||safe->owner.app.services().projects!=store)return;safe->owner.run([&]{safe->owner.app.set_track_color(id,result==1?std::nullopt:std::optional<std::uint32_t>{*color});});});
 }
-void Strip::openInstrument(){if(!target||track().kind!=mrs::TrackKind::instrument)return;
+void Strip::openInstrument(juce::Component* anchor){if(!target||track().kind!=mrs::TrackKind::instrument)return;
     const auto effects=owner.chain(target);if(!effects.empty()){owner.openInsert(target,effects.front().id);return;}
     juce::PopupMenu menu;menu.setLookAndFeel(&owner.theme);for(std::size_t i=0;i<owner.catalog.size();++i)if(owner.catalog[i].instrument.value_or(false))menu.addItem(1+static_cast<int>(i),label(owner.catalog[i].name));
     if(menu.getNumItems()==0)menu.addItem(0,"No instruments scanned — scan the plugin browser",false);
     const auto store=owner.app.services().projects;const auto id=*target;juce::Component::SafePointer<Strip> safe(this);
-    menu.showMenuAsync(popup(&instrument),[safe,store,id](int result){if(safe&&result&&safe->owner.app.services().projects==store&&safe->owner.chain(id).empty())safe->owner.dropPlugin(id,static_cast<std::size_t>(result-1));});
+    menu.showMenuAsync(popup(owner.standaloneLive||!anchor?&instrument:anchor),[safe,store,id](int result){if(safe&&result&&safe->owner.app.services().projects==store&&safe->owner.chain(id).empty())safe->owner.dropPlugin(id,static_cast<std::size_t>(result-1));});
 }
 void Strip::inputMenu(){if(!target)return;
     if(track().kind==mrs::TrackKind::instrument){
@@ -2831,7 +2848,7 @@ void Arrangement::clipMenu(mrs::Id id,juce::Point<int> point){
 #endif
     menu.addItem(1,"Split selected clips (S)",enabled);menu.addItem(2,"Duplicate (D)",enabled);menu.addItem(3,"Merge MIDI clips (G)",enabled&&ids.size()>1);menu.addItem(4,"Delete selected clips",enabled);menu.addItem(5,"Default color",enabled);menu.addItem(6,"Rename selected clips...",enabled);menu.addSeparator();auto palette=std::make_unique<MenuColourPalette>(owner.theme,*color,color,true,owner.assetSkin()!=nullptr);palette->setEnabled(enabled);menu.addCustomItem(10,std::move(palette),nullptr,"Clip colors");
     const auto cut=sampleAt(static_cast<float>(getLocalPoint(nullptr,point).x));juce::Component::SafePointer<Arrangement> safe(this);
-    menu.showMenuAsync(juce::PopupMenu::Options().withTargetScreenArea({point.x,point.y,1,1}),[safe,store,ids,color,cut,id](int result){if(!safe||!result)return;safe->owner.run([&]{if(store!=safe->owner.app.services().projects)throw std::runtime_error("Project changed; reopen clip menu");
+    menu.showMenuAsync(studioPopupOptions(nullptr,point),[safe,store,ids,color,cut,id](int result){if(!safe||!result)return;safe->owner.run([&]{if(store!=safe->owner.app.services().projects)throw std::runtime_error("Project changed; reopen clip menu");
 #ifdef MRS_HAS_ARA
         if(result>=300){safe->owner.araChoice(id,result);return;}
 #endif
@@ -2970,7 +2987,7 @@ void Arrangement::mouseUp(const juce::MouseEvent& e){
     if(transcriptionDrop&&drag&&dragTrack){
         const auto clip=drag->id;const auto baseline=dragGroup.front();auto placement=transcriptionRange(clip);placement.target_track=dragTrack;placement.position=sampleAt(e.position.x);
         const auto p=owner.project();const auto row=trackAt(e.position.y);const bool valid=e.x>=left&&row>=0&&row<static_cast<int>(p->tracks.size())&&p->tracks[static_cast<std::size_t>(row)].id==*dragTrack;
-        cancelGesture();if(valid)owner.run([&]{const auto current=std::find_if(p->clips.begin(),p->clips.end(),[&](const auto& c){return c.id==clip;});if(current==p->clips.end()||*current!=baseline)throw std::runtime_error("Source clip changed; retry conversion");showTranscription(owner,clip,placement);});return;
+        cancelGesture();if(valid)owner.run([&]{const auto current=std::find_if(p->clips.begin(),p->clips.end(),[&](const auto& c){return c.id==clip;});if(current==p->clips.end()||*current!=baseline)throw std::runtime_error("Source clip changed; retry conversion");showTranscription(owner,clip,placement,e.getScreenPosition());});return;
     }
 #endif
 
@@ -3352,7 +3369,8 @@ void browserDialogSmoke(Desktop& owner){
         StudioAlertWindow dialog(owner,"MR Studio / project name","",juce::MessageBoxIconType::NoIcon);
         dialog.addTextEditor("value",juce::String::fromUTF8("Название проекта"));dialog.addButton("OK",1,juce::KeyPress(juce::KeyPress::returnKey));dialog.addButton("Cancel",0,juce::KeyPress(juce::KeyPress::escapeKey));
         check(dialog.getTextEditorContents("value")==juce::String::fromUTF8("Название проекта"),"P4 dialog preserves Unicode input");
-        check(dialog.getLookAndFeel().findColour(juce::AlertWindow::backgroundColourId)==DesignTokens::target().colour(ColourRole::window),"P4 dialog scoped palette");
+        check(dialog.getLookAndFeel().findColour(juce::AlertWindow::backgroundColourId)==juce::Colour(studioDialogBackground),"P4 dialog scoped Slate palette (#481)");
+        check(dialog.getLookAndFeel().getAlertWindowMessageFont().getHeight()==HomeDesign::projectPathFont().getHeight(),"Dialog typography matches Studio menu");
         save(dialog,"p4-dialog.png");
     }
     owner.browser->showFiles(false);check(*owner.project()==before,"P4 visuals do not edit project");
@@ -3430,12 +3448,12 @@ void Desktop::dropPlugin(std::optional<mrs::Id> target,std::size_t i,std::option
     alert->addButton("Replace",1,juce::KeyPress(juce::KeyPress::returnKey));alert->addButton("Do not touch",0,juce::KeyPress(juce::KeyPress::escapeKey));
     alert->enterModalState(true,juce::ModalCallbackFunction::create([safe,store,revision,target,i,descriptor](int result){if(result==1&&safe&&safe->app.services().projects==store&&store->state().revision==revision&&i<safe->catalog.size()&&safe->catalog[i]==descriptor)safe->run([&]{safe->replaceInstrument(*target,i);});}),true);
 });}
-void Desktop::routeMenu(mrs::Id id){juce::PopupMenu m;m.setLookAndFeel(&theme);auto p=project();
+void Desktop::routeMenu(mrs::Id id,juce::Component* anchor){juce::PopupMenu m;m.setLookAndFeel(&theme);auto p=project();
     const auto source=std::find_if(p->tracks.begin(),p->tracks.end(),[&](const auto& t){return t.id==id;});if(source==p->tracks.end())return;
     m.addItem(1,"Master",true,!source->output&&source->hardware_outputs.empty());
     for(std::size_t i=0;i<p->tracks.size();++i)if(p->tracks[i].kind==mrs::TrackKind::bus&&p->tracks[i].id!=id)m.addItem(10+static_cast<int>(i),label(p->tracks[i].name),true,source->output==p->tracks[i].id);
     m.addItem(2,"Hardware outputs...",true,!source->hardware_outputs.empty());
-    juce::Component::SafePointer<Desktop> safe(this);m.showMenuAsync(popup(this),[safe,id,p](int n){if(!safe||!n)return;safe->run([&]{if(n==2)safe->textDialog("Hardware outputs (1,2...)","1,2",[safe,id](auto s){if(safe)safe->app.set_hardware_output(id,mrs::desktop::parse_outputs(s.toStdString()));});else safe->app.set_track_output(id,n==1?std::optional<mrs::Id>{}:p->tracks[static_cast<std::size_t>(n-10)].id);});});}
+    juce::Component::SafePointer<Desktop> safe(this);m.showMenuAsync(standaloneLive?popup(this):studioPopupOptions(anchor),[safe,id,p](int n){if(!safe||!n)return;safe->run([&]{if(n==2)safe->textDialog("Hardware outputs (1,2...)","1,2",[safe,id](auto s){if(safe)safe->app.set_hardware_output(id,mrs::desktop::parse_outputs(s.toStdString()));});else safe->app.set_track_output(id,n==1?std::optional<mrs::Id>{}:p->tracks[static_cast<std::size_t>(n-10)].id);});});}
 juce::PopupMenu Desktop::sendMenu(mrs::Id id,std::optional<mrs::Id> bus,std::vector<mrs::Id>& choices) const{
     juce::PopupMenu options;choices.clear();const auto p=project();const auto source=std::find_if(p->tracks.begin(),p->tracks.end(),[&](const auto& t){return t.id==id;});if(source==p->tracks.end())return options;
     const auto selected=std::find_if(source->sends.begin(),source->sends.end(),[&](const auto& s){return bus&&s.bus==*bus;});if(bus&&selected==source->sends.end())return options;
@@ -3468,7 +3486,7 @@ void Desktop::applySendChoice(mrs::Id id,std::optional<mrs::Id> bus,int choice,c
 void Desktop::sendsMenu(mrs::Id id,std::optional<mrs::Id> bus,juce::Component* anchor){
     std::vector<mrs::Id> choices;auto options=sendMenu(id,bus,choices);options.setLookAndFeel(&theme);
     const auto store=app.services().projects;juce::Component::SafePointer<Desktop> safe(this);
-    options.showMenuAsync(popup(anchor?anchor:this),[safe,store,id,bus,choices](int choice){if(safe&&safe->app.services().projects==store)safe->run([&]{safe->applySendChoice(id,bus,choice,choices);});});
+    options.showMenuAsync(standaloneLive?popup(anchor?anchor:this):studioPopupOptions(anchor),[safe,store,id,bus,choices](int choice){if(safe&&safe->app.services().projects==store)safe->run([&]{safe->applySendChoice(id,bus,choice,choices);});});
 }
 }
 
@@ -4047,7 +4065,7 @@ void ui::Desktop::showExportAudio(bool forLive){
     exportWindow.reset();
     auto* content=new ExportAudioPanel(*this,forLive);
     exportWindow=std::make_unique<EditorWindow>(forLive?"Export to MR Live":"Export Audio",content,false);
-    exportWindow->setLookAndFeel(&theme);exportWindow->setResizable(true,false);exportWindow->setResizeLimits(forLive?600:520,forLive?610:570,1000,900);
+    exportWindow->setLookAndFeel(&theme);exportWindow->setResizable(true,false);exportWindow->setResizeLimits(forLive?600:520,forLive?610:530,1000,900);
     exportWindow->setOwner(*this);exportWindow->getProperties().set("mrs-hide-on-close",false);
     exportWindow->onClose=[content]{content->requestClose();};
     exportWindow->setVisible(true);applyGraphiteWindowCaption(*exportWindow);exportWindow->enterModalState(true,nullptr,false);

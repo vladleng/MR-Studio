@@ -99,7 +99,7 @@ public:
     // Freeze/unfreeze tracks with a cancellable progress window. The Freeze
     // selection is prepared and rendered as a batch; publish commits it as one
     // Undo entry, cancellation discards every staged render.
-    void freezeTrack(std::optional<mrs::Id>,bool unfreeze);
+    void freezeTrack(std::optional<mrs::Id>,bool unfreeze,juce::Component* anchor=nullptr);
     // Freeze every selected track that supports it, asking one mode for the batch.
     void freezeSelection();
     // Renders the instrument alone or through its pre-fader insert chain.
@@ -436,7 +436,7 @@ public:
     std::vector<mrs::Clip> recordingPreview;
     std::vector<mrs::desktop::AudioRecordingPreview> audioRecordingPreview;
     void updateRecordingPreview();
-    void insertMenu(std::optional<mrs::Id>);
+    void insertMenu(std::optional<mrs::Id>,juce::Component* anchor=nullptr);
     void insertContextMenu(std::optional<mrs::Id>,mrs::Id,juce::Point<int>);
     void applyInsertChoice(std::optional<mrs::Id>,mrs::Id,int);
     void openInsert(std::optional<mrs::Id>,mrs::Id);
@@ -451,6 +451,7 @@ public:
     std::future<std::vector<AraCandidate>> araScanner;
     std::shared_ptr<std::atomic<bool>> araScanCancel{std::make_shared<std::atomic<bool>>(false)};
     std::optional<mrs::Id> araScanClip;
+    juce::Point<int> araScanPopupPoint;
     std::shared_ptr<mrs::IProjectStore> araScanStore;
     std::shared_ptr<mrs::IProjectStore> araPreparationStore;
     std::uint64_t araPreparationModel{},araPreparationContent{};
@@ -501,7 +502,7 @@ public:
     void addInstrument(std::size_t);
     void dropPlugin(std::optional<mrs::Id>,std::size_t,std::optional<std::size_t> position={});
     void replaceInstrument(mrs::Id,std::size_t);
-    void routeMenu(mrs::Id);
+    void routeMenu(mrs::Id,juce::Component* anchor=nullptr);
     void sendsMenu(mrs::Id,std::optional<mrs::Id> bus={},juce::Component* anchor=nullptr);
     juce::PopupMenu sendMenu(mrs::Id,std::optional<mrs::Id>,std::vector<mrs::Id>&) const;
     void applySendChoice(mrs::Id,std::optional<mrs::Id>,int,const std::vector<mrs::Id>&);
@@ -689,7 +690,7 @@ private:
     mutable std::shared_ptr<const mrs::Project> trackSnapshot;
     mrs::Track::Mix adjusted(bool,double) const;
     void preview(bool,double);void commit(bool,double);
-    void inputMenu();void insertList();void colorMenu();void openInstrument();
+    void inputMenu();void insertList();void colorMenu();void openInstrument(juce::Component* anchor=nullptr);
     void syncFolderPresentation();
     juce::TextButton folderToggle,folderMenuButton{"..."};
     std::unique_ptr<juce::Drawable> folderIcon;

@@ -274,7 +274,7 @@ void Desktop::scanAra(mrs::Id clip,std::optional<juce::File> file) {
     if(file)modules={file->getFullPathName().toStdString()};
     const auto root=juce::File::getSpecialLocation(juce::File::globalApplicationsDirectory).getChildFile("Common Files/VST3").getFullPathName().toStdString();
     const auto helper=fsPath(juce::File::getSpecialLocation(juce::File::currentExecutableFile).getSiblingFile("mrs_ara_scan.exe"));
-    araScanCancel=std::make_shared<std::atomic<bool>>(false);const auto cancel=araScanCancel;araScanClip=clip;araScanStore=app.services().projects;araScanSingle=file.has_value();
+    araScanCancel=std::make_shared<std::atomic<bool>>(false);const auto cancel=araScanCancel;araScanClip=clip;araScanPopupPoint=juce::Desktop::getMousePosition();araScanStore=app.services().projects;araScanSingle=file.has_value();
     message="Discovering ARA plugins... (reopen menu to cancel)";
     araScanner=std::async(std::launch::async,[modules=std::move(modules),root,helper,cancel,search=!file]() mutable {
         if(search){std::error_code ec;for(std::filesystem::recursive_directory_iterator i(root,std::filesystem::directory_options::skip_permission_denied,ec),end;i!=end&&!ec&&!cancel->load();i.increment(ec)){
@@ -301,7 +301,7 @@ void Desktop::pollAra() {
             if(std::none_of(araCatalog.begin(),araCatalog.end(),[&](const auto& c){return c.module==plugin.path&&c.capability.class_id==plugin.class_id&&c.capability.status==mrs::ara::CapabilityStatus::available;}))throw std::runtime_error("This VST3 plugin does not provide a compatible ARA 2 class");
             applyAraDrop(*pendingDrop);
         });return;}
-        if(araScanStore==app.services().projects&&araScanClip){const auto p=project();if(std::any_of(p->clips.begin(),p->clips.end(),[&](const auto& c){return c.id==*araScanClip;})){juce::PopupMenu popupMenu;addAraMenus(popupMenu,*araScanClip);popupMenu.setLookAndFeel(&theme);juce::Component::SafePointer<Desktop> safe(this);const auto id=*araScanClip;const auto expected=araScanStore;popupMenu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this),[safe,id,expected](int n){if(safe&&n&&safe->app.services().projects==expected)safe->run([&]{safe->araChoice(id,n);});});}}}
+        if(araScanStore==app.services().projects&&araScanClip){const auto p=project();if(std::any_of(p->clips.begin(),p->clips.end(),[&](const auto& c){return c.id==*araScanClip;})){juce::PopupMenu popupMenu;addAraMenus(popupMenu,*araScanClip);popupMenu.setLookAndFeel(&theme);juce::Component::SafePointer<Desktop> safe(this);const auto id=*araScanClip;const auto expected=araScanStore;popupMenu.showMenuAsync(studioPopupOptions(nullptr,araScanPopupPoint),[safe,id,expected](int n){if(safe&&n&&safe->app.services().projects==expected)safe->run([&]{safe->araChoice(id,n);});});}}}
 }
 void Desktop::prepareAraWhenIdle(double now,bool interacting) {
     const auto pending=app.ara_pending_revision();

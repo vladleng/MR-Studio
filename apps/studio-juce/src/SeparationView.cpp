@@ -26,13 +26,16 @@ class SeparationPanel final:public juce::Component,private juce::Timer {
 public:
     SeparationPanel(Desktop& owner,std::optional<mrs::Id> clip,std::shared_ptr<ModelManager> manager,std::shared_ptr<ProjectJob> job)
         :owner_(owner),source_(std::move(clip)),manager_(std::move(manager)),job_(std::move(job)),progress_(progressValue_){
+        configureStudioDialogPanel(*this);configureStudioDialogPrimary(start_);configureStudioDialogPrimary(place_);
         title_.setText("Separate into Stems",juce::dontSendNotification);
         mode_.setText("Local CPU - outputs depend on the selected model",juce::dontSendNotification);
         help_.setText("Uses the original mono/stereo WAV range. Track processing is not rendered.\nReset Time / Pitch and detach ARA before separating this clip.",juce::dontSendNotification);
-        resultsTitle_.setText("Hidden results in this project - tracks are optional",juce::dontSendNotification);
+        resultsTitle_.setText("Project results · hidden assets",juce::dontSendNotification);
         footer_.setText("Save the project to persist results. Undo/Redo keeps the same files.",juce::dontSendNotification);
         for(auto* label:{&title_,&sourceInfo_,&mode_,&help_,&status_,&resultsTitle_,&resultInfo_,&footer_,&timing_}){addAndMakeVisible(label);label->setColour(juce::Label::textColourId,owner_.theme.role(ColourRole::text,primaryText));label->setMinimumHorizontalScale(1.0f);}
-        for(auto* label:{&help_,&footer_})label->setColour(juce::Label::textColourId,owner_.theme.role(ColourRole::muted,secondaryText));
+        for(auto* label:{&sourceInfo_,&mode_,&status_,&resultInfo_,&timing_,&resultsTitle_,&stemsTitle_})configureStudioDialogLabel(*label);
+        configureStudioDialogLabel(title_,StudioDialogText::heading);
+        for(auto* label:{&help_,&footer_,&mode_,&timing_})configureStudioDialogLabel(*label,StudioDialogText::secondary);
         for(const auto& model:manager_->status().models)models_.addItem(model.record.title,models_.getNumItems()+1);
         addAndMakeVisible(timing_);timing_.setTitle("Operation elapsed time and configured CPU threads");
         addAndMakeVisible(stemsTitle_);stemsTitle_.setText("Outputs to keep",juce::dontSendNotification);addAndMakeVisible(stemsViewport_);stemsViewport_.setViewedComponent(&stemsBody_,false);stemsViewport_.setScrollBarsShown(true,false);
@@ -47,22 +50,22 @@ public:
         remove_.onClick=[this]{invoke([&]{const auto result=selectedResult();ensure(result.has_value(),"Select a result");owner_.app.remove_separation(result->id);owner_.refresh();message_="Result removed. Placed clips and Undo media were preserved.";});};
         details_.setMultiLine(true);details_.setReadOnly(true);details_.setCaretVisible(false);details_.setScrollbarsShown(true);details_.setTitle("Separation diagnostics and result provenance");addChildComponent(details_);
         addAndMakeVisible(detailsButton_);detailsButton_.setButtonText("Show diagnostics");detailsButton_.setTitle("Show or hide separation diagnostics");detailsButton_.setExplicitFocusOrder(7);
-        detailsButton_.onClick=[this]{details_.setVisible(!details_.isVisible());detailsButton_.setButtonText(details_.isVisible()?"Hide diagnostics":"Show diagnostics");update();};
-        addAndMakeVisible(progress_);progress_.setColour(juce::ProgressBar::foregroundColourId,owner_.theme.role(ColourRole::focus,accent));progress_.setTitle("Completed processing chunks");
-        setSize(960,920);manager_->refreshIfNeeded();startTimerHz(8);tick();
+        detailsButton_.onClick=[this]{const bool expand=!details_.isVisible();if(expand)collapsedHeight_=getHeight();details_.setVisible(expand);detailsButton_.setButtonText(expand?"Hide diagnostics":"Show diagnostics");const int h=expand?juce::jmax(getHeight(),710):juce::jmax(550,collapsedHeight_);if(auto* window=findParentComponentOfClass<juce::DocumentWindow>()){window->setContentComponentSize(getWidth(),h);if(auto* display=juce::Desktop::getInstance().getDisplays().getDisplayForRect(window->getBounds()))window->setBounds(window->getBounds().constrainedWithin(display->userBounds.toNearestInt()));}else setSize(getWidth(),h);resized();update();};
+        addAndMakeVisible(progress_);configureStudioProgressBar(progress_);progress_.setTitle("Completed processing chunks");
+        setSize(680,550);manager_->refreshIfNeeded();startTimerHz(8);tick();
     }
     ~SeparationPanel()override{stopTimer();job_->cancel();}
     void setSource(std::optional<mrs::Id> clip){if(job_->status().state!=State::running){source_=std::move(clip);message_.clear();update();}}
-    void paint(juce::Graphics& g)override{g.fillAll(owner_.theme.role(ColourRole::window,panel));g.setColour(owner_.theme.role(ColourRole::panel,contentSurface));g.fillRoundedRectangle(16.0f,92.0f,static_cast<float>(getWidth()-32),112.0f,6.0f);}
+    void paint(juce::Graphics& g)override{g.fillAll(juce::Colour(studioDialogBackground));const int w=getWidth();drawStudioDialogSection(g,{12,72,w-24,96});drawStudioDialogSection(g,{12,174,w-24,84});drawStudioDialogSection(g,{12,264,w-24,104});drawStudioDialogSection(g,{12,374,w-24,126});}
     void resized()override{
-        const auto w=getWidth();title_.setBounds(24,12,w-48,28);sourceInfo_.setBounds(24,48,w-48,40);mode_.setBounds(24,96,w-48,24);
-        models_.setBounds(24,128,w-280,28);managerButton_.setBounds(w-240,128,216,28);help_.setBounds(24,160,w-48,40);
-        stemsTitle_.setBounds(24,208,w-240,24);selectAll_.setBounds(w-200,208,80,24);selectNone_.setBounds(w-112,208,88,24);stemsViewport_.setBounds(24,236,w-48,112);layoutStems();
-        start_.setBounds(24,368,192,32);cancel_.setBounds(228,368,160,32);progress_.setBounds(408,372,w-432,24);status_.setBounds(24,408,w-48,40);
-        timing_.setBounds(24,448,w-48,24);
-        resultsTitle_.setBounds(24,484,w-48,24);results_.setBounds(24,516,w-48,28);resultInfo_.setBounds(24,552,w-48,40);
-        place_.setBounds(24,604,248,32);verify_.setBounds(284,604,136,32);remove_.setBounds(432,604,160,32);
-        detailsButton_.setBounds(24,652,216,28);details_.setBounds(24,688,w-48,juce::jmax(40,getHeight()-744));footer_.setBounds(24,getHeight()-44,w-48,28);
+        const auto w=getWidth();title_.setBounds(16,6,w-32,28);sourceInfo_.setBounds(16,36,w-32,32);mode_.setBounds(20,76,w-40,22);
+        models_.setBounds(20,100,w-198,28);managerButton_.setBounds(w-170,100,150,28);help_.setBounds(20,130,w-40,34);
+        stemsTitle_.setBounds(20,178,w-164,24);selectAll_.setBounds(w-140,178,54,24);selectNone_.setBounds(w-80,178,60,24);stemsViewport_.setBounds(20,206,w-40,48);layoutStems();
+        start_.setBounds(20,270,144,28);cancel_.setBounds(172,270,140,28);timing_.setBounds(320,270,w-340,28);
+        progress_.setBounds(20,306,w-40,12);status_.setBounds(20,322,w-40,40);
+        resultsTitle_.setBounds(20,376,w-40,24);results_.setBounds(20,402,w-40,26);resultInfo_.setBounds(20,430,w-40,34);
+        place_.setBounds(20,466,202,28);verify_.setBounds(230,466,118,28);remove_.setBounds(356,466,128,28);
+        detailsButton_.setBounds(16,510,166,28);footer_.setBounds(190,506,w-206,38);details_.setBounds(16,550,w-32,juce::jmax(0,getHeight()-562));
     }
     bool keyPressed(const juce::KeyPress& key)override{if(key==juce::KeyPress::escapeKey){job_->cancel();return true;}return false;}
 private:
@@ -114,7 +117,7 @@ private:
     }
     juce::StringArray stemSelection()const{juce::StringArray selected;for(const auto& button:stemButtons_)if(button->getToggleState())selected.add(button->getButtonText());return selected;}
     void setStemSelection(bool enabled){for(auto& button:stemButtons_)button->setToggleState(enabled,juce::dontSendNotification);update();}
-    void layoutStems(){const int width=juce::jmax(1,stemsViewport_.getWidth()-16),column=width/3;stemsBody_.setSize(width,static_cast<int>((stemButtons_.size()+2)/3)*28);for(std::size_t i=0;i<stemButtons_.size();++i)stemButtons_[i]->setBounds(static_cast<int>(i%3)*column,static_cast<int>(i/3)*28,column,26);}
+    void layoutStems(){const int width=juce::jmax(1,stemsViewport_.getWidth()-16),column=width/3;stemsBody_.setSize(width,static_cast<int>((stemButtons_.size()+2)/3)*24);for(std::size_t i=0;i<stemButtons_.size();++i)stemButtons_[i]->setBounds(static_cast<int>(i%3)*column,static_cast<int>(i/3)*24,column,24);}
     void showStems(const ModelRecord& model){if(selectionModel_==model.id)return;selectionModel_=model.id;stemButtons_.clear();for(const auto& role:model.stems){auto button=std::make_unique<juce::ToggleButton>(role);button->setTitle("Keep "+role);button->setToggleState(model.defaultStems.contains(role),juce::dontSendNotification);button->onClick=[this]{update();};stemsBody_.addAndMakeVisible(*button);stemButtons_.push_back(std::move(button));}layoutStems();}
     void update(){update(job_->status());}
     void update(const Status& state){
@@ -163,13 +166,13 @@ private:
     std::shared_ptr<mrs::IProjectStore> activeStore_;std::filesystem::path activePath_;std::optional<mrs::Clip> expected_;bool placeWhenReady_{};
     std::vector<mrs::Id> resultIds_;juce::String message_;
     juce::Label title_,sourceInfo_,mode_,help_,status_,resultsTitle_,resultInfo_,footer_;juce::ComboBox models_,results_;
-    juce::Label timing_;
+    juce::Label timing_;int collapsedHeight_{550};
     juce::Label stemsTitle_;juce::Viewport stemsViewport_;juce::Component stemsBody_;std::vector<std::unique_ptr<juce::ToggleButton>> stemButtons_;juce::String selectionModel_;juce::TextButton selectAll_,selectNone_;
     juce::TextButton managerButton_,start_,cancel_,place_,verify_,remove_,detailsButton_;juce::TextEditor details_;double progressValue_{-1};juce::ProgressBar progress_;
 };
 class SeparationWindow final:public juce::DocumentWindow {
 public:
-    SeparationWindow(Desktop& owner,std::optional<mrs::Id> source,std::shared_ptr<ModelManager> manager,std::shared_ptr<ProjectJob> job):DocumentWindow("Separate into Stems",juce::Colour(panel),closeButton),owner_(owner){setUsingNativeTitleBar(true);setLookAndFeel(&owner.theme);setContentOwned(new SeparationPanel(owner,std::move(source),std::move(manager),std::move(job)),true);setResizable(true,false);setResizeLimits(800,820,1280,1200);centreAroundComponent(&owner,960,920);setVisible(true);applyGraphiteWindowCaption(*this);}
+    SeparationWindow(Desktop& owner,std::optional<mrs::Id> source,std::shared_ptr<ModelManager> manager,std::shared_ptr<ProjectJob> job):DocumentWindow("Separate into Stems",juce::Colour(panel),closeButton),owner_(owner){setUsingNativeTitleBar(true);setLookAndFeel(&owner.theme);setContentOwned(new SeparationPanel(owner,std::move(source),std::move(manager),std::move(job)),true);setResizable(true,false);setResizeLimits(640,550,1280,1200);centreAroundComponent(&owner,getWidth(),getHeight());setVisible(true);applyGraphiteWindowCaption(*this);}
     ~SeparationWindow()override{setLookAndFeel(nullptr);}
     void closeButtonPressed()override{owner_.separationWindow.reset();}
 private:Desktop& owner_;
@@ -202,6 +205,10 @@ void separationProjectSmoke(){
     };
     auto job=std::make_shared<ProjectJob>(manager,processor);showSeparation(owner,clip.id,manager,job);auto* panelView=dynamic_cast<SeparationPanel*>(owner.separationWindow->getContentComponent());ensure(panelView!=nullptr,"Separation window");
     ensure(!panelView->details_.isVisible(),"Diagnostics must start collapsed");
+    ensure(panelView->getWidth()<=700&&panelView->getHeight()<=580,"Compact separation window at actual opening (#481)");
+    ensure(isStudioDialogControl(panelView->start_)&&static_cast<bool>(panelView->start_.getProperties()["mrStudioDialogPrimary"]),"Separation primary action uses dialog style");
+    {const auto image=panelView->createComponentSnapshot(panelView->getLocalBounds(),true,1.f);auto stream=juce::File::getCurrentWorkingDirectory().getChildFile("separation-project-compact-open.png").createOutputStream();ensure(stream&&juce::PNGImageFormat().writeImageToStream(image,*stream),"Actual compact separation screenshot");}
+    const auto compactHeight=panelView->getHeight();panelView->detailsButton_.onClick();ensure(panelView->details_.isVisible()&&panelView->getHeight()>compactHeight&&panelView->details_.getHeight()>=80,"Expand diagnostics only on demand");panelView->detailsButton_.onClick();ensure(!panelView->details_.isVisible()&&panelView->getHeight()==compactHeight,"Collapse diagnostics restores compact height");
     const auto revision=owner.app.services().projects->state().revision;
     const auto cpuPreference=[&](){
         owner.openPreferences("Audio Separation");
@@ -246,7 +253,7 @@ void separationProjectSmoke(){
     cpu->setSelectedId(2,juce::dontSendNotification);cpu->onChange();owner.preferencesWindow->setVisible(false);
     ensure(panelView->sourceInfo_.getText().contains("Duration: 0.100 s"),"Exact trimmed clip duration");
     ensure(owner.project()->separation_results.size()==1&&owner.project()->tracks.size()==1&&owner.project()->clips.front()==clip,"Hidden result/default source integrity");
-    for(const auto size:{juce::Point<int>{800,820},juce::Point<int>{960,920},juce::Point<int>{1280,1200}}){panelView->setSize(size.x,size.y);for(auto* component:panelView->getChildren())if(component->isVisible())ensure(panelView->getLocalBounds().contains(component->getBounds()),"Separation control bounds");for(float scale:{1.f,1.25f,1.5f,2.f}){const auto image=panelView->createComponentSnapshot(panelView->getLocalBounds(),true,scale);const auto name="separation-project-"+juce::String(size.x)+"x"+juce::String(size.y)+"-"+juce::String(juce::roundToInt(scale*100))+".png";auto out=juce::File::getCurrentWorkingDirectory().getChildFile(name).createOutputStream();ensure(out&&juce::PNGImageFormat().writeImageToStream(image,*out),"Separation GUI snapshot");}}
+    for(const auto size:{juce::Point<int>{640,550},juce::Point<int>{680,550},juce::Point<int>{800,720},juce::Point<int>{840,740},juce::Point<int>{800,820},juce::Point<int>{960,920},juce::Point<int>{1280,1200}}){panelView->setSize(size.x,size.y);for(auto* component:panelView->getChildren())if(component->isVisible())ensure(panelView->getLocalBounds().contains(component->getBounds()),"Separation control bounds");for(float scale:{1.f,1.25f,1.5f,2.f}){const auto image=panelView->createComponentSnapshot(panelView->getLocalBounds(),true,scale);const auto name="separation-project-"+juce::String(size.x)+"x"+juce::String(size.y)+"-"+juce::String(juce::roundToInt(scale*100))+".png";auto out=juce::File::getCurrentWorkingDirectory().getChildFile(name).createOutputStream();ensure(out&&juce::PNGImageFormat().writeImageToStream(image,*out),"Separation GUI snapshot");}}
     Status counted{State::running,{},"inference",{},"cpu"};counted.cpuThreads=8;counted.elapsedSeconds=1.25;counted.cpuCapability="AVX2 (fixture)";counted.completed=5;counted.total=10;counted.currentPass=1;counted.passes=1;panelView->update(counted);
     ensure(panelView->timing_.getText().contains("1.25 s")&&panelView->timing_.getText().contains("8 CPU threads")&&!panelView->timing_.getText().contains("AVX2"),"Primary UI shows timing/threads without debugging details");
     ensure(panelView->progressValue_==0.5&&panelView->status_.getText().contains("chunks 5/10"),"Chunk progress GUI binding");
