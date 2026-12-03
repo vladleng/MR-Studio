@@ -27,7 +27,7 @@ void Desktop::setAssetDesign(bool enabled){
     auto retiringTheme=std::move(assetTheme);
     if(enabled)assetTheme=std::move(retiringTheme);
     for(auto& s:mixer)s->applyAssetDesign();for(auto& s:mixerFolders)s->applyAssetDesign();if(master)master->applyAssetDesign();
-    if(arrangement)for(auto& s:arrangement->rows)s->applyAssetDesign();
+    if(arrangement){arrangement->rowsBody.setLookAndFeel(assetLookAndFeel());for(auto& s:arrangement->rows)s->applyAssetDesign();}
     if(browser)browser->applyAssetDesign();
     if(!enabled)retiringTheme.reset();
     resized();repaint();

@@ -196,12 +196,13 @@ void assetDesignSmoke(){
         auto profiles=json.getProperty("profiles",{});
         auto visual=juce::JSON::parse(R"json({"preset":"precision","trackHeight":7,"fillHeight":5,"thumbWidth":11,"thumbHeight":18,"radius":2,"trackColor":"#192333","fillColor":"#6FA9FF","thumbColor":"#DAE5F4","scaleColor":"#A9BFDC","scaleVisible":true})json");
         require(TrackHeaderFaderVisual::parse(visual).has_value(),"Valid resolved skin");
-        for(const auto* profile:{"compact","medium","expanded"}){
-            auto elements=profiles.getProperty(profile,{}).getProperty("elements",{});
-            auto* list=elements.getArray();require(list!=nullptr,"Profile elements");
-            for(auto& node:*list)if(node.getProperty("id",{}).toString()==juce::String(profile)+"-gain")
-                node.getDynamicObject()->setProperty("faderVisual",visual);
-        }
+        for(const auto& group:{profiles,json.getProperty("trackTypes",{}).getProperty("instrument",{})})
+            for(const auto* profile:{"compact","medium","expanded"}){
+                auto elements=group.getProperty(profile,{}).getProperty("elements",{});
+                auto* list=elements.getArray();require(list!=nullptr,"Profile elements");
+                for(auto& node:*list)if(node.getProperty("id",{}).toString()==juce::String(profile)+"-gain")
+                    node.getDynamicObject()->setProperty("faderVisual",visual);
+            }
         const auto serialized=juce::JSON::toString(json);
         juce::String error;auto parsed=TrackHeaderLayout::parse(serialized,error);
         require(parsed.has_value(),"Native layout parses resolved skin");

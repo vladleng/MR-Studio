@@ -2323,6 +2323,12 @@ public:
         setComponentID("track-folder-"+label(folder.id.value));setTitle(label(folder.name));setWantsKeyboardFocus(true);
         gain.setComponentID("folder-gain");pan.setComponentID("folder-pan");
         mute.setComponentID("folder-mute");solo.setComponentID("folder-solo");
+        for(auto* button:{&mute,&solo}){
+            button->getProperties().set("stripFont",true);
+            button->getProperties().set("mrConceptChannel",true);
+            button->getProperties().set("mrChannelPlate",true);
+            button->getProperties().set("mrConceptIcon",button==&mute?"button_mute":"button_solo");
+        }
         gain.value=60./72.;gain.getProperties().set("mrConceptGain",true);pan.value=.5;pan.rotary=true;
         for(auto* c:{static_cast<juce::Component*>(&gain),static_cast<juce::Component*>(&pan),static_cast<juce::Component*>(&mute),static_cast<juce::Component*>(&solo)}){
             addChildComponent(*c);c->setEnabled(false);c->setWantsKeyboardFocus(false);c->setInterceptsMouseClicks(false,false);
