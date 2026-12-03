@@ -4,12 +4,14 @@ on:
     branches: [main]
     paths:
       - 'tools/design-lab/**'
+      - 'tools/design-cloud/**'
       - 'assets/ui/mr-uds/**'
       - '.github/workflows/design-lab-pages.yml'
   push:
     branches: [main]
     paths:
       - 'tools/design-lab/**'
+      - 'tools/design-cloud/**'
       - 'assets/ui/mr-uds/**'
       - '.github/workflows/design-lab-pages.yml'
   workflow_dispatch:
@@ -36,13 +38,18 @@ jobs:
           node --input-type=module --check < tools/design-lab/app.js
           node --check tools/design-lab/components.mjs
           node --input-type=module --check < tools/design-lab/icons.js
+      - name: Validate cloud save contract
+        run: node --test tools/design-cloud/*.test.mjs
       - name: Prepare allowlisted Pages snapshot
+        env:
+          DESIGN_CLOUD_SAVE_URL: ${{ github.ref == 'refs/heads/main' && vars.DESIGN_CLOUD_SAVE_URL || '' }}
         run: |
           python3 tools/design-lab/prepare_pages.py --source . --legacy legacy-pages --output pages-site --revision "$GITHUB_SHA"
       - name: Browser scrolling regression
         run: |
           python3 -m pip install --user playwright==1.51.0
           python3 tools/design-lab/scroll-smoke.py pages-site
+          python3 tools/design-lab/cloud-save-smoke.py pages-site
       - name: Upload browser preview for PR acceptance
         if: github.event_name == 'pull_request'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

@@ -2,6 +2,8 @@
 // Assets are referenced from ../../assets/ui/mr-uds; never copied or inlined.
 const ROOT = new URL('../../assets/ui/mr-uds/', import.meta.url);
 import {normalizeLayout,baselineKey,validAssetPath,minElementWidth,normalizeFaderVisual,FADER_NUMBERS,FADER_COLORS} from './layout-model.mjs';
+import {layoutDigest} from './cloud-layout.mjs';
+import {cloudConfig, cloudSaveClient} from './cloud-save.mjs';
 const LEGACY_STORE = 'mr-design-lab.track-panel.v1';
 const MODES = ['compact', 'medium', 'expanded'];
 // Layout units are Strip logical pixels; Arrangement track height is Strip height + 2.
@@ -17,6 +19,23 @@ const properties = $('properties-form');
 // No handwritten baseline: the same approved JSON is bundled by the native app.
 let baseline, baselineSource, STORE;
 let faderPresets=[], lastSavedDesign=null;
+const cloudUrl=await cloudConfig();
+const cloud=cloudUrl ? cloudSaveClient(cloudUrl,$('cloud-auth')) : null;
+let cloudBaseline, cloudSource=false;
+function showCloudSource(commit){
+  cloudSource=true;
+  const suffix=/^[a-f0-9]{40}$/.test(commit??'')?' · '+commit.slice(0,8):'';
+  $('baseline-status').textContent='Макет из GitHub · 244 px'+suffix;
+}
+if(cloud){
+  $('save-design-btn').textContent='Сохранить в GitHub';
+  $('save-design-btn').title='Сохранить макет в ветку дизайна';
+  $('cloud-load').hidden=false;
+  $('storage-help').textContent='Черновик сохраняется в браузере. Сохранение в GitHub обновляет ветку дизайна для следующей сборки.';
+}else if(location.hostname==='vladleng.github.io'){
+  $('save-design-btn').hidden=true;
+  $('storage-help').textContent='Черновик сохраняется в браузере. Экспорт скачивает JSON.';
+}
 try {
   const response=await fetch(new URL('layouts/mr-track-panel-layout-v1.json',ROOT),{cache:'no-cache'});
   if(!response.ok)throw Error('HTTP '+response.status);
@@ -30,6 +49,21 @@ try {
   if(faderPresets.length!==3||new Set(faderPresets.map(v=>v.preset)).size!==3)throw Error('Неполная библиотека фейдеров');
   STORE=baselineKey(baseline);
   $('baseline-status').textContent='Baseline: approved Track Header JSON · 244 px';
+  if(cloud){
+    // Keep an uncommitted draft tied to its original base rather than overwrite it.
+    const editorDraft=loadDraft();
+    try{
+      const remote=await cloud.read();
+      const remoteLayout=normalizeLayout(remote.layout);
+      if(JSON.stringify(editorDraft)===JSON.stringify(baseline)){
+        baseline=remoteLayout;
+        STORE=baselineKey(baseline);
+        baselineSource=JSON.stringify(remote.layout);
+        if(remote.draft)showCloudSource(remote.commit);
+      }
+    }catch(error){console.warn('Cloud layout unavailable:',error);}
+    cloudBaseline=await layoutDigest(JSON.parse(baselineSource));
+  }
 } catch(error) {
   $('baseline-status').textContent='Baseline недоступен: '+error.message;
   $('save-status').textContent='Редактор заблокирован';
@@ -37,7 +71,7 @@ try {
   $('import-btn').disabled=true;$('export-btn').disabled=true;$('save-design-btn').disabled=true;
   throw error;
 }
-const initial=()=>deepCopy(baseline);
+function initial(){return deepCopy(baseline);}
 let doc=loadDraft();
 let mode = 'medium';
 let chosen = null;
@@ -446,7 +480,57 @@ $('restore-all-btn').addEventListener('click',()=>{
   if(!confirm('Заменить все три макета исходными настройками? Сначала экспортируй JSON для резервной копии.'))return;
   doc=initial();chosen=null;queueSave();setMode('medium');toast('Все три макета восстановлены');
 });
+$('cloud-load').addEventListener('click',async()=>{
+  if(!cloud)return;
+  try{
+    if(JSON.stringify(doc)!==JSON.stringify(baseline)){
+      if(!confirm('Открыть макет из GitHub? Текущий черновик останется в списке прежних черновиков.'))return;
+      clearTimeout(saveTimer);
+      localStorage.setItem(STORE,JSON.stringify({baseline:JSON.stringify(baseline),layout:doc}));
+    }
+    const remote=await cloud.read();
+    const next=normalizeLayout(remote.layout);
+    const digest=await layoutDigest(remote.layout);
+    if(digest===cloudBaseline){$('cloud-save-result').textContent='Уже открыта актуальная версия GitHub';return;}
+    clearTimeout(saveTimer);
+    baseline=next;
+    baselineSource=JSON.stringify(remote.layout);
+    cloudBaseline=digest;
+    showCloudSource(remote.commit);
+    STORE=baselineKey(baseline);
+    doc=loadDraft();
+    chosen=null;
+    setMode(mode);
+    refreshRecovery();
+    $('cloud-save-result').textContent='Открыт макет из GitHub';
+  }catch(error){$('cloud-save-result').textContent=error.message;}
+});
 $('save-design-btn').addEventListener('click',async()=>{
+  if(cloud){
+    const button=$('save-design-btn');
+    button.disabled=true;
+    $('cloud-load').disabled=true;
+    $('cloud-pr').hidden=true;
+    try{
+      const next=validateImport(doc);
+      const result=await cloud.save(cloudBaseline,next);
+      clearTimeout(saveTimer);
+      baseline=next;
+      baselineSource=JSON.stringify(next);
+      cloudBaseline=result.digest;
+      if(result.commit)showCloudSource(result.commit);
+      STORE=baselineKey(baseline);
+      queueSave();
+      refreshRecovery();
+      if(result.pullRequest && /^https:\/\/github\.com\/vladleng\/MR-Studio\/pull\/[0-9]+$/.test(result.pullRequest)){
+        $('cloud-pr').href=result.pullRequest;
+        $('cloud-pr').hidden=false;
+      }
+      $('cloud-save-result').textContent=result.unchanged?'Макет уже в GitHub':'Макет сохранён в GitHub';
+    }catch(error){$('cloud-save-result').textContent=error.message;}
+    finally{button.disabled=false;$('cloud-load').disabled=false;}
+    return;
+  }
   try{
     if(!window.showDirectoryPicker){toast('Запись файла недоступна: используй Экспорт макета');return;}
     const next=validateImport(doc), json=JSON.stringify(next,null,2)+'\n';
@@ -487,4 +571,4 @@ $('import-file').addEventListener('change',async event=>{
 setMode('medium');
 refreshRecovery();
 loadAssets();
-fetch('./revision.json',{cache:'no-cache'}).then(async response=>{if(!response.ok)return;const value=await response.json();if(/^[a-f0-9]{40}$/.test(value.commit||''))$('baseline-status').textContent+=' · '+value.commit.slice(0,8);}).catch(()=>{});
+fetch('./revision.json',{cache:'no-cache'}).then(async response=>{if(!response.ok)return;const value=await response.json();if(!cloudSource&&/^[a-f0-9]{40}$/.test(value.commit||''))$('baseline-status').textContent+=' · '+value.commit.slice(0,8);}).catch(()=>{});

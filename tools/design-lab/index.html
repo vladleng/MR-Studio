@@ -22,7 +22,7 @@
       <a class="button secondary" href="./live/">MR Live Editor</a>
       <span id="save-status" class="status-pill" role="status">Локальный черновик</span>
       <button id="import-btn" class="button secondary" type="button">Импорт JSON</button>
-      <button id="save-design-btn" class="button primary" type="button" title="Записать в локальный checkout">Save Design</button>
+      <button id="save-design-btn" class="button primary" type="button" title="Записать в локальный checkout">Записать в локальную копию</button>
       <button id="export-btn" class="button secondary" type="button">Экспорт макета <span aria-hidden="true">↗</span></button>
       <input id="import-file" type="file" accept=".json,application/json" hidden>
     </div>
@@ -120,9 +120,15 @@
         </div>
         <div class="inspector-section"><h3>Действия</h3><div class="inspector-actions"><button type="button" id="duplicate-btn" class="button secondary">Дублировать</button><button type="button" id="delete-btn" class="button danger">Удалить</button></div></div>
       </form>
-      <div class="right-footer"><span class="eyebrow">LAYOUT DATA</span><p>Черновик автоматически сохраняется в браузере. Save Design записывает JSON в выбранный локальный checkout (assets/ui/mr-uds/layouts/mr-track-panel-layout-v1.json). Для следующих релизов нужны commit и принятый merge. Прямой записи в GitHub пока нет.</p><select id="old-drafts" aria-label="Прежние черновики" hidden></select><button id="recover-draft" class="text-button" type="button" hidden>Загрузить прежний черновик</button><button id="restore-all-btn" class="text-button" type="button">Восстановить все три макета</button></div>
+      <div class="right-footer"><span class="eyebrow">LAYOUT DATA</span><p id="storage-help">Черновик сохраняется в браузере. Экспорт скачивает JSON. Запись в локальную копию обновляет файл репозитория.</p><button id="cloud-load" class="text-button" type="button" hidden>Открыть макет из GitHub</button><p id="cloud-save-result" role="status"></p><a id="cloud-pr" href="#" target="_blank" rel="noopener" hidden>Открыть PR дизайна</a><select id="old-drafts" aria-label="Прежние черновики" hidden></select><button id="recover-draft" class="text-button" type="button" hidden>Загрузить прежний черновик</button><button id="restore-all-btn" class="text-button" type="button">Восстановить все три макета</button></div>
     </aside>
   </div>
+  <dialog id="cloud-auth">
+    <p>Подтвердите сохранение через GitHub.</p>
+    <p>Код входа <code></code></p>
+    <p><a href="https://github.com/login/device" target="_blank" rel="noopener">Ввести код на GitHub</a></p>
+    <form method="dialog"><button class="button secondary">Отмена</button></form>
+  </dialog>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 </body>
 </html>
