@@ -58,7 +58,10 @@ try:
         page.set_viewport_size({"width":1600,"height":900})
         page.locator('[data-mode="medium"]').click()
         page.locator('#preview-state').select_option('frozen')
-        assert page.locator('[data-role="frozen"]').is_visible()
+        assert not page.locator('[data-role="frozen"]').is_visible(), "approved medium Frozen badge is hidden"
+        page.locator('[data-mode="expanded"]').click()
+        assert page.locator('[data-role="frozen"]').is_visible(), "approved expanded Frozen badge is visible"
+        page.locator('[data-mode="medium"]').click()
         assert page.locator('[data-role="freeze"]').is_visible()
         assert page.locator('[data-role="color"]').is_visible()
         page.locator('#layer-list .layer-select[title="medium-gain"]').click()

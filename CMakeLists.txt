@@ -1,4 +1,18 @@
 cmake_minimum_required(VERSION 3.20)
+# Explicit CI-only object-cache modes. Normal clean VS builds and LOCAL
+# retain their existing debug format; diagnostic and release caches differ.
+option(MRS_DESIGN_COMPILE_CACHE "Use cache-compatible MSVC debug records for Design UI" OFF)
+option(MRS_RELEASE_COMPILE_CACHE "Use cache-compatible MSVC debug records for Studio-only Release" OFF)
+if(MRS_DESIGN_COMPILE_CACHE AND MRS_RELEASE_COMPILE_CACHE)
+  message(FATAL_ERROR "Design and Release compile cache modes are mutually exclusive")
+endif()
+if(MRS_DESIGN_COMPILE_CACHE OR MRS_RELEASE_COMPILE_CACHE)
+  if(CMAKE_VERSION VERSION_LESS 3.25)
+    message(FATAL_ERROR "Compile cache requires CMake >= 3.25")
+  endif()
+  cmake_policy(SET CMP0141 NEW)
+  set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT Embedded)
+endif()
 # The application header is the canonical stage version. JUCE/Windows PE
 # resources use its numeric portion; retain fix/Upd suffixes in app and package.
 set(MRS_VERSION_HEADER "${CMAKE_CURRENT_LIST_DIR}/apps/studio-desktop/include/mrs/version.hpp")
@@ -172,6 +186,13 @@ if(MRS_BUILD_ASIO)
   include(cmake/PortAudio.cmake)
   add_library(mrs_asio STATIC core/audio/src/portaudio_asio.cpp)
   target_link_libraries(mrs_asio PUBLIC mrs_audio PRIVATE portaudio)
+  if(MRS_RELEASE_COMPILE_CACHE)
+    # ASIO SDK is deliberately excluded even from compiled-object caches.
+    # PortAudio compiles ASIO::host interface sources into its own target;
+    # our direct adapter also consumes its private host headers.
+    set_target_properties(portaudio mrs_asio PROPERTIES
+      C_COMPILER_LAUNCHER "" CXX_COMPILER_LAUNCHER "")
+  endif()
   target_link_libraries(mrs_audio_check PRIVATE mrs_asio)
   target_compile_definitions(mrs_audio_check PRIVATE MRS_HAS_ASIO=1)
 endif()

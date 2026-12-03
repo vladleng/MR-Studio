@@ -83,46 +83,68 @@ public:
                 const auto file=juce::File::getCurrentWorkingDirectory().getChildFile(tokens[at+1].unquoted());
                 const auto loaded=ui::TrackHeaderLayout::readFile(file,error);
                 if(!loaded)throw std::runtime_error(error.toStdString());
-                for(const auto h:{38,60,83,84,110,123,124,166,358}){
-                    const auto* name=loaded->find(h,"name");
-                    const auto* gain=loaded->find(h,"gain");
-                    if(!name||!gain)throw std::runtime_error("profile semantic controls missing");
-                    const auto rect=loaded->rectangle(h,244,*gain,"gain");
-                    if(rect.isEmpty()||rect.getBottom()>h||rect.getRight()>244)
-                        throw std::runtime_error("Track Header bounds out of range");
+                using Type=ui::TrackHeaderLayout::Type;
+                constexpr std::array<int,3> referenceProbe{60,110,166};
+                for(const auto type:ui::TrackHeaderLayout::types){
+                    if(!loaded->hasVariant(type))throw std::runtime_error("Bundled typed header missing");
+                    for(const auto h:{38,60,83,84,110,123,124,166,358}){
+                        const auto* gain=loaded->find(h,"gain",type);
+                        if(!loaded->find(h,"name",type)||!gain)throw std::runtime_error("profile semantic controls missing");
+                        for(const auto& el:loaded->profile(h,type).elements){
+                            const auto role=el.id.fromFirstOccurrenceOf("-",false,false);
+                            const auto rect=loaded->rectangle(h,244,el,role.toRawUTF8(),type);
+                            if(rect.isEmpty()||rect.getBottom()>h||rect.getRight()>244)throw std::runtime_error("typed Track Header bounds out of range");
+                        }
+                    }
+                    for(const auto probe:referenceProbe){
+                        const auto& p=loaded->profile(probe,type);
+                        for(const auto& el:p.elements){
+                            const auto role=el.id.fromFirstOccurrenceOf("-",false,false);
+                            if(loaded->rectangle(p.referenceHeight,244,el,role.toRawUTF8(),type)!=el.bounds)
+                                throw std::runtime_error("Saved reference geometry changed");
+                        }
+                    }
                 }
                 juce::String invalidError;
-                if(ui::TrackHeaderLayout::parse("{}",invalidError))
-                    throw std::runtime_error("invalid layout accepted");
-                // Verify the new top-level Options menu and the toggle contract
-                // using a local/offline Desktop fixture; no ASIO device required.
+                if(ui::TrackHeaderLayout::parse("{}",invalidError))throw std::runtime_error("invalid layout accepted");
+                const auto original=file.loadFileAsString();
+                auto legacy=juce::JSON::parse(original);
+                legacy.getDynamicObject()->removeProperty("trackTypes");
+                const auto old=ui::TrackHeaderLayout::parse(juce::JSON::toString(legacy),error);
+                if(!old||old->hasVariant(Type::bus)||old->find(110,"name",Type::bus)!=old->find(110,"name"))
+                    throw std::runtime_error("Legacy Audio profile fallback failed");
                 ui::Desktop desktop(true);
                 if(desktop.getMenuBarNames()[1]!="Options" || desktop.getMenuForIndex(1,{}).getNumItems()<4)
                     throw std::runtime_error("Options menu or Track Header actions missing");
-                if(desktop.isTrackHeaderReloadEnabled())
-                    throw std::runtime_error("Hot Reload must default OFF in Release");
-                if(!desktop.trackLayout())
-                    throw std::runtime_error("Embedded Release Track Header is not active by default");
-                const auto& profile=desktop.trackLayout()->profile(60);
-                if(profile.referenceHeight!=60 || !desktop.trackLayout()->find(110,"pan")
-                   || !desktop.trackLayout()->find(166,"output"))
-                    throw std::runtime_error("Embedded default layout profiles are incorrect");
-                if(!desktop.enableTrackHeaderLayout(file,error))
-                    throw std::runtime_error("cannot activate valid layout in Desktop: "+error.toStdString());
-                const auto* lastGood=desktop.trackLayout();
-                juce::String failure;
-                if(desktop.enableTrackHeaderLayout(file.getSiblingFile("not-a-real-layout.json"),failure)
-                   || desktop.trackLayout()!=lastGood)
-                    throw std::runtime_error("invalid layout replaced the last-good GUI state");
+                if(desktop.isTrackHeaderReloadEnabled()||!desktop.trackLayout())
+                    throw std::runtime_error("Bundled layout/default Hot Reload state incorrect");
+                for(const auto type:ui::TrackHeaderLayout::types)for(const auto probe:referenceProbe)
+                    if(!desktop.trackLayout()->hasVariant(type)||
+                        desktop.trackLayout()->profile(probe,type).referenceHeight!=loaded->profile(probe,type).referenceHeight)
+                        throw std::runtime_error("Embedded layout differs from source type");
+                juce::TemporaryFile fixture(".json");
+                if(!fixture.getFile().replaceWithText(original)||!desktop.enableTrackHeaderLayout(fixture.getFile(),error))
+                    throw std::runtime_error("Cannot activate exact source layout");
                 desktop.action(711);
-                if(!desktop.isTrackHeaderReloadEnabled())
-                    throw std::runtime_error("Options Hot Reload toggle failed to enable");
-                desktop.action(711);
-                if(desktop.isTrackHeaderReloadEnabled())
-                    throw std::runtime_error("Options Hot Reload toggle failed to disable");
+                if(!desktop.isTrackHeaderReloadEnabled())throw std::runtime_error("Hot Reload toggle failed");
+                auto changed=juce::JSON::parse(original);
+                auto elements=changed.getProperty("trackTypes",{}).getProperty("instrument",{}).getProperty("medium",{}).getProperty("elements",{});
+                for(auto& el:*elements.getArray())if(el.getProperty("id",{}).toString()=="medium-gain-value")
+                    el.getDynamicObject()->setProperty("visible",false);
+                if(!fixture.getFile().replaceWithText(juce::JSON::toString(changed)))throw std::runtime_error("Write hot reload fixture");
+                desktop.pollTrackHeaderLayout();desktop.pollTrackHeaderLayout();
+                if(desktop.trackLayout()->find(110,"gain-value",Type::instrument)->visible)
+                    throw std::runtime_error("Typed Hot Reload did not apply");
+                if(!fixture.getFile().replaceWithText("{}"))throw std::runtime_error("Write invalid fixture");
+                desktop.pollTrackHeaderLayout();desktop.pollTrackHeaderLayout();
+                if(desktop.trackLayout()->find(110,"gain-value",Type::instrument)->visible)
+                    throw std::runtime_error("Invalid Hot Reload changed last-good layout");
+                if(!fixture.getFile().replaceWithText(original))throw std::runtime_error("Restore exact JSON");
+                desktop.pollTrackHeaderLayout();desktop.pollTrackHeaderLayout();
+                if(!desktop.trackLayout()->find(110,"gain-value",Type::instrument)->visible)
+                    throw std::runtime_error("Exact JSON hot reload failed");
                 desktop.clearTrackHeaderLayout();
-                if(!desktop.trackLayout() || desktop.trackLayout()->profile(60).referenceHeight!=60
-                   || desktop.isTrackHeaderReloadEnabled())
+                if(!desktop.trackLayout()||!desktop.trackLayout()->hasVariant(Type::instrument)||desktop.isTrackHeaderReloadEnabled())
                     throw std::runtime_error("Options restore bundled default failed");
                 setApplicationReturnValue(0);
             }catch(const std::exception& e){

@@ -55,12 +55,13 @@ void assetDesignSmoke(){
         d.browser->showFiles(scene==2);d.setWorkspace(scene==0?mrs::desktop::Workspace::mix:mrs::desktop::Workspace::arrange);
         for(const auto size:std::array<juce::Point<int>,3>{{{1200,700},{1400,850},{1800,1000}}}){
             d.setSize(size.x,size.y);
-            // Asset skin intentionally keeps accepted neutral surface colours, not the target UDS background.
-            const auto window=DesignTokens{}.colour(ColourRole::window);
+            // The approved Slate shell owns the window background, not the older
+            // 0.4f token palette. Check the actual unoccupied mixer area.
+            const auto window=DesignTokens::slate().colour(ColourRole::window);
             const auto desktopImage=d.createComponentSnapshot(d.getLocalBounds());
             if(scene==0){
                 require(d.mixerViewport.isVisible(),"Mix workspace exposes the mixer");
-                require(desktopImage.getPixelAt(d.mixArea.getCentreX(),d.mixArea.getCentreY())==window,"Empty mixer matches transport background");
+                require(desktopImage.getPixelAt(d.mixerViewport.getRight(),d.mixArea.getCentreY())==window,"Empty mixer matches transport background");
             }else require(!d.mixerViewport.isVisible(),"Arrange workspace hides the mixer");
             const auto browserImage=d.browser->createComponentSnapshot(d.browser->getLocalBounds());
             require(browserImage.getPixelAt(12,d.browser->getHeight()-28)==window,"Browser matches transport background");
@@ -75,7 +76,10 @@ void assetDesignSmoke(){
                 }
                 action->setToggleState(beforeState,juce::dontSendNotification);
             }
-            for(const auto& row:d.arrangement->rows)require(row->input.getY()>=94,"Mini-strip dB field overlaps input");
+            for(const auto& row:d.arrangement->rows)if(row->input.isVisible()){
+                const auto* layout=d.trackLayout();const auto* item=layout->find(row->getHeight(),"input",row->headerType());
+                require(item&&row->input.getBounds()==layout->rectangle(row->getHeight(),row->getWidth(),*item,"input",row->headerType()),"Native input follows typed layout");
+            }
             for(const auto scale:{1.f,1.25f,1.5f,2.f}){
                 saveImage(d.createComponentSnapshot(d.getLocalBounds(),true,scale,juce::SoftwareImageType{}),
                     "runtime-"+juce::String(scene)+"-"+juce::String(size.x)+"x"+juce::String(size.y)+"-"+juce::String(juce::roundToInt(scale*100)));
@@ -110,9 +114,21 @@ void assetDesignSmoke(){
         require(d.app.redo()&&d.project()->clips.front().color==ObjectPalette::clips.back().rgb,"Expanded palette color redo");
         d.app.undo();d.app.undo();d.refresh();
     }
-    for(auto* strip:{d.mixer.front().get(),d.arrangement->rows.front().get()}){
-        for(auto* b:{&strip->mute,&strip->solo,&strip->arm,&strip->monitor})if(b->getWidth()!=20||b->getHeight()!=20)
-            throw std::runtime_error("Channel square: "+b->getTitle().toStdString()+" "+std::to_string(b->getWidth())+"x"+std::to_string(b->getHeight())+(strip->mini?" Arrange":" Mixer"));
+    {
+        const auto& mixerStrip=*d.mixer.front();
+        for(const auto* button:{&mixerStrip.mute,&mixerStrip.solo,&mixerStrip.arm,&mixerStrip.monitor})
+            require(button->getWidth()==20&&button->getHeight()==20,"Mixer channel actions retain square hit targets");
+        const auto& arrangeRow=*d.arrangement->rows.front();
+        const auto* layout=d.trackLayout();
+        require(layout!=nullptr,"Bundled Track Header for channel actions");
+        const std::array buttons{&arrangeRow.mute,&arrangeRow.solo,&arrangeRow.arm,&arrangeRow.monitor};
+        const std::array roles{"mute","solo","record","monitor"};
+        for(std::size_t i=0;i<roles.size();++i){
+            const auto* element=layout->find(arrangeRow.getHeight(),roles[i],arrangeRow.headerType());
+            if(element)require(buttons[i]->getBounds()==layout->rectangle(arrangeRow.getHeight(),arrangeRow.getWidth(),*element,roles[i],arrangeRow.headerType()),
+                    "Arrange channel actions use the bundled typed layout bounds");
+            else require(!buttons[i]->isVisible(),"Absent typed action is not visible");
+        }
     }
     {
         auto& pan=d.mixer.front()->pan;
@@ -174,12 +190,17 @@ void assetDesignSmoke(){
     // #247: actual bundled role geometry, resolved skin import and legacy fallback.
     {
         require(d.trackLayout()!=nullptr,"Bundled Track Header contract");
-        for(const int height:{60,110,166}){
-            const auto* layout=d.trackLayout();
-            for(const auto* role:{"freeze","frozen","color"})require(layout->find(height,role)!=nullptr,"Missing bundled visual role");
-            const auto* color=layout->find(height,"color");
-            require(layout->rectangle(height,244,*color,"color")==juce::Rectangle<int>(238,2,6,height-4),"Color strip reference geometry");
-            require(layout->rectangle(height,280,*color,"color")==juce::Rectangle<int>(274,2,6,height-4),"Color strip right anchor");
+        using Type=TrackHeaderLayout::Type;
+        for(const auto type:TrackHeaderLayout::types)for(const int height:{60,110,166}){
+            const auto* layout=d.trackLayout();require(layout->hasVariant(type),"Bundled Track Header type");
+            const auto& referenceProfile=layout->profile(height,type);
+            for(const auto& element:referenceProfile.elements){
+                const auto role=element.id.fromFirstOccurrenceOf("-",false,false);
+                require(layout->rectangle(referenceProfile.referenceHeight,244,element,role.toRawUTF8(),type)==element.bounds,"Exact bundled visual geometry");
+            }
+            if(const auto* color=layout->find(height,"color",type)){
+                require(layout->rectangle(referenceProfile.referenceHeight,280,*color,"color",type).getX()==color->bounds.getX(),"Left color strip stays left");
+            }
         }
         int bytes{};
         const auto* data=MRTrackHeaderAssets::getNamedResource(MRTrackHeaderAssets::namedResourceList[0],bytes);
@@ -188,12 +209,13 @@ void assetDesignSmoke(){
         auto profiles=json.getProperty("profiles",{});
         auto visual=juce::JSON::parse(R"json({"preset":"precision","trackHeight":7,"fillHeight":5,"thumbWidth":11,"thumbHeight":18,"radius":2,"trackColor":"#192333","fillColor":"#6FA9FF","thumbColor":"#DAE5F4","scaleColor":"#A9BFDC","scaleVisible":true})json");
         require(TrackHeaderFaderVisual::parse(visual).has_value(),"Valid resolved skin");
-        for(const auto* profile:{"compact","medium","expanded"}){
-            auto elements=profiles.getProperty(profile,{}).getProperty("elements",{});
-            auto* list=elements.getArray();require(list!=nullptr,"Profile elements");
-            for(auto& node:*list)if(node.getProperty("id",{}).toString()==juce::String(profile)+"-gain")
-                node.getDynamicObject()->setProperty("faderVisual",visual);
-        }
+        for(const auto& group:{profiles,json.getProperty("trackTypes",{}).getProperty("instrument",{})})
+            for(const auto* profile:{"compact","medium","expanded"}){
+                auto elements=group.getProperty(profile,{}).getProperty("elements",{});
+                auto* list=elements.getArray();require(list!=nullptr,"Profile elements");
+                for(auto& node:*list)if(node.getProperty("id",{}).toString()==juce::String(profile)+"-gain")
+                    node.getDynamicObject()->setProperty("faderVisual",visual);
+            }
         const auto serialized=juce::JSON::toString(json);
         juce::String error;auto parsed=TrackHeaderLayout::parse(serialized,error);
         require(parsed.has_value(),"Native layout parses resolved skin");
@@ -217,7 +239,7 @@ void assetDesignSmoke(){
         require(!TrackHeaderFaderVisual::parse(visual),"Reject invalid skin");
         require(!TrackHeaderLayout::parse(juce::JSON::toString(json),error),"Reject invalid skin in layout");
         d.restoreBundledTrackHeaderLayout();
-        require(!d.arrangement->rows.front()->gain.trackHeaderVisual.has_value(),"Restore original native gain design");
+        require(d.arrangement->rows.front()->gain.trackHeaderVisual.has_value()&&d.arrangement->rows.front()->gain.trackHeaderVisual->thumbWidth==5,"Restore v5 native gain design");
     }
     d.app.add_audio_track("SVG rebuild fixture");d.refresh();
     require(&d.mixer.back()->getLookAndFeel()==d.assetLookAndFeel(),"Rebuilt strips retain Theme");
@@ -237,7 +259,53 @@ void assetDesignSmoke(){
     const auto keys=d.app.add_instrument_track("Keys — длинное имя инструмента");
     const auto midi=d.app.create_midi_clip(keys,2*mrs::ppq,8*mrs::ppq);
     d.app.set_midi_notes(midi,{{mrs::new_id(),0,mrs::ppq,60,90,0},{mrs::new_id(),mrs::ppq,2*mrs::ppq,67,100,0}});
-    d.app.add_bus("BUS — Group");d.app.add_fx_channel("FX — Return");
+    const auto bus=d.app.add_bus("BUS — Group");const auto fx=d.app.add_fx_channel("FX — Return");
+    const auto plain=d.app.create_track_folder("Plain folder",{audio});
+    const auto linked=d.app.create_track_folder("Linked folder",{keys});
+    d.app.link_folder_bus(linked,{},true);
+    const auto linkedBus=*d.project()->folders.back().bus;
+    d.refresh(true);
+    {
+        using Type=TrackHeaderLayout::Type;
+        const std::array<std::pair<mrs::Id,Type>,5> fixtures{{{audio,Type::audio},{keys,Type::instrument},{bus,Type::bus},{fx,Type::fx},{linkedBus,Type::folderBus}}};
+        const auto checkControl=[&](Strip& row,const char* role,juce::Component& component){
+            const auto* layout=d.trackLayout();const auto type=row.headerType();
+            const auto* item=layout->find(row.getHeight(),role,type);
+            require(item&&component.getBounds()==layout->rectangle(row.getHeight(),row.getWidth(),*item,role,type),"Actual native role geometry");
+            require(component.isVisible()==item->visible,"Actual native role visibility");
+        };
+        for(const int height:{62,112,168}){
+            d.arrangement->trackHeight=height;d.arrangement->resized();
+            for(const auto& [fixtureId,type]:fixtures){
+                auto at=std::find_if(d.arrangement->rows.begin(),d.arrangement->rows.end(),[&](const auto& row){return row->target==fixtureId;});
+                require(at!=d.arrangement->rows.end(),"Native typed row exists");
+                auto& row=**at;require(row.headerType()==type,"Correct native type including FX and Folder Bus");
+                checkControl(row,"gain",row.gain);checkControl(row,"mute",row.mute);
+                checkControl(row,"color",row.colorField);require(row.gain.trackHeaderVisual.has_value(),"Resolved v5 fader");
+                const auto* valueRole=d.trackLayout()->find(row.getHeight(),"gain-value",type);
+                require(valueRole!=nullptr&&valueRole->visible==(height!=62),"Independent gain-value visibility");
+                require(row.gainValueText()==juce::String(-60+row.gain.value*72,1)+" dB","Live Gain value text");
+                if(type==Type::instrument)checkControl(row,"instrument-editor",row.piano);
+                if(type==Type::folderBus){checkControl(row,"folder-toggle",row.folderToggle);checkControl(row,"folder-menu",row.folderMenuButton);}
+                if(type==Type::bus||type==Type::fx||type==Type::folderBus)require(!row.arm.isVisible()&&!row.monitor.isVisible()&&!row.input.isVisible(),"Bus/FX do not acquire record/MIDI routing");
+            }
+            auto* header=d.arrangement->rowsBody.findChildWithID("track-folder-"+juce::String(plain.value));
+            require(header!=nullptr,"Unlinked native folder header");
+            auto* disabledGain=header->findChildWithID("folder-gain");
+            require(disabledGain&&disabledGain->isVisible()&&!disabledGain->isEnabled(),"Unlinked Folder gain is visible but disabled");
+            require(d.arrangement->rowsBody.findChildWithID("track-folder-"+juce::String(linked.value))==nullptr,"Folder Bus has no duplicate header");
+        }
+        // Verify a real host change and Undo feed the displayed value, not the sample JSON label.
+        auto busRow=std::find_if(d.arrangement->rows.begin(),d.arrangement->rows.end(),[&](const auto& row){return row->target==bus;});
+        const auto busBefore=*d.project();
+        (*busRow)->gain.commit(54./72.);d.refresh(true);
+        busRow=std::find_if(d.arrangement->rows.begin(),d.arrangement->rows.end(),[&](const auto& row){return row->target==bus;});
+        require((*busRow)->gainValueText()=="-6.0 dB","Gain value follows actual Bus mix");
+        require(d.app.undo()&&*d.project()==busBefore,"Typed Gain Undo preserves project");
+        d.refresh(true);
+    }
+    // Preserve the original P2 non-folder fixture for the remaining regression cases.
+    d.app.remove_track_folder(plain);d.app.remove_track_folder(linked);d.refresh(true);
     const auto source=d.project()->clips.front().source;
     for(int i=0;i<1000&&!d.app.waveform(source);++i){d.app.poll();juce::Thread::sleep(1);}
     require(d.app.waveform(source)&&d.app.waveform(source)->channels()==2,"P2 real stereo waveform ready");

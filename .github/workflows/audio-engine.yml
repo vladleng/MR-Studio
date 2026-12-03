@@ -1,6 +1,6 @@
 name: Windows Studio Release
 # Product versions are validated against the source header before building.
-run-name: ${{ (startsWith(github.event.pull_request.title, '[candidate:studio]') || startsWith(github.event.pull_request.title, '[candidate:studio-ui]')) && 'MR Studio 0.17.0-fix1 — Windows candidate' || startsWith(github.event.pull_request.title, '[candidate:live]') && 'MR Live 0.9.8 — Windows candidate' || startsWith(github.event.pull_request.title, '[candidate:studio-live]') && 'MR Studio 0.17.0-fix1 / MR Live 0.9.8 — Windows candidate' || (inputs.checks == 'live' && !inputs.integration && 'MR Live 0.9.8 — Windows Release' || ((inputs.checks == 'studio' || inputs.checks == 'studio-ui' || inputs.checks == 'separation' || inputs.checks == 'separation-ui') && !inputs.integration && 'MR Studio 0.17.0-fix1 — Windows Release' || 'MR Studio 0.17.0-fix1 / MR Live 0.9.8 — Windows Release')) }}
+run-name: ${{ (startsWith(github.event.pull_request.title, '[candidate:studio]') || startsWith(github.event.pull_request.title, '[candidate:studio-ui]')) && 'MR Studio 0.17.0-Upd2 — Windows candidate' || startsWith(github.event.pull_request.title, '[candidate:live]') && 'MR Live 0.9.8 — Windows candidate' || startsWith(github.event.pull_request.title, '[candidate:studio-live]') && 'MR Studio 0.17.0-Upd2 / MR Live 0.9.8 — Windows candidate' || (inputs.checks == 'live' && !inputs.integration && 'MR Live 0.9.8 — Windows Release' || ((inputs.checks == 'studio' || inputs.checks == 'studio-ui' || inputs.checks == 'separation' || inputs.checks == 'separation-ui') && !inputs.integration && 'MR Studio 0.17.0-Upd2 — Windows Release' || 'MR Studio 0.17.0-Upd2 / MR Live 0.9.8 — Windows Release')) }}
 # Heavy acceptance packages are explicit: manual dispatch OR one PR title request.
 # An ordinary commit, body edit or title edit never launches a Windows build.
 on:
@@ -25,7 +25,7 @@ permissions:
   contents: read
   actions: read
 env:
-  RELEASE_BANNER: 'MR Studio 0.17.0-fix1 / MR Live 0.9.8 — Windows Release'
+  RELEASE_BANNER: 'MR Studio 0.17.0-Upd2 / MR Live 0.9.8 — Windows Release'
 concurrency:
   group: windows-${{ (github.event_name == 'pull_request' && github.event.action == 'edited' && github.event.changes.title.from != null && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.ref == 'main' && !startsWith(github.event.changes.title.from, '[candidate:') && ((startsWith(github.event.pull_request.title, '[candidate:studio]') || startsWith(github.event.pull_request.title, '[candidate:studio-ui]')) || startsWith(github.event.pull_request.title, '[candidate:live]') || startsWith(github.event.pull_request.title, '[candidate:studio-live]'))) && format('candidate-{0}', github.event.pull_request.number) || github.event_name == 'workflow_dispatch' && format('{0}-{1}-{2}-{3}', github.ref, inputs.checks, inputs.integration, inputs.ara) || github.run_id }}
   cancel-in-progress: true
@@ -151,6 +151,8 @@ jobs:
       INTEGRATION: ${{ needs.plan.outputs.integration }}
       SOURCE_SHA: ${{ needs.plan.outputs.sha }}
       SOURCE_REF: ${{ needs.plan.outputs.ref }}
+      SCCACHE_CACHE_SIZE: 2G
+      SCCACHE_IGNORE_SERVER_IO_ERROR: '1'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -245,9 +247,39 @@ jobs:
           if($LASTEXITCODE){throw 'Python MIDI interchange tests failed'}
           python tools/separation/probe_cpu.py --output build/separation-cpu-runtime.json
           if($LASTEXITCODE){throw 'Torch CPU dispatch probe failed'}
+      - name: Install pinned compiler cache for Studio UI Release
+        if: env.CHECK_SCOPE == 'studio-ui' && env.BUILD_ARA == 'true'
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.16.0
+      - name: Verify Release compiler and cache identity
+        if: env.CHECK_SCOPE == 'studio-ui' && env.BUILD_ARA == 'true'
+        id: release_toolchain
+        shell: pwsh
+        run: |
+          . ./tools/ci/Initialize-DesignCompiler.ps1
+          $compiler=(Get-Command cl.exe).Source
+          $linker=(Get-Command link.exe).Source
+          if(!$env:WindowsSDKVersion){throw 'Windows SDK version unavailable'}
+          "SCCACHE_DIR=$(Join-Path $env:RUNNER_TEMP 'mrs-release-sccache')" >> $env:GITHUB_ENV
+          $key=('{0}-{1}-{2}' -f (Get-FileHash $compiler -Algorithm SHA256).Hash.Substring(0,16), (Get-FileHash $linker -Algorithm SHA256).Hash.Substring(0,16), $env:WindowsSDKVersion.TrimEnd([char]92))
+          "key=$key" >> $env:GITHUB_OUTPUT
+          sccache --version
+          if($LASTEXITCODE){throw 'sccache unavailable'}
+          ninja --version
+          if($LASTEXITCODE){throw 'Ninja unavailable'}
+      - name: Restore Studio UI Release compiled object cache
+        if: env.CHECK_SCOPE == 'studio-ui' && env.BUILD_ARA == 'true'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        continue-on-error: true
+        with:
+          path: ${{ env.SCCACHE_DIR }}
+          key: mrs-release-objects-v1-studio-ara-${{ runner.os }}-${{ runner.arch }}-${{ steps.release_toolchain.outputs.key }}-${{ hashFiles('tools/ci/sdk-lock.json') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            mrs-release-objects-v1-studio-ara-${{ runner.os }}-${{ runner.arch }}-${{ steps.release_toolchain.outputs.key }}-${{ hashFiles('tools/ci/sdk-lock.json') }}-
       - name: Configure JUCE VST3 ASIO
         shell: pwsh
-        run: ./tools/ci/Configure-Windows.ps1 -Ara:($env:BUILD_ARA -eq 'true') -StudioOnly:($env:STUDIO_ONLY -eq 'true')
+        run: ./tools/ci/Configure-Windows.ps1 -Ara:($env:BUILD_ARA -eq 'true') -StudioOnly:($env:STUDIO_ONLY -eq 'true') -CompileCache:($env:CHECK_SCOPE -eq 'studio-ui' -and $env:BUILD_ARA -eq 'true')
       - name: Packaging configure preflight
         if: env.CHECK_SCOPE != 'separation'
         shell: pwsh
@@ -260,10 +292,17 @@ jobs:
         id: build
         shell: pwsh
         run: |
+          if($env:CHECK_SCOPE -eq 'studio-ui' -and $env:BUILD_ARA -eq 'true'){
+            . ./tools/ci/Initialize-DesignCompiler.ps1
+          }
           $args=@('--build','build/windows','--config','Release','--parallel','2')
           if($env:CHECK_SCOPE -eq 'separation'){$args+=@('--target','mrs_separation_check')}
           elseif($env:CHECK_SCOPE -eq 'separation-ui'){$args+=@('--target','MoonRiverStudioJuce')}
-          elseif($env:CHECK_SCOPE -eq 'studio-ui'){$args+=@('--target','MoonRiverStudioJuce','mrs_midi_live_tests','mrs_midi_record_tests','mrs_midi_clip_tests')}
+          elseif($env:CHECK_SCOPE -eq 'studio-ui'){
+            $targets=@(python tools/ci/studio_ui_profile.py targets)
+            if($LASTEXITCODE){throw 'Studio UI target selection failed'}
+            $args+=@('--target')+$targets
+          }
           elseif($env:CHECK_SCOPE -eq 'studio'){$args+=@('--target','MoonRiverStudioJuce','mrs_core_tests','mrs_audio_tests','mrs_mixed_tests','mrs_audio_to_midi_tests','mrs_ace_midi_protocol_tests','mrs_audio_to_midi_worker_tests','mrs_python_transcription_tests','mrs_transcription_controller_tests','mrs_midi_import_tests','mrs_separation_assets_tests','mrs_persistence_tests','mrs_desktop_tests','mrs_wav_import_tests','mrs_separation_check')}
           elseif($env:CHECK_SCOPE -eq 'studio-live'){$args+=@('--target','MoonRiverStudioJuce','mrs_core_tests','mrs_audio_to_midi_tests','mrs_ace_midi_protocol_tests','mrs_audio_to_midi_worker_tests','mrs_python_transcription_tests','mrs_transcription_controller_tests','mrs_midi_import_tests','mrs_separation_assets_tests','mrs_persistence_tests','mrs_desktop_tests','mrs_wav_import_tests','mrs_separation_check')}
           elseif($env:CHECK_SCOPE -eq 'live'){$args+=@('--target','MRLiveJuce','mrs_audio_tests','mrs_live_preload_tests','mrs_parallel_tests','mrs_vst3_tests','mrs_subpatch_settings_tests')}
@@ -277,6 +316,22 @@ jobs:
           }
           & cmake @args
           if($LASTEXITCODE){throw 'Release build failed'}
+      - name: Record actual Release compiler-cache hits and misses
+        if: always() && env.CHECK_SCOPE == 'studio-ui' && env.BUILD_ARA == 'true' && steps.build.outcome != 'skipped' && steps.release_toolchain.outcome == 'success'
+        shell: pwsh
+        run: |
+          sccache --show-stats
+          if($LASTEXITCODE){Write-Warning 'Release cache statistics unavailable; do not infer cache hits'}
+          sccache --stop-server
+          if($LASTEXITCODE){Write-Warning 'Release cache server already stopped or unavailable'}
+          exit 0
+      - name: Save reusable Release compiled object cache
+        if: always() && env.CHECK_SCOPE == 'studio-ui' && env.BUILD_ARA == 'true' && steps.build.outcome == 'success'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        continue-on-error: true
+        with:
+          path: ${{ env.SCCACHE_DIR }}
+          key: mrs-release-objects-v1-studio-ara-${{ runner.os }}-${{ runner.arch }}-${{ steps.release_toolchain.outputs.key }}-${{ hashFiles('tools/ci/sdk-lock.json') }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Stage and verify package binaries before tests
         id: stage
         if: env.CHECK_SCOPE != 'separation'
@@ -290,7 +345,8 @@ jobs:
           if($env:CHECK_SCOPE -eq 'separation'){$args+=@('-R','^separation_(host|models)$')}
           elseif($env:CHECK_SCOPE -eq 'separation-ui'){$args+=@('-R','^juce_separation_(models|project)$')}
           elseif($env:CHECK_SCOPE -eq 'studio-ui'){
-            $requiredUiTests=@('juce_note_grid','juce_drum_grid','midi_live','midi_recording','midi_clips')
+            $requiredUiTests=@(python tools/ci/studio_ui_profile.py tests)
+            if($LASTEXITCODE){throw 'Studio UI test selection failed'}
             $testList=ctest --test-dir build/windows -C Release --show-only=json-v1
             if($LASTEXITCODE){throw 'MIDI/UI test enumeration failed'}
             $registered=($testList | Out-String | ConvertFrom-Json).tests.name
@@ -305,6 +361,9 @@ jobs:
           & ctest @args
           $profileExit=$LASTEXITCODE
           if($profileExit){
+            if(Test-Path 'build/windows/track-layout-smoke-failure.txt'){Get-Content 'build/windows/track-layout-smoke-failure.txt'}
+            if(Test-Path 'build/windows/validation/svg-runtime/assets-failure.txt'){Get-Content 'build/windows/validation/svg-runtime/assets-failure.txt'}
+            if(Test-Path 'build/windows/folders266-failure.txt'){Get-Content 'build/windows/folders266-failure.txt'}
             if(Test-Path 'build/windows/note-grid-failure.txt'){Get-Content 'build/windows/note-grid-failure.txt'}
             if(Test-Path 'build/windows/separation-project-failure.txt'){Get-Content 'build/windows/separation-project-failure.txt'}
             if(Test-Path 'build/windows/separation-models-failure.txt'){Get-Content 'build/windows/separation-models-failure.txt'}

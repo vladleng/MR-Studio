@@ -97,7 +97,8 @@ void trackFolderSmoke(){
     const auto id=d.app.create_track_folder("Drums",d.folderSelection());d.refresh();auto& view=*d.arrangement;
     // No manual resized(), message pump, extra action or forced refresh may be
     // needed after the click: setBounds with identical bounds does not relayout.
-    check(view.folderRows.size()==1&&view.trackY(0)==36&&view.rows[0]->getY()==36,"folder creation immediately lays out Arrange rows");
+    const int folderHeight=d.trackLayout()&&d.trackLayout()->hasVariant(TrackHeaderLayout::Type::folder)?view.trackHeight:36;
+    check(view.folderRows.size()==1&&view.trackY(0)==folderHeight&&view.rows[0]->getY()==folderHeight,"folder creation immediately lays out Arrange rows");
     check(d.mixerFolders.size()==1,"unlinked mixer folder exists");auto* channelBody=d.mixerFolders.front()->getParentComponent();const auto arrangeBounds=view.getBounds(),mixBounds=channelBody->getBounds();
     check(d.mixerFolders.size()==1&&d.mixerColumnCount==4&&d.mixerColumns[0]==1&&d.mixerColumns[1]==2,"unlinked folder is a compact mixer channel before its members");
     check(!d.mixerFolders[0]->gain.isEnabled()&&!d.mixerFolders[0]->pan.isEnabled()&&!d.mixerFolders[0]->findChildWithID("mixer-add-insert")->isVisible()&&!d.mixerFolders[0]->findChildWithID("mixer-sends")->isVisible(),"unlinked folder has no active audio, insert or send controls");
@@ -108,7 +109,7 @@ void trackFolderSmoke(){
     auto* header=view.rowsBody.findChildWithID("track-folder-"+juce::String(id.value));check(header&&!header->getBounds().isEmpty(),"folder header has immediate mouse bounds");
     const juce::Point<float> point{12,12};const auto now=juce::Time::getCurrentTime();
     header->mouseDown(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),point,juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier),1,0,0,0,0,header,header,now,point,now,1,false));
-    check(d.project()->folders.back().collapsed&&!view.rows[0]->isVisible()&&!view.rows[1]->isVisible()&&view.rows[2]->getY()==36,"mouse click collapses Arrange immediately");
+    check(d.project()->folders.back().collapsed&&!view.rows[0]->isVisible()&&!view.rows[1]->isVisible()&&view.rows[2]->getY()==folderHeight,"mouse click collapses Arrange immediately");
     check(!d.mixer[0]->isVisible()&&!d.mixer[1]->isVisible()&&d.mixerColumnCount==2&&d.mixerColumns[2]==1,"Arrange collapse immediately hides Mixer members and closes gaps");
     check(view.getBounds()==arrangeBounds&&channelBody->getBounds()==mixBounds,"collapse does not depend on changing window bounds");
     check(view.trackAt(view.clipRect(*stored).getCentreY())==2,"collapsed lanes do not shift clip target to hidden track");
@@ -203,9 +204,10 @@ void trackFolderSmoke(){
     d.app.link_folder_bus(fxFolder,{});d.refresh();
     check(!d.mixer[busIndex]->folder&&d.project()->tracks[busIndex]==busTrack,"detach keeps Bus FX and sends intact");
     checkBusFx();checkFxRows();
-    {   // Detaching the Bus returns the folder to the slim Arrange header.
+    {   // Detaching the Bus restores the ordinary Folder header, using the active layout.
         int folderRow=-1;for(std::size_t i=0;i<view.folderRows.size();++i)if(view.folderRows[i].folder.id==fxFolder){folderRow=static_cast<int>(i);break;}
-        check(folderRow>=0&&view.folderRows[static_cast<std::size_t>(folderRow)].channel==-1&&view.folderRows[static_cast<std::size_t>(folderRow)].height==36,"detached folder is a slim header again");
+        const int expectedFolderHeight=d.trackLayout()&&d.trackLayout()->hasVariant(TrackHeaderLayout::Type::folder)?view.trackHeight:36;
+        check(folderRow>=0&&view.folderRows[static_cast<std::size_t>(folderRow)].channel==-1&&view.folderRows[static_cast<std::size_t>(folderRow)].height==expectedFolderHeight,"detached folder restores ordinary header at active layout height");
         check(view.rowsBody.findChildWithID("track-folder-"+juce::String(fxFolder.value))!=nullptr,"detached folder has its own header component");
     }
     // Channel inspector: Bus settings stay editable without the mixer dock.
@@ -361,16 +363,45 @@ void trackFolderSmoke(){
             details.deltaY=delta;
             view.mouseWheelMove(mouse(cursor,cursor,juce::ModifierKeys::ctrlModifier),details);
         };
-        const float folderCursor=static_cast<float>(view.headerHeight()+view.folderRows[1].y+9);
+        // Legacy folders are fixed-height; the typed design uses track height.
+        // Scroll the second collapsed folder into view before generating a real
+        // wheel event. Anchor its relative point, not a hardcoded pixel offset.
+        const auto findSecondFolder=[&]() -> const Arrangement::FolderRow& {
+            const auto found=std::find_if(view.folderRows.begin(),view.folderRows.end(),
+                [&](const auto& row){return row.folder.id==secondFolder;});
+            check(found!=view.folderRows.end()&&found->folder.collapsed&&found->channel==-1,
+                "zoom fixture retains the ordinary collapsed folder");
+            return *found;
+        };
+        const bool typedFolder=d.trackLayout()&&d.trackLayout()->hasVariant(TrackHeaderLayout::Type::folder);
+        check(findSecondFolder().height==(typedFolder?360:36),"collapsed folder uses the active layout height");
+        constexpr float folderFraction=.25f;
+        const float folderAnchor=findSecondFolder().y+folderFraction*findSecondFolder().height;
+        const float folderViewportY=juce::jmin(juce::jmin(80.f,folderAnchor*.5f),
+            static_cast<float>(view.getHeight()-view.headerHeight()-2));
+        check(folderViewportY>0.f,"folder zoom fixture is inside the visible viewport");
+        view.vertical=folderAnchor-folderViewportY;
+        view.resized();
+        const float folderCursor=view.headerHeight()+folderViewportY;
+        const auto checkFolderAnchor=[&](int expectedHeight){
+            const auto& row=findSecondFolder();
+            check(view.trackHeight==expectedHeight&&row.height==(typedFolder?expectedHeight:36),
+                "folder geometry follows zoom and active layout");
+            check(std::abs(view.headerHeight()+row.y+folderFraction*row.height-view.vertical-folderCursor)<.01f,
+                "vertical zoom keeps the same relative point of the collapsed folder under the cursor");
+        };
         zoomAt(folderCursor,-1.f);
-        check(view.trackHeight==264&&std::abs(view.headerHeight()+view.folderRows[1].y+9-view.vertical-folderCursor)<.01f,
-            "vertical zoom keeps a fixed-height collapsed folder under the cursor");
+        checkFolderAnchor(264);
         zoomAt(folderCursor,1.f);
+        checkFolderAnchor(360);
 
         view.wheel(-100.f,{},500.f,400.f);
         const float bottomY=static_cast<float>(view.headerHeight()+view.contentHeight)-view.vertical;
         check(std::abs(bottomY-view.getHeight())<.01f,"scroll to the end of the track list");
-        const float trackCursor=static_cast<float>(view.headerHeight()+40);
+        // The last lane is a regular track. Choose an interior point that is
+        // visible in both fixed and dynamic folder layouts.
+        const float trackCursor=static_cast<float>(view.getHeight())-
+            juce::jmin(180.f,static_cast<float>(view.getHeight()-view.headerHeight())*.5f);
         const int anchorTrack=view.trackAt(trackCursor);
         check(anchorTrack>=0&&anchorTrack<static_cast<int>(view.rows.size()),"zoom cursor is on a regular track");
         const float trackFraction=(trackCursor-view.headerHeight()+view.vertical-view.trackY(anchorTrack))/view.trackHeight;

@@ -53,6 +53,18 @@ class ExistingEvidenceTests(unittest.TestCase):
         self.assertIn('MRLiveJuce.vcxproj', workflow)
         self.assertIn("steps.coverage.outputs.live == 'true' && 'gui-live' || ''", workflow)
 
+    def test_targeted_studio_runtime_precedes_gui_evidence(self):
+        workflow = Path('.github/workflows/windows-juce-gui-compile.yml').read_text()
+        self.assertIn('python3 tools/ci/design_exe_request.py', workflow)
+        self.assertIn('cmake --build build/gui-compile --config Release --parallel 2 --target @targets', workflow)
+        self.assertIn('python tools/ci/studio_ui_profile.py tests', workflow)
+        self.assertLess(workflow.index('name: Run required studio-ui checks on diagnostic EXE'),
+                        workflow.index('name: Stage diagnostic EXE'))
+        self.assertLess(workflow.index('name: Run required studio-ui checks on diagnostic EXE'),
+                        workflow.index('name: Record successful source and profile evidence'))
+        self.assertIn("needs.scope.outputs.design_ui == 'true' && 'studio-ui-runtime' || ''", workflow)
+        self.assertNotIn('Package-Windows.ps1', workflow)
+
     def test_integration_overrides_live(self):
         self.data['gui']['checks'].append('gui-live')
         self.runs=[r for r in self.runs if 'runtime' not in r['path']]
@@ -93,8 +105,18 @@ class ExistingEvidenceTests(unittest.TestCase):
         release=Path('.github/workflows/audio-engine.yml').read_text()
         self.assertIn("'[candidate:studio-ui]'",release)
         self.assertIn("'studio-ui','separation-ui'",release)
-        self.assertIn("elseif($env:CHECK_SCOPE -eq 'studio-ui'){$args+=@('--target','MoonRiverStudioJuce'",release)
-        self.assertIn("$requiredUiTests=@('juce_note_grid','juce_drum_grid','midi_live','midi_recording','midi_clips')",release)
+        self.assertIn('python tools/ci/studio_ui_profile.py targets', release)
+        self.assertIn('$requiredUiTests=@(python tools/ci/studio_ui_profile.py tests)', release)
+        from studio_ui_profile import TESTS, TARGETS
+        registered = set(TESTS)
+        self.assertIn('MoonRiverStudioJuce', TARGETS)
+        expected = {'juce_note_grid', 'juce_drum_grid', 'midi_live',
+                    'midi_recording', 'midi_clips', 'juce_track_header_layout',
+                    'juce_svg_runtime', 'juce_track_folders', 'juce_track_rename'}
+        self.assertTrue(expected <= registered, f'Missing required UI tests: {expected - registered}')
+        cmake = Path('cmake/Juce.cmake').read_text()
+        for name in expected - {'midi_live', 'midi_recording', 'midi_clips'}:
+            self.assertIn(f'add_test(NAME {name} COMMAND MoonRiverStudioJuce', cmake)
         self.assertIn('Missing required MIDI/UI test:',release)
         self.assertIn("steps.test.outcome == 'success'",release)
         self.assertIn('add_test(NAME juce_note_grid COMMAND MoonRiverStudioJuce --note-grid-smoke)',Path('cmake/Juce.cmake').read_text())
