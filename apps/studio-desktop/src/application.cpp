@@ -24,6 +24,17 @@
 namespace mrs::desktop {
 namespace {
 void require(bool ok, const char* message) { if (!ok) throw std::invalid_argument(message); }
+const char* record_fault_name(audio::RecordFault fault) noexcept {
+    switch(fault) {
+        case audio::RecordFault::none: return "none";
+        case audio::RecordFault::missing_input: return "missing_input";
+        case audio::RecordFault::overflow: return "overflow";
+        case audio::RecordFault::discontinuity: return "discontinuity";
+        case audio::RecordFault::disk: return "disk";
+        case audio::RecordFault::size_limit: return "size_limit";
+    }
+    return "unknown";
+}
 struct PruneMissingSeparation final:ICommand {
     std::vector<Id> ids;
     std::string_view name()const override{return "Remove missing separation results";}
@@ -3731,7 +3742,40 @@ void Application::poll() {
     if (recording() && (std::any_of(captures_.begin(),captures_.end(),[](const auto& capture) { return capture.recorder->status().fault != audio::RecordFault::none; }) ||
         ((recording_?recording_->status().frames>0:!midi_captures_.empty()&&midi_captures_.front().recorder->end()>midi_captures_.front().recorder->start()) && recording_transport.playback != PlaybackState::playing && recording_transport.count_remaining == 0) || std::any_of(midi_captures_.begin(),midi_captures_.end(),[](const auto& c){return c.recorder->fault();}) ||
         device_status().phase != audio::DevicePhase::running)) {
+        // Capture diagnostics on the control thread before stop_recording()
+        // detaches the sinks and resets the audio engine counters.
+        const auto end=engine_->metrics();
+        const auto project=services_.projects->state().project;
+        std::ostringstream report;
+        report<<"recording_auto_stop"
+            <<" mode="<<(processing.mixed_anticipation?"Mixed":processing.anticipation_active?"Ahead":"Direct")
+            <<" sample="<<recording_transport.sample
+            <<" transport="<<static_cast<int>(recording_transport.playback)
+            <<" count_remaining="<<recording_transport.count_remaining
+            <<" device_phase="<<static_cast<int>(device_status().phase)
+            <<" processing_fault="<<(processing.processing_fault||end.processing_fault)
+            <<" mixed_fault_reason="<<end.mixed_fault_reason
+            <<" worker_timeouts="<<end.worker_timeouts
+            <<" plugin_failed="<<pluginFailed
+            <<" input_underflows="<<end.input_underflows
+            <<" input_overflows="<<end.input_overflows
+            <<" missing_inputs="<<end.missing_inputs
+            <<" invalid_blocks="<<end.invalid_blocks
+            <<" deadline_misses="<<end.deadline_misses
+            <<" disk_underruns="<<end.disk_underruns
+            <<" disk_errors="<<end.disk_errors
+            <<" ahead_underruns="<<end.ahead_underruns
+            <<" clips="<<project->clips.size()<<" frozen_tracks="<<project->instrument_freezes.size()
+            <<" audio_captures="<<captures_.size()<<" midi_captures="<<midi_captures_.size();
+        for(const auto& capture:captures_){
+            const auto status=capture.recorder->status();
+            report<<" [fault="<<record_fault_name(status.fault)<<" frames="<<status.frames
+                <<" dropped="<<status.dropped_blocks<<" missing="<<status.missing_blocks
+                <<" discontinuities="<<status.discontinuities<<"]";
+        }
+        recording_stop_report_=report.str();
         try { (void)stop_recording(); } catch (const std::exception& e) { recording_error_ = e.what(); }
+        if(recording_error_.empty())recording_error_="Recording interrupted by transport or audio device; see diagnostics";
     }
     transport_->poll();
     for (auto& [key,value] : assets_) {
@@ -3900,7 +3944,7 @@ void Application::start_recording(const std::filesystem::path& destination) {
     require(disk+audio_voices <= 32 && bytes <= 256*1024*1024,"no disk voice capacity for recording");
     device_->stop(); auto position=engine_->state();if(position.playback==PlaybackState::playing)position.playback=PlaybackState::paused;
     try {
-        recording_error_.clear(); last_take_.clear(); last_takes_.clear(); last_recording_status_={};
+        recording_error_.clear(); recording_stop_report_.clear(); last_take_.clear(); last_takes_.clear(); last_recording_status_={};
         if (position.loop) position.sample=position.loop->start;
         recording_visible_start_=position.sample;audio::RenderGraph count;configure_count(count,*p,click_settings_,position.sample);
         const auto source_start=position.sample-std::min({position.sample,count.count_frames,Sample{2}*p->sample_rate});
@@ -3944,7 +3988,7 @@ bool Application::stop_recording() {
             try {
                 const auto result=capture.recorder->finish();
                 if (capture.track == sessions.front().track) last_recording_status_=result.status;
-                if (result.status.fault != audio::RecordFault::none) recording_error_="Recording ended early; valid prefixes retained (input/dropout/disk/seek/size limit)";
+                if (result.status.fault != audio::RecordFault::none) recording_error_=std::string("Recording ended early (")+record_fault_name(result.status.fault)+"); valid prefixes retained";
                 else if (result.status.nonfinite_samples) recording_error_="Non-finite input replaced with silence";
                 const auto hidden=recording_visible_start_-capture.recorder->start();
                 if (result.frames<=hidden) continue;

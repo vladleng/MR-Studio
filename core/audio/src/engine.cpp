@@ -894,7 +894,7 @@ void AudioEngine::prepare(RenderConfig config, RenderGraph graph, RealtimeState 
     count_started_=false;record_start_ns_=0;loop_capture_frames_=0;midi_record_fault_=false;midi_monitor_release_={};++midi_generation_;
     audition_tails_={};audition_live_busy_={};audition_live_notes_={};audition_live_sustain_={};external_gate_.fill(true);
     domain_owned_.fill(true);domain_input_=nullptr;domain_output_=nullptr;domain_meters_={};channel_cost_ns_.fill(0);
-    processing_fault_=false;parallel_batches_=0;worker_timeouts_=0;
+    processing_fault_=false;parallel_batches_=0;worker_timeouts_=0;mixed_fault_reason_=0;
     MixerUpdate mix; mix.count = graph_.mixer.size(); mix.master_gain = graph_.master_gain;
     std::copy(graph_.mixer.begin(),graph_.mixer.end(),mix.tracks.begin());
     std::copy(graph_.input_monitoring.begin(),graph_.input_monitoring.end(),mix.input_monitoring.begin());
@@ -1948,7 +1948,7 @@ Metrics AudioEngine::metrics() const {
     m.ahead_underruns=ahead_underruns_.load();m.ahead_invalidations=ahead_invalidations_.load();m.ahead_max_process_ns=ahead_max_process_ns_.load();
     m.processing_workers=(control_info_?control_info_->workers:1)+(m.mixed_anticipation?1:0);
     m.audio_scheduled_workers=control_info_?control_info_->scheduled:0;
-    m.parallel_batches=parallel_batches_.load();m.worker_timeouts=worker_timeouts_.load();m.processing_fault=processing_fault_.load();
+    m.parallel_batches=parallel_batches_.load();m.worker_timeouts=worker_timeouts_.load();m.processing_fault=processing_fault_.load();m.mixed_fault_reason=mixed_fault_reason_.load();
     m.scheduler_overhead_ns=control_info_?control_info_->overhead:0;
     m.input_peak = input_peak_.load();
     m.disk_underruns = disk_underruns_.load();

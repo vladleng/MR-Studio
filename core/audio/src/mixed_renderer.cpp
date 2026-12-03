@@ -172,9 +172,15 @@ void MixedRenderer::run() noexcept {
     AudioEngine::PreparedTransition* clip=nullptr;
     std::uint64_t cutover{};
     bool clip_applied=false;
+    const auto report_fault=[&](std::uint32_t reason) noexcept {
+        std::uint32_t expected=0;
+        (void)device_->mixed_fault_reason_.compare_exchange_strong(expected,reason);
+        device_->processing_fault_=true;
+    };
     while(!quit_.load(std::memory_order_acquire)) {
-        if(ahead_->processing_fault_.load(std::memory_order_acquire)||!ahead_->anticipation_safe()){
-            device_->processing_fault_=true;signals_->wake.wait();continue;}
+        const bool producer_failed=ahead_->processing_fault_.load(std::memory_order_acquire);
+        if(producer_failed||!ahead_->anticipation_safe()){
+            report_fault(producer_failed?1U:2U);signals_->wake.wait();continue;}
         if(!read_context(head)){signals_->wake.wait();continue;}
         // Enqueued commands are not necessarily applied. Only a callback
         // snapshot may associate their generation with transport/mixer state.
@@ -217,7 +223,7 @@ void MixedRenderer::run() noexcept {
             const auto first=static_cast<std::uint32_t>(cutover-sequence);
             render(0,first);
             packet.meters=ahead_->last_render_meters_;
-            if(ahead_->processing_fault_.load(std::memory_order_acquire)){device_->processing_fault_=true;continue;}
+            if(ahead_->processing_fault_.load(std::memory_order_acquire)){report_fault(1);continue;}
             AudioEngine::swap_ahead_voice_transition(clip,*ahead_);clip_applied=true;
             render(first,frames_-first);
             const auto merge=[](StereoPeak& a,const StereoPeak& b){a.left=std::max(a.left,b.left);a.right=std::max(a.right,b.right);};
@@ -227,7 +233,7 @@ void MixedRenderer::run() noexcept {
             render(0,frames_);
             packet.meters=ahead_->last_render_meters_;
         }
-        if(ahead_->processing_fault_.load(std::memory_order_acquire)){device_->processing_fault_=true;continue;}
+        if(ahead_->processing_fault_.load(std::memory_order_acquire)){report_fault(1);continue;}
         const auto disk=ahead_->disk_underruns_.load(std::memory_order_relaxed);
         device_->disk_underruns_.fetch_add(disk-reported_disk,std::memory_order_relaxed);reported_disk=disk;
         const auto ns=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-started).count());

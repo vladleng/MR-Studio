@@ -199,6 +199,7 @@ struct Metrics {
     std::uint32_t process_buffer_frames{}, ahead_buffered_frames{};
     std::uint64_t ahead_underruns{}, ahead_invalidations{}, ahead_max_process_ns{};
     std::uint64_t ahead_memory_bytes{}; // bounded packet/mailbox/journal storage, excludes DSP/assets
+    std::uint32_t mixed_fault_reason{}; // 0 none, 1 producer DSP fault, 2 producer no longer eligible
 };
 // One producer (control thread), one consumer (audio thread), fixed storage.
 template<class T, std::size_t Capacity> class SpscQueue {
@@ -520,6 +521,7 @@ private:
     MixerUpdate last_mix_update_{}; // owned by the processing thread
     std::atomic<bool> anticipation_active_{};
     std::atomic<bool> mixed_anticipation_{};
+    std::atomic<std::uint32_t> mixed_fault_reason_{}; // latched until graph preparation
     std::atomic<std::uint32_t> process_buffer_frames_{}, ahead_buffered_frames_{};
     std::atomic<std::uint64_t> ahead_underruns_{},ahead_invalidations_{},ahead_max_process_ns_{};
     std::atomic<std::uint64_t> ahead_memory_bytes_{};

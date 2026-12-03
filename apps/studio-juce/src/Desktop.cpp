@@ -1608,6 +1608,8 @@ void Desktop::timerCallback(){
     // Recover a missed key-up (e.g. focus moved out of the editor/window).
     if(spaceHeld&&!juce::KeyPress::isKeyCurrentlyDown(juce::KeyPress::spaceKey))spaceKey(false);
     if(app.export_active())return;try{const bool wasRecording=app.recording();app.poll();
+    if(wasRecording&&!app.recording()&&!app.recording_stop_report().empty())
+        mrs::diagnostics::event(app.recording_stop_report());
     const auto fault=app.processing_fault_report();
     if(fault.sequence!=reportedProcessingFault) {
         reportedProcessingFault=fault.sequence;
