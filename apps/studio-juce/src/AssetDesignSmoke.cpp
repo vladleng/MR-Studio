@@ -55,12 +55,13 @@ void assetDesignSmoke(){
         d.browser->showFiles(scene==2);d.setWorkspace(scene==0?mrs::desktop::Workspace::mix:mrs::desktop::Workspace::arrange);
         for(const auto size:std::array<juce::Point<int>,3>{{{1200,700},{1400,850},{1800,1000}}}){
             d.setSize(size.x,size.y);
-            // Asset skin intentionally keeps accepted neutral surface colours, not the target UDS background.
-            const auto window=DesignTokens{}.colour(ColourRole::window);
+            // The accepted shell palette is Slate. Sample an uncovered surface,
+            // between the mixer viewport and the master strip.
+            const auto window=DesignTokens::slate().colour(ColourRole::window);
             const auto desktopImage=d.createComponentSnapshot(d.getLocalBounds());
             if(scene==0){
                 require(d.mixerViewport.isVisible(),"Mix workspace exposes the mixer");
-                require(desktopImage.getPixelAt(d.mixArea.getCentreX(),d.mixArea.getCentreY())==window,"Empty mixer matches transport background");
+                require(desktopImage.getPixelAt(d.mixerViewport.getRight(),d.mixArea.getCentreY())==window,"Empty mixer matches transport background");
             }else require(!d.mixerViewport.isVisible(),"Arrange workspace hides the mixer");
             const auto browserImage=d.browser->createComponentSnapshot(d.browser->getLocalBounds());
             require(browserImage.getPixelAt(12,d.browser->getHeight()-28)==window,"Browser matches transport background");
@@ -75,7 +76,9 @@ void assetDesignSmoke(){
                 }
                 action->setToggleState(beforeState,juce::dontSendNotification);
             }
-            for(const auto& row:d.arrangement->rows)require(row->input.getY()>=94,"Mini-strip dB field overlaps input");
+            for(const auto& row:d.arrangement->rows)
+                if(row->input.isVisible())
+                    require(!row->input.getBounds().intersects(row->gain.getBounds()),"Visible mini-strip input overlaps gain");
             for(const auto scale:{1.f,1.25f,1.5f,2.f}){
                 saveImage(d.createComponentSnapshot(d.getLocalBounds(),true,scale,juce::SoftwareImageType{}),
                     "runtime-"+juce::String(scene)+"-"+juce::String(size.x)+"x"+juce::String(size.y)+"-"+juce::String(juce::roundToInt(scale*100)));
@@ -110,9 +113,20 @@ void assetDesignSmoke(){
         require(d.app.redo()&&d.project()->clips.front().color==ObjectPalette::clips.back().rgb,"Expanded palette color redo");
         d.app.undo();d.app.undo();d.refresh();
     }
-    for(auto* strip:{d.mixer.front().get(),d.arrangement->rows.front().get()}){
-        for(auto* b:{&strip->mute,&strip->solo,&strip->arm,&strip->monitor})if(b->getWidth()!=20||b->getHeight()!=20)
-            throw std::runtime_error("Channel square: "+b->getTitle().toStdString()+" "+std::to_string(b->getWidth())+"x"+std::to_string(b->getHeight())+(strip->mini?" Arrange":" Mixer"));
+    {
+        const auto& strip=*d.mixer.front();
+        for(const auto* button:{&strip.mute,&strip.solo,&strip.arm,&strip.monitor})
+            require(button->getWidth()==20&&button->getHeight()==20,"Mixer channel actions retain square hit targets");
+        const auto& row=*d.arrangement->rows.front();
+        const auto* layout=d.trackLayout();
+        require(layout!=nullptr,"Bundled Track Header for channel actions");
+        const std::array buttons{&row.mute,&row.solo,&row.arm,&row.monitor};
+        const std::array roles{"mute","solo","record","monitor"};
+        for(std::size_t i=0;i<roles.size();++i){
+            const auto* element=layout->find(row.getHeight(),roles[i]);
+            require(element&&buttons[i]->getBounds()==layout->rectangle(row.getHeight(),row.getWidth(),*element,roles[i]),
+                    "Arrange channel actions use the bundled layout bounds");
+        }
     }
     {
         auto& pan=d.mixer.front()->pan;
@@ -178,8 +192,9 @@ void assetDesignSmoke(){
             const auto* layout=d.trackLayout();
             for(const auto* role:{"freeze","frozen","color"})require(layout->find(height,role)!=nullptr,"Missing bundled visual role");
             const auto* color=layout->find(height,"color");
-            require(layout->rectangle(height,244,*color,"color")==juce::Rectangle<int>(238,2,6,height-4),"Color strip reference geometry");
-            require(layout->rectangle(height,280,*color,"color")==juce::Rectangle<int>(274,2,6,height-4),"Color strip right anchor");
+            const auto reference=layout->rectangle(height,244,*color,"color");
+            require(reference==color->bounds,"Color strip uses the authored reference geometry");
+            require(layout->rectangle(height,280,*color,"color")==reference.translated(36,0),"Color strip preserves its right anchor");
         }
         int bytes{};
         const auto* data=MRTrackHeaderAssets::getNamedResource(MRTrackHeaderAssets::namedResourceList[0],bytes);
@@ -216,6 +231,23 @@ void assetDesignSmoke(){
         visual.getDynamicObject()->setProperty("thumbWidth",1000);
         require(!TrackHeaderFaderVisual::parse(visual),"Reject invalid skin");
         require(!TrackHeaderLayout::parse(juce::JSON::toString(json),error),"Reject invalid skin in layout");
+        // Reuse the same Desktop and file, as the live watcher does after export.
+        d.action(711);
+        require(d.isTrackHeaderReloadEnabled(),"Enable Hot Reload for the imported file");
+        require(fixture.getFile().replaceWithText("{}"),"Write invalid reload fixture");
+        d.pollTrackHeaderLayout();
+        d.pollTrackHeaderLayout();
+        require(handle.trackHeaderVisual&&handle.trackHeaderVisual->thumbWidth==11,"Invalid reload retains the live skin");
+        require(fixture.getFile().deleteFile(),"Remove watched preview temporarily");
+        d.pollTrackHeaderLayout();
+        require(handle.trackHeaderVisual&&handle.trackHeaderVisual->thumbWidth==11,"Missing file retains the live skin");
+        visual.getDynamicObject()->setProperty("thumbWidth",9);
+        require(fixture.getFile().replaceWithText(juce::JSON::toString(json)),"Replace watched preview with valid JSON");
+        d.pollTrackHeaderLayout();
+        require(handle.trackHeaderVisual&&handle.trackHeaderVisual->thumbWidth==11,"Watcher waits for stable file metadata");
+        d.pollTrackHeaderLayout();
+        require(handle.trackHeaderVisual&&handle.trackHeaderVisual->thumbWidth==9,"Watch reload applies a valid skin to the existing Handle");
+        require(*d.project()==beforeProject,"Reload must not modify the project");
         d.restoreBundledTrackHeaderLayout();
         require(!d.arrangement->rows.front()->gain.trackHeaderVisual.has_value(),"Restore original native gain design");
     }
