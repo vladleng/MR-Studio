@@ -8,7 +8,7 @@
       "status": "layout",
       "source": "apps/studio-juce/src/Desktop.cpp",
       "symbol": "Strip::resized",
-      "detail": "Три профиля. Утверждённый JSON; native mapping только для существующих ролей, а не произвольных SVG.",
+      "detail": "Три профиля: native geometry + resolved Gain skin. Freeze/Frozen/Track color добавлены в контракт. Другие нативные роли и замена произвольных SVG ещё не полностью мигрированы.",
       "roles": [
         "M/S/R/I",
         "Gain",
@@ -16,7 +16,10 @@
         "Meter",
         "Input/Output",
         "Name",
-        "Track icon"
+        "Track icon",
+        "Freeze / Unfreeze",
+        "Frozen indicator",
+        "Track color"
       ]
     },
     {

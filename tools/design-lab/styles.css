@@ -63,3 +63,28 @@ body.track-header-editor{height:auto;min-height:100vh;overflow-y:auto;overflow-x
   .track-header-editor .asset-grid{flex:0 1 auto}
   .track-header-editor .properties-form{overflow:visible;min-height:0}
 }
+
+/* Track-state samples are design previews, not live DAW state. */
+.track-element[data-role="freeze"]{background:transparent;border-color:transparent;padding:2px;color:#8fd8ff}
+.track-element[data-role="freeze"] img{width:100%;height:100%;object-fit:contain;filter:brightness(0) saturate(100%) invert(83%) sepia(24%) saturate(1082%) hue-rotate(168deg)}
+.track-element[data-role="freeze"][data-state="unavailable"]{opacity:.5}
+.track-element[data-role="freeze"][data-state="frozen"] img{filter:brightness(0) invert(1)}
+.track-element[data-role="frozen"]{border:0;background:transparent;padding:0}
+.track-element[data-role="frozen"] svg{width:100%;height:100%;stroke:#8fd8ff;stroke-width:1.3}
+.track-element[data-role="color"]{background:#6599b9;border:none;border-radius:0}
+
+/* Resolved Track Header skin; sample gain value is for preview only. */
+.resolved-fader{display:block;position:relative;overflow:hidden;padding:0!important}
+.track-element.resolved-fader{position:absolute;overflow:visible}
+.resolved-rail,.resolved-fill,.resolved-thumb,.resolved-unity{display:block;position:absolute;pointer-events:none}
+.resolved-rail,.resolved-fill{left:var(--fader-inset);top:50%;transform:translateY(-50%);border-radius:var(--fader-radius)}
+.resolved-rail{right:var(--fader-inset);height:min(100%,var(--track-height));background:var(--trackColor)}
+.resolved-fill{width:calc((100% - var(--fader-inset)*2)*.63);height:min(100%,var(--fill-height));background:var(--fillColor)}
+.resolved-thumb{left:calc(var(--fader-inset) + (100% - var(--fader-inset)*2)*.63);top:50%;transform:translate(-50%,-50%);height:min(100%,var(--thumb-height));width:var(--thumb-width);border-radius:var(--fader-radius);background:var(--thumbColor)}
+.resolved-unity{left:calc(var(--fader-inset) + (100% - var(--fader-inset)*2)*.833333);top:max(0px,calc(50% - var(--track-height)/2 - 4px));height:3px;width:1px;background:var(--scaleColor)}
+.fader-card{grid-column:1/-1;height:72px;justify-content:center;align-items:stretch;padding:8px}
+.fader-card[aria-pressed=true]{border-color:#6fa9ff}
+.skin-preview{height:35px;width:100%}
+#fader-parts{margin-top:12px}
+#fader-parts .two-cols{gap:7px}
+#fader-parts input[type=color]{width:100%;min-height:24px;padding:2px;background:#1b2a38;border:1px solid #344a5c}

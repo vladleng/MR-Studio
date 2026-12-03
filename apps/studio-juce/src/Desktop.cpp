@@ -2025,6 +2025,7 @@ void Strip::resized(){const int w=getWidth(),h=getHeight()-(mini?0:mixerNameExtr
             arm.setBounds(x,h-56,side,side);monitor.setBounds(x+side+gap,h-56,side,side);}
     }
     if(mini){gain.compact=h<84;gain.setVisible(true);if(gain.compact)gain.setBounds(8,25,w-20,juce::jmin(16,h-26));pan.setVisible(!gain.compact);input.setVisible(!gain.compact&&monitor.isVisible());}
+    gain.trackHeaderVisual.reset();
     if (mini && target) if (const auto* layout = owner.trackLayout()) {
         // Translate semantic JSON roles onto the existing JUCE controls. Their
         // callbacks, host parameters, focus, Undo and automation remain intact.
@@ -2038,8 +2039,10 @@ void Strip::resized(){const int w=getWidth(),h=getHeight()-(mini?0:mixerNameExtr
         apply("record", arm); apply("monitor", monitor);
         apply("gain", gain); apply("pan", pan);
         apply("input", input); apply("output", output);
-        if (const auto* item = layout->find(h, "gain"))
+        if (const auto* item = layout->find(h, "gain")) {
             gain.compact = (item->style == "micro");
+            gain.trackHeaderVisual = item->faderVisual;
+        }
         const auto* panItem = layout->find(h, "pan");
         pan.setVisible(target.has_value() && !gain.compact && panItem && panItem->visible);
         const auto* inputItem = layout->find(h, "input");
@@ -2050,6 +2053,18 @@ void Strip::resized(){const int w=getWidth(),h=getHeight()-(mini?0:mixerNameExtr
     if(folder){const int y=target?arm.getY():30;folderToggle.setBounds(6,y,24,24);folderMenuButton.setBounds(w-30,y,24,24);}
     colorField.setBounds(mini?juce::Rectangle<int>(w-6,2,6,h-4):juce::Rectangle<int>(2,h-6,w-4,mixerNameExtra+6));piano.setBounds(mini?juce::Rectangle<int>(6,2,22,22):juce::Rectangle<int>(7,h-107,20,18));nameEditor.setBounds(nameBounds());
     if(target&&freeze.isVisible()){const auto anchorBounds=mute.getBounds();freeze.setBounds(juce::jmax(2,anchorBounds.getX()-20),anchorBounds.getY()+(anchorBounds.getHeight()-16)/2,16,16);}
+    // Keep host state in Strip; the layout determines only visual bounds/visibility.
+    if (mini && target) if (const auto* layout = owner.trackLayout()) {
+        if (const auto* item = layout->find(h, "freeze")) {
+            freeze.setBounds(layout->rectangle(h,w,*item,"freeze"));
+            const auto kind=track().kind;
+            freeze.setVisible(item->visible && (kind==mrs::TrackKind::audio || kind==mrs::TrackKind::instrument));
+        }
+        if (const auto* item = layout->find(h, "color")) {
+            colorField.setBounds(layout->rectangle(h,w,*item,"color"));
+            colorField.setVisible(item->visible);
+        }
+    }
 }
 void Strip::paint(juce::Graphics& g){const int footerBase=getHeight()-(mini?0:mixerNameExtra);const bool selected=target&&(owner.selectedTrack==target||owner.selectedTracks.contains(target->value));
     const auto* trackDesign = (mini && target) ? owner.trackLayout() : nullptr;
@@ -2076,11 +2091,16 @@ void Strip::paint(juce::Graphics& g){const int footerBase=getHeight()-(mini?0:mi
     if(mini){if(!editingName)g.drawText(channelName,nameBounds(),juce::Justification::left,true);}
     // Snowflake badge: the channel plays a frozen render, not the live instrument.
     if(target&&owner.project()->freeze_for(t.id)){
-        const float cx=mini?static_cast<float>(getWidth()-7):13.f,cy=12.f,r=5.5f;
-        g.setColour(juce::Colour(0xff8fd8ff));
-        for(int spoke=0;spoke<3;++spoke){
-            const auto a=static_cast<float>(spoke)*3.14159265f/3.f;
-            g.drawLine(cx-r*std::cos(a),cy-r*std::sin(a),cx+r*std::cos(a),cy+r*std::sin(a),1.3f);
+        const auto* item=trackDesign?trackDesign->find(getHeight(),"frozen"):nullptr;
+        if(!item||item->visible){
+            const auto area=item?trackDesign->rectangle(getHeight(),getWidth(),*item,"frozen").toFloat()
+                :juce::Rectangle<float>(mini?static_cast<float>(getWidth()-13):7.f,6.f,12.f,12.f);
+            const float cx=area.getCentreX(),cy=area.getCentreY(),r=juce::jmax(.5f,juce::jmin(area.getWidth(),area.getHeight())*.5f-.5f);
+            g.setColour(juce::Colour(0xff8fd8ff));
+            for(int spoke=0;spoke<3;++spoke){
+                const auto a=static_cast<float>(spoke)*3.14159265f/3.f;
+                g.drawLine(cx-r*std::cos(a),cy-r*std::sin(a),cx+r*std::cos(a),cy+r*std::sin(a),1.3f);
+            }
         }
     }
     else if(!target){g.setColour(juce::Colour(raised));g.fillRoundedRectangle(nameBounds().toFloat().expanded(3,0),2.f);g.setColour(folder?juce::Colours::whitesmoke:juce::Colours::gold);g.drawText(channelName,nameBounds(),juce::Justification::centred,true);}
