@@ -363,16 +363,45 @@ void trackFolderSmoke(){
             details.deltaY=delta;
             view.mouseWheelMove(mouse(cursor,cursor,juce::ModifierKeys::ctrlModifier),details);
         };
-        const float folderCursor=static_cast<float>(view.headerHeight()+view.folderRows[1].y+9);
+        // Legacy folders are fixed-height; the typed design uses track height.
+        // Scroll the second collapsed folder into view before generating a real
+        // wheel event. Anchor its relative point, not a hardcoded pixel offset.
+        const auto findSecondFolder=[&]() -> const Arrangement::FolderRow& {
+            const auto found=std::find_if(view.folderRows.begin(),view.folderRows.end(),
+                [&](const auto& row){return row.folder.id==secondFolder;});
+            check(found!=view.folderRows.end()&&found->folder.collapsed&&found->channel==-1,
+                "zoom fixture retains the ordinary collapsed folder");
+            return *found;
+        };
+        const bool typedFolder=d.trackLayout()&&d.trackLayout()->hasVariant(TrackHeaderLayout::Type::folder);
+        check(findSecondFolder().height==(typedFolder?360:36),"collapsed folder uses the active layout height");
+        constexpr float folderFraction=.25f;
+        const float folderAnchor=findSecondFolder().y+folderFraction*findSecondFolder().height;
+        const float folderViewportY=std::min({80.f,folderAnchor*.5f,
+            static_cast<float>(view.getHeight()-view.headerHeight()-2)});
+        check(folderViewportY>0.f,"folder zoom fixture is inside the visible viewport");
+        view.vertical=folderAnchor-folderViewportY;
+        view.resized();
+        const float folderCursor=view.headerHeight()+folderViewportY;
+        const auto checkFolderAnchor=[&](int expectedHeight){
+            const auto& row=findSecondFolder();
+            check(view.trackHeight==expectedHeight&&row.height==(typedFolder?expectedHeight:36),
+                "folder geometry follows zoom and active layout");
+            check(std::abs(view.headerHeight()+row.y+folderFraction*row.height-view.vertical-folderCursor)<.01f,
+                "vertical zoom keeps the same relative point of the collapsed folder under the cursor");
+        };
         zoomAt(folderCursor,-1.f);
-        check(view.trackHeight==264&&std::abs(view.headerHeight()+view.folderRows[1].y+9-view.vertical-folderCursor)<.01f,
-            "vertical zoom keeps a fixed-height collapsed folder under the cursor");
+        checkFolderAnchor(264);
         zoomAt(folderCursor,1.f);
+        checkFolderAnchor(360);
 
         view.wheel(-100.f,{},500.f,400.f);
         const float bottomY=static_cast<float>(view.headerHeight()+view.contentHeight)-view.vertical;
         check(std::abs(bottomY-view.getHeight())<.01f,"scroll to the end of the track list");
-        const float trackCursor=static_cast<float>(view.headerHeight()+40);
+        // The last lane is a regular track. Choose an interior point that is
+        // visible in both fixed and dynamic folder layouts.
+        const float trackCursor=static_cast<float>(view.getHeight())-
+            std::min(180.f,static_cast<float>(view.getHeight()-view.headerHeight())*.5f);
         const int anchorTrack=view.trackAt(trackCursor);
         check(anchorTrack>=0&&anchorTrack<static_cast<int>(view.rows.size()),"zoom cursor is on a regular track");
         const float trackFraction=(trackCursor-view.headerHeight()+view.vertical-view.trackY(anchorTrack))/view.trackHeight;
