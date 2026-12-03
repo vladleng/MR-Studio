@@ -97,7 +97,8 @@ void trackFolderSmoke(){
     const auto id=d.app.create_track_folder("Drums",d.folderSelection());d.refresh();auto& view=*d.arrangement;
     // No manual resized(), message pump, extra action or forced refresh may be
     // needed after the click: setBounds with identical bounds does not relayout.
-    check(view.folderRows.size()==1&&view.trackY(0)==36&&view.rows[0]->getY()==36,"folder creation immediately lays out Arrange rows");
+    const int folderHeight=d.trackLayout()&&d.trackLayout()->hasVariant(TrackHeaderLayout::Type::folder)?view.trackHeight:36;
+    check(view.folderRows.size()==1&&view.trackY(0)==folderHeight&&view.rows[0]->getY()==folderHeight,"folder creation immediately lays out Arrange rows");
     check(d.mixerFolders.size()==1,"unlinked mixer folder exists");auto* channelBody=d.mixerFolders.front()->getParentComponent();const auto arrangeBounds=view.getBounds(),mixBounds=channelBody->getBounds();
     check(d.mixerFolders.size()==1&&d.mixerColumnCount==4&&d.mixerColumns[0]==1&&d.mixerColumns[1]==2,"unlinked folder is a compact mixer channel before its members");
     check(!d.mixerFolders[0]->gain.isEnabled()&&!d.mixerFolders[0]->pan.isEnabled()&&!d.mixerFolders[0]->findChildWithID("mixer-add-insert")->isVisible()&&!d.mixerFolders[0]->findChildWithID("mixer-sends")->isVisible(),"unlinked folder has no active audio, insert or send controls");
@@ -108,7 +109,7 @@ void trackFolderSmoke(){
     auto* header=view.rowsBody.findChildWithID("track-folder-"+juce::String(id.value));check(header&&!header->getBounds().isEmpty(),"folder header has immediate mouse bounds");
     const juce::Point<float> point{12,12};const auto now=juce::Time::getCurrentTime();
     header->mouseDown(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),point,juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier),1,0,0,0,0,header,header,now,point,now,1,false));
-    check(d.project()->folders.back().collapsed&&!view.rows[0]->isVisible()&&!view.rows[1]->isVisible()&&view.rows[2]->getY()==36,"mouse click collapses Arrange immediately");
+    check(d.project()->folders.back().collapsed&&!view.rows[0]->isVisible()&&!view.rows[1]->isVisible()&&view.rows[2]->getY()==folderHeight,"mouse click collapses Arrange immediately");
     check(!d.mixer[0]->isVisible()&&!d.mixer[1]->isVisible()&&d.mixerColumnCount==2&&d.mixerColumns[2]==1,"Arrange collapse immediately hides Mixer members and closes gaps");
     check(view.getBounds()==arrangeBounds&&channelBody->getBounds()==mixBounds,"collapse does not depend on changing window bounds");
     check(view.trackAt(view.clipRect(*stored).getCentreY())==2,"collapsed lanes do not shift clip target to hidden track");

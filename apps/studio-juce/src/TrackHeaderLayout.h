@@ -15,6 +15,10 @@ namespace ui {
 // A rejected document leaves the accepted legacy Track Header intact.
 class TrackHeaderLayout final {
 public:
+    enum class Type { audio, bus, folder, fx, folderBus, instrument };
+    static constexpr std::array<Type, 6> types{Type::audio, Type::bus, Type::folder, Type::fx, Type::folderBus, Type::instrument};
+    static constexpr std::array<const char*, 6> typeNames{"audio", "bus", "folder", "fx", "folder-bus", "instrument"};
+
     struct Element {
         juce::String id, kind, style, assetId;
         juce::Rectangle<int> bounds;
@@ -54,8 +58,31 @@ public:
             if (n < -10000 || n > 10000) return std::nullopt;
             return static_cast<int>(n);
         };
-        for (std::size_t i = 0; i < names.size(); ++i) {
-            const auto data = profiles.getProperty(names[i], {});
+        const auto variants = root.getProperty("trackTypes", {});
+        if (root.getDynamicObject()->hasProperty("trackTypes") && !variants.isObject()) {
+            error = "Invalid Track Header trackTypes";
+            return std::nullopt;
+        }
+        if (auto* object = variants.getDynamicObject()) {
+            const auto& properties = object->getProperties();
+            for (int i = 0; i < properties.size(); ++i) {
+                const auto key = properties.getName(i).toString();
+                if (std::none_of(typeNames.begin()+1, typeNames.end(),
+                    [&](const char* name){ return key == name; })) {
+                    error = "Unknown Track Header type: " + key;
+                    return std::nullopt;
+                }
+            }
+        }
+        for (std::size_t type = 0; type < types.size(); ++type) {
+            if (type != 0 && (!variants.isObject() || !variants.getDynamicObject()->hasProperty(typeNames[type]))) continue;
+            const auto group = type == 0 ? profiles : variants.getProperty(typeNames[type], {});
+            if (!group.isObject()) { error = "Invalid Track Header variant: " + juce::String(typeNames[type]); return std::nullopt; }
+            result.present_[type] = true;
+            const bool recordable = types[type] == Type::audio || types[type] == Type::instrument;
+            const bool folder = types[type] == Type::folder || types[type] == Type::folderBus;
+            for (std::size_t i = 0; i < names.size(); ++i) {
+            const auto data = group.getProperty(names[i], {});
             const auto h = integer(data, "height");
             const auto list = data.getProperty("elements", {});
             const auto* arr = list.getArray();
@@ -63,7 +90,7 @@ public:
                 error = "Invalid profile height/elements: " + juce::String(names[i]);
                 return std::nullopt;
             }
-            auto& profile = result.profiles_[i];
+            auto& profile = result.profiles_[type][i];
             profile.referenceHeight = *h;
             std::set<juce::String> ids;
             const juce::String prefix = juce::String(names[i]) + "-";
@@ -99,38 +126,29 @@ public:
                 el.visible = static_cast<bool>(visible);
                 profile.elements.push_back(std::move(el));
             }
-            // Binding contract: never silently drop core host controls or repaint
-            // a decorative asset as a functional JUCE component.
-            const std::array<std::pair<const char*, const char*>, 7> required{{
-                {"icon", "asset"}, {"name", "label"}, {"mute", "button"},
-                {"solo", "button"}, {"record", "button"}, {"monitor", "button"},
-                {"gain", "fader"}
-            }};
-            for (const auto& [role, kind] : required) {
-                const auto* found = profile.find(prefix + role);
-                if (!found || found->kind != kind) {
-                    error = "Missing semantic control: " + prefix + role;
-                    return std::nullopt;
+            // Validate semantic roles per track type. Optional legacy visual roles
+            // retain the previous native fallback, but an explicitly supplied variant
+            // must describe its real controls and cannot rebind a decorative asset.
+            const auto role = [&](const char* name, const char* kind, bool required) {
+                const auto* el = profile.find(prefix + name);
+                if ((!el && required) || (el && el->kind != kind)) {
+                    error = "Missing or invalid " + juce::String(typeNames[type]) + " role: " + prefix + name;
+                    return false;
                 }
-            }
-            // Additive v1 roles; old exports keep their native fallbacks.
-            for (const auto* role : {"freeze", "frozen", "color"}) {
-                const auto* found = profile.find(prefix + role);
-                if (found && found->kind != (juce::String(role) == "frozen" ? "badge" : "button")) {
-                    error = "Invalid visual role: " + prefix + role;
-                    return std::nullopt;
-                }
-            }
-            if (i > 0) {
-                for (const auto& role : {"pan", "meter", "input"}) {
-                    if (!profile.find(prefix + role)) {
-                        error = "Missing Track Header control: " + prefix + role;
-                        return std::nullopt;
-                    }
-                }
-            }
-            if (i == 2 && !profile.find(prefix + "output")) {
-                error = "Missing expanded output routing";
+                return true;
+            };
+            if (!role("icon", "asset", types[type] != Type::instrument)
+                || !role("instrument-editor", "button", types[type] == Type::instrument)
+                || !role("name", "label", true) || !role("mute", "button", true)
+                || !role("solo", "button", true) || !role("gain", "fader", true)
+                || !role("record", "button", recordable) || !role("monitor", "button", recordable)
+                || !role("folder-toggle", "button", folder) || !role("folder-menu", "button", folder)
+                || !role("freeze", "button", false) || !role("frozen", "badge", false)
+                || !role("color", "button", false) || !role("gain-value", "label", false)
+                || !role("link-bus", "label", false) || !role("pan", "badge", i > 0)
+                || !role("meter", "meter", i > 0 && types[type] != Type::folder)
+                || !role("input", "badge", i > 0 && recordable)
+                || !role("output", "badge", i == 2 && types[type] != Type::folder))
                 return std::nullopt;
             }
         }
@@ -146,15 +164,20 @@ public:
     }
 
     static int profileIndex(int height) noexcept { return height < 84 ? 0 : height < 124 ? 1 : 2; }
-    const Profile& profile(int height) const noexcept { return profiles_[static_cast<std::size_t>(profileIndex(height))]; }
-    const Element* find(int height, const char* role) const noexcept {
+    bool hasVariant(Type type) const noexcept { return present_[static_cast<std::size_t>(type)]; }
+    const Profile& profile(int height, Type type = Type::audio) const noexcept {
+        const auto index = hasVariant(type) ? static_cast<std::size_t>(type) : 0u;
+        return profiles_[index][static_cast<std::size_t>(profileIndex(height))];
+    }
+    const Element* find(int height, const char* role, Type type = Type::audio) const noexcept {
         constexpr std::array<const char*, 3> prefixes{"compact-", "medium-", "expanded-"};
         const auto index = static_cast<std::size_t>(profileIndex(height));
-        return profiles_[index].find(juce::String(prefixes[index]) + role);
+        return profile(height,type).find(juce::String(prefixes[index]) + role);
     }
 
-    juce::Rectangle<int> rectangle(int height, int width, const Element& element, const char* role) const noexcept {
-        const auto& reference = profile(height);
+    juce::Rectangle<int> rectangle(int height, int width, const Element& element, const char* role,
+                                   Type type = Type::audio) const noexcept {
+        const auto& reference = profile(height,type);
         auto x = element.bounds.getX();
         auto w = element.bounds.getWidth();
         auto y = element.bounds.getY();
@@ -163,7 +186,9 @@ public:
         const juce::String name(role);
         if (name == "mute" || name == "solo" || name == "record"
             || name == "monitor" || name == "pan" || name == "freeze"
-            || name == "frozen" || name == "color") x += difference;
+            || name == "frozen" || name == "folder-menu"
+            || ((name == "color" || name == "icon" || name == "instrument-editor" || name == "gain-value")
+                && element.bounds.getX() >= 122)) x += difference;
         else if (name == "gain" || name == "meter" || name == "input" || name == "output") w += difference;
 
         // Keep the first row at native hit-target size. Fit the lower controls to
@@ -185,6 +210,7 @@ public:
     }
 
 private:
-    std::array<Profile, 3> profiles_{};
+    std::array<std::array<Profile, 3>, 6> profiles_{};
+    std::array<bool, 6> present_{};
 };
 } // namespace ui

@@ -17,7 +17,11 @@ test('current native roles are in every canonical profile and old v1 drafts migr
  }
  const legacy=structuredClone(base);
  for(const p of Object.values(legacy.profiles))p.elements=p.elements.filter(e=>!['freeze','frozen','color'].some(role=>e.id.endsWith('-'+role)));
- assert.deepEqual(normalizeLayout(legacy),normalizeLayout(base));
+ const restored=normalizeLayout(legacy);
+ for(const [key,p] of Object.entries(legacy.profiles)){
+  for(const e of p.elements)assert.deepEqual(restored.profiles[key].elements.find(x=>x.id===e.id),e);
+  for(const role of ['freeze','frozen','color'])assert.ok(restored.profiles[key].elements.some(e=>e.id===key+'-'+role));
+ }
 });
 test('color strip permits six px width, other roles do not',()=>{
  const next=structuredClone(base);
@@ -84,4 +88,11 @@ test('folder with Bus and instrument add native roles without changing existing 
  }
  assert.ok(result.trackTypes['folder-bus'].expanded.elements.some(e=>e.id==='expanded-output'));
  assert.deepEqual(normalizeLayout(JSON.parse(JSON.stringify(result))),result);
+});
+
+test('approved v5 six variants and every reference profile are preserved',()=>{
+ const result=normalizeLayout(base);
+ assert.deepEqual(result,base);
+ assert.deepEqual(Object.keys(result.trackTypes).sort(),['bus','folder','folder-bus','fx','instrument']);
+ for(const profiles of [result.profiles,...Object.values(result.trackTypes)])for(const p of Object.values(profiles))for(const e of p.elements)if(e.assetId)assert.ok(manifest.assets.some(a=>a.id===e.assetId),e.assetId);
 });

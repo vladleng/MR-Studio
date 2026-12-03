@@ -665,6 +665,7 @@ public:
     void mouseDoubleClick(const juce::MouseEvent&) override;
     void mouseDrag(const juce::MouseEvent&) override;
     juce::Rectangle<int> nameBounds() const;
+    TrackHeaderLayout::Type headerType() const;
     void mouseUp(const juce::MouseEvent&) override;
     void beginNameEdit();
     void resized() override;
