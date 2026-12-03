@@ -138,11 +138,21 @@ endif()
 # JUCE's amalgamated third-party sources have their own warnings policy.
 # Compile our translation unit with /WX; do not impose it on the framework.
 if(MSVC)
-  target_compile_options(mrs_diagnostics PRIVATE /W4 /WX /utf-8 /Zi)
-  target_compile_options(mrs_crash_reporter PRIVATE /W4 /WX /utf-8 /Zi)
+  set(mrs_debug_records /Zi)
+  if(MRS_DESIGN_COMPILE_CACHE)
+    if(MRS_BUILD_ASIO OR MRS_BUILD_ARA OR MRS_BUILD_LIVE OR NOT CMAKE_GENERATOR STREQUAL "Ninja Multi-Config"
+       OR NOT CMAKE_CXX_COMPILER_LAUNCHER)
+      message(FATAL_ERROR "Compile cache is restricted to public Ninja Design UI diagnostics")
+    endif()
+    # sccache cannot reuse shared compiler PDB writes (/Zi). Embed debug
+    # records in the object; the final linker still writes its normal PDB.
+    set(mrs_debug_records /Z7)
+  endif()
+  target_compile_options(mrs_diagnostics PRIVATE /W4 /WX /utf-8 ${mrs_debug_records})
+  target_compile_options(mrs_crash_reporter PRIVATE /W4 /WX /utf-8 ${mrs_debug_records})
   # Matching optimized-release symbols are necessary to analyze crash stacks.
   foreach(t MoonRiverStudioJuce mrs_core mrs_audio mrs_processing mrs_desktop mrs_vst3)
-    target_compile_options(${t} PRIVATE /Zi)
+    target_compile_options(${t} PRIVATE ${mrs_debug_records})
   endforeach()
   target_link_options(MoonRiverStudioJuce PRIVATE /DEBUG:FULL /INCREMENTAL:NO /OPT:REF /OPT:ICF)
   target_link_options(mrs_crash_reporter PRIVATE /DEBUG:FULL /INCREMENTAL:NO)
@@ -163,7 +173,7 @@ if(BUILD_TESTING)
   target_link_libraries(mrs_diagnostics_probe PRIVATE mrs_diagnostics)
   add_executable(mrs_diagnostics_tests tests/diagnostics_tests.cpp)
   target_link_libraries(mrs_diagnostics_tests PRIVATE mrs_diagnostics dbghelp)
-  target_compile_options(mrs_diagnostics_probe PRIVATE /W4 /WX /utf-8 /Zi)
+  target_compile_options(mrs_diagnostics_probe PRIVATE /W4 /WX /utf-8 ${mrs_debug_records})
   target_compile_options(mrs_diagnostics_tests PRIVATE /W4 /WX /utf-8)
   target_link_options(mrs_diagnostics_probe PRIVATE /DEBUG:FULL /INCREMENTAL:NO)
   add_test(NAME crash_diagnostics COMMAND mrs_diagnostics_tests "$<TARGET_FILE:mrs_diagnostics_probe>" "$<TARGET_FILE:mrs_crash_reporter>")

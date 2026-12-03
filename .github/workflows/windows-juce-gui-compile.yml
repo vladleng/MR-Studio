@@ -26,6 +26,7 @@ on:
       - 'cmake/**'
       - 'CMakeLists.txt'
       - 'tools/ci/Prepare-Sdks.ps1'
+      - 'tools/ci/Initialize-DesignCompiler.ps1'
       - 'tools/ci/sdk-lock.json'
       - 'tools/ci/design_scope.py'
       - 'tools/ci/design_exe_request.py'
@@ -53,6 +54,7 @@ on:
       - 'cmake/**'
       - 'CMakeLists.txt'
       - 'tools/ci/Prepare-Sdks.ps1'
+      - 'tools/ci/Initialize-DesignCompiler.ps1'
       - 'tools/ci/sdk-lock.json'
       - 'tools/ci/design_scope.py'
       - 'tools/ci/design_exe_request.py'
@@ -170,9 +172,13 @@ jobs:
   compile:
     needs: scope
     if: ${{ github.workflow != 'Windows JUCE GUI compile' || needs.scope.outputs.scope != 'design-assets' || needs.scope.outputs.design_ui == 'true' }}
-    name: Compile JUCE GUI with MSVC (no link/package)
+    name: Compile JUCE GUI / optional cached Design UI EXE
     runs-on: windows-2022
-    timeout-minutes: 35
+    timeout-minutes: 45
+    env:
+      SCCACHE_DIR: ${{ runner.temp }}/mrs-design-sccache
+      SCCACHE_CACHE_SIZE: 2G
+      SCCACHE_IGNORE_SERVER_IO_ERROR: '1'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -199,10 +205,44 @@ jobs:
       - name: Verify pinned public JUCE/VST3 SDKs (no ASIO)
         shell: pwsh
         run: ./tools/ci/Prepare-Sdks.ps1 -Root build/sdk -PublicGuiOnly
+      - name: Install pinned sccache for Design UI only
+        if: needs.scope.outputs.design_ui == 'true'
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.16.0
+      - name: Verify Design UI compiler and cache identity
+        if: needs.scope.outputs.design_ui == 'true'
+        id: design_toolchain
+        shell: pwsh
+        run: |
+          . ./tools/ci/Initialize-DesignCompiler.ps1
+          $compiler=(Get-Command cl.exe).Source
+          $linker=(Get-Command link.exe).Source
+          $key=('{0}-{1}-{2}' -f (Get-FileHash $compiler -Algorithm SHA256).Hash.Substring(0,16), (Get-FileHash $linker -Algorithm SHA256).Hash.Substring(0,16), $env:WindowsSDKVersion.TrimEnd([char]92))
+          "key=$key" >> $env:GITHUB_OUTPUT
+          sccache --version
+          if($LASTEXITCODE){throw 'sccache unavailable'}
+          ninja --version
+          if($LASTEXITCODE){throw 'Ninja unavailable'}
+      - name: Restore Design UI compiled object cache
+        if: needs.scope.outputs.design_ui == 'true'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        continue-on-error: true
+        with:
+          path: ${{ env.SCCACHE_DIR }}
+          key: mrs-design-objects-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.design_toolchain.outputs.key }}-${{ hashFiles('tools/ci/sdk-lock.json') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            mrs-design-objects-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.design_toolchain.outputs.key }}-${{ hashFiles('tools/ci/sdk-lock.json') }}-
       - name: Configure JUCE GUI without ASIO/ARA (tests only for explicit design EXE)
         shell: pwsh
         run: |
-          cmake -S . -B build/gui-compile -G 'Visual Studio 17 2022' -A x64 -DBUILD_TESTING=${{ needs.scope.outputs.design_ui == 'true' && 'ON' || 'OFF' }} -DMRS_BUILD_DESKTOP=OFF -DMRS_BUILD_LIVE=${{ steps.coverage.outputs.live == 'true' && 'ON' || 'OFF' }} -DMRS_BUILD_ASIO=OFF -DMRS_BUILD_ARA=OFF -DMRS_BUILD_JUCE_UI=ON -DMRS_BUILD_VST3=ON "-DMRS_JUCE_SDK_ROOT=$pwd/build/sdk/juce" "-DMRS_VST3_SDK_ROOT=$pwd/build/sdk/vst3"
+          if('${{ needs.scope.outputs.design_ui }}' -eq 'true'){
+            . ./tools/ci/Initialize-DesignCompiler.ps1
+            $generator=@('-G','Ninja Multi-Config','-DCMAKE_CONFIGURATION_TYPES=Release','-DCMAKE_C_COMPILER=cl.exe','-DCMAKE_CXX_COMPILER=cl.exe','-DCMAKE_C_COMPILER_LAUNCHER=sccache','-DCMAKE_CXX_COMPILER_LAUNCHER=sccache','-DMRS_DESIGN_COMPILE_CACHE=ON')
+            sccache --zero-stats
+            if($LASTEXITCODE){throw 'sccache preflight failed'}
+          }else{$generator=@('-G','Visual Studio 17 2022','-A','x64')}
+          cmake -S . -B build/gui-compile @generator -DBUILD_TESTING=${{ needs.scope.outputs.design_ui == 'true' && 'ON' || 'OFF' }} -DMRS_BUILD_DESKTOP=OFF -DMRS_BUILD_LIVE=${{ steps.coverage.outputs.live == 'true' && 'ON' || 'OFF' }} -DMRS_BUILD_ASIO=OFF -DMRS_BUILD_ARA=OFF -DMRS_BUILD_JUCE_UI=ON -DMRS_BUILD_VST3=ON "-DMRS_JUCE_SDK_ROOT=$pwd/build/sdk/juce" "-DMRS_VST3_SDK_ROOT=$pwd/build/sdk/vst3"
           if($LASTEXITCODE){throw 'GUI compile configure failed'}
       - name: Diagnostic EXE configured resource preflight
         if: needs.scope.outputs.design_ui == 'true'
@@ -210,12 +250,14 @@ jobs:
         run: |
           python tools/ci/verify_package_versions.py --banner $env:RELEASE_BANNER --build build/gui-compile --scope studio-ui
           if($LASTEXITCODE){throw 'Diagnostic configured version preflight failed'}
-      - name: Generate and compile binary-data headers
+      - name: Generate and compile binary-data headers (compile-only path)
+        if: needs.scope.outputs.design_ui != 'true'
         shell: pwsh
         run: |
           cmake --build build/gui-compile --config Release --parallel 2 --target mrs_juce_assets mrs_concept_assets mrs_track_header_layout mrs_live_layout mrs_reverb_art mrs_control_assets
           if($LASTEXITCODE){throw 'GUI generated assets failed'}
       - name: Compile JUCE GUI sources using actual MSVC /WX flags
+        if: needs.scope.outputs.design_ui != 'true'
         shell: pwsh
         run: |
           $vswhere=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
@@ -229,12 +271,29 @@ jobs:
           }
       - name: Link diagnostic Studio EXE and studio-ui targets
         if: needs.scope.outputs.design_ui == 'true'
+        id: design_build
         shell: pwsh
         run: |
+          . ./tools/ci/Initialize-DesignCompiler.ps1
           $targets=@(python tools/ci/studio_ui_profile.py targets)
           if($LASTEXITCODE){throw 'Studio UI target selection failed'}
           cmake --build build/gui-compile --config Release --parallel 2 --target @targets
           if($LASTEXITCODE){throw 'Diagnostic Studio UI build failed'}
+      - name: Record actual compiler-cache hits and misses
+        if: always() && needs.scope.outputs.design_ui == 'true' && steps.design_build.outcome != 'skipped'
+        shell: pwsh
+        run: |
+          sccache --show-stats
+          if($LASTEXITCODE){Write-Warning 'Cache statistics unavailable; do not infer cache hits'}
+          sccache --stop-server
+          if($LASTEXITCODE){Write-Warning 'Cache server already stopped or unavailable'}
+      - name: Save reusable compiled object cache
+        if: always() && needs.scope.outputs.design_ui == 'true' && steps.design_build.outcome == 'success'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        continue-on-error: true
+        with:
+          path: ${{ env.SCCACHE_DIR }}
+          key: mrs-design-objects-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.design_toolchain.outputs.key }}-${{ hashFiles('tools/ci/sdk-lock.json') }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Verify diagnostic PE version before UI tests
         if: needs.scope.outputs.design_ui == 'true'
         shell: pwsh

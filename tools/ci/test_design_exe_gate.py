@@ -33,6 +33,28 @@ class DesignExeTests(unittest.TestCase):
             for unrelated in ('transcription', 'separation', 'dsp', 'mrs_core_tests', 'mrs_audio_tests'):
                 self.assertNotIn(unrelated, name)
 
+    def test_design_compile_cache_is_opt_in_and_keeps_runtime_gates(self):
+        workflow = Path('.github/workflows/windows-juce-gui-compile.yml').read_text()
+        cmake = Path('CMakeLists.txt').read_text()
+        juce = Path('cmake/Juce.cmake').read_text()
+        self.assertIn('option(MRS_DESIGN_COMPILE_CACHE', cmake)
+        self.assertLess(cmake.index('cmake_policy(SET CMP0141 NEW)'), cmake.index('project(MoonRiverStudio'))
+        self.assertIn('set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT Embedded)', cmake)
+        self.assertIn('set(mrs_debug_records /Zi)', juce)
+        self.assertIn('set(mrs_debug_records /Z7)', juce)
+        self.assertIn("'-G','Ninja Multi-Config'", workflow)
+        self.assertIn("'-DCMAKE_CXX_COMPILER_LAUNCHER=sccache'", workflow)
+        self.assertIn("else{$generator=@('-G','Visual Studio 17 2022','-A','x64')}", workflow)
+        self.assertIn('SCCACHE_CACHE_SIZE: 2G', workflow)
+        self.assertIn('Restore Design UI compiled object cache', workflow)
+        self.assertIn('Save reusable compiled object cache', workflow)
+        self.assertIn('sccache --show-stats', workflow)
+        self.assertLess(workflow.index('name: Run required studio-ui checks on diagnostic EXE'),
+                        workflow.index('name: Upload separate diagnostic EXE'))
+        # No cached application executable, private SDK or CI evidence.
+        self.assertEqual(workflow.count('path: ${{ env.SCCACHE_DIR }}'), 2)
+        self.assertNotIn('MRS_DESIGN_COMPILE_CACHE', Path('.github/workflows/audio-engine.yml').read_text())
+
     def test_staging_allowlist_hashes_and_diagnostic_identity(self):
         previous = Path.cwd()
         with tempfile.TemporaryDirectory() as directory:

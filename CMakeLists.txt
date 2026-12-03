@@ -1,4 +1,14 @@
 cmake_minimum_required(VERSION 3.20)
+# Opt-in only for the public diagnostic Design UI build. Normal VS/Release
+# and local build configurations retain their existing debug format.
+option(MRS_DESIGN_COMPILE_CACHE "Use cache-compatible MSVC debug records for Design UI" OFF)
+if(MRS_DESIGN_COMPILE_CACHE)
+  if(CMAKE_VERSION VERSION_LESS 3.25)
+    message(FATAL_ERROR "Design compile cache requires CMake >= 3.25")
+  endif()
+  cmake_policy(SET CMP0141 NEW)
+  set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT Embedded)
+endif()
 # The application header is the canonical stage version. JUCE/Windows PE
 # resources use its numeric portion; retain fix/Upd suffixes in app and package.
 set(MRS_VERSION_HEADER "${CMAKE_CURRENT_LIST_DIR}/apps/studio-desktop/include/mrs/version.hpp")
