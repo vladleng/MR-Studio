@@ -88,3 +88,9 @@ body.track-header-editor{height:auto;min-height:100vh;overflow-y:auto;overflow-x
 #fader-parts{margin-top:12px}
 #fader-parts .two-cols{gap:7px}
 #fader-parts input[type=color]{width:100%;min-height:24px;padding:2px;background:#1b2a38;border:1px solid #344a5c}
+
+#cloud-auth{color:inherit;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:20px;max-width:calc(100vw - 32px)}
+#cloud-auth::backdrop{background:#0009}
+#cloud-auth a,#cloud-pr{color:var(--accent)}
+#cloud-auth code{user-select:all;color:var(--accent)}
+#cloud-save-result:empty{display:none}

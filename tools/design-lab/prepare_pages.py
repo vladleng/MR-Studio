@@ -1,6 +1,8 @@
 """Build the public Design Lab site from main without publishing application sources."""
 import argparse
 import json
+import os
+from urllib.parse import urlsplit
 import re
 import shutil
 from pathlib import Path
@@ -61,6 +63,12 @@ def prepare(source: Path, legacy: Path, output: Path, revision: str) -> None:
         if not path.is_file() or entry["symbol"] not in path.read_text(encoding="utf-8"):
             raise ValueError(f"Inventory source missing: {entry['id']}")
     (lab / "revision.json").write_text(json.dumps({"commit": revision, "assetCount": len(seen)})+"\n", encoding="utf-8")
+    cloud_url = os.environ.get("DESIGN_CLOUD_SAVE_URL", "")
+    if cloud_url:
+        url = urlsplit(cloud_url)
+        if url.scheme != "https" or not url.hostname or url.username or url.password or url.query or url.fragment:
+            raise ValueError("DESIGN_CLOUD_SAVE_URL must be an HTTPS service URL")
+        (lab / "cloud-config.json").write_text(json.dumps({"url": cloud_url}) + "\n", encoding="utf-8")
     (output / ".nojekyll").touch()
     print(f"Prepared {len(seen)} registered assets at {revision}; no application sources copied")
 
