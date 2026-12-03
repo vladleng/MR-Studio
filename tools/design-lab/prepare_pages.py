@@ -28,6 +28,24 @@ def copy_static(source: Path, destination: Path) -> None:
         copy_static(child, destination / child.name)
 
 
+def version_track_header_entry(lab: Path, revision: str) -> None:
+    # Pages and browsers can cache HTML and modules independently. Bind the
+    # entry point and its imports to the same snapshot on every publication.
+    modules = re.compile(r"""(?P<quote>['"])(?P<path>\./[\w./-]+\.m?js)(?P=quote)""")
+    entry = lab / "app.js"
+    entry.write_text(modules.sub(
+        lambda m: f"{m['quote']}{m['path']}?v={revision}{m['quote']}",
+        entry.read_text(encoding="utf-8")), encoding="utf-8")
+    page = lab / "index.html"
+    html = page.read_text(encoding="utf-8")
+    for path in ("app.js", "styles.css"):
+        ref = f'"./{path}"'
+        if ref not in html:
+            raise ValueError(f"Track Header is missing its asset reference: {path}")
+        html = html.replace(ref, f'"./{path}?v={revision}"')
+    page.write_text(html, encoding="utf-8")
+
+
 def prepare(source: Path, legacy: Path, output: Path, revision: str) -> None:
     if not re.fullmatch(r"[a-f0-9]{40}", revision):
         raise ValueError("Expected full Git commit SHA")
@@ -60,6 +78,7 @@ def prepare(source: Path, legacy: Path, output: Path, revision: str) -> None:
         path = source / entry["source"]
         if not path.is_file() or entry["symbol"] not in path.read_text(encoding="utf-8"):
             raise ValueError(f"Inventory source missing: {entry['id']}")
+    version_track_header_entry(lab, revision)
     (lab / "revision.json").write_text(json.dumps({"commit": revision, "assetCount": len(seen)})+"\n", encoding="utf-8")
     (output / ".nojekyll").touch()
     print(f"Prepared {len(seen)} registered assets at {revision}; no application sources copied")
