@@ -1,5 +1,6 @@
 #include <mrs/desktop.hpp>
 #include <mrs/offline_device.hpp>
+#include <mrs/ahead_renderer.hpp>
 #include <mrs/wav_resample.hpp>
 #include "audio_state_test_access.hpp"
 #include <chrono>
@@ -1375,7 +1376,94 @@ void streaming() {
 }
 
 
+// A manually clocked backend still exercises the same AheadRenderer lifecycle
+// as ASIO, including the direct/mixed transition around each recording.
+class FreezeRecordingDevice final : public audio::IAudioDevice {
+    std::shared_ptr<audio::AudioEngine> engine_;
+    std::unique_ptr<audio::AheadRenderer> renderer_;
+    audio::DevicePhase phase_{audio::DevicePhase::closed};
+public:
+    std::vector<audio::DeviceInfo> enumerate() override {
+        return {{0,"Freeze recording test",{"Mic"},{"L","R"},32,2048,256,-1}};
+    }
+    void control_panel(int) override {}
+    void open(const audio::DeviceConfig& c,std::shared_ptr<audio::AudioEngine> e) override {
+        engine_=std::move(e);
+        renderer_=std::make_unique<audio::AheadRenderer>(engine_,c.buffer_frames,c.process_buffer_frames);
+        phase_=audio::DevicePhase::open;
+    }
+    void start() override {renderer_->start();phase_=audio::DevicePhase::running;}
+    void stop() override {if(renderer_)renderer_->stop();if(engine_)engine_->quiesce();phase_=audio::DevicePhase::stopped;}
+    void close() noexcept override {if(renderer_)renderer_->stop();renderer_.reset();engine_.reset();phase_=audio::DevicePhase::closed;}
+    audio::DeviceStatus status() override {return {phase_,48000,0,0,0,{}};}
+    void process(const float* in,float* out,std::uint32_t frames) {
+        CHECK(phase_==audio::DevicePhase::running);renderer_->process(in,out,frames);
+    }
+};
+void frozen_recording() {
+    Directory dir;
+    constexpr Sample frames=1100000; // >8 MiB decoded stereo: file-backed voices
+    const auto source=dir.path/"Frozen.wav";
+    CHECK(audio::export_native_float_wav(source,48000,frames,[&](const auto& sink){
+        std::array<float,16384> pcm;pcm.fill(.0625f);
+        for(Sample offset=0;offset<frames;){
+            const auto n=std::min<Sample>(8192,frames-offset);
+            sink.write_stereo(std::span<const float>(pcm).first(static_cast<std::size_t>(n)*2));
+            offset+=n;
+        }
+        return audio::OfflineRenderResult{true,frames,.0625f};
+    }).completed);
+    CHECK(audio::open_wav(source).file);
+    Project project;project.id=new_id();project.time=demo_project().time;
+    auto document=persistence::demo_document();
+    document.mixer.clear();document.actions.clear();document.live_notes.clear();
+    for(int n=0;n<4;++n) {
+        const auto path=dir.path/("Frozen-"+std::to_string(n)+".wav");
+        std::filesystem::copy_file(source,path);
+        const auto name=path.u8string();
+        Track track{new_id(),"Frozen keys "+std::to_string(n),TrackKind::instrument,{}};
+        NativeInsert synth;synth.id=new_id();synth.kind=InsertKind::vst3;
+        synth.plugin_path="C:/missing/VSTi.vst3";synth.class_id=std::string(32,'A');
+        Clip frozen{new_id(),track.id,"Freeze",0,frames,0,std::string(name.begin(),name.end())};
+        Clip original;original.id=new_id();original.track=track.id;original.name="MIDI";
+        original.midi=MidiClip{0,480,0,{MidiNote{new_id(),0,240,60,100,0}},{}};
+        project.tracks.push_back(track);project.clips.push_back(frozen);
+        project.instrument_freezes.push_back(InstrumentFreeze{track.id,frozen.id,0,frames,FreezeMode::instrument_only,{synth},{original}});
+        document.mixer.push_back({track.id,1,0,false,false});
+    }
+    const Id mic=new_id();project.tracks.push_back(Track{mic,"Vocal",TrackKind::audio,{}});
+    document.mixer.push_back({mic,1,0,false,false});document.project=project;document.validate();
+    const auto file=dir.path/"Frozen.mrsproject";persistence::save_project(file,document);
+    for(const auto process_buffer:{0U,1024U}) {
+        Application app;app.open_project(file);app.arm_track(mic);
+        auto device=std::make_unique<FreezeRecordingDevice>();auto* driver=device.get();
+        app.connect(std::move(device),{0,48000,256,{0},{0,1},2,process_buffer});
+        std::array<float,256> in;in.fill(.125f);std::array<float,512> out{};
+        for(int take=0;take<10;++take) {
+            app.set_track_monitoring(mic,take%2==0);
+            app.seek(0);driver->process(in.data(),out.data(),256);app.poll();
+            const auto target=dir.path/("Take-"+std::to_string(process_buffer)+"-"+std::to_string(take)+".wav");
+            app.start_recording(target);
+            CHECK(app.engine()->metrics().mixed_anticipation==(process_buffer!=0));
+            if(process_buffer)CHECK(app.engine()->state().playback==PlaybackState::playing);
+            CHECK(app.recording_status().frames==0);
+            app.poll();CHECK(app.recording());
+            for(int block=0;block<16;++block) {
+                driver->process(in.data(),out.data(),256);app.poll();
+                CHECK(app.recording());
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+            CHECK(app.stop_recording()&&app.recording_error().empty());
+            const auto raw=audio::load_wav(target);CHECK(raw.channels==1&&raw.frames()==4096);
+            for(const auto value:raw.samples)CHECK(value==.125f);
+            CHECK(app.services().projects->state().project->instrument_freezes.size()==4);
+            CHECK(app.services().projects->state().project->clips.size()==static_cast<std::size_t>(5+take));
+        }
+        app.disconnect();
+    }
+}
 void recording() {
+    frozen_recording();
     { // First automatic save while playing also manages imported media.
         Directory imported;const auto source=imported.path/"External.wav";wav(source);
         Application a;a.new_project(44100);a.import_wavs({source});a.arm_track(a.services().projects->state().project->tracks.front().id);
@@ -1475,6 +1563,7 @@ void recording() {
     app.poll();
     CHECK(!app.recording() && !app.recording_error().empty() && app.audio_running());
     CHECK(app.recording_status().missing_blocks == 1);
+    CHECK(app.recording_stop_report().find("fault=missing_input frames=128")!=std::string::npos);
     // project pointer was replaced by Open, so inspect current store.
     CHECK(app.services().projects->state().project->clips.back().length == 128);
     CHECK(audio::load_wav(dir.path/"Dropout.wav").frames() == 128);

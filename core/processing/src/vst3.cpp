@@ -159,7 +159,8 @@ public:
                 // input). The source-only layout keeps them empty; the live-layout
                 // fallback repeats the live activation exactly and feeds silence into
                 // every input bus. Only the first stereo output is captured.
-                const auto active=!c.freeze_instrument||freeze_silent_inputs_||(dir==kOutput&&i==0);
+                // Normal hosting and the live-layout fallback activate only the main bus.
+                const auto active=i==0&&(!c.freeze_instrument||freeze_silent_inputs_||dir==kOutput);
                 ok(component_->activateBus(kAudio,dir,i,active),"audio bus activation failed");}
             for(int32 i=0;i<component_->getBusCount(kEvent,dir);++i){if(c.instrument&&dir==kOutput&&i==0) observe_output_=component_->activateBus(kEvent,dir,i,true)==kResultOk; else ok(component_->activateBus(kEvent,dir,i,c.instrument&&dir==kInput&&i==0),"event bus activation failed");}}
         for(auto& ch:midi_mapping_)ch.fill(kNoParamId);
