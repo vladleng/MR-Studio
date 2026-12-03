@@ -2,7 +2,24 @@
 const MODES=["compact","medium","expanded"];
 const HEIGHT_LIMITS={"compact":[38,83],"medium":[84,123],"expanded":[124,358]};
 const TYPES=new Set(["label","button","badge","fader","meter","asset"]);
-export const minElementWidth=e=>e.id.endsWith("-color")?6:8;
+export const minElementWidth=e=>/^(compact|medium|expanded)-color$/.test(e.id)?6:8;
+export const FADER_NUMBERS={trackHeight:[1,12],fillHeight:[1,12],thumbWidth:[1,18],thumbHeight:[1,28],radius:[0,8]};
+export const FADER_COLORS=["trackColor","fillColor","thumbColor","scaleColor"];
+export function normalizeFaderVisual(v){
+  if(!v||!["micro","slide","precision"].includes(v.preset))throw Error("Неверный вариант фейдера");
+  const clean={preset:v.preset};
+  for(const [k,[lo,hi]] of Object.entries(FADER_NUMBERS)){
+    if(!Number.isInteger(v[k])||v[k]<lo||v[k]>hi)throw Error("Неверный размер "+k);
+    clean[k]=v[k];
+  }
+  for(const k of FADER_COLORS){
+    if(typeof v[k]!=="string"||!/^#[0-9a-f]{6}$/i.test(v[k]))throw Error("Неверный цвет "+k);
+    clean[k]=v[k];
+  }
+  if(typeof v.scaleVisible!=="boolean")throw Error("Неверная видимость шкалы");
+  clean.scaleVisible=v.scaleVisible;
+  return clean;
+}
 function migrateRoles(key,height,elements){
   const mute=elements.find(e=>e.id===key+"-mute");
   const add=(role,kind,x,y,w,h,label,assetId="")=>{
@@ -31,7 +48,12 @@ export function normalizeLayout(value){
       const assetId=e.assetId||"";
       if(typeof assetId!=="string"||assetId.length>150)throw Error("Некорректный SVG: "+id);
       ids.set(id,e.kind);
-      return {id,kind:e.kind,x:e.x,y:e.y,w:e.w,h:e.h,label:String(e.label||"").slice(0,80),visible:e.visible,style,assetId};
+      const clean={id,kind:e.kind,x:e.x,y:e.y,w:e.w,h:e.h,label:String(e.label||"").slice(0,80),visible:e.visible,style,assetId};
+      if(Object.hasOwn(e,"faderVisual")){
+        if(id!==key+"-gain"||e.kind!=="fader")throw Error("Внешний вид фейдера не соответствует роли: "+id);
+        clean.faderVisual=normalizeFaderVisual(e.faderVisual);
+      }
+      return clean;
     });
     const roles={icon:"asset",name:"label",mute:"button",solo:"button",record:"button",monitor:"button",gain:"fader"};
     for(const [role,kind] of Object.entries(roles))if(ids.get(key+"-"+role)!==kind)throw Error("Отсутствует обязательный контрол: "+key+"-"+role);

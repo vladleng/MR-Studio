@@ -47,6 +47,22 @@ try:
                 assert page.evaluate("document.scrollingElement.scrollHeight > innerHeight")
             page.locator("#restore-all-btn").scroll_into_view_if_needed()
             assert page.locator("#restore-all-btn").evaluate("(e) => {const r=e.getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight}")
+        page.set_viewport_size({"width":1600,"height":900})
+        page.locator('[data-mode="medium"]').click()
+        page.locator('#preview-state').select_option('frozen')
+        assert page.locator('[data-role="frozen"]').is_visible()
+        assert page.locator('[data-role="freeze"]').is_visible()
+        assert page.locator('[data-role="color"]').is_visible()
+        page.locator('#layer-list .layer-select[title="medium-gain"]').click()
+        page.locator('[data-preset="precision"]').click()
+        assert page.locator('[data-role="gain"].resolved-fader').count()==1
+        page.locator('#skin-thumbWidth').fill('11')
+        page.locator('#skin-thumbWidth').press('Tab')
+        page.wait_for_function("document.querySelector('[data-role=gain]').style.getPropertyValue('--thumb-width')==='11px'")
+        page.wait_for_function("document.getElementById('save-status').textContent==='Сохранено в браузере'")
+        page.reload()
+        page.wait_for_selector('[data-role="gain"].resolved-fader')
+        assert page.locator('[data-role="gain"]').evaluate("(e)=>e.style.getPropertyValue('--thumb-width')")=='11px'
         assert not errors, errors
         browser.close()
 finally:

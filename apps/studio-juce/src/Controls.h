@@ -9,6 +9,7 @@
 #include "DesignTokens.h"
 #include "HomeDesign.h"
 #include "ConceptSkin.h"
+#include "TrackHeaderVisual.h"
 #include "ObjectPalette.h"
 namespace ui {
 constexpr auto background = 0xff1a1e24;
@@ -383,6 +384,7 @@ public:
     double value{.8};
     bool rotary{};
     bool compact{}; // Same gain/gesture binding; fill-only horizontal presentation.
+    std::optional<TrackHeaderFaderVisual> trackHeaderVisual;
     bool dragging() const { return active; }
     void notifyValue() {if(auto* handler=getAccessibilityHandler())handler->notifyAccessibilityEvent(juce::AccessibilityEvent::valueChanged);}
     std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override {
@@ -410,6 +412,34 @@ public:
         return {8.f + static_cast<float>(value)*travel(), 8.f, 18.f, static_cast<float>(getHeight()-16)};
     }
     void paint(juce::Graphics& g) override {
+        if(trackHeaderVisual && !vertical_ && !rotary){
+            const auto& skin=*trackHeaderVisual;
+            const auto alpha=isEnabled()?1.f:.35f;
+            const float y=getHeight()*.5f, left=compact?12.f:17.f;
+            const float length=juce::jmax(1.f,static_cast<float>(getWidth())-2*left);
+            const float end=left+static_cast<float>(value)*length;
+            const auto trackHeight=juce::jmin(static_cast<float>(skin.trackHeight),static_cast<float>(getHeight()));
+            const auto fillHeight=juce::jmin(static_cast<float>(skin.fillHeight),static_cast<float>(getHeight()));
+            const auto rail=juce::Rectangle<float>(left,y-trackHeight*.5f,length,trackHeight);
+            g.setColour(skin.trackColour.withAlpha(alpha));g.fillRoundedRectangle(rail,juce::jmin(static_cast<float>(skin.radius),trackHeight*.5f));
+            g.setColour(skin.fillColour.brighter(active?.2f:isMouseOver(true)?.1f:0.f).withAlpha(alpha));
+            if(end>left)g.fillRoundedRectangle(juce::Rectangle<float>(left,y-fillHeight*.5f,end-left,fillHeight),juce::jmin(static_cast<float>(skin.radius),fillHeight*.5f));
+            if(skin.scaleVisible){
+                const float unity=left+static_cast<float>(60./72.)*length;
+                g.setColour(skin.scaleColour.withAlpha(alpha));
+                const auto top=juce::jmax(0.f,y-trackHeight*.5f-4.f);
+                g.drawLine(unity,top,unity,juce::jmax(top+1.f,y-trackHeight*.5f-1.f),1.f);
+            }
+            const auto thumb=knob();
+            const auto visualThumb=juce::Rectangle<float>(0.f,0.f,static_cast<float>(skin.thumbWidth),
+                juce::jmin(static_cast<float>(skin.thumbHeight),static_cast<float>(getHeight())))
+                .withCentre(juce::Point<float>(thumb.getCentreX(),y));
+            g.setColour(skin.thumbColour.brighter(active?.2f:isMouseOver(true)?.1f:0.f).withAlpha(alpha));
+            const auto radius=juce::jmin(static_cast<float>(skin.radius),juce::jmin(visualThumb.getWidth(),visualThumb.getHeight())*.5f);
+            g.fillRoundedRectangle(visualThumb,radius);
+            if(hasKeyboardFocus(true)&&!pointerFocus_)ConceptSkin::focus(g,getLocalBounds().toFloat());
+            return;
+        }
         if(compact&&!vertical_&&!rotary){
             const auto y=getHeight()*.5f;const auto end=12.f+static_cast<float>(value)*travel();const auto alpha=isEnabled()?1.f:.35f;
             g.setColour(juce::Colour(ConceptSkin::muted).withAlpha(.22f*alpha));g.drawLine(12,y,getWidth()-12.f,y,3.f);

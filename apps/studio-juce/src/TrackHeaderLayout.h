@@ -6,6 +6,7 @@
 #include <optional>
 #include <set>
 #include <vector>
+#include "TrackHeaderVisual.h"
 
 namespace ui {
 
@@ -18,6 +19,7 @@ public:
         juce::String id, kind, style, assetId;
         juce::Rectangle<int> bounds;
         bool visible{};
+        std::optional<TrackHeaderFaderVisual> faderVisual;
     };
     struct Profile {
         int referenceHeight{};
@@ -85,6 +87,13 @@ public:
                         && el.style != "slide" && el.style != "precision")) {
                     error = "Invalid layout element: " + el.id;
                     return std::nullopt;
+                }
+                if (auto* object = node.getDynamicObject(); object && object->hasProperty("faderVisual")) {
+                    if (el.id != prefix + "gain" || el.kind != "fader"
+                        || !(el.faderVisual = TrackHeaderFaderVisual::parse(node.getProperty("faderVisual", {})))) {
+                        error = "Invalid Track Header fader visual: " + el.id;
+                        return std::nullopt;
+                    }
                 }
                 el.bounds = {*x, *y, *w, *height};
                 el.visible = static_cast<bool>(visible);

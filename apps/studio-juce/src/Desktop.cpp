@@ -2025,6 +2025,7 @@ void Strip::resized(){const int w=getWidth(),h=getHeight()-(mini?0:mixerNameExtr
             arm.setBounds(x,h-56,side,side);monitor.setBounds(x+side+gap,h-56,side,side);}
     }
     if(mini){gain.compact=h<84;gain.setVisible(true);if(gain.compact)gain.setBounds(8,25,w-20,juce::jmin(16,h-26));pan.setVisible(!gain.compact);input.setVisible(!gain.compact&&monitor.isVisible());}
+    gain.trackHeaderVisual.reset();
     if (mini && target) if (const auto* layout = owner.trackLayout()) {
         // Translate semantic JSON roles onto the existing JUCE controls. Their
         // callbacks, host parameters, focus, Undo and automation remain intact.
@@ -2038,8 +2039,10 @@ void Strip::resized(){const int w=getWidth(),h=getHeight()-(mini?0:mixerNameExtr
         apply("record", arm); apply("monitor", monitor);
         apply("gain", gain); apply("pan", pan);
         apply("input", input); apply("output", output);
-        if (const auto* item = layout->find(h, "gain"))
+        if (const auto* item = layout->find(h, "gain")) {
             gain.compact = (item->style == "micro");
+            gain.trackHeaderVisual = item->faderVisual;
+        }
         const auto* panItem = layout->find(h, "pan");
         pan.setVisible(target.has_value() && !gain.compact && panItem && panItem->visible);
         const auto* inputItem = layout->find(h, "input");

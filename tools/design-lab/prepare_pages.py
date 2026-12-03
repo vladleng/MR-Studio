@@ -51,6 +51,8 @@ def prepare(source: Path, legacy: Path, output: Path, revision: str) -> None:
                  "components.json", "icons.html", "icons.js", "live/index.html"):
         if not (lab / path).is_file():
             raise FileNotFoundError(path)
+    if not (assets / "layouts/mr-track-header-fader-skins.json").is_file():
+        raise FileNotFoundError("Track Header fader skins")
     if not (assets / "layouts/mr-track-panel-layout-v1.json").is_file():
         raise FileNotFoundError("Approved Track Header layout")
     registry = json.loads((lab / "components.json").read_text(encoding="utf-8"))

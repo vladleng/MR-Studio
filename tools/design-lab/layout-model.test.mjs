@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {normalizeLayout,baselineKey,validAssetPath} from './layout-model.mjs';
+import {normalizeLayout,baselineKey,validAssetPath,normalizeFaderVisual} from './layout-model.mjs';
 const root=new URL('../../assets/ui/mr-uds/',import.meta.url);
 const base=JSON.parse(readFileSync(new URL('layouts/mr-track-panel-layout-v1.json',root),'utf8'));
 const manifest=JSON.parse(readFileSync(new URL('manifest.json',root),'utf8'));
@@ -23,4 +23,15 @@ test('color strip permits six px width, other roles do not',()=>{
  const next=structuredClone(base);
  next.profiles.compact.elements.find(e=>e.id==='compact-gain').w=6;
  assert.throws(()=>normalizeLayout(next));
+});
+
+test('resolved fader design roundtrips without changing gain role or gesture style',()=>{
+ const library=JSON.parse(readFileSync(new URL('layouts/mr-track-header-fader-skins.json',root),'utf8'));
+ assert.equal(library.presets.length,3);
+ const next=structuredClone(base),gain=next.profiles.compact.elements.find(e=>e.id==='compact-gain');
+ gain.faderVisual=normalizeFaderVisual(library.presets[2]);gain.faderVisual.thumbWidth=11;
+ const result=normalizeLayout(next).profiles.compact.elements.find(e=>e.id===gain.id);
+ assert.equal(result.style,gain.style);assert.deepEqual(result.faderVisual,gain.faderVisual);
+ gain.faderVisual.thumbWidth=1000;assert.throws(()=>normalizeLayout(next));
+ gain.faderVisual.thumbWidth=11;gain.faderVisual.fillColor='url(https://example.invalid)';assert.throws(()=>normalizeLayout(next));
 });

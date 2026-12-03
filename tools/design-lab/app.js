@@ -1,7 +1,7 @@
 // MR Design Lab v1 — standalone static browser editor. No JUCE or DSP coupling.
 // Assets are referenced from ../../assets/ui/mr-uds; never copied or inlined.
 const ROOT = new URL('../../assets/ui/mr-uds/', import.meta.url);
-import {normalizeLayout,baselineKey,validAssetPath,minElementWidth} from './layout-model.mjs';
+import {normalizeLayout,baselineKey,validAssetPath,minElementWidth,normalizeFaderVisual,FADER_NUMBERS,FADER_COLORS} from './layout-model.mjs';
 const LEGACY_STORE = 'mr-design-lab.track-panel.v1';
 const MODES = ['compact', 'medium', 'expanded'];
 // Layout units are Strip logical pixels; Arrangement track height is Strip height + 2.
@@ -16,17 +16,24 @@ const stageFrame = $('stage-frame');
 const properties = $('properties-form');
 // No handwritten baseline: the same approved JSON is bundled by the native app.
 let baseline, STORE;
+let faderPresets=[], lastSavedDesign=null;
 try {
   const response=await fetch(new URL('layouts/mr-track-panel-layout-v1.json',ROOT),{cache:'no-cache'});
   if(!response.ok)throw Error('HTTP '+response.status);
   baseline=normalizeLayout(await response.json());
+  const presetResponse=await fetch(new URL('layouts/mr-track-header-fader-skins.json',ROOT),{cache:'no-cache'});
+  if(!presetResponse.ok)throw Error('Fader presets HTTP '+presetResponse.status);
+  const presetDoc=await presetResponse.json();
+  if(presetDoc.schemaVersion!==1||presetDoc.component!=='arrangement.trackHeader.gain'||!Array.isArray(presetDoc.presets))throw Error('Неверная библиотека фейдеров');
+  faderPresets=presetDoc.presets.map(normalizeFaderVisual);
+  if(faderPresets.length!==3||new Set(faderPresets.map(v=>v.preset)).size!==3)throw Error('Неполная библиотека фейдеров');
   STORE=baselineKey(baseline);
   $('baseline-status').textContent='Baseline: approved Track Header JSON · 244 px';
 } catch(error) {
   $('baseline-status').textContent='Baseline недоступен: '+error.message;
   $('save-status').textContent='Редактор заблокирован';
   document.querySelector('.workspace').inert=true;
-  $('import-btn').disabled=true;$('export-btn').disabled=true;
+  $('import-btn').disabled=true;$('export-btn').disabled=true;$('save-design-btn').disabled=true;
   throw error;
 }
 const initial=()=>deepCopy(baseline);
@@ -118,7 +125,52 @@ async function loadAssets(){
   }
 }
 function messageNode(message){const box=document.createElement('div');box.className='empty-library';box.textContent=message;return box;}
+function setCategory(next){
+  category=next;libraryLimit=300;
+  document.querySelectorAll('[data-category]').forEach(v=>v.classList.toggle('selected',v.dataset.category===next));
+  renderLibrary();
+}
+function selectRole(el){
+  chosen=el.id;
+  if(el.kind==='fader'&&category!=='faders'){ $('asset-search').value='';setCategory('faders');}
+  else if(el.kind!=='fader'&&category==='faders')setCategory('all');
+}
+function paintFaderVisual(node,visual,compact=false){
+  node.classList.add('resolved-fader');
+  const rail=document.createElement('span');rail.className='resolved-rail';
+  const fill=document.createElement('span');fill.className='resolved-fill';
+  const thumb=document.createElement('span');thumb.className='resolved-thumb';
+  const unity=document.createElement('span');unity.className='resolved-unity';unity.hidden=!visual.scaleVisible;
+  node.style.setProperty('--fader-inset',compact?'12px':'17px');
+  node.style.setProperty('--track-height',visual.trackHeight+'px');node.style.setProperty('--fill-height',visual.fillHeight+'px');
+  node.style.setProperty('--thumb-width',visual.thumbWidth+'px');node.style.setProperty('--thumb-height',visual.thumbHeight+'px');
+  node.style.setProperty('--fader-radius',visual.radius+'px');
+  for(const k of FADER_COLORS)node.style.setProperty('--'+k,visual[k]);
+  node.append(rail,fill,unity,thumb);
+}
+function chooseSkin(preset){
+  const el=selected();
+  if(!el||el.kind!=='fader'){toast('Сначала выбери Gain в Track Header');return;}
+  if(preset==='native')delete el.faderVisual;
+  else{
+    const found=faderPresets.find(v=>v.preset===preset);
+    if(!found)return;
+    el.faderVisual=deepCopy(found);
+  }
+  queueSave();renderStage();renderProperties();renderLibrary();
+}
 function renderLibrary(){
+  if(category==='faders'){
+    const grid=$('asset-grid');grid.replaceChildren();
+    for(const visual of faderPresets){
+      const b=document.createElement('button');b.type='button';b.className='asset-card fader-card';
+      b.dataset.preset=visual.preset;b.setAttribute('aria-pressed',String(selected()?.faderVisual?.preset===visual.preset));
+      const preview=document.createElement('span');preview.className='skin-preview';paintFaderVisual(preview,visual);
+      const label=document.createElement('small');label.textContent='MR '+visual.preset;
+      b.append(preview,label);b.addEventListener('click',()=>chooseSkin(visual.preset));grid.append(b);
+    }
+    return;
+  }
   const q=$('asset-search').value.trim().toLowerCase();
   const matches=assetList.filter(a=>(category==='all'||(category==='octicons'?a.pack==='octicons':a.pack!=='octicons'&&a.id.startsWith(category+'/'))) && (a.id.toLowerCase().includes(q)||a.file.toLowerCase().includes(q)));
   const grid=$('asset-grid');
@@ -149,6 +201,7 @@ function renderAssetSelect(){
 function useAsset(id,x=null,y=null){
   if(!assetMap.has(id))return;
   const current=selected();
+  if(current?.kind==='fader'){toast('Для Gain выбери совместимый Fader skin');return;}
   if(current?.kind==='asset'){
     current.assetId=id;queueSave();renderStage();renderProperties();toast('SVG назначен: '+id);return;
   }
@@ -170,7 +223,7 @@ function renderLayers(){
     const name=document.createElement('strong');name.textContent=el.label||el.id;
     const detail=document.createElement('small');detail.textContent=el.kind+(el.visible?'':' · скрыт');
     pick.append(name,detail);
-    pick.addEventListener('click',()=>{chosen=el.id;renderStage();renderProperties();});
+    pick.addEventListener('click',()=>{selectRole(el);renderStage();renderProperties();});
     const visibility=document.createElement('button');
     visibility.type='button';visibility.className='layer-visibility';
     visibility.textContent=el.visible?'◉':'○';
@@ -178,7 +231,7 @@ function renderLayers(){
     visibility.setAttribute('aria-label',(el.visible?'Скрыть ':'Показать ')+(el.label||el.id));
     visibility.setAttribute('aria-pressed',String(el.visible));
     visibility.addEventListener('click',()=>{
-      el.visible=!el.visible;chosen=el.id;queueSave();renderStage();renderProperties();
+      el.visible=!el.visible;selectRole(el);queueSave();renderStage();renderProperties();
     });
     row.append(pick,visibility);frag.append(row);
   }
@@ -211,6 +264,8 @@ function renderStage(){
       }else node.hidden=true;
     }else if(node.dataset.role==='color'){
       node.title='Track color (пример цвета проекта)';
+    }else if(el.kind==='fader'&&el.faderVisual){
+      paintFaderVisual(node,el.faderVisual,el.style==='micro');
     }else if(el.kind==='fader'){
       node.dataset.style=el.style||'slide';
       const rail=document.createElement('div');rail.className='fader-rail';
@@ -237,7 +292,7 @@ function renderStage(){
 function beginPointer(event,node,el){
   if(event.button!==0)return;
   event.preventDefault();
-  chosen=el.id;
+  selectRole(el);
   renderProperties();
   stage.querySelectorAll('.track-element').forEach(n=>n.setAttribute('aria-selected',String(n.dataset.id===chosen)));
   const bounds=node.getBoundingClientRect();
@@ -297,7 +352,9 @@ function renderProperties(){
   $('prop-w').min=String(minElementWidth(el));
   $('prop-label').value=el.label||'';
   $('prop-visible').checked=el.visible;
-  $('prop-style').value=el.style||'slide';
+  $('prop-style').value=el.faderVisual?.preset||'native';
+  $('fader-parts').hidden=!el.faderVisual;
+  if(el.faderVisual){for(const k of [...Object.keys(FADER_NUMBERS),...FADER_COLORS])$('skin-'+k).value=el.faderVisual[k];$('skin-scaleVisible').checked=el.faderVisual.scaleVisible;}
   $('prop-asset').value=assetMap.has(el.assetId)?el.assetId:'';
   $('prop-style').parentElement.hidden=el.kind!=='fader';
   $('prop-asset').parentElement.hidden=el.kind!=='asset';
@@ -314,14 +371,22 @@ function updateElement(prop,value){
     if(prop==='h'){el.h=clamp(n,8,profile().height-el.y);}
   }else if(prop==='visible')el.visible=Boolean(value);
   else if(prop==='label')el.label=String(value).slice(0,80);
-  else if(prop==='style'&&['micro','slide','precision'].includes(value))el.style=value;
   else if(prop==='assetId'&&assetMap.has(value))el.assetId=value;
   queueSave();renderStage();renderProperties();
 }
 for(const key of ['x','y','w','h'])$('prop-'+key).addEventListener('change',event=>updateElement(key,event.target.value));
 $('prop-label').addEventListener('change',event=>updateElement('label',event.target.value));
 $('prop-visible').addEventListener('change',event=>updateElement('visible',event.target.checked));
-$('prop-style').addEventListener('change',event=>updateElement('style',event.target.value));
+$('prop-style').addEventListener('change',event=>chooseSkin(event.target.value));
+for(const [k,[lo,hi]] of Object.entries(FADER_NUMBERS))$('skin-'+k).addEventListener('change',event=>{
+  const el=selected();if(!el?.faderVisual)return;
+  el.faderVisual[k]=clamp(Math.round(safeNumber(event.target.value,el.faderVisual[k])),lo,hi);queueSave();renderStage();renderProperties();
+});
+for(const k of FADER_COLORS)$('skin-'+k).addEventListener('input',event=>{
+  const el=selected();if(!el?.faderVisual||!/^#[0-9a-f]{6}$/i.test(event.target.value))return;
+  el.faderVisual[k]=event.target.value;queueSave();renderStage();
+});
+$('skin-scaleVisible').addEventListener('change',event=>{const el=selected();if(!el?.faderVisual)return;el.faderVisual.scaleVisible=event.target.checked;queueSave();renderStage();});
 $('prop-asset').addEventListener('change',event=>updateElement('assetId',event.target.value));
 $('duplicate-btn').addEventListener('click',()=>{
   const el=selected();if(!el||el.kind!=='asset')return;
@@ -368,7 +433,7 @@ $('zoom-fit').addEventListener('click',applyFit);
 window.addEventListener('resize',applyFit);
 $('asset-search').addEventListener('input',()=>{libraryLimit=300;renderLibrary();});
 document.querySelectorAll('[data-category]').forEach(b=>b.addEventListener('click',()=>{
-  category=b.dataset.category;libraryLimit=300;document.querySelectorAll('[data-category]').forEach(v=>v.classList.toggle('selected',v===b));renderLibrary();
+  setCategory(b.dataset.category);
 }));
 $('reset-btn').addEventListener('click',()=>{
   if(!confirm('Восстановить исходный макет только для режима '+MODE_LABELS[mode]+'?'))return;
@@ -377,6 +442,27 @@ $('reset-btn').addEventListener('click',()=>{
 $('restore-all-btn').addEventListener('click',()=>{
   if(!confirm('Заменить все три макета исходными настройками? Сначала экспортируй JSON для резервной копии.'))return;
   doc=initial();chosen=null;queueSave();setMode('medium');toast('Все три макета восстановлены');
+});
+$('save-design-btn').addEventListener('click',async()=>{
+  try{
+    if(!window.showDirectoryPicker){toast('Запись файла недоступна: используй Экспорт макета');return;}
+    const next=validateImport(doc), json=JSON.stringify(next,null,2)+'\n';
+    const root=await window.showDirectoryPicker({id:'mr-studio-design',mode:'readwrite'});
+    await root.getFileHandle('AGENTS.md');
+    let dir=root;
+    for(const part of ['assets','ui','mr-uds','layouts'])dir=await dir.getDirectoryHandle(part);
+    const handle=await dir.getFileHandle('mr-track-panel-layout-v1.json');
+    const before=JSON.stringify(validateImport(JSON.parse(await (await handle.getFile()).text())));
+    if(before!==JSON.stringify(baseline)&&before!==lastSavedDesign){
+      toast('Checkout отличается от загруженной базы. Синхронизируй или импортируй дизайн; файл не изменён.');return;
+    }
+    if(!confirm('Сохранить дизайн в '+root.name+'/assets/ui/mr-uds/layouts/mr-track-panel-layout-v1.json?'))return;
+    // Refuse to overwrite a file changed while the confirmation was open.
+    const recheck=JSON.stringify(validateImport(JSON.parse(await (await handle.getFile()).text())));
+    if(before!==recheck){toast('Файл изменился. Сохранение отменено.');return;}
+    const writer=await handle.createWritable();await writer.write(json);await writer.close();
+    lastSavedDesign=JSON.stringify(next);toast('Файл сохранён. Для релиза требуется commit/merge.');
+  }catch(err){if(err.name!=='AbortError')toast('Ошибка сохранения: '+err.message);}
 });
 $('export-btn').addEventListener('click',()=>{
   try{
