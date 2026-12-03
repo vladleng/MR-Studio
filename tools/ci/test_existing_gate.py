@@ -94,7 +94,19 @@ class ExistingEvidenceTests(unittest.TestCase):
         self.assertIn("'[candidate:studio-ui]'",release)
         self.assertIn("'studio-ui','separation-ui'",release)
         self.assertIn("elseif($env:CHECK_SCOPE -eq 'studio-ui'){$args+=@('--target','MoonRiverStudioJuce'",release)
-        self.assertIn("$requiredUiTests=@('juce_note_grid','juce_drum_grid','midi_live','midi_recording','midi_clips')",release)
+        # Preserve all original MIDI/UI tests and require the native Track Header
+        # integration checks. Assert membership, not the exact list formatting.
+        import re
+        match = re.search(r"\$requiredUiTests\s*=\s*@\(([^)]*)\)", release)
+        self.assertIsNotNone(match, 'Missing required UI test list')
+        registered = set(re.findall(r"'([^']+)'", match.group(1)))
+        expected = {'juce_note_grid', 'juce_drum_grid', 'midi_live',
+                    'midi_recording', 'midi_clips', 'juce_track_header_layout',
+                    'juce_svg_runtime', 'juce_track_folders', 'juce_track_rename'}
+        self.assertTrue(expected <= registered, f'Missing required UI tests: {expected - registered}')
+        cmake = Path('cmake/Juce.cmake').read_text()
+        for name in expected - {'midi_live', 'midi_recording', 'midi_clips'}:
+            self.assertIn(f'add_test(NAME {name} COMMAND MoonRiverStudioJuce', cmake)
         self.assertIn('Missing required MIDI/UI test:',release)
         self.assertIn("steps.test.outcome == 'success'",release)
         self.assertIn('add_test(NAME juce_note_grid COMMAND MoonRiverStudioJuce --note-grid-smoke)',Path('cmake/Juce.cmake').read_text())
