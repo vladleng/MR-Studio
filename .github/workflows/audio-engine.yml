@@ -263,7 +263,11 @@ jobs:
           $args=@('--build','build/windows','--config','Release','--parallel','2')
           if($env:CHECK_SCOPE -eq 'separation'){$args+=@('--target','mrs_separation_check')}
           elseif($env:CHECK_SCOPE -eq 'separation-ui'){$args+=@('--target','MoonRiverStudioJuce')}
-          elseif($env:CHECK_SCOPE -eq 'studio-ui'){$args+=@('--target','MoonRiverStudioJuce','mrs_midi_live_tests','mrs_midi_record_tests','mrs_midi_clip_tests')}
+          elseif($env:CHECK_SCOPE -eq 'studio-ui'){
+            $targets=@(python tools/ci/studio_ui_profile.py targets)
+            if($LASTEXITCODE){throw 'Studio UI target selection failed'}
+            $args+=@('--target')+$targets
+          }
           elseif($env:CHECK_SCOPE -eq 'studio'){$args+=@('--target','MoonRiverStudioJuce','mrs_core_tests','mrs_audio_tests','mrs_mixed_tests','mrs_audio_to_midi_tests','mrs_ace_midi_protocol_tests','mrs_audio_to_midi_worker_tests','mrs_python_transcription_tests','mrs_transcription_controller_tests','mrs_midi_import_tests','mrs_separation_assets_tests','mrs_persistence_tests','mrs_desktop_tests','mrs_wav_import_tests','mrs_separation_check')}
           elseif($env:CHECK_SCOPE -eq 'studio-live'){$args+=@('--target','MoonRiverStudioJuce','mrs_core_tests','mrs_audio_to_midi_tests','mrs_ace_midi_protocol_tests','mrs_audio_to_midi_worker_tests','mrs_python_transcription_tests','mrs_transcription_controller_tests','mrs_midi_import_tests','mrs_separation_assets_tests','mrs_persistence_tests','mrs_desktop_tests','mrs_wav_import_tests','mrs_separation_check')}
           elseif($env:CHECK_SCOPE -eq 'live'){$args+=@('--target','MRLiveJuce','mrs_audio_tests','mrs_live_preload_tests','mrs_parallel_tests','mrs_vst3_tests','mrs_subpatch_settings_tests')}
@@ -290,7 +294,8 @@ jobs:
           if($env:CHECK_SCOPE -eq 'separation'){$args+=@('-R','^separation_(host|models)$')}
           elseif($env:CHECK_SCOPE -eq 'separation-ui'){$args+=@('-R','^juce_separation_(models|project)$')}
           elseif($env:CHECK_SCOPE -eq 'studio-ui'){
-            $requiredUiTests=@('juce_note_grid','juce_drum_grid','midi_live','midi_recording','midi_clips','juce_track_header_layout','juce_svg_runtime','juce_track_folders','juce_track_rename')
+            $requiredUiTests=@(python tools/ci/studio_ui_profile.py tests)
+            if($LASTEXITCODE){throw 'Studio UI test selection failed'}
             $testList=ctest --test-dir build/windows -C Release --show-only=json-v1
             if($LASTEXITCODE){throw 'MIDI/UI test enumeration failed'}
             $registered=($testList | Out-String | ConvertFrom-Json).tests.name

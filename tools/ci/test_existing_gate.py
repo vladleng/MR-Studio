@@ -55,12 +55,14 @@ class ExistingEvidenceTests(unittest.TestCase):
 
     def test_targeted_studio_runtime_precedes_gui_evidence(self):
         workflow = Path('.github/workflows/windows-juce-gui-compile.yml').read_text()
-        self.assertIn("startsWith(github.event.pull_request.title, '[studio-ui-runtime]')", workflow)
-        self.assertIn('cmake --build build/gui-compile --config Release --parallel 2 --target MoonRiverStudioJuce', workflow)
-        self.assertIn("$required=@('juce_track_header_layout','juce_svg_runtime','juce_track_folders','juce_track_rename')", workflow)
-        self.assertLess(workflow.index('name: Targeted Studio Track Header runtime tests'),
+        self.assertIn('python3 tools/ci/design_exe_request.py', workflow)
+        self.assertIn('cmake --build build/gui-compile --config Release --parallel 2 --target @targets', workflow)
+        self.assertIn('python tools/ci/studio_ui_profile.py tests', workflow)
+        self.assertLess(workflow.index('name: Run required studio-ui checks on diagnostic EXE'),
+                        workflow.index('name: Stage diagnostic EXE'))
+        self.assertLess(workflow.index('name: Run required studio-ui checks on diagnostic EXE'),
                         workflow.index('name: Record successful source and profile evidence'))
-        self.assertIn("steps.coverage.outputs.studio_runtime == 'true' && 'studio-ui-runtime' || ''", workflow)
+        self.assertIn("needs.scope.outputs.design_ui == 'true' && 'studio-ui-runtime' || ''", workflow)
         self.assertNotIn('Package-Windows.ps1', workflow)
 
     def test_integration_overrides_live(self):
@@ -103,13 +105,11 @@ class ExistingEvidenceTests(unittest.TestCase):
         release=Path('.github/workflows/audio-engine.yml').read_text()
         self.assertIn("'[candidate:studio-ui]'",release)
         self.assertIn("'studio-ui','separation-ui'",release)
-        self.assertIn("elseif($env:CHECK_SCOPE -eq 'studio-ui'){$args+=@('--target','MoonRiverStudioJuce'",release)
-        # Preserve all original MIDI/UI tests and require the native Track Header
-        # integration checks. Assert membership, not the exact list formatting.
-        import re
-        match = re.search(r"\$requiredUiTests\s*=\s*@\(([^)]*)\)", release)
-        self.assertIsNotNone(match, 'Missing required UI test list')
-        registered = set(re.findall(r"'([^']+)'", match.group(1)))
+        self.assertIn('python tools/ci/studio_ui_profile.py targets', release)
+        self.assertIn('$requiredUiTests=@(python tools/ci/studio_ui_profile.py tests)', release)
+        from studio_ui_profile import TESTS, TARGETS
+        registered = set(TESTS)
+        self.assertIn('MoonRiverStudioJuce', TARGETS)
         expected = {'juce_note_grid', 'juce_drum_grid', 'midi_live',
                     'midi_recording', 'midi_clips', 'juce_track_header_layout',
                     'juce_svg_runtime', 'juce_track_folders', 'juce_track_rename'}

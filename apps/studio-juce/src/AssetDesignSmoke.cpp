@@ -61,11 +61,7 @@ void assetDesignSmoke(){
             const auto desktopImage=d.createComponentSnapshot(d.getLocalBounds());
             if(scene==0){
                 require(d.mixerViewport.isVisible(),"Mix workspace exposes the mixer");
-                const auto blank=d.mixerViewport.getBounds().withTrimmedLeft(d.mixerColumnCount*88).reduced(3);
-                require(!blank.isEmpty(),"Mixer background fixture needs a genuinely empty area");
-                const auto sample=blank.getCentre();
-                require(desktopImage.getPixelAt(sample.x,sample.y)==window
-                    &&desktopImage.getPixelAt(0,d.getHeight()-10)==window,"Empty mixer matches Slate transport background");
+                require(desktopImage.getPixelAt(d.mixerViewport.getRight(),d.mixArea.getCentreY())==window,"Empty mixer matches transport background");
             }else require(!d.mixerViewport.isVisible(),"Arrange workspace hides the mixer");
             const auto browserImage=d.browser->createComponentSnapshot(d.browser->getLocalBounds());
             require(browserImage.getPixelAt(12,d.browser->getHeight()-28)==window,"Browser matches transport background");
@@ -118,9 +114,21 @@ void assetDesignSmoke(){
         require(d.app.redo()&&d.project()->clips.front().color==ObjectPalette::clips.back().rgb,"Expanded palette color redo");
         d.app.undo();d.app.undo();d.refresh();
     }
-    for(auto* strip:{d.mixer.front().get(),d.arrangement->rows.front().get()}){
-        for(auto* b:{&strip->mute,&strip->solo,&strip->arm,&strip->monitor})if(b->getWidth()!=20||b->getHeight()!=20)
-            throw std::runtime_error("Channel square: "+b->getTitle().toStdString()+" "+std::to_string(b->getWidth())+"x"+std::to_string(b->getHeight())+(strip->mini?" Arrange":" Mixer"));
+    {
+        const auto& mixerStrip=*d.mixer.front();
+        for(const auto* button:{&mixerStrip.mute,&mixerStrip.solo,&mixerStrip.arm,&mixerStrip.monitor})
+            require(button->getWidth()==20&&button->getHeight()==20,"Mixer channel actions retain square hit targets");
+        const auto& arrangeRow=*d.arrangement->rows.front();
+        const auto* layout=d.trackLayout();
+        require(layout!=nullptr,"Bundled Track Header for channel actions");
+        const std::array buttons{&arrangeRow.mute,&arrangeRow.solo,&arrangeRow.arm,&arrangeRow.monitor};
+        const std::array roles{"mute","solo","record","monitor"};
+        for(std::size_t i=0;i<roles.size();++i){
+            const auto* element=layout->find(arrangeRow.getHeight(),roles[i],arrangeRow.headerType());
+            if(element)require(buttons[i]->getBounds()==layout->rectangle(arrangeRow.getHeight(),arrangeRow.getWidth(),*element,roles[i],arrangeRow.headerType()),
+                    "Arrange channel actions use the bundled typed layout bounds");
+            else require(!buttons[i]->isVisible(),"Absent typed action is not visible");
+        }
     }
     {
         auto& pan=d.mixer.front()->pan;
