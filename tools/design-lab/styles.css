@@ -91,3 +91,7 @@ body.track-header-editor{height:auto;min-height:100vh;overflow-y:auto;overflow-x
 
 .track-element[data-role="gain-value"]{justify-content:flex-end;white-space:nowrap;font-size:9px}
 [data-track-type="folder"] :is([data-role="gain"],[data-role="pan"],[data-role="mute"],[data-role="solo"]){opacity:.5}
+
+.track-element[data-role="instrument-editor"] img{width:80%;height:80%;object-fit:contain}
+.track-element[data-role="link-bus"]{justify-content:center;color:var(--soft)}
+[data-track-type="instrument"][data-preview-state="frozen"] :is([data-role="record"],[data-role="monitor"],[data-role="instrument-editor"]){opacity:.5}

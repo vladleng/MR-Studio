@@ -1,7 +1,7 @@
 // MR Design Lab v1 — standalone static browser editor. No JUCE or DSP coupling.
 // Assets are referenced from ../../assets/ui/mr-uds; never copied or inlined.
 const ROOT = new URL('../../assets/ui/mr-uds/', import.meta.url);
-import {normalizeLayout,baselineKey,oldEditorBaseline,validAssetPath,minElementWidth,normalizeFaderVisual,FADER_NUMBERS,FADER_COLORS} from './layout-model.mjs';
+import {normalizeLayout,baselineKey,oldEditorBaseline,previousVariantBaseline,validAssetPath,minElementWidth,normalizeFaderVisual,FADER_NUMBERS,FADER_COLORS} from './layout-model.mjs';
 const LEGACY_STORE = 'mr-design-lab.track-panel.v1';
 const MODES = ['compact', 'medium', 'expanded'];
 // Layout units are Strip logical pixels; Arrangement track height is Strip height + 2.
@@ -69,10 +69,16 @@ function loadDraft(){
   try{
     const saved=localStorage.getItem(STORE);
     if(!saved){
-      const previous=localStorage.getItem(baselineKey(baseline,{previousEditor:true}));
-      if(!previous)return initial();
-      const record=JSON.parse(previous);
-      return record.baseline===JSON.stringify(oldEditorBaseline(baseline))?validateImport(record.layout):initial();
+      for(const [options,previousBase] of [
+        [{previousVariants:true},previousVariantBaseline],
+        [{previousEditor:true},oldEditorBaseline]
+      ]){
+        const previous=localStorage.getItem(baselineKey(baseline,options));
+        if(!previous)continue;
+        const record=JSON.parse(previous);
+        if(record.baseline===JSON.stringify(previousBase(baseline)))return validateImport(record.layout);
+      }
+      return initial();
     }
     const record=JSON.parse(saved);
     return record.baseline===JSON.stringify(baseline)?validateImport(record.layout):initial();
@@ -254,6 +260,7 @@ function renderStage(){
   $('stage-height-caption').textContent='↕ '+p.height+' px';
   $('canvas-mode-label').textContent=$('track-type').selectedOptions[0].textContent+' / '+MODE_LABELS[mode];
   stage.dataset.trackType=trackType;
+  stage.dataset.previewState=$('preview-state').value;
   const frag=document.createDocumentFragment();
   for(const el of p.elements){
     if(!el.visible)continue;
@@ -285,7 +292,7 @@ function renderStage(){
       const line1=document.createElement('span');line1.className='meter-line';
       const line2=document.createElement('span');line2.className='meter-line';line2.style.opacity='.55';
       node.append(line1,line2);
-    }else if(el.kind==='asset'){
+    }else if(el.kind==='asset'||node.dataset.role==='instrument-editor'){
       const url=assetUrl(el.assetId);
       if(url){const img=document.createElement('img');img.src=url;img.alt=el.label||'SVG';img.draggable=false;node.append(img);}
       else{node.textContent='◇';node.title='SVG появится после загрузки каталога';}
@@ -366,7 +373,7 @@ function renderProperties(){
   if(el.faderVisual){for(const k of [...Object.keys(FADER_NUMBERS),...FADER_COLORS])$('skin-'+k).value=el.faderVisual[k];$('skin-scaleVisible').checked=el.faderVisual.scaleVisible;}
   $('prop-asset').value=assetMap.has(el.assetId)?el.assetId:'';
   $('prop-style').parentElement.hidden=el.id!==mode+'-gain'||el.kind!=='fader';
-  $('prop-asset').parentElement.hidden=el.kind!=='asset';
+  $('prop-asset').parentElement.hidden=el.kind!=='asset'&&el.id!==mode+'-instrument-editor';
   $('delete-btn').disabled=el.kind!=='asset'||el.id===mode+'-icon';
   $('duplicate-btn').disabled=el.kind!=='asset';
 }

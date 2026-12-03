@@ -1,5 +1,5 @@
 // Browser-side Track Header v1 validation; mirrors TrackHeaderLayout.h semantic roles.
-export const TRACK_TYPES=["audio","bus","folder","fx"];
+export const TRACK_TYPES=["audio","bus","folder","fx","folder-bus","instrument"];
 const MODES=["compact","medium","expanded"];
 const HEIGHT_LIMITS={"compact":[38,83],"medium":[84,123],"expanded":[124,358]};
 const TYPES=new Set(["label","button","badge","fader","meter","asset"]);
@@ -41,7 +41,8 @@ export function normalizeLayout(value){
     throw Error("Неверные варианты Track Header");
   clean.trackTypes={};
   for(const type of TRACK_TYPES.slice(1)){
-    const profiles=value.trackTypes?.[type]??Object.fromEntries(MODES.map(key=>[key,variantProfile(clean.profiles[key],key,type)]));
+    const seed=type==="folder-bus"?clean.trackTypes.bus:clean.profiles;
+    const profiles=value.trackTypes?.[type]??Object.fromEntries(MODES.map(key=>[key,variantProfile(seed[key],key,type)]));
     clean.trackTypes[type]=normalizeProfiles(profiles,type);
   }
   return clean;
@@ -50,16 +51,20 @@ export function normalizeLayout(value){
 function variantProfile(profile,key,type){
   const excluded=type==="folder"
     ? ["record","monitor","input","output","freeze","frozen","color","meter","gain-value"]
-    : ["record","monitor","input","freeze","frozen"];
-  const icon={bus:"bus",folder:"folder",fx:"plugin_fx"}[type];
-  const name={bus:"Bus 01",folder:"Folder 01",fx:"FX 01"}[type];
+    : type==="instrument"?[]:["record","monitor","input","freeze","frozen"];
+  const icon={bus:"bus",folder:"folder",fx:"plugin_fx","folder-bus":"folder",instrument:"track_synth"}[type];
+  const name={bus:"Bus 01",folder:"Folder 01",fx:"FX 01","folder-bus":"Folder Bus 01",instrument:"Instrument 01"}[type];
   const elements=profile.elements.filter(e=>!excluded.includes(e.id.slice(key.length+1))).map(e=>{
+    if(type==="instrument"&&e.id===key+"-icon")
+      return {...e,id:key+"-instrument-editor",kind:"button",x:6,y:2,w:22,h:22,
+        label:"Open instrument",assetId:"icons/concept_pack/track_synth"};
+    if(type==="instrument"&&e.id===key+"-input")return {...e,label:"MIDI: off"};
     if(e.id===key+"-icon")return {...e,label:name,assetId:"icons/concept_pack/"+icon};
     if(e.id===key+"-name")return {...e,label:name};
     if(e.id===key+"-gain-value")return {...e,label:"0.0 dB"};
     return {...e};
   });
-  if(type==="folder"){
+  if(type==="folder"||type==="folder-bus"){
     const label=elements.find(e=>e.id===key+"-name");
     Object.assign(label,{x:58,w:75});
     const graphic=elements.find(e=>e.id===key+"-icon");
@@ -94,14 +99,25 @@ function normalizeProfiles(profiles,type){
       return clean;
     });
     const roles={icon:"asset",name:"label",mute:"button",solo:"button",gain:"fader"};
-    if(type==="audio")Object.assign(roles,{record:"button",monitor:"button"});
-    if(type==="folder")Object.assign(roles,{"folder-toggle":"button","folder-menu":"button"});
+    const canRecord=type==="audio"||type==="instrument";
+    if(canRecord)Object.assign(roles,{record:"button",monitor:"button"});
+    if(type==="instrument"){
+      delete roles.icon;
+      roles["instrument-editor"]="button";
+    }
+    if(type==="folder"||type==="folder-bus")Object.assign(roles,{"folder-toggle":"button","folder-menu":"button"});
     for(const [role,kind] of Object.entries(roles))if(ids.get(key+"-"+role)!==kind)throw Error("Отсутствует обязательный контрол: "+key+"-"+role);
     const extra=key==="compact"?[]:type==="folder"?["pan"]:["pan","meter"];
-    if(type==="audio"&&key!=="compact")extra.push("input");
+    if(canRecord&&key!=="compact")extra.push("input");
     if(type!=="folder"&&key==="expanded")extra.push("output");
     for(const role of extra)if(!ids.has(key+"-"+role))throw Error("Отсутствует контрол: "+key+"-"+role);
-    if(type==="audio")migrateRoles(key,p.height,elements);
+    if(canRecord)migrateRoles(key,p.height,elements);
+    if(type==="folder"){
+      const id=key+"-link-bus";
+      if(ids.has(id)&&ids.get(id)!=="label")throw Error("Неверная роль: "+id);
+      if(!ids.has(id))elements.push({id,kind:"label",x:32,y:Math.min(p.height-14,92),w:180,h:14,
+        label:"Link Bus",visible:false,style:"slide",assetId:""});
+    }
     if(type!=="folder"){
       const id=key+"-gain-value";
       if(ids.has(id)&&ids.get(id)!=="label")throw Error("Неверная роль: "+id);
@@ -119,8 +135,17 @@ export function oldEditorBaseline(layout){
   for(const [key,p] of Object.entries(old.profiles))p.elements=p.elements.filter(e=>e.id!==key+"-gain-value");
   return old;
 }
-export function baselineKey(layout,{previousEditor=false}={}){
-  const signature=JSON.stringify(previousEditor?oldEditorBaseline(layout):normalizeLayout(layout));let hash=2166136261;
+export function previousVariantBaseline(layout){
+  const previous=normalizeLayout(layout);
+  delete previous.trackTypes.instrument;
+  delete previous.trackTypes["folder-bus"];
+  for(const [key,p] of Object.entries(previous.trackTypes.folder))
+    p.elements=p.elements.filter(e=>e.id!==key+"-link-bus");
+  return previous;
+}
+export function baselineKey(layout,{previousEditor=false,previousVariants=false}={}){
+  const signature=JSON.stringify(previousEditor?oldEditorBaseline(layout):
+    previousVariants?previousVariantBaseline(layout):normalizeLayout(layout));let hash=2166136261;
   for(let i=0;i<signature.length;i++)hash=Math.imul(hash^signature.charCodeAt(i),16777619)>>>0;
   return "mr-design-lab.track-panel.v2."+hash.toString(16);
 }

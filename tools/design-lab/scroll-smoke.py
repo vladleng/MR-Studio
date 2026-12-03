@@ -86,6 +86,20 @@ try:
         page.wait_for_function("document.getElementById('toast').textContent.includes('импортированы')")
         page.locator('#track-type').select_option('bus')
         assert page.locator('[data-role="gain-value"]').count() == 0
+        page.locator('#track-type').select_option('folder-bus')
+        assert page.locator('[data-role="folder-toggle"]').is_visible()
+        assert page.locator('[data-role="gain"]').evaluate("(el) => getComputedStyle(el).opacity") == "1"
+        assert not page.locator('[data-role="record"]').count()
+        page.locator('#track-type').select_option('instrument')
+        for mode in ('compact', 'medium', 'expanded'):
+            page.locator(f'[data-mode="{mode}"]').click()
+            assert page.locator('[data-role="instrument-editor"] img').is_visible()
+            assert page.locator('[data-role="record"]').is_visible()
+            assert page.locator('[data-role="monitor"]').is_visible()
+            if mode != 'compact':
+                assert page.locator('[data-role="input"]').inner_text() == "MIDI: off"
+        page.locator('#layer-list .layer-select[title="expanded-instrument-editor"]').click()
+        assert page.locator('#prop-asset').is_visible()
         assert not errors, errors
         browser.close()
 finally:
