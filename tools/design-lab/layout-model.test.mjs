@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {normalizeLayout,baselineKey,validAssetPath,normalizeFaderVisual} from './layout-model.mjs';
+import {normalizeLayout,baselineKey,previousVariantBaseline,validAssetPath,normalizeFaderVisual} from './layout-model.mjs';
 const root=new URL('../../assets/ui/mr-uds/',import.meta.url);
 const base=JSON.parse(readFileSync(new URL('layouts/mr-track-panel-layout-v1.json',root),'utf8'));
 const manifest=JSON.parse(readFileSync(new URL('manifest.json',root),'utf8'));
@@ -61,4 +61,27 @@ test('typed Track Headers roundtrip independently and keep native v1 profiles',(
  next.trackTypes.bus.medium.elements.find(e=>e.id==='medium-gain-value').visible=false;
  assert.equal(next.trackTypes.fx.medium.elements.find(e=>e.id==='medium-gain-value').visible,true);
  assert.deepEqual(normalizeLayout(JSON.parse(JSON.stringify(next))),next);
+});
+
+
+test('folder with Bus and instrument add native roles without changing existing designs',()=>{
+ const old=previousVariantBaseline(base);
+ old.trackTypes.bus.expanded.elements.find(e=>e.id==='expanded-gain-value').visible=false;
+ old.trackTypes.folder.medium.elements.find(e=>e.id==='medium-folder-toggle').x=7;
+ const result=normalizeLayout(old);
+ assert.deepEqual(previousVariantBaseline(result),old);
+ for(const key of ['compact','medium','expanded']){
+  const roles=type=>new Map(result.trackTypes[type][key].elements.map(e=>[e.id.slice(key.length+1),e]));
+  assert.ok(!roles('bus').has('folder-toggle'));
+  assert.ok(!roles('folder').has('output'));
+  for(const role of ['folder-toggle','folder-menu','gain','mute','solo'])assert.ok(roles('folder-bus').has(role));
+  for(const role of ['record','monitor','input','freeze'])assert.ok(!roles('folder-bus').has(role));
+  const instrument=roles('instrument');
+  for(const role of ['instrument-editor','record','monitor','freeze','frozen','color','gain-value'])assert.ok(instrument.has(role));
+  assert.equal(instrument.get('instrument-editor').kind,'button');
+  assert.ok(manifest.assets.some(a=>a.id===instrument.get('instrument-editor').assetId));
+  if(key!=='compact')assert.equal(instrument.get('input').label,'MIDI: off');
+ }
+ assert.ok(result.trackTypes['folder-bus'].expanded.elements.some(e=>e.id==='expanded-output'));
+ assert.deepEqual(normalizeLayout(JSON.parse(JSON.stringify(result))),result);
 });
