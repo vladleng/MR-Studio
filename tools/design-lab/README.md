@@ -36,15 +36,29 @@ literal substitutions in ConceptSkin/DesignTokens; native code changes beyond th
 (including Desktop and layout adapters) use normal checks. This is intentionally
 conservative until those adapters are separated from functional code.
 
-When a new application is required, use the existing `studio-ui` Windows candidate
-profile through the established candidate request. It retains its same-SHA Core
-evidence and every Packaging Preflight/final package verifier. It also requires
-`juce_track_header_layout` and `juce_svg_runtime` (Asset Design), alongside existing
-MIDI/UI tests; unrelated transcription/Separation/DSP suites are not selected by
-this profile. A functional or unknown diff automatically promotes a UI request to
-the normal `profile` before dependency planning. Integration and other Release
-profiles remain unchanged. The resulting package contains the separate executable;
-a Pages preview is not a Windows candidate.
+For a separate diagnostic EXE, opt in to the existing **Windows JUCE GUI compile**
+workflow with `design_ui_exe=true` on a design-only working branch. A same-repository
+PR can use a `[design-ui]` title prefix at creation or on the next push. This opts in
+to linking the real Studio target using the existing public GUI configuration
+(ASIO/ARA OFF, Studio only). The `studio-ui` test list is shared with Release:
+Track Header Layout, Asset Design and existing MIDI/UI tests. No transcription,
+Separation, DSP or full Core suites are selected by the diagnostic job. Functional
+PR diffs still run their ordinary independent checks; a manual design-only request
+on a functional/unknown diff is rejected.
+
+Only after successful source/configured/PE version checks and UI tests does the job
+upload `design-ui-exe-SHA`. It contains the EXE, scanner/crash helpers, notices,
+SHA256 provenance and explicit diagnostic identity; no SDKs, fixtures, private
+assets or production runtime workers. `design-ui-tests-SHA` retains UI results and
+Asset Design snapshots. This is a checking executable without ASIO/ARA, not a Release
+acceptance package; it does not supply Core/Release acceptance evidence.
+
+For an actual Windows acceptance package, the existing `studio-ui` candidate
+profile retains same-SHA Core evidence and every Packaging Preflight/final package
+verifier. The same targeted UI tests are mandatory there too. A functional or
+unknown diff automatically promotes that UI candidate request to the normal
+`profile` before dependency planning. Integration and other Release profiles remain
+unchanged. A Pages preview is separate from both executable artifacts.
 
 ### Reuse a compatible Windows EXE
 
