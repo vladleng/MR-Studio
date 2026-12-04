@@ -281,8 +281,6 @@ class LiveItemEditor final : public juce::Component, private juce::Timer {
             addAndMakeVisible(labels[static_cast<std::size_t>(i)]);
             fields[static_cast<std::size_t>(i)]->setTitle(captions[i]);
         }
-        addAndMakeVisible(saveAll);
-        saveAll.setComponentID("live-item-save-for-all");
         // Compact context: actions duplicated by direct fields or toolbar are omitted.
         const juce::StringArray actionNames{juce::String::fromUTF8("Расположение элементов..."),
                                             juce::String::fromUTF8("Убрать из setlist"),
@@ -308,9 +306,6 @@ class LiveItemEditor final : public juce::Component, private juce::Timer {
         cancel.onClick = [this] {
             if (close)
                 close();
-        };
-        saveAll.onClick = [this] {
-            if(owner&&documentGeneration==owner->liveDocumentGeneration)owner->run([&] {owner->saveLiveItemForAll(itemId);});
         };
         name.setComponentID("live-item-name");
         status.setComponentID("live-item-status");
@@ -343,7 +338,7 @@ class LiveItemEditor final : public juce::Component, private juce::Timer {
         progress.onFocusLost = progress.onReturnKey;
         startTimerHz(10);
         setActions({}, false);
-        setSize(600, 524);
+        setSize(600, baseContentHeight);
     }
     ~LiveItemEditor() override {
         stopTimer();
@@ -392,20 +387,15 @@ class LiveItemEditor final : public juce::Component, private juce::Timer {
         place(labels[6], key, second.removeFromLeft(third));
         place(labels[7], duration, second.removeFromLeft(third));
         error.setBounds(area.removeFromTop(20));
-        auto buttons = area;
-        const int half = buttons.getWidth() / 2;
-        const std::array<juce::TextButton *, 4> cells{actions[0].get(), &saveAll,
-                                                      actions[1].get(), actions[2].get()};
-        for (std::size_t i = 0; i < cells.size(); ++i) {
-            const int col = static_cast<int>(i % 2), row = static_cast<int>(i / 2);
-            cells[i]->setBounds(buttons.getX() + col * half, buttons.getY() + row * 28,
-                                (col == 0 ? half : buttons.getWidth() - half) - 3, 25);
-        }
+        auto buttons = area.removeFromTop(25);
+        for (auto &actionButton : actions)
+            actionButton->setBounds(buttons.removeFromLeft(third).withTrimmedRight(3));
         // Resize content (not the popover) so its parent viewport scrolls when Notes is long.
         updateNotesHeight();
     }
 
   private:
+    static constexpr int baseContentHeight = 496;
     void commitRootName() {
         if (!owner || !owner->liveDocument || documentGeneration!=owner->liveDocumentGeneration || name.getText() == observedName) return;
         const auto current = live::find(owner->liveDocument->interfaceState, "items", itemId)["name"].toString();
@@ -546,7 +536,7 @@ class LiveItemEditor final : public juce::Component, private juce::Timer {
         const int needed=juce::jlimit(72,520,textHeight+24);
         if (notesBlockHeight == needed) return;
         notesBlockHeight = needed;
-        const int desiredContentHeight = 524 + notesBlockHeight - 72;
+        const int desiredContentHeight = baseContentHeight + notesBlockHeight - 72;
         if (getHeight() != desiredContentHeight) setSize(getWidth(), desiredContentHeight);
     }
     static void place(juce::Label &label, juce::Component &field, juce::Rectangle<int> bounds) {
@@ -647,7 +637,7 @@ class LiveItemEditor final : public juce::Component, private juce::Timer {
     juce::SharedResourcePointer<LiveContextArt> art;
     std::uint64_t observedRevision{~std::uint64_t{0}},observedEditRevision{~std::uint64_t{0}};
     std::vector<std::unique_ptr<LiveContextAction>> actions;
-    juce::TextButton cancel{"Cancel"}, saveAll{"Save for All"};
+    juce::TextButton cancel{"Cancel"};
 };
 inline void openLiveItemEditor(Desktop &owner, const juce::String &id, juce::Component *anchor = nullptr,
                                juce::Rectangle<int> point = {}, std::function<void(int)> action = {},

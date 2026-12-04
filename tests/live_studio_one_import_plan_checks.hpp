@@ -76,12 +76,12 @@ inline void studioOneImportPlan() {
         static_cast<double>(all->getLast()["tempo"]) != 88.)
         fail("Explicit new item must preserve selected source metadata");
     const auto createdId = all->getLast()["id"].toString();
-    const auto savedBrowserItem = libraryItem(show, createdId);
-    if (!savedBrowserItem.isObject() ||
-        savedBrowserItem["name"].toString() != "Same source title" ||
-        static_cast<double>(savedBrowserItem["tempo"]) != 88. ||
-        static_cast<double>(savedBrowserItem["bars"]) != 12.)
-        fail("Browser must display the imported snapshot, not default item values");
+    const auto browserItem = find(show, "items", createdId);
+    if (!browserItem.isObject() ||
+        browserItem["name"].toString() != "Same source title" ||
+        static_cast<double>(browserItem["tempo"]) != 88. ||
+        static_cast<double>(browserItem["bars"]) != 12.)
+        fail("Browser must display the imported working Item values");
     if (activeEntries(show).size() != previousSetlist.size())
         fail("New Browser item must remain outside the Setlist");
     // An existing mapped item may already be on Setlist; preserve it, too.

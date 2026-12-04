@@ -2,7 +2,7 @@
 #include "../apps/studio-juce/src/LiveInputState.h"
 
 // #289 A - channel patch library: captured chain snapshots, the shared opaque
-// state store, per-item default assignment and saved-version dirty behaviour.
+// state store, per-item default assignment and validation.
 namespace ui::live::test {
 inline void channelPatchLibrary() {
     const auto check=[](bool pass,const char* message){if(!pass)throw std::runtime_error(message);};
@@ -78,14 +78,11 @@ inline void channelPatchLibrary() {
           "Applying a patch rebuilds only the chain and keeps show-owned input, device, mix and routing");
     put(trackOf(state),"patchId",clean);
     validate(state);
-    saveItem(state,item);
-    check(!itemDirty(state,item),"Saved item keeps its default channel patch");
     check(channelItemTrack(state,item,channel)["patchId"].toString()==clean,
           "Item track exposes the default channel patch");
     put(trackOf(state),"patchId",second);
-    check(itemDirty(state,item),"Changing the item default patch marks the item dirty");
-    saveItem(state,item);
-    check(!itemDirty(state,item),"A re-saved item with another default patch is clean");
+    check(channelItemTrack(state,item,channel)["patchId"].toString()==second,
+          "Changing the default updates the working Item track");
     {
         // #374 I: stopped Item switching follows the actual Timeline, not
         // tracks[].patchId from the obsolete Item default assignment.
@@ -123,22 +120,6 @@ inline void channelPatchLibrary() {
         put(trackOf(noTimeline),"patchOrder",juce::var(juce::Array<juce::var>{}));
         check(itemDefaultPatches(noTimeline,item).empty(),
               "Removing Timeline blocks cannot resurrect the old Item default");
-    }
-    {
-        // Pre-#289 saved versions carry no assignment; opening such a show must
-        // not report every item as modified.
-        auto legacy=state.clone();
-        auto snapshot=itemVersion(legacy,item);
-        if(auto* savedTracks=snapshot["items"][0]["tracks"].getArray())
-            for(auto& savedTrack:*savedTracks)
-                if(auto* object=savedTrack.getDynamicObject()) {
-                    object->removeProperty("patchId");
-                    object->removeProperty("subPatchId");
-                }
-        put(map(legacy,"library"),item,juce::JSON::toString(snapshot,true,17));
-        check(itemDirty(legacy,item),"Pre-#289 saved version differs before migration");
-        migrateSavedPatchAssignments(legacy);
-        check(!itemDirty(legacy,item),"Legacy saved version adopts the current patch assignment");
     }
     {
         auto broken=state.clone();

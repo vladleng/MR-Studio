@@ -727,7 +727,7 @@ inline juce::var nextPerformanceEntry(const juce::var& state,const juce::String&
 inline juce::String neighborItem(const juce::var &state, int direction, const juce::String &preferred = {}) {
     return neighborEntry(state, direction, preferred)["itemId"].toString();
 }
-inline void playbackPaths(juce::var &state, const juce::File &show, bool reading, bool savedVersions = true) {
+inline void playbackPaths(juce::var &state, const juce::File &show, bool reading) {
     auto rows = state["performance"]["nativePlayback"];
     if (rows.isObject())
         for (const auto &pair : rows.getDynamicObject()->getProperties()) {
@@ -736,22 +736,6 @@ inline void playbackPaths(juce::var &state, const juce::File &show, bool reading
                 put(row, "file",
                     reading ? resolved.getFullPathName() : resolved.getRelativePathFrom(show.getParentDirectory()));
             }
-        }
-    // Saved item versions must use the same coordinate system as working references.
-    if (!savedVersions)
-        return;
-    const auto library = state["library"];
-    if (library.isObject())
-        for (const auto &pair : library.getDynamicObject()->getProperties()) {
-            if (!pair.value.isString())
-                continue;
-            auto saved = juce::JSON::parse(pair.value.toString());
-            if (!saved["performance"]["nativePlayback"].isObject())
-                continue;
-            if (reading)
-                validatePlayback(saved);
-            playbackPaths(saved, show, reading, false);
-            put(map(state, "library"), pair.name, juce::JSON::toString(saved, true, 17));
         }
 }
 } // namespace ui::live

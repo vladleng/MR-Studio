@@ -42,23 +42,6 @@ inline void replaceExportedStemFile(juce::var& state,const juce::String& item,
     if(!named(identity))throw std::runtime_error("Missing exported stem identity");
     const auto wav=mrs::audio::inspect_wav(mediaFsPath(file));
     validateExportedStemExtent(state,item,current,wav);
-    const auto stored=state["library"][juce::Identifier(item)];
-    if(stored.isString()) {
-        auto saved=juce::JSON::parse(stored.toString());
-        bool changed=false;
-        for(auto row:playbackRows(saved,item)) {
-            if(row["exportedStemId"]!=identity)continue;
-            validateExportedStemExtent(saved,item,row,wav);
-            if(row["file"]!=file.getFullPathName()) {
-                put(row,"file",file.getFullPathName());
-                changed=true;
-            }
-        }
-        if(changed) {
-            validatePlayback(saved);
-            put(map(state,"library"),item,juce::JSON::toString(saved,true,17));
-        }
-    }
     put(current,"file",file.getFullPathName());
 }
 
@@ -148,24 +131,9 @@ public:
     }
     void commit() noexcept { copies_.commit(); }
 
-    // Includes saved Browser snapshots, but allocates directories using
-    // the CURRENT Item name, not a historical name in a saved snapshot.
     void ownAll(juce::var& state) {
         state.getDynamicObject()->removeProperty("mediaFolders");
         ownBindings(state,state);
-        const auto library=state["library"];
-        if(library.isObject()) {
-            juce::StringArray keys;
-            for(const auto& pair:library.getDynamicObject()->getProperties())
-                if(pair.value.isString())keys.add(pair.name.toString());
-            for(const auto& key:keys) {
-                auto saved=juce::JSON::parse(library[juce::Identifier(key)].toString());
-                if(!saved["performance"]["nativePlayback"].isObject())continue;
-                validatePlayback(saved);
-                ownBindings(saved,state);
-                put(map(state,"library"),key,juce::JSON::toString(saved,true,17));
-            }
-        }
     }
 private:
     static bool nameExists(const fs::path& directory,const juce::String& name) {
@@ -222,7 +190,7 @@ private:
 };
 
 // Only known superseded export WAVs may be retired. Inspect persisted
-// references including saved Browser snapshots and recorded takes.
+// references including recorded takes.
 inline void collectStudioWavReferences(const juce::var& value,const juce::File& folder,
                                        std::vector<juce::File>& refs) {
     if(const auto* entries=value.getArray()){
@@ -272,12 +240,6 @@ inline std::vector<juce::File> studioRetirementPlan(const juce::File& show,const
             if(other!=show)return {};
         std::vector<juce::File> refs;
         collectStudioWavReferences(state,folder,refs);
-        if(const auto* library=state["library"].getDynamicObject())
-            for(const auto& pair:library->getProperties()){
-                juce::var snapshot;
-                if(!pair.value.isString()||juce::JSON::parse(pair.value.toString(),snapshot).failed()||!snapshot.isObject())return {};
-                collectStudioWavReferences(snapshot,folder,refs);
-            }
         std::vector<juce::File> result;
         for(const auto& file:retired){
             if(!safeStudioRetiredFile(show,file)){
@@ -326,19 +288,9 @@ inline DeletedItemMedia deletedItemMedia(const LiveDocument& doc,const juce::Fil
     if(!doc.managedMedia||show==juce::File())return result;
     result.managed=true;
     const auto& state=doc.interfaceState;
-    const auto append=[&](const juce::var& version){
-        for(const auto& row:playbackRows(version,item)){
-            const auto path=row["file"].toString();
-            if(juce::File::isAbsolutePath(path))result.wavs.emplace_back(path);
-        }
-    };
-    append(state);
-    const auto stored=state["library"][juce::Identifier(item)];
-    if(stored.isString()){
-        juce::var saved;
-        if(juce::JSON::parse(stored.toString(),saved).failed()||!saved.isObject())
-            throw std::runtime_error("Cannot inspect saved Item media");
-        append(saved);
+    for(const auto& row:playbackRows(state,item)){
+        const auto path=row["file"].toString();
+        if(juce::File::isAbsolutePath(path))result.wavs.emplace_back(path);
     }
     const auto label=state["mediaFolders"][juce::Identifier(item)].toString();
     if(label.isNotEmpty()&&mediaPathLabel(label,"Item",96)==label)

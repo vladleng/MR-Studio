@@ -88,13 +88,15 @@ class LiveSetlist final : public juce::Component, public juce::DragAndDropTarget
         if (revision != owner.liveUiRevision || cardRevision != owner.liveEdits.cards || (browser && browserRevision != owner.liveEdits.browser))
             rebuild();
         else if (orderRevision != (browser ? owner.liveEdits.browserOrder : owner.liveEdits.setlistOrder))
-            rebuild(notesRevision == owner.liveNotesRevision && metadataRevision == owner.liveEdits.metadata);
-        else if (notesRevision != owner.liveNotesRevision || metadataRevision != owner.liveEdits.metadata) {
-            // Notes affect only the saved dot, never card contents/layout/assets.
-            for(auto& row:rows)if(!browser&&row.itemId.isNotEmpty())
+            rebuild(metadataRevision == owner.liveEdits.metadata);
+        else if (metadataRevision != owner.liveEdits.metadata) {
+            if (browser) {
+                rebuild();
+                return;
+            }
+            for(auto& row:rows)if(row.itemId.isNotEmpty())
                 row.name=live::find(data(),"items",row.itemId)["name"].toString();
             for (auto &card : cards) card->refreshMetadata();
-            notesRevision = owner.liveNotesRevision;
             metadataRevision = owner.liveEdits.metadata;
         }
     }
@@ -369,16 +371,7 @@ class LiveSetlist final : public juce::Component, public juce::DragAndDropTarget
             popup.addItem(42, juce::String::fromUTF8("Удалить setlist"), data()["setlists"].size() > 1);
             popup.addSeparator();
         }
-        if (row.itemId.isNotEmpty()) {
-            popup.addItem(1, "Properties / organizer...");
-            popup.addItem(2, "Save for All");
-            popup.addItem(4, "Add to Setlist");
-            popup.addItem(5, "Rename...");
-            addLivePerformanceModes(popup,data(),row.itemId,60);
-            if (!browser)
-                popup.addItem(6, "Remove this Setlist entry");
-            popup.addSeparator();
-        } else if (row.folder || row.divider)
+        if (row.folder || row.divider)
             popup.addItem(5, "Rename...");
         popup.addItem(10, "+ Item");
         popup.addItem(11, "New folder...");
@@ -413,13 +406,11 @@ class LiveSetlist final : public juce::Component, public juce::DragAndDropTarget
             cardLayout = host.layout();
             showOrganizer = static_cast<bool>(state["performance"]["showOrganizer"]);
             if (row.itemId.isNotEmpty()) {
-                item = host.browser ? live::libraryItem(state, row.itemId) : live::find(state, "items", row.itemId);
+                item = live::find(state, "items", row.itemId);
                 const auto flow = live::workflow(state, row.itemId);
                 status = flow["status"].toString();
                 priority = flow["priority"].toString();
                 percent = live::progress(state, row.itemId);
-                metadataDirty=live::itemMetadataDirtyState(state,row.itemId);
-                refreshNotes();
                 tint = state["performance"]["itemColors"][juce::Identifier(row.itemId)].toString();
                 itemBase = LiveLayout::drawable("item_default_base.svg");
                 selectedBase = LiveLayout::drawable("item_selected_base.svg");
@@ -438,8 +429,7 @@ class LiveSetlist final : public juce::Component, public juce::DragAndDropTarget
                                                                                                       : 0xff5a5a57));
                 setTooltip(item["name"].toString() +
                            (host.owner.liveDocument->projectFor(row.itemId) >= 0 ? "\nAudio source ready"
-                                                                                 : "\nNo playback media") +
-                           (dirty ? "\nWorking item differs from Browser" : "\nSaved in Browser"));
+                                                                                 : "\nNo playback media"));
             }
             if (row.divider)
                 sectionBase = LiveLayout::drawable("set_header.svg");
@@ -455,7 +445,7 @@ class LiveSetlist final : public juce::Component, public juce::DragAndDropTarget
             double height = cardLayout["height"];
             if (!showOrganizer) {
                 height = 36;
-                for (const auto *key : {"name", "metadata", "saved"}) {
+                for (const auto *key : {"name", "metadata"}) {
                     const auto field = cardLayout["fields"][key];
                     if (static_cast<bool>(field["visible"]))
                         height =
@@ -551,12 +541,6 @@ class LiveSetlist final : public juce::Component, public juce::DragAndDropTarget
                     g.drawText(status, statusArea.withTrimmedLeft(10.f), juce::Justification::centred, true);
                 }
             }
-            if (enabled("saved")) {
-                auto dot = field("saved");
-                const float size = juce::jmin(5.f, juce::jmin(dot.getWidth(), dot.getHeight()));
-                g.setColour(tokens.colour(dirty ? ColourRole::warning : ColourRole::on));
-                g.fillEllipse(dot.getCentreX() - size / 2, dot.getCentreY() - size / 2, size, size);
-            }
             if (hasKeyboardFocus(true)) {
                 g.setColour(tokens.colour(ColourRole::focus));
                 g.drawRoundedRectangle(bounds.reduced(1), 4, 1);
@@ -609,22 +593,17 @@ class LiveSetlist final : public juce::Component, public juce::DragAndDropTarget
         void refreshMetadata() {
             if(row.itemId.isEmpty())return;
             const auto state=host.data();
-            if(!host.browser){item=live::find(state,"items",row.itemId);row.name=item["name"].toString();setName(row.name);}
+            item=live::find(state,"items",row.itemId);
+            row.name=item["name"].toString();
+            setName(row.name);
             const auto flow=live::workflow(state,row.itemId);
             const auto newStatus=flow["status"].toString(),newPriority=flow["priority"].toString();
             if(statusBase&&newStatus!=status)statusBase->replaceColour(statusColor(status),statusColor(newStatus));
             if(priorityBase&&newPriority!=priority)priorityBase->replaceColour(priorityColor(priority),priorityColor(newPriority));
             status=newStatus;priority=newPriority;percent=live::progress(state,row.itemId);
-            refreshNotes();
             setTooltip(item["name"].toString()+
-                (host.owner.liveDocument->projectFor(row.itemId)>=0?"\nAudio source ready":"\nNo playback media")+
-                (dirty?"\nWorking item differs from Browser":"\nSaved in Browser"));
+                (host.owner.liveDocument->projectFor(row.itemId)>=0?"\nAudio source ready":"\nNo playback media"));
             repaint();
-        }
-        void refreshNotes() {
-            if (row.itemId.isEmpty()) return;
-            const bool changed = metadataDirty.dirty(host.data(),row.itemId);
-            if (dirty != changed) { dirty = changed; repaint(); }
         }
         void mouseUp(const juce::MouseEvent &event) override {
             const bool click = primaryPressed && !dragged && event.getNumberOfClicks() == 1;
@@ -655,8 +634,7 @@ class LiveSetlist final : public juce::Component, public juce::DragAndDropTarget
         juce::var item, cardLayout;
         juce::String status, priority, tint;
         int percent{};
-        bool dirty{}, showOrganizer{}, dragged{}, primaryPressed{};
-        live::ItemMetadataDirtyState metadataDirty;
+        bool showOrganizer{}, dragged{}, primaryPressed{};
         std::unique_ptr<juce::Drawable> folderIcon, itemBase, selectedBase, sectionBase, statusBase, priorityBase,
             progressBase;
     };
@@ -766,7 +744,6 @@ class LiveSetlist final : public juce::Component, public juce::DragAndDropTarget
         browserRevision = owner.liveEdits.browser;
         orderRevision = browser ? owner.liveEdits.browserOrder : owner.liveEdits.setlistOrder;
         metadataRevision = owner.liveEdits.metadata;
-        notesRevision = owner.liveNotesRevision;
         focusIndex = indexOf(selected);
         layoutRows();
         viewport.setViewPosition(0, oldScroll);
@@ -824,8 +801,6 @@ class LiveSetlist final : public juce::Component, public juce::DragAndDropTarget
         }
         if (choice == 1)
             showItemContext(row, *this);
-        else if (choice == 2)
-            owner.saveLiveItemForAll(row.itemId);
         else if (choice == 3) {
             juce::Component::SafePointer<Desktop> safe(&owner);
             const auto id = row.itemId;
@@ -922,7 +897,7 @@ class LiveSetlist final : public juce::Component, public juce::DragAndDropTarget
     std::vector<std::unique_ptr<Card>> cards;
     std::set<juce::String> collapsed;
     std::uint64_t revision{~0ULL};
-    std::uint64_t notesRevision{~0ULL},cardRevision{~0ULL},metadataRevision{~0ULL},browserRevision{~0ULL};
+    std::uint64_t cardRevision{~0ULL},metadataRevision{~0ULL},browserRevision{~0ULL};
     std::uint64_t orderRevision{};
     std::uint64_t searchSerial{};
     int focusIndex{-1}, dropY{-1};

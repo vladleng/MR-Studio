@@ -9,15 +9,14 @@ inline void clipRegionPatches() {
     const auto check=[](bool pass,const char* message){if(!pass)throw std::runtime_error(message);};
     auto state=empty();addChannel(state,"Playback","Backing");const auto id=addItem(state,"Region patches");
     auto source=object();put(source,"file","synthetic.wav");put(source,"gain",0.);put(source,"mute",false);put(source,"solo",false);
-    put(map(performance(state),"nativePlayback"),id,source);saveItem(state,id);
-    const auto clean=itemMetadataDirtyState(state,id);const auto original=canonical(state);
+    put(map(performance(state),"nativePlayback"),id,source);
+    const auto original=canonical(state);
     auto rows=defaultPlaybackRegions(source,16.,playbackSecondsPerBar(state,id));rows=splitPlaybackRegion(rows,"source",4.);
     const auto patch=playbackRegionPatch(state,id,{},rows);const auto split=patch.apply(state,true);
     check(playbackRegions(split,id,playback(split,id)).size()==2&&canonical(state)==original,
           "Browser-track split is a detached region patch, never a mutation of the original show");
-    check(clean.dirty(split,id)&&clean.dirty(split,id)==itemDirty(split,id),"Existing saved dots detect local clip changes");
-    check(canonical(patch.apply(split,false))==original&&!clean.dirty(patch.apply(split,false),id),
-          "Region Undo restores exact parent absence and clean saved dot");
+    check(canonical(patch.apply(split,false))==original,
+          "Region Undo restores the exact original show");
     check(patchByteDelta(state,patch,true)==editJsonBytes(split)-editJsonBytes(state),"Region list creation obeys the exact byte budget");
     auto retimed=split.clone();put(require(retimed,"items",id),"tempo",165.);
     const auto visible=playbackRegions(retimed,id,playback(retimed,id));
@@ -41,12 +40,9 @@ inline void clipRegionPatches() {
           "Legacy region views and Undo do not silently rewrite the saved source data");
     auto reopened=juce::JSON::parse(juce::JSON::toString(after,false,17));
     check(sameShowValue(after,reopened),"Trimmed region clocks and arrays survive JSON Save/Open");
-    (void)clean.dirty(split,id);
-    const auto modeSubset=clean.cachedModeMetadata,clipSubset=clean.cachedClipMetadata;
     const auto note=valuePatch(split,{"items",EditStep::id(id),"notes"},"Notes stay responsive").apply(split,true);
-    (void)clean.dirty(note,id);
-    check(clean.cachedModeMetadata.getDynamicObject()==modeSubset.getDynamicObject()&&clean.cachedClipMetadata.getDynamicObject()==clipSubset.getDynamicObject(),
-          "Notes do not rescan mode or clip maps after local region edits");
+    check(sameShowValue(note["performance"],split["performance"]),
+          "Notes leave authored Playback and performance data intact");
 }
 inline void clipRegionEditTimings() {
     using Clock=std::chrono::steady_clock;

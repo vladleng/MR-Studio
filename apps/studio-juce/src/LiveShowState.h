@@ -191,7 +191,7 @@ inline int progress(const juce::var &state, const juce::String &id) {
 // #289 A - channel patch library. A patch is a frozen snapshot of the channel's
 // Live insert chain. Opaque VST3 component/controller state lives once in the
 // show-wide `patchStates` map and is referenced by hash, so identical plugin
-// state is never duplicated across patches or saved Browser versions.
+// state is never duplicated across patches.
 inline constexpr int maximumChannelPatches = 64;
 inline constexpr int maximumPatchInserts = 8;
 inline constexpr int maximumSubPatches = 32;
@@ -1212,35 +1212,6 @@ inline void clearChannelPatchReferences(juce::var &state, const juce::String &ch
             for (auto &track : *tracks)
                 removeChannelPatchReference(track, channel, patchId);
 }
-// Browser saved item versions are JSON strings; a deleted patch must not be
-// resurrectable from them as a dangling reference either. The property set is
-// read-only during iteration, so updates are applied afterwards.
-inline void clearLibraryPatchReferences(juce::var &state, const juce::String &channel,
-                                        const juce::String &patchId) {
-    auto *library = state["library"].getDynamicObject();
-    if (library == nullptr)
-        return;
-    std::vector<std::pair<juce::String, juce::String>> updates;
-    for (const auto &pair : library->getProperties()) {
-        // Cheap prefilter: most saved versions do not reference this patch.
-        if (!pair.value.isString() || !pair.value.toString().contains(patchId))
-            continue;
-        juce::var snapshot;
-        if (juce::JSON::parse(pair.value.toString(), snapshot).failed())
-            continue;
-        bool changed = false;
-        if (auto *items = snapshot["items"].getArray())
-            for (auto &item : *items)
-                if (auto *tracks = item["tracks"].getArray())
-                    for (auto &track : *tracks)
-                        changed = removeChannelPatchReference(track, channel, patchId) || changed;
-        if (changed)
-            updates.emplace_back(pair.name.toString(), juce::JSON::toString(snapshot, true, 17));
-    }
-    for (const auto &update : updates)
-        library->setProperty(juce::Identifier(update.first), update.second);
-}
-// #289 B: deleting a sub-patch clears the item selection that pointed at it.
 inline bool removeChannelSubPatchReference(juce::var &track, const juce::String &channel,
                                            const juce::String &patchId,
                                            const juce::String &subPatchId) {
@@ -1281,32 +1252,6 @@ inline void clearSubPatchReferences(juce::var &state, const juce::String &channe
             for (auto &track : *tracks)
                 removeChannelSubPatchReference(track, channel, patchId, subPatchId);
 }
-inline void clearLibrarySubPatchReferences(juce::var &state, const juce::String &channel,
-                                           const juce::String &patchId,
-                                           const juce::String &subPatchId) {
-    auto *library = state["library"].getDynamicObject();
-    if (library == nullptr)
-        return;
-    std::vector<std::pair<juce::String, juce::String>> updates;
-    for (const auto &pair : library->getProperties()) {
-        if (!pair.value.isString() || !pair.value.toString().contains(subPatchId))
-            continue;
-        juce::var snapshot;
-        if (juce::JSON::parse(pair.value.toString(), snapshot).failed())
-            continue;
-        bool changed = false;
-        if (auto *items = snapshot["items"].getArray())
-            for (auto &item : *items)
-                if (auto *tracks = item["tracks"].getArray())
-                    for (auto &track : *tracks)
-                        changed = removeChannelSubPatchReference(track, channel, patchId, subPatchId) || changed;
-        if (changed)
-            updates.emplace_back(pair.name.toString(), juce::JSON::toString(snapshot, true, 17));
-    }
-    for (const auto &update : updates)
-        library->setProperty(juce::Identifier(update.first), update.second);
-}
-// Drop blobs that no patch references any more; identical chains share one blob.
 inline void prunePatchStates(juce::var &state) {
     std::set<juce::String> used;
     for (const auto &channel : array(state, "channels"))
@@ -1345,7 +1290,6 @@ inline juce::var empty(const juce::var &defaults = {}) {
     put(state, "items", juce::Array<juce::var>());
     put(state, "folders", juce::Array<juce::var>());
     put(state, "channels", juce::Array<juce::var>());
-    put(state, "library", object());
     auto list = object();
     put(list, "id", "setlist-main");
     put(list, "name", "Setlist");
@@ -1370,7 +1314,7 @@ inline void validateLayout(const juce::var &layout) {
         static_cast<double>(layout["height"]) < 48 || static_cast<double>(layout["height"]) > 240 ||
         !layout["fields"].isObject())
         throw std::runtime_error("Invalid item card layout");
-    for (const auto *key : {"name", "metadata", "progress", "priority", "status", "saved"}) {
+    for (const auto *key : {"name", "metadata", "progress", "priority", "status"}) {
         const auto field = layout["fields"][key];
         for (const auto *axis : {"x", "y", "w", "h"})
             if (!number(field[axis]))
@@ -1487,9 +1431,7 @@ inline void validate(const juce::var &state) {
         }
     }
 
-    // #289 A: saved item versions now carry the channel patch assignment, so a
-    // dangling reference must fail explicitly instead of silently rendering a
-    // patch that no longer exists.
+    // Reject dangling working Item patch assignments.
     validatePatchStates(state);
     for (const auto &item : *state["items"].getArray())
         if (const auto *tracks = item["tracks"].getArray())
@@ -1649,16 +1591,6 @@ inline void validate(const juce::var &state) {
                 }
             }
         }
-    if (const auto *library = state["library"].getDynamicObject())
-        for (const auto &pair : library->getProperties()) {
-            if (!items.contains(pair.name.toString()) || !pair.value.isString())
-                throw std::runtime_error("Invalid Browser saved version");
-            juce::var saved;
-            const auto parsed = juce::JSON::parse(pair.value.toString(), saved);
-            if (parsed.failed() || !saved.isObject() || !saved["items"].isArray() || saved["items"].size() != 1 ||
-                saved["items"][0]["id"].toString() != pair.name.toString())
-                throw std::runtime_error("Invalid saved item snapshot");
-        }
 }
 inline juce::String addChannel(juce::var &state, const juce::String &type, const juce::String &name) {
     if (state["channels"].size() >= 128) throw std::runtime_error("Show channel limit reached");
@@ -1677,85 +1609,13 @@ inline juce::String addChannel(juce::var &state, const juce::String &type, const
     }
     return id;
 }
-// #289 A: before this slice the item version did not store the channel patch
-// assignment. Older saved Browser versions therefore have no patchId; adopt the
-// current assignment (and the referenced patch descriptor) once so opening a
-// pre-#289 show is not reported as modified. The file itself is not rewritten
-// until the user saves.
-inline void migrateSavedPatchAssignments(juce::var &state) {
-    auto *library = state["library"].getDynamicObject();
-    if (library == nullptr)
-        return;
-    juce::StringArray keys;
-    for (const auto &pair : library->getProperties())
-        if (pair.value.isString())
-            keys.add(pair.name.toString());
-    std::vector<std::pair<juce::String, juce::String>> updates;
-    for (const auto &key : keys) {
-        juce::var snapshot;
-        if (juce::JSON::parse(library->getProperty(juce::Identifier(key)).toString(), snapshot).failed() ||
-            !snapshot["items"].isArray() || snapshot["items"].size() != 1)
-            continue;
-        const auto item = find(state, "items", key);
-        if (!item.isObject())
-            continue;
-        bool changed = false;
-        auto *savedTracks = snapshot["items"][0]["tracks"].getArray();
-        auto *liveTracks = item["tracks"].getArray();
-        if (savedTracks != nullptr && liveTracks != nullptr)
-            for (auto &savedTrack : *savedTracks) {
-                if (!savedTrack.isObject())
-                    continue;
-                const auto channelId = savedTrack["channelId"].toString();
-                for (const auto &liveTrack : *liveTracks) {
-                    if (liveTrack["channelId"].toString() != channelId)
-                        continue;
-                    auto *savedObject = savedTrack.getDynamicObject();
-                    for (const auto *field : {"patchId", "subPatchId"}) {
-                        const auto fieldKey = juce::Identifier(field);
-                        const bool savedHasField = savedObject->hasProperty(fieldKey);
-                        const auto savedValue =
-                            savedHasField ? savedObject->getProperty(fieldKey).toString() : juce::String();
-                        const auto liveValue = liveTrack[field];
-                        if (savedValue.isNotEmpty())
-                            continue;
-                        if (liveValue.toString().isNotEmpty()) {
-                            put(savedTrack, field, liveValue.clone());
-                            changed = true;
-                        } else if (!savedHasField) {
-                            // Old writers always stored the field as null; absent
-                            // and null must compare equal in the saved content.
-                            put(savedTrack, field, {});
-                            changed = true;
-                        }
-                    }
-                    break;
-                }
-            }
-        if (changed && savedTracks != nullptr)
-            if (auto *savedChannels = snapshot["channels"].getArray())
-                for (auto &savedChannel : *savedChannels) {
-                    if (!savedChannel.isObject())
-                        continue;
-                    const auto liveChannel = find(state, "channels", savedChannel["id"].toString());
-                    if (!liveChannel.isObject())
-                        continue;
-                    for (const auto &savedTrack : *savedTracks)
-                        if (savedTrack["channelId"].toString() == savedChannel["id"].toString()) {
-                            const auto patchId = savedTrack["patchId"].toString();
-                            if (patchId.isEmpty() || find(savedChannel, "patches", patchId).isObject())
-                                continue;
-                            const auto patch = find(liveChannel, "patches", patchId);
-                            if (patch.isObject())
-                                array(savedChannel, "patches").add(patch.clone());
-                            break;
-                        }
-                }
-        if (changed)
-            updates.emplace_back(key, juce::JSON::toString(snapshot, true, 17));
-    }
-    for (const auto &update : updates)
-        library->setProperty(juce::Identifier(update.first), update.second);
+// The working Item was always stored in items, including edits made
+// after the last Browser snapshot. Drop the obsolete copy without merging it.
+inline void discardLegacyItemSnapshots(juce::var &state) {
+    if (auto *show = state.getDynamicObject())
+        show->removeProperty("library");
+    if (auto *fields = state["performance"]["itemCardLayout"]["fields"].getDynamicObject())
+        fields->removeProperty("saved");
 }
 inline juce::var importDemo(const juce::String &bytes) {
     if (bytes.getNumBytesAsUTF8() > 1024 * 1024)
@@ -1764,232 +1624,11 @@ inline juce::var importDemo(const juce::String &bytes) {
     if (juce::JSON::parse(bytes, state).failed() || state["schema"].toString() != "mr-live-demo-show" ||
         static_cast<int>(state["version"]) != 3)
         throw std::runtime_error("Expected editor show v3 JSON");
-    migrateSavedPatchAssignments(state);
+    discardLegacyItemSnapshots(state);
     validate(state);
     state.getDynamicObject()->removeProperty("schema");
     state.getDynamicObject()->removeProperty("version");
     return state;
-}
-inline juce::var pick(const juce::var &source, const std::set<juce::String> &ids) {
-    auto result = object();
-    if (const auto *values = source.getDynamicObject())
-        for (const auto &pair : values->getProperties())
-            if (ids.contains(pair.name.toString()))
-                put(result, pair.name, pair.value.clone());
-    return result;
-}
-inline juce::var itemVersion(const juce::var &state, const juce::String &id) {
-    auto item = find(state, "items", id).clone();
-    if (!item.isObject())
-        throw std::runtime_error("Missing item");
-    std::set<juce::String> trackIds, recordIds, targets{id};
-    if (auto *entries = property(item, "tracks").getArray())
-        for (auto &track : *entries) {
-            trackIds.insert(track["id"].toString());
-            if (track["recordTrack"].isObject())
-                recordIds.insert(track["recordTrack"]["id"].toString());
-            // #289 A: the per-item channel patch assignment is part of the saved
-            // item version (it is not transport/runtime state).
-        }
-    if (const auto *sections = item["sections"].getArray())
-        for (const auto &section : *sections)
-            targets.insert(section["id"].toString());
-    auto snapshot = object();
-    juce::Array<juce::var> itemArray;
-    itemArray.add(item);
-    put(snapshot, "items", itemArray);
-    put(snapshot, "channels", state["channels"].clone());
-    auto perf = object();
-    put(perf, "stopRecord", true);
-    const auto source = performance(state);
-    put(perf, "modes", pick(source["modes"], targets));
-    put(perf, "takes", pick(source["takes"], recordIds));
-    put(perf, "clips", pick(source["clips"], trackIds));
-    for (const auto *key : {"chords", "itemColors", "itemWorkflow"})
-        put(perf, key, pick(source[key], {id}));
-    if (source["arrangement"][juce::Identifier(id)].hasProperty("length") || source["arrangement"][juce::Identifier(id)].hasProperty("start")) {
-        auto row = object();
-        put(row, "scale", 16);
-        put(row, "lead", 0);
-        for(const auto* key:{"start","length"})
-            if(source["arrangement"][juce::Identifier(id)].hasProperty(key))put(row,key,source["arrangement"][juce::Identifier(id)][key]);
-        auto arrangement = object();
-        put(arrangement, id, row);
-        put(perf, "arrangement", arrangement);
-    }
-    if (source["nativePlayback"][juce::Identifier(id)].isObject())
-        put(perf, "nativePlayback", pick(source["nativePlayback"], {id}));
-    put(snapshot, "performance", perf);
-    return snapshot;
-}
-inline juce::var content(const juce::var &snapshot) {
-    auto result = object();
-    auto item = snapshot["items"][0].clone();
-    if (!item.isObject())
-        return {};
-    item.getDynamicObject()->removeProperty("folder");
-    // Browser placement is show organization, not the saved musical item version.
-    item.getDynamicObject()->removeProperty("browserOrder");
-    juce::Array<juce::var> channels;
-    if (const auto *entries = snapshot["channels"].getArray())
-        for (const auto &channel : *entries) {
-            auto selected = object();
-            put(selected, "id", channel["id"]);
-            put(selected, "type", channel["type"]);
-            juce::Array<juce::var> patches;
-            juce::var track;
-            if (const auto *tracks = item["tracks"].getArray())
-                for (const auto &candidate : *tracks)
-                    if (candidate["channelId"] == channel["id"])
-                        track = candidate;
-            const auto defaultPatch = track["patchId"].toString();
-            if (const auto *bank = channel["patches"].getArray())
-                for (const auto &patch : *bank) {
-                    const auto patchId = patch["id"].toString();
-                    const auto *order = track["patchOrder"].getArray();
-                    // Saved Browser versions include blocks shown on the track and
-                    // the item's default channel patch (#289 A).
-                    if ((order && order->contains(patch["id"])) ||
-                        (defaultPatch.isNotEmpty() && defaultPatch == patchId))
-                        patches.add(patch.clone());
-                }
-            put(selected, "patches", patches);
-            channels.add(selected);
-        }
-    auto perf = snapshot["performance"].clone();
-    auto progressOnly = object();
-    if (const auto *workflows = perf["itemWorkflow"].getDynamicObject())
-        for (const auto &pair : workflows->getProperties())
-            if (static_cast<double>(pair.value["progress"]) != 0) {
-                auto row = object();
-                put(row, "progress", pair.value["progress"]);
-                put(progressOnly, pair.name, row);
-            }
-    put(perf, "itemWorkflow", progressOnly);
-    put(result, "item", item);
-    put(result, "channels", channels);
-    put(result, "performance", perf);
-    return result;
-}
-inline bool itemDirty(const juce::var &state, const juce::String &id) {
-    const auto saved = state["library"][juce::Identifier(id)];
-    if (!saved.isString())
-        return true;
-    const auto parsed = juce::JSON::parse(saved.toString());
-    return canonical(content(itemVersion(state, id))) != canonical(content(parsed));
-}
-// Cache opaque/non-metadata content once when cards are created. Notes,
-// names, musical labels/colors and progress then compare only bounded data.
-inline juce::var itemMetadata(const juce::var& item,const juce::var& perf,const juce::String& id,const juce::var* modeMetadata=nullptr,const juce::var* clipMetadata=nullptr) {
-    auto result=object();
-    for(const auto* key:{"name","key","notes","sections"})put(result,key,item[key]);
-    put(result,"chords",perf["chords"][juce::Identifier(id)]);
-    put(result,"nativePlayback",perf["nativePlayback"][juce::Identifier(id)]);
-    if(clipMetadata)put(result,"clips",*clipMetadata);
-    else {
-        std::set<juce::String> tracks;
-        if(const auto* rows=item["tracks"].getArray())for(const auto& track:*rows)tracks.insert(track["id"].toString());
-        put(result,"clips",pick(perf["clips"],tracks));
-    }
-    if(modeMetadata)put(result,"modes",*modeMetadata);
-    else {
-        std::set<juce::String> targets{id};
-        if(const auto* sections=item["sections"].getArray())for(const auto& section:*sections)
-            targets.insert(section["id"].toString());
-        put(result,"modes",pick(perf["modes"],targets));
-    }
-    auto range=object();
-    for(const auto* key:{"start","length"})if(perf["arrangement"][juce::Identifier(id)].hasProperty(key))put(range,key,perf["arrangement"][juce::Identifier(id)][key]);
-    put(result,"range",range);
-    put(result,"progress",static_cast<double>(perf["itemWorkflow"][juce::Identifier(id)]["progress"]));
-    return result;
-}
-struct ItemMetadataDirtyState {
-    bool otherChanges{true};
-    juce::var savedMetadata;
-    // Persistent UI patches retain these subtrees on Notes/name edits. Cache
-    // the bounded mode subset so typing never rescans the show's modes map.
-    mutable juce::var modeSource,modeSections,cachedModeMetadata;
-    mutable bool modesCached{};
-    mutable juce::var clipSource,clipTracks,cachedClipMetadata;
-    mutable bool clipsCached{},cachedClipsDirty{};
-    mutable juce::var nativeSource;
-    mutable bool nativeCached{},cachedNativeDirty{};
-    bool dirty(const juce::var& state,const juce::String& id)const {
-        if(otherChanges)return true;
-        const auto item=find(state,"items",id),perf=state["performance"];
-        const auto modes=perf["modes"],sections=item["sections"];
-        const auto clips=perf["clips"],tracks=item["tracks"];
-        const bool modeChanged=!modesCached||modes.getDynamicObject()!=modeSource.getDynamicObject()||sections.getArray()!=modeSections.getArray();
-        const bool clipsChanged=!clipsCached||clips.getDynamicObject()!=clipSource.getDynamicObject()||tracks.getArray()!=clipTracks.getArray();
-        if(modeChanged||clipsChanged){
-            const auto metadata=itemMetadata(item,perf,id,modeChanged?nullptr:&cachedModeMetadata,clipsChanged?nullptr:&cachedClipMetadata);
-            if(modeChanged){cachedModeMetadata=metadata["modes"];modeSource=modes;modeSections=sections;modesCached=true;}
-            if(clipsChanged){cachedClipMetadata=metadata["clips"];clipSource=clips;clipTracks=tracks;clipsCached=true;
-                cachedClipsDirty=!sameShowValue(savedMetadata["clips"],cachedClipMetadata);}
-        }
-        const auto native=perf["nativePlayback"][juce::Identifier(id)];
-        if(!nativeCached||native.getDynamicObject()!=nativeSource.getDynamicObject()){
-            nativeSource=native;nativeCached=true;cachedNativeDirty=!sameShowValue(savedMetadata["nativePlayback"],native);
-        }
-        if(cachedClipsDirty||cachedNativeDirty)return true;
-        // Already compared unchanged audio domains once. Alias their saved
-        // values so Notes do not walk hundreds of unchanged regions per card.
-        const auto savedClips=savedMetadata["clips"];
-        auto metadata=itemMetadata(item,perf,id,&cachedModeMetadata,&savedClips);
-        put(metadata,"nativePlayback",savedMetadata["nativePlayback"]);
-        return !sameShowValue(savedMetadata,metadata);
-    }
-};
-inline ItemMetadataDirtyState itemMetadataDirtyState(const juce::var& state,const juce::String& id) {
-    ItemMetadataDirtyState result;
-    const auto saved=state["library"][juce::Identifier(id)];
-    if(!saved.isString())return result;
-    auto stored=content(juce::JSON::parse(saved.toString()));
-    auto current=content(itemVersion(state,id));
-    const auto currentModes=current["performance"]["modes"];
-    const auto currentClips=current["performance"]["clips"];
-    const auto currentNative=current["performance"]["nativePlayback"][juce::Identifier(id)];
-    result.savedMetadata=itemMetadata(stored["item"],stored["performance"],id);
-    if(stored["item"].isObject()&&current["item"].isObject()) {
-        for(auto* value:{&stored,&current}) {
-            for(const auto* key:{"name","key","notes","sections"})
-                (*value)["item"].getDynamicObject()->removeProperty(key);
-            for(const auto* key:{"chords","itemWorkflow","arrangement","modes","clips","nativePlayback"})
-                (*value)["performance"].getDynamicObject()->removeProperty(key);
-        }
-        result.otherChanges=!sameShowValue(current,stored);
-        if(!result.otherChanges){
-            result.modeSource=state["performance"]["modes"];
-            result.modeSections=find(state,"items",id)["sections"];
-            result.cachedModeMetadata=currentModes;result.modesCached=true;
-            result.clipSource=state["performance"]["clips"];
-            result.clipTracks=find(state,"items",id)["tracks"];
-            result.cachedClipMetadata=currentClips;result.clipsCached=true;
-            result.cachedClipsDirty=!sameShowValue(result.savedMetadata["clips"],currentClips);
-            result.nativeSource=state["performance"]["nativePlayback"][juce::Identifier(id)];result.nativeCached=true;
-            result.cachedNativeDirty=!sameShowValue(result.savedMetadata["nativePlayback"],currentNative);
-        }
-    }
-    return result;
-}
-// Kept for the existing Notes regression entry point; the same cache now
-// supports every metadata field that uses the local edit protocol.
-using ItemNotesDirtyState=ItemMetadataDirtyState;
-inline ItemMetadataDirtyState itemNotesDirtyState(const juce::var& state,const juce::String& id) {
-    return itemMetadataDirtyState(state,id);
-}
-inline void saveItem(juce::var &state, const juce::String &id) {
-    put(map(state, "library"), id, juce::JSON::toString(itemVersion(state, id), true, 17));
-}
-inline juce::var libraryItem(const juce::var &state, const juce::String &id) {
-    const auto saved = state["library"][juce::Identifier(id)];
-    if (saved.isString()) {
-        const auto snapshot = juce::JSON::parse(saved.toString());
-        if (snapshot["items"].isArray() && snapshot["items"].size() == 1)
-            return snapshot["items"][0];
-    }
-    return find(state, "items", id);
 }
 // Browser uses its own authored sibling ordering, independently from the
 // Setlist. Legacy shows without browserOrder retain folders-first/name order.
@@ -2003,8 +1642,7 @@ inline std::vector<BrowserSibling> browserSiblings(const juce::var &state, const
     const auto append=[&](const juce::var& row, bool folder) {
         const auto rank=row["browserOrder"];
         const auto id=row["id"].toString();
-        const auto display=folder?row:libraryItem(state,id);
-        siblings.push_back({id,display["name"].toString(),folder,number(rank),number(rank)?static_cast<double>(rank):0.});
+        siblings.push_back({id,row["name"].toString(),folder,number(rank),number(rank)?static_cast<double>(rank):0.});
     };
     if(const auto* folders=state["folders"].getArray())
         for(const auto& row:*folders)if(row["parent"]==parent)append(row,true);
@@ -2138,7 +1776,6 @@ inline juce::String addItem(juce::var &state, const juce::String &name, const ju
     put(item, "tracks", tracks);
     put(item, "sections", juce::Array<juce::var>());
     array(state, "items").add(item);
-    saveItem(state, id);
     return id;
 }
 // Delete the Browser Item and every occurrence, on a detached candidate.
@@ -2160,7 +1797,7 @@ inline void eraseBrowserItem(juce::var& state,const juce::String& id) {
     for(const auto& track:tracks)removeKey(perf["clips"],track);
     for(const auto& record:records)removeKey(perf["takes"],record);
     for(const auto& mode:modes)removeKey(perf["modes"],mode);
-    removeKey(state["library"],id);removeKey(state["mediaFolders"],id);
+    removeKey(state["mediaFolders"],id);
     for(auto& list:array(state,"setlists")){
         auto& entries=array(list,"entries");
         for(int i=entries.size();--i>=0;)if(entries[i]["itemId"].toString()==id)entries.remove(i);
