@@ -21,12 +21,17 @@ class LiveMixer final : public juce::Component, public juce::DragAndDropTarget {
     class RackRow final:public juce::Component {
     public:
         RackRow(Desktop& desktop,live::InstrumentPatchReference reference):owner(desktop),ref(std::move(reference)) {
-            for(auto* child:std::array<juce::Component*,4>{&caption,&status,&level,&editor})addAndMakeVisible(*child);
+            for(auto* child:std::array<juce::Component*,6>{&power,&name,&caption,&status,&level,&editor})
+                addAndMakeVisible(*child);
             const auto key=ref.channelId+"|"+ref.patchId+"|"+ref.subPatchId;
             setComponentID("live-instrument-rack-row:"+key);
+            status.setComponentID("live-instrument-rack-status:"+key);
             level.setComponentID("live-instrument-rack-gain:"+key);
-            level.power.setComponentID("live-instrument-rack-bypass:"+key);
+            power.setComponentID("live-instrument-rack-bypass:"+key);
             editor.setComponentID("live-instrument-rack-editor:"+key);
+            editor.getProperties().set("mrHostIcon","editor_detach");
+            editor.setTooltip("Open instrument editor");
+            editor.setTitle("Open instrument editor");
             editor.onClick=[this]{owner.run([this]{owner.openLiveRackEditor(ref);});};
             level.preview=[this](float gain) {
                 if(!owner.app.recording())owner.previewLiveInstrumentOutput(ref,{gain,owner.liveInstrumentOutput(ref).bypass});
@@ -36,57 +41,98 @@ class LiveMixer final : public juce::Component, public juce::DragAndDropTarget {
                 try{owner.setLiveInstrumentOutput(ref,{gain,owner.liveInstrumentOutput(ref).bypass});}
                 catch(...) {owner.previewLiveInstrumentOutput(ref,owner.liveInstrumentOutput(ref));throw;}
             });};
-            level.toggleBypass=[this]{owner.run([this]{
+            power.onClick=[this]{owner.run([this]{
+                if(!owner.liveInstrumentRefActive(ref))return;
+                level.abort();
                 auto output=owner.liveInstrumentOutput(ref);
                 output.bypass=!output.bypass;
                 owner.setLiveInstrumentOutput(ref,output);
             });};
-            caption.setMinimumHorizontalScale(.8f);
+            for(auto* label:{&name,&caption,&status})label->setMinimumHorizontalScale(1.f);
+            caption.setFont(owner.theme.font(11));
+            status.setFont(owner.theme.font(11));
         }
-        void sync(const juce::var& state) {
+        bool sync(const juce::var& state) {
             const auto channel=live::find(state,"channels",ref.channelId);
             const auto patch=live::find(channel,"patches",ref.patchId);
             const auto sub=live::find(patch,"subPatches",ref.subPatchId);
-            auto text=channel["name"].toString()+" / "+patch["name"].toString();
-            if(sub.isObject())text+=" / "+sub["name"].toString();
+            auto text=patch["name"].toString();
+            if(sub.isObject()&&sub["name"].toString().isNotEmpty())text+=" / "+sub["name"].toString();
             caption.setText(text,juce::dontSendNotification);
             caption.setTooltip(text);
+
             const auto found=owner.liveInstrumentPool.find(ref);
             const auto* sound=found==owner.liveInstrumentPool.end()?nullptr:found->second.get();
             const auto track=owner.liveInputTrack(ref.channelId);
-            const bool active=owner.liveInstrumentRefActive(ref);
-            auto graph=active&&track?owner.app.live_instrument_graph(*track):sound?sound->graph:nullptr;
+            const bool selected=owner.liveInstrumentRefActive(ref);
+            const auto graph=selected&&track?owner.app.live_instrument_graph(*track):sound?sound->graph:nullptr;
+            const auto snapshot=selected?owner.project():nullptr;
+            const auto* inserts=snapshot?owner.liveRuntimeInserts(ref.channelId,*snapshot):nullptr;
+            if((!inserts||inserts->empty())&&sound)inserts=&sound->inserts;
+            auto plugin=channel["name"].toString();
+            if(inserts&&!inserts->empty()&&!inserts->front().plugin_name.empty())
+                plugin=juce::String::fromUTF8(inserts->front().plugin_name.c_str());
+            name.setText(plugin,juce::dontSendNotification);
+            name.setTooltip(plugin);
+
             const bool ready=graph&&!graph->failed();
             const bool failed=(sound&&sound->error.isNotEmpty())||(graph&&graph->failed());
-            juce::String stateText;
-            if(failed&&!ready)stateText="Unavailable";
-            else if(active&&ready)stateText="Active";
-            else if(ready)stateText="Ready";
-            else if(!owner.app.live_instrument_graph_config())stateText="Connect audio";
-            else stateText="Preparing";
-            status.setText(stateText,juce::dontSendNotification);
-            status.setTooltip(failed&&sound&&sound->error.isNotEmpty()?sound->error:stateText);
             const auto output=owner.liveInstrumentOutput(ref);
-            level.sync("Gain",output.gain,output.bypass);
+            const bool active=ready&&selected&&!output.bypass;
+            juce::String stateText;
+            if(ready)stateText=active?"Active · Ready":"Bypass · Ready";
+            else if(failed)stateText="Unavailable";
+            else if(!owner.app.live_instrument_graph_config())stateText="Connect audio";
+            else stateText="Loading";
+            status.setText(stateText,juce::dontSendNotification);
+            status.setTooltip(!ready&&failed&&sound&&sound->error.isNotEmpty()?sound->error:stateText);
+            const auto tokens=liveReferenceTokens();
+            status.setColour(juce::Label::textColourId,tokens.colour(active?ColourRole::focus:
+                failed&&!ready?ColourRole::error:ready?ColourRole::muted:ColourRole::warning));
+
+            level.sync(plugin,output.gain,!active);
             level.setTitle("Instrument gain for "+text);
-            level.power.setTitle((output.bypass?"Enable ":"Bypass ")+text);
+            power.setToggleState(!active,juce::dontSendNotification);
+            power.setTitle(output.bypass?"Enable instrument output":"Bypass instrument output");
+            power.setTooltip(selected?power.getTitle():
+                ready?"Bypassed while this Patch is inactive":stateText);
+            power.setEnabled(ready&&selected&&!owner.app.recording());
             level.setEnabled(!owner.app.recording());
             editor.setEnabled(ready&&!owner.app.recording());
+            if(sounding!=active) {
+                sounding=active;
+                repaint();
+            }
+            return ready;
         }
         void resized() override {
-            auto area=getLocalBounds().reduced(5,2);
-            caption.setBounds(area.removeFromTop(19));
-            auto footer=area.removeFromBottom(23);
-            editor.setBounds(footer.removeFromRight(88));
-            status.setBounds(footer);
-            level.setBounds(area);
+            auto area=getLocalBounds().reduced(5,3);
+            auto header=area.removeFromTop(22);
+            power.setBounds(header.removeFromLeft(20));
+            editor.setBounds(header.removeFromRight(22));
+            name.setBounds(header);
+            caption.setBounds(area.removeFromTop(16));
+            status.setBounds(area.removeFromTop(16));
+            level.setBounds(area.removeFromTop(18));
+        }
+        void paint(juce::Graphics& g) override {
+            const auto tokens=liveReferenceTokens();
+            const auto bounds=getLocalBounds().toFloat().reduced(1.f);
+            g.setColour(tokens.colour(ColourRole::panel));
+            g.fillRoundedRectangle(bounds,4.f);
+            g.setColour(tokens.colour(sounding?ColourRole::border:ColourRole::raised));
+            g.fillRoundedRectangle(bounds.reduced(3.f).withHeight(22.f),3.f);
+            g.setColour(tokens.colour(ColourRole::border));
+            g.drawRoundedRectangle(bounds,4.f,1.f);
         }
     private:
         Desktop& owner;
         live::InstrumentPatchReference ref;
-        juce::Label caption,status;
-        SendLevel level;
-        juce::TextButton editor{"Open editor"};
+        juce::Label name,caption,status;
+        SendLevel level{true};
+        InsertPowerButton power;
+        juce::TextButton editor;
+        bool sounding{};
     };
     // One shared splitter, drawn across every channel. Studio-style resize:
     // the bottom bank changes height; inserts occupy the remaining space above.
@@ -124,11 +170,16 @@ class LiveMixer final : public juce::Component, public juce::DragAndDropTarget {
     explicit LiveMixer(Desktop &desktop) : owner(desktop), divider(*this) {
         setComponentID("live-mixer");
         addAndMakeVisible(viewport);
+        viewport.setComponentID("live-mixer-strips");
         viewport.setViewedComponent(&body, false);
         viewport.setScrollBarsShown(true, true);
         body.addAndMakeVisible(divider);
         addChildComponent(rackHeading);
         rackHeading.setText("Instruments",juce::dontSendNotification);
+        addChildComponent(rackReady);
+        rackReady.setJustificationType(juce::Justification::centredRight);
+        rackReady.setFont(owner.theme.font(10));
+        rackReady.setColour(juce::Label::textColourId,liveReferenceTokens().colour(ColourRole::muted));
         addChildComponent(rackViewport);
         rackViewport.setComponentID("live-instrument-rack");
         rackViewport.setViewedComponent(&rackBody,false);
@@ -150,17 +201,26 @@ class LiveMixer final : public juce::Component, public juce::DragAndDropTarget {
         owner.view.liveMixerFaderHeight=next;
         resized();
     }
+    void setDockBounds(juce::Rectangle<int> stripBounds,int trackHeaderWidth) {
+        const auto previous=getBounds();
+        rackWidth=juce::jmax(0,trackHeaderWidth);
+        const auto dock=stripBounds.withLeft(stripBounds.getX()-rackWidth);
+        setBounds(dock);
+        if(dock.getSize()==previous.getSize())resized();
+    }
     void resized() override {
         auto available=getLocalBounds();
-        const int rackWidth=rackRows.empty()?0:juce::jmin(258,available.getWidth()/3);
-        auto rackBounds=available.removeFromLeft(rackWidth);
-        rackHeading.setBounds(rackBounds.removeFromTop(24));
+        auto rackBounds=available.removeFromLeft(juce::jmin(rackWidth,available.getWidth())).reduced(3,2);
+        auto heading=rackBounds.removeFromTop(23);
+        rackReady.setBounds(heading.removeFromRight(58));
+        rackHeading.setBounds(heading);
+        constexpr int rowHeight=82;
         rackViewport.setBounds(rackBounds);
-        const int contentHeight=static_cast<int>(rackRows.size())*72;
-        const int contentWidth=juce::jmax(1,rackWidth-(contentHeight>rackBounds.getHeight()?rackViewport.getScrollBarThickness():0));
+        const int contentHeight=static_cast<int>(rackRows.size())*rowHeight;
+        const int contentWidth=juce::jmax(1,rackBounds.getWidth()-(contentHeight>rackBounds.getHeight()?rackViewport.getScrollBarThickness():0));
         rackBody.setSize(contentWidth,contentHeight);
         for(std::size_t row=0;row<rackRows.size();++row)
-            rackRows[row]->setBounds(0,static_cast<int>(row)*72,contentWidth,72);
+            rackRows[row]->setBounds(0,static_cast<int>(row)*rowHeight,contentWidth,rowHeight-3);
         viewport.setBounds(available);
         const int height=stripHeight(),split=height-currentFaderHeight();
         int x=0;
@@ -237,13 +297,18 @@ class LiveMixer final : public juce::Component, public juce::DragAndDropTarget {
                     rackRows.push_back(std::move(row));
                 }
                 rackHeading.setVisible(!rackRows.empty());
+                rackReady.setVisible(!rackRows.empty());
                 rackViewport.setVisible(!rackRows.empty());
                 resized();
             }
             rackGeneration=owner.liveDocumentGeneration;
             rackRevision={owner.liveUiRevision,owner.liveEdits.mutation};
         }
-        for(const auto& row:rackRows)row->sync(state);
+        int ready=0;
+        for(const auto& row:rackRows)
+            if(row->sync(state))++ready;
+        rackReady.setText(juce::String(ready)+" / "+juce::String(static_cast<int>(rackRows.size()))+" Ready",
+                          juce::dontSendNotification);
         // Structural show lanes change only on show edits/open, never on meter
         // ticks. Keep the card controls stable when transport is running.
         if (observedGeneration != owner.liveDocumentGeneration ||
@@ -563,7 +628,8 @@ class LiveMixer final : public juce::Component, public juce::DragAndDropTarget {
     }
     Desktop &owner;
     std::optional<int> dropBoundary;
-    juce::Label rackHeading;
+    juce::Label rackHeading,rackReady;
+    int rackWidth{};
     juce::Viewport rackViewport;
     juce::Component rackBody;
     std::vector<std::unique_ptr<RackRow>> rackRows;

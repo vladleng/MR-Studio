@@ -2392,17 +2392,33 @@ static void liveInstrumentPoolSmoke(const juce::File& folder) {
 
     warm();
     LiveMixer rack(host);
-    rack.setSize(960,400);
+    const juce::Rectangle<int> originalStripBounds{320,220,780,400};
+    constexpr int trackHeaderWidth=152;
+    rack.setDockBounds(originalStripBounds,trackHeaderWidth);
+    // A prepared alternate is bypassed in the Rack even when its saved
+    // output settings enable it for a later Patch/Sub-patch transition.
+    host.setLiveInstrumentOutput(rackB,{.25f,false});
     rack.sync();
     const auto* rackViewport=liveComponent(rack,"live-instrument-rack");
-    auto* open=dynamic_cast<juce::TextButton*>(liveComponent(rack,"live-instrument-rack-editor:"+channel+"|"+patchB+"|"+subB));
-    liveCheck(rackViewport&&rackViewport->isVisible()&&rackViewport->getX()==0&&open&&open->isEnabled(),
-              "The open mixer has a left rack and editor controls for inactive VSTi");
+    const auto* stripViewport=liveComponent(rack,"live-mixer-strips");
+    const auto activeKey=channel+"|"+patchA+"|";
+    const auto inactiveKey=channel+"|"+patchB+"|"+subB;
+    const auto* activeStatus=dynamic_cast<juce::Label*>(liveComponent(rack,"live-instrument-rack-status:"+activeKey));
+    const auto* inactiveStatus=dynamic_cast<juce::Label*>(liveComponent(rack,"live-instrument-rack-status:"+inactiveKey));
+    auto* open=dynamic_cast<juce::TextButton*>(liveComponent(rack,"live-instrument-rack-editor:"+inactiveKey));
+    liveCheck(rackViewport&&rackViewport->isVisible()&&rackViewport->getRight()<=trackHeaderWidth&&
+              stripViewport&&stripViewport->getBounds()+rack.getPosition()==originalStripBounds,
+              "The Rack fits under track headers without shifting the Mixer strip viewport");
+    liveCheck(activeStatus&&activeStatus->getText().startsWith("Active")&&
+              inactiveStatus&&inactiveStatus->getText().startsWith("Bypass")&&
+              inactiveStatus->getText().endsWith("Ready")&&open&&open->isEnabled(),
+              "Loaded inactive VSTi reads Bypass and Ready even with saved output enabled");
     open->onClick();
     liveCheck(host.message.isEmpty()&&activeIdentity()==pooledA->instance_identity()&&
               !host.windows.empty()&&host.windows.back()->isVisible(),
               "Opening an inactive VSTi editor leaves A active");
     host.closeEditors();
+    host.setLiveInstrumentOutput(rackB,{.25f,true});
 
     const auto save=folder.getChildFile("instrument-rack.mrlive");
     host.liveDocument->write(save);
