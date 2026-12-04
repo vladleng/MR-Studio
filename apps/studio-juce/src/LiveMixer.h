@@ -42,11 +42,8 @@ class LiveMixer final : public juce::Component, public juce::DragAndDropTarget {
                 catch(...) {owner.previewLiveInstrumentOutput(ref,owner.liveInstrumentOutput(ref));throw;}
             });};
             power.onClick=[this]{owner.run([this]{
-                if(!owner.liveInstrumentRefActive(ref))return;
                 level.abort();
-                auto output=owner.liveInstrumentOutput(ref);
-                output.bypass=!output.bypass;
-                owner.setLiveInstrumentOutput(ref,output);
+                owner.toggleLiveRackPower(ref);
             });};
             for(auto* label:{&name,&caption,&status})label->setMinimumHorizontalScale(1.f);
             caption.setFont(owner.theme.font(11));
@@ -93,10 +90,9 @@ class LiveMixer final : public juce::Component, public juce::DragAndDropTarget {
             level.sync(plugin,output.gain,!active);
             level.setTitle("Instrument gain for "+text);
             power.setToggleState(!active,juce::dontSendNotification);
-            power.setTitle(output.bypass?"Enable instrument output":"Bypass instrument output");
-            power.setTooltip(selected?power.getTitle():
-                ready?"Bypassed while this Patch is inactive":stateText);
-            power.setEnabled(ready&&selected&&!owner.app.recording());
+            power.setTitle(active?"Bypass instrument":"Activate instrument");
+            power.setTooltip(ready?power.getTitle():stateText);
+            power.setEnabled(ready&&!owner.app.recording()&&owner.livePendingGraphChanges.empty());
             level.setEnabled(!owner.app.recording());
             editor.setEnabled(ready&&!owner.app.recording());
             if(sounding!=active) {

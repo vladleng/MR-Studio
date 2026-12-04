@@ -1018,7 +1018,6 @@ inline void validatePatchStates(const juce::var &state) {
 struct InstrumentOutput {
     float gain{1.f};
     bool bypass{};
-    float effectiveGain() const noexcept {return bypass?0.f:gain;}
 };
 inline InstrumentOutput instrumentOutput(const juce::var& patch,const juce::var& sub={}) {
     const auto settings=sub["instrumentOutput"].isObject()?sub["instrumentOutput"]:patch["instrumentOutput"];

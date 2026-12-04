@@ -428,6 +428,7 @@ public:
         // subsequent Playback installs. Legacy insert handoffs stay transient.
         const std::vector<NativeInsert>* instrument_inserts{};
         float instrument_gain{1.f};
+        bool instrument_bypass{};
     };
     bool stage_insert_graphs_live(const std::vector<LiveInsertGraphRequest>&);
     enum class LiveInsertSwitchState {none,pending,applied,failed};
@@ -435,7 +436,7 @@ public:
     void poll_live_insert_switch();
     void cancel_live_insert_switch();
     std::uint64_t insert_runtime_identity(std::optional<Id>) const;
-    void set_live_instrument_output_gain(const Id&,float);
+    void set_live_instrument_output(const Id&,float,bool bypass);
     std::shared_ptr<processing::PreparedGraph> live_instrument_graph(const Id&) const;
     std::uint64_t insert_generation() const {return insert_generation_;}
     std::uint64_t plugin_edit_revision() const {return plugin_edit_revision_;}

@@ -222,8 +222,8 @@ public:
     void panic() noexcept;
     // Device-owned instrument only. Flush release events into discarded audio.
     void release_instrument_notes() noexcept;
-    void set_instrument_output_gain(float gain) noexcept;
-    void adopt_instrument_output_gain(float gain) noexcept;
+    void set_instrument_output(float gain,bool bypass) noexcept;
+    void adopt_instrument_output(float gain,bool bypass) noexcept;
     void reset_anticipation() noexcept; // single quiescent DSP owner, retain parameter targets
     // Single audio-thread consumer; no allocation, locks or I/O.
     void process(float* interleaved, std::uint32_t frames, Sample position=0,bool playing=false,double tempo=120,double quarter=0,std::span<const MidiEvent> live_midi={},MeterContext meter={}) noexcept;

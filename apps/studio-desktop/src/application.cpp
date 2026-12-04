@@ -1109,9 +1109,9 @@ std::shared_ptr<processing::PreparedGraph> Application::live_instrument_graph(co
     if(at!=insert_runtime_.end()&&at->second.graph&&at->second.graph->config().instrument)return at->second.graph;
     return {};
 }
-void Application::set_live_instrument_output_gain(const Id& track,float gain) {
+void Application::set_live_instrument_output(const Id& track,float gain,bool bypass) {
     require(std::isfinite(gain)&&gain>=0.f&&gain<=16.f,"Invalid Live instrument output gain");
-    if(const auto graph=live_instrument_graph(track))graph->set_instrument_output_gain(gain);
+    if(const auto graph=live_instrument_graph(track))graph->set_instrument_output(gain,bypass);
 }
 std::vector<NativeInsert> Application::insert_parameter_settings(std::optional<Id> track) const {
     const auto project=services_.projects->state().project;
@@ -1248,7 +1248,7 @@ bool Application::stage_insert_graphs_live(
     live_insert_switch_applied_=false;
     PendingLiveInsertSwitch pending;
     std::vector<audio::AudioEngine::InsertGraphChange> changes;
-    for(const auto& [track,graph,inserts,gain]:requests) {
+    for(const auto& [track,graph,inserts,gain,bypass]:requests) {
         require(track.has_value(),"Live channel graph switch requires a channel");
         const auto mixer=std::find(mixer_tracks_.begin(),mixer_tracks_.end(),*track);
         require(mixer!=mixer_tracks_.end(),"Live channel is not prepared in the mixer");
@@ -1264,7 +1264,7 @@ bool Application::stage_insert_graphs_live(
             require(std::isfinite(gain)&&gain>=0.f&&gain<=16.f,"Invalid Live instrument output gain");
             pending.instrument_inserts.emplace(track->value,*inserts);
         } else if(head.playback!=PlaybackState::playing)return false;
-        changes.push_back({static_cast<std::size_t>(mixer-mixer_tracks_.begin()),graph,inserts!=nullptr,gain});
+        changes.push_back({static_cast<std::size_t>(mixer-mixer_tracks_.begin()),graph,inserts!=nullptr,gain,bypass});
     }
     auto transition=engine_->prepare_insert_switch(std::move(changes));
     if(!engine_->stage_insert_switch(transition))return false;

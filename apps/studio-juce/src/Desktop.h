@@ -296,7 +296,8 @@ public:
         std::shared_ptr<mrs::processing::PreparedGraph> graph;
         std::shared_ptr<PreparedLiveInstrument> instrument{};
     };
-    void stageLivePatchChanges();
+    bool stageLivePatchChanges();
+    double livePatchTimelineBar(mrs::Sample) const;
     bool usesLiveInstrumentPool(const juce::String& item,const juce::String& channel) const;
     void queueLiveInstrumentPatch(const LiveScheduledPatch&);
     void retireEditedLiveInstrument(const juce::String& channel);
@@ -305,6 +306,7 @@ public:
     void previewLiveInstrumentOutput(const live::InstrumentPatchReference&,live::InstrumentOutput);
     void setLiveInstrumentOutput(const live::InstrumentPatchReference&,live::InstrumentOutput);
     void syncLiveInstrumentOutputs();
+    void toggleLiveRackPower(const live::InstrumentPatchReference&);
     void openLiveRackEditor(const live::InstrumentPatchReference&);
     void openLiveInstrumentGraphEditor(juce::String,const juce::String&,std::shared_ptr<mrs::processing::PreparedGraph>,const mrs::Id&);
 
@@ -312,6 +314,7 @@ public:
     struct LiveStoppedInstrumentTarget {juce::String itemId;double bar{};};
     std::map<juce::String,LiveStoppedInstrumentTarget> liveStoppedInstrumentTargets;
     std::map<juce::String,LiveScheduledPatch> liveScheduledPatches;
+    std::map<juce::String,LiveScheduledPatch> liveRackTimelineAnchors;
     std::vector<LivePendingGraphChange> livePendingGraphChanges;
     struct LivePreparedPatchGraph {juce::String key;std::shared_ptr<mrs::processing::PreparedGraph> graph;};
     std::map<juce::String,LivePreparedPatchGraph> livePreparedPatchGraphs;

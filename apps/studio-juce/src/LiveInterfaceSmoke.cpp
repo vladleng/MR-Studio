@@ -2382,13 +2382,24 @@ static void liveInstrumentPoolSmoke(const juce::File& folder) {
     note(mrs::processing::MidiKind::note_on,63,127);
     block();block();
     liveCheck(std::abs(level()-.5f*oneNote)<.01f,"Rack gain scales only the instrument output");
+    note(mrs::processing::MidiKind::cc,64,127);
+    block();
+    note(mrs::processing::MidiKind::note_off,63,0);
+    block();
+    liveCheck(level()>.01f,"Rack fixture holds a note under sustain before Bypass");
     host.setLiveInstrumentOutput(rackA,{.5f,true});
     block();block();
     liveCheck(level()==0.f&&host.project()->tracks.front().mix.gain==.5f,
               "Instrument Bypass silences its output independently of the fader");
+    note(mrs::processing::MidiKind::cc,64,127);
+    note(mrs::processing::MidiKind::note_on,65,127);
+    block();
     host.undoLiveInterface(false);
     block();block();
-    liveCheck(std::abs(level()-.5f*oneNote)<.01f,"Rack Undo restored the sounding instrument output");
+    liveCheck(level()==0.f,"Rack Bypass releases held notes and blocks new input until re-enabled");
+    note(mrs::processing::MidiKind::note_on,66,127);
+    block();
+    liveCheck(std::abs(level()-.5f*oneNote)<.01f,"Rack Undo restores MIDI and instrument output");
 
     warm();
     LiveMixer rack(host);
@@ -2418,6 +2429,23 @@ static void liveInstrumentPoolSmoke(const juce::File& folder) {
               !host.windows.empty()&&host.windows.back()->isVisible(),
               "Opening an inactive VSTi editor leaves A active");
     host.closeEditors();
+    warm();
+    const auto alternate=graph(patchB,subB);
+    auto* power=dynamic_cast<juce::TextButton*>(liveComponent(rack,"live-instrument-rack-bypass:"+inactiveKey));
+    liveCheck(power&&power->isEnabled()&&alternate,"Ready inactive instrument has a Power action");
+    host.app.play();
+    block();
+    power->onClick();
+    tick();tick();
+    liveCheck(host.message.isEmpty()&&activeIdentity()==alternate->instance_identity()&&
+              engine->state().playback==mrs::PlaybackState::playing,
+              "Power activates the prepared alternate and keeps it selected within the current Timeline sound");
+    host.app.stop();
+    block();
+    host.loadStoppedLiveTimelinePatches(itemA,0.);
+    tick();
+    liveCheck(activeIdentity()==pooledA->instance_identity(),
+              "Explicit Stop seek restores the Timeline instrument after manual Power activation");
     host.setLiveInstrumentOutput(rackB,{.25f,true});
 
     const auto save=folder.getChildFile("instrument-rack.mrlive");
