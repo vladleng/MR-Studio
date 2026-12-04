@@ -20,7 +20,7 @@ class LivePlaybackPanel final : public juce::Component {
         audition.setTooltip("Audition the first WAV from Browser without activating the setlist or show transport");
         audition.onClick = [this] { owner.run([&] { auditionStem({}); }); };
         groupGain.setComponentID("live-item-playback-gain");
-        groupGain.setTitle("Playback level for this item");
+        groupGain.setTitle("Playback group level for this item");
         groupGain.setRange(-60, 12, .1);
         groupGain.setSliderStyle(juce::Slider::LinearHorizontal);
         groupGain.setTextBoxStyle(juce::Slider::TextBoxRight, false, 64, 20);
@@ -28,11 +28,12 @@ class LivePlaybackPanel final : public juce::Component {
         groupGain.onDragStart = [this] {
             groupGestureItem=owner.liveDocument?
                 owner.liveDocument->interfaceState["currentItem"].toString():juce::String();
+            groupGestureChannel=currentPlaybackChannel;
             groupGestureGeneration=owner.liveDocumentGeneration;
         };
         groupGain.onDragEnd = [this] { commitGroup(); };
         groupGain.onValueChange = [this] {
-            if(groupGain.isMouseButtonDown()) previewGroup();
+            if(groupGestureItem.isNotEmpty() || groupGain.isMouseButtonDown()) previewGroup();
             else commitGroup();
         };
         detailsClose.setTitle("Close stem settings");
@@ -200,9 +201,9 @@ class LivePlaybackPanel final : public juce::Component {
             requestLayout();
         }
         groupLabel.setText(preview ? "Browser WAV" : "Item Playback", juce::dontSendNotification);
-        groupGain.setEnabled(id.isNotEmpty() && !preview);
-        if (!groupGain.isMouseButtonDown() && owner.liveDocument)
-            groupGain.setValue(live::itemPlaybackGain(owner.liveDocument->interfaceState, id), juce::dontSendNotification);
+        groupGain.setEnabled(id.isNotEmpty() && target.isNotEmpty() && !preview);
+        if (groupGestureItem.isEmpty() && !groupGain.isMouseButtonDown() && owner.liveDocument)
+            groupGain.setValue(live::itemPlaybackGain(state,id,target), juce::dontSendNotification);
         const auto allRows=owner.liveDocument?live::playbackRows(state,id):std::vector<juce::var>();
         std::vector<juce::var> rows;
         std::vector<std::size_t> rowIndices;
@@ -452,19 +453,28 @@ class LivePlaybackPanel final : public juce::Component {
     }
     void requestLayout() { if (layoutChanged) layoutChanged(); else resized(); }
     void previewGroup() {
-        if(!owner.liveDocument||groupGestureGeneration!=owner.liveDocumentGeneration)return;
-        owner.previewLiveItemPlaybackGain(groupGestureItem,groupGain.getValue());
+        if(!owner.liveDocument||groupGestureGeneration!=owner.liveDocumentGeneration||
+           groupGestureChannel.isEmpty()||inspecting())return;
+        const auto& state=owner.liveDocument->interfaceState;
+        if(groupGestureItem!=state["currentItem"].toString() ||
+           groupGestureChannel!=live::playbackGroupForChannel(state,groupGestureItem,owner.livePlaybackSelectedChannel))return;
+        owner.previewLiveItemPlaybackGain(groupGestureItem,groupGain.getValue(),groupGestureChannel);
     }
     void commitGroup() {
         owner.run([&] {
-            if(!owner.liveDocument)return;
-            const auto active=owner.liveDocument->interfaceState["currentItem"].toString();
-            const auto id=groupGestureItem.isNotEmpty()?groupGestureItem:active;
-            const bool stale=(groupGestureItem.isNotEmpty() &&
-                (active!=groupGestureItem||groupGestureGeneration!=owner.liveDocumentGeneration));
-            groupGestureItem.clear();
+            if(!owner.liveDocument||inspecting()) {
+                groupGestureItem.clear();groupGestureChannel.clear();owner.app.cancel_mix_preview();return;
+            }
+            const auto& state=owner.liveDocument->interfaceState;
+            const auto active=state["currentItem"].toString();
+            const auto selected=live::playbackGroupForChannel(state,active,owner.livePlaybackSelectedChannel);
+            const auto id=groupGestureItem.isNotEmpty()?groupGestureItem:currentItem;
+            const auto target=groupGestureItem.isNotEmpty()?groupGestureChannel:currentPlaybackChannel;
+            const bool stale=active!=id||selected!=target||target.isEmpty()||
+                (groupGestureItem.isNotEmpty()&&groupGestureGeneration!=owner.liveDocumentGeneration);
+            groupGestureItem.clear();groupGestureChannel.clear();
             if(stale) {owner.app.cancel_mix_preview();return;}
-            owner.setLiveItemPlaybackGainFor(id,groupGain.getValue());
+            owner.setLiveItemPlaybackGainFor(id,groupGain.getValue(),target);
         });
     }
     void commitTrim() {
@@ -480,7 +490,7 @@ class LivePlaybackPanel final : public juce::Component {
     juce::TextButton chooseFile, cue{"Cue"}, detailsClose{"x"}, audition{"Listen"};
     juce::Label fileName;
     juce::Slider groupGain;
-    juce::String groupGestureItem;
+    juce::String groupGestureItem,groupGestureChannel;
     std::uint64_t groupGestureGeneration{};
     juce::Label groupLabel;
     bool detailsVisible{}, previousInspecting{};

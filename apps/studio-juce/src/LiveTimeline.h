@@ -41,23 +41,6 @@ class LiveTimeline final : public juce::Component, public juce::DragAndDropTarge
         addAndMakeVisible(addTrack);
         addTrack.setComponentID("live-add-track");
         addTrack.onClick = [this] { channelMenu({}); };
-        for (auto *control : std::array<juce::Component *, 3>{&playbackMute, &playbackSolo, &playbackGain})
-            addAndMakeVisible(control);
-        playbackMute.setComponentID("live-channel-mute");
-        playbackSolo.setComponentID("live-channel-solo");
-        playbackGain.setComponentID("live-channel-gain");
-        playbackMute.setClickingTogglesState(true);
-        playbackSolo.setClickingTogglesState(true);
-        playbackGain.setRange(-60., 12., .1);
-        playbackGain.setSliderStyle(juce::Slider::LinearHorizontal);
-        playbackGain.setTextBoxStyle(juce::Slider::TextBoxRight, false, 54, 18);
-        playbackGain.setTextValueSuffix(" dB");
-        playbackMute.onClick = playbackSolo.onClick = [this] { commitMix(); };
-        playbackGain.onDragEnd = [this] { commitMix(); };
-        playbackGain.onValueChange = [this] {
-            if (!playbackGain.isMouseButtonDown())
-                commitMix();
-        };
         body.addAndMakeVisible(playhead);
         playhead.setComponentID("live-transport-playhead");
         viewport.setViewedComponent(&body, false);
@@ -355,7 +338,7 @@ class LiveTimeline final : public juce::Component, public juce::DragAndDropTarge
     }
     juce::Rectangle<int> playbackStemLaneBounds(const juce::String &channel) const {
         const int directY=channelY(channel);
-        const int y=directY>=lanesTop?directY:channel==live::playbackContainer(state)?containerY():directY;
+        const int y=directY>=lanesTop?directY:containerY(channel);
         return y >= lanesTop ? juce::Rectangle<int>(0, y, body.getWidth(), rowHeight) : juce::Rectangle<int>();
     }
     // Body coordinates. Position is observed from Core; no independent UI clock.
@@ -395,7 +378,7 @@ class LiveTimeline final : public juce::Component, public juce::DragAndDropTarge
             const auto rows = live::playbackRows(state, active);
             const auto label = index >= 0 ? juce::File(rows[static_cast<std::size_t>(index)]["file"].toString()).getFileNameWithoutExtension()
                                          : channel["name"].toString();
-            const int indent = lane.container ? 30 : lane.child ? 22 : 8;
+            const int indent = lane.container && lane.channel==live::primaryPlaybackId(state) ? 30 : lane.child ? 22 : 8;
             // Reserve the title's right edge for the editor icon (Instrument).
             const bool instrumentTitle=channel["type"].toString()=="Instrument";
             text(g, label, {indent, y + 4, juce::jmax(0,channelWidth - indent - (instrumentTitle?36:8)), 20});
@@ -428,7 +411,7 @@ class LiveTimeline final : public juce::Component, public juce::DragAndDropTarge
         if(lane && event.mods.isLeftButtonDown()) {
             selectPlaybackChannel(lane->channel);
             if(!owner.app.recording() && event.getNumberOfClicks()==1 &&
-               !(lane->child && lane->channel==live::primaryPlaybackId(state))) {
+               !(lane->child && containerY(lane->channel)>=lanesTop)) {
                 dragChannel=lane->channel;
                 dragLaneIndex=(y-lanesTop)/rowHeight;
             }
@@ -497,7 +480,7 @@ class LiveTimeline final : public juce::Component, public juce::DragAndDropTarge
         const auto lane=laneAt(y);
         // The visible primary WAV is a child display of its own root;
         // drops there must not be mistaken for a separate movable channel.
-        if(!lane || (lane->child && lane->channel==live::primaryPlaybackId(state)))return {};
+        if(!lane || (lane->child && containerY(lane->channel)>=lanesTop))return {};
         const auto after=(y-lanesTop)%rowHeight>=rowHeight/2;
         const auto index=(y-lanesTop)/rowHeight;
         return ChannelDrop{lane->channel,after,lanesTop+(index+(after?1:0))*rowHeight};
@@ -619,6 +602,94 @@ class LiveTimeline final : public juce::Component, public juce::DragAndDropTarge
         juce::String channel;
         std::unique_ptr<InstrumentEditorIcon> button;
     };
+    // A group header edits an item/group gain, while its M/S mirrors the
+    // persistent mixer channel. Never bind its gain to channel["gain"].
+    class GroupMix final : public juce::Component {
+      public:
+        GroupMix(LiveTimeline& timeline, juce::String group, bool primary)
+            : key(std::move(group)), parent(timeline) {
+            setComponentID("live-timeline-playback-group-"+key);
+            // Blank header space still belongs to the Timeline selection/DnD.
+            setInterceptsMouseClicks(false,true);
+            for(auto* control:std::array<juce::Component*,3>{&mute,&solo,&gain})
+                addAndMakeVisible(control);
+            mute.setComponentID(primary?"live-channel-mute":juce::String("live-timeline-group-mute-")+key);
+            solo.setComponentID(primary?"live-channel-solo":juce::String("live-timeline-group-solo-")+key);
+            gain.setComponentID(primary?"live-channel-gain":juce::String("live-timeline-group-gain-")+key);
+            mute.setTooltip("Mute this Playback channel for the show");
+            solo.setTooltip("Solo this Playback channel for the show");
+            gain.setTitle("Playback group level for this item");
+            gain.setTooltip("Item Playback group gain (independent of Mixer)");
+            mute.setClickingTogglesState(true);
+            solo.setClickingTogglesState(true);
+            mute.onClick=solo.onClick=[this]{commitSwitches();};
+            gain.setRange(-60.,12.,.1);
+            gain.setSliderStyle(juce::Slider::LinearHorizontal);
+            gain.setTextBoxStyle(juce::Slider::TextBoxRight,false,54,18);
+            gain.setTextValueSuffix(" dB");
+            gain.onDragStart=[this]{
+                gestureActive=true;gestureItem=item;gestureGeneration=boundGeneration;
+            };
+            gain.onDragEnd=[this]{commitGain();};
+            gain.onValueChange=[this]{
+                if(gestureActive || gain.isMouseButtonDown())previewGain();
+                else commitGain();
+            };
+        }
+        ~GroupMix() override {
+            if(gestureActive)parent.owner.app.cancel_mix_preview();
+        }
+        void resized() override {
+            mute.setBounds(8,32,26,22);solo.setBounds(36,32,26,22);
+            gain.setBounds(6,58,juce::jmax(0,getWidth()-12),24);
+        }
+        void sync(const juce::var& show,const juce::String& active) {
+            item=active;boundGeneration=parent.owner.liveDocumentGeneration;
+            const auto row=live::find(show,"channels",key);
+            const bool valid=row.isObject() && parent.owner.liveDocument.has_value();
+            mute.setEnabled(valid);solo.setEnabled(valid);
+            gain.setEnabled(valid && item.isNotEmpty() &&
+                live::playbackGroupForChannel(show,item,key)==key);
+            mute.setToggleState(static_cast<bool>(row["mute"]),juce::dontSendNotification);
+            solo.setToggleState(static_cast<bool>(row["solo"]),juce::dontSendNotification);
+            if(!gestureActive && !gain.isMouseButtonDown())
+                gain.setValue(live::itemPlaybackGain(show,item,key),juce::dontSendNotification);
+        }
+        juce::String key;
+      private:
+        bool currentBinding() const {
+            return parent.owner.liveDocument && boundGeneration==parent.owner.liveDocumentGeneration &&
+                item.isNotEmpty() &&
+                parent.owner.liveDocument->interfaceState["currentItem"].toString()==item;
+        }
+        void previewGain() {
+            if(gestureActive && currentBinding() && gestureGeneration==boundGeneration && gestureItem==item)
+                parent.owner.previewLiveItemPlaybackGain(item,gain.getValue(),key);
+            else if(gestureActive)parent.owner.app.cancel_mix_preview();
+        }
+        void commitGain() {
+            const bool stale=gestureActive && (gestureGeneration!=boundGeneration || gestureItem!=item);
+            gestureActive=false;
+            if(stale || !currentBinding() || !gain.isEnabled()) {
+                parent.owner.app.cancel_mix_preview();return;
+            }
+            parent.owner.run([&]{parent.owner.setLiveItemPlaybackGainFor(item,gain.getValue(),key);});
+        }
+        void commitSwitches() {
+            if(!parent.owner.liveDocument || boundGeneration!=parent.owner.liveDocumentGeneration)return;
+            parent.owner.run([&]{
+                const auto row=live::find(parent.owner.liveDocument->interfaceState,"channels",key);
+                if(row.isObject())parent.owner.setLiveChannelMix(key,static_cast<double>(row["gain"]),
+                    live::channelPan(row),mute.getToggleState(),solo.getToggleState());
+            });
+        }
+        LiveTimeline& parent;
+        juce::String item,gestureItem;
+        std::uint64_t boundGeneration{},gestureGeneration{};
+        bool gestureActive{};
+        juce::TextButton mute{"M"},solo{"S"};
+        juce::Slider gain;
+    };
     class StemMix final : public juce::Component {
       public:
         StemMix(LiveTimeline &timeline, juce::String stem) : key(std::move(stem)), parent(timeline), inputs(timeline.owner,key,LiveChannelControls::Surface::timeline) {
@@ -635,11 +706,22 @@ class LiveTimeline final : public juce::Component, public juce::DragAndDropTarge
             gain.setSliderStyle(juce::Slider::LinearHorizontal);
             gain.setTextBoxStyle(juce::Slider::TextBoxRight, false, 54, 18);
             gain.setTextValueSuffix(" dB");
+            gain.setComponentID("live-timeline-lane-gain-"+key);
+            mute.setComponentID("live-timeline-lane-mute-"+key);
+            solo.setComponentID("live-timeline-lane-solo-"+key);
+            gain.onDragStart=[this]{
+                dragActive=true;dragGeneration=boundGeneration;dragWasSource=sourceMode;
+                dragItem=sourceItem;dragStem=sourceId;
+            };
             mute.onClick = solo.onClick = gain.onDragEnd = [this] { commit(); };
             gain.onValueChange = [this] {
-                if (!gain.isMouseButtonDown())
-                    commit();
+                if (dragActive || gain.isMouseButtonDown()) {
+                    if(sourceMode)preview();
+                } else commit();
             };
+        }
+        ~StemMix() override {
+            if(dragActive && dragWasSource)parent.owner.app.cancel_mix_preview();
         }
         void mouseDown(const juce::MouseEvent &event) override {
             if(event.mods.isLeftButtonDown())parent.selectPlaybackChannel(key);
@@ -653,8 +735,13 @@ class LiveTimeline final : public juce::Component, public juce::DragAndDropTarge
             arm.setBounds(64, 46, 26, 22);
             gain.setBounds(6, 72, juce::jmax(0, getWidth() - 12), 24);
         }
-        void sync(const juce::var &row) {
+        void sync(const juce::var &row,const juce::String& item,
+                  const juce::var& source,const juce::String& stem) {
             const bool live=row["type"].toString()!="Playback";
+            sourceMode=!live;sourceAvailable=source.isObject();sourceItem=item;sourceId=stem;
+            boundGeneration=parent.owner.liveDocumentGeneration;
+            gain.setTitle(sourceMode?"Stem level for this item":"Show channel level");
+            gain.setTooltip(sourceMode?"Individual stem gain (independent of Mixer)":"Show-wide channel gain");
             arm.setVisible(live);inputs.setVisible(live);inputs.sync();
             const auto profile=row["liveInput"];
             const bool instrument=row["type"].toString()=="Instrument" &&
@@ -669,23 +756,55 @@ class LiveTimeline final : public juce::Component, public juce::DragAndDropTarge
             instrumentSelector.setEnabled(instrument && profile.isObject() &&
                 !parent.owner.app.recording() &&
                 parent.owner.displayState().playback!=mrs::PlaybackState::playing);
-            mute.setToggleState(static_cast<bool>(row["mute"]), juce::dontSendNotification);
-            solo.setToggleState(static_cast<bool>(row["solo"]), juce::dontSendNotification);
-            if (!gain.isMouseButtonDown())
-                gain.setValue(static_cast<double>(row["gain"]), juce::dontSendNotification);
-            setEnabled(parent.owner.liveDocument.has_value());
+            const auto& mix=sourceMode?source:row;
+            mute.setToggleState(static_cast<bool>(mix["mute"]), juce::dontSendNotification);
+            solo.setToggleState(static_cast<bool>(mix["solo"]), juce::dontSendNotification);
+            if (!dragActive && !gain.isMouseButtonDown())
+                gain.setValue(static_cast<double>(mix["gain"]), juce::dontSendNotification);
+            setEnabled(parent.owner.liveDocument.has_value() && (!sourceMode || sourceAvailable));
         }
         juce::String key;
 
       private:
+        bool currentSource() const {
+            if(!parent.owner.liveDocument || !sourceAvailable ||
+               boundGeneration!=parent.owner.liveDocumentGeneration)return false;
+            const auto& show=parent.owner.liveDocument->interfaceState;
+            if(show["currentItem"].toString()!=sourceItem)return false;
+            const auto source=live::playbackStem(show,sourceItem,sourceId);
+            return source.isObject() && live::playbackChannelId(show,source)==key;
+        }
+        void preview() {
+            if(dragActive && dragWasSource && dragGeneration==boundGeneration &&
+               dragItem==sourceItem && dragStem==sourceId && currentSource())
+                parent.owner.previewLivePlaybackStemMix(sourceItem,sourceId,gain.getValue(),
+                    mute.getToggleState(),solo.getToggleState());
+            else if(dragActive)parent.owner.app.cancel_mix_preview();
+        }
         void commit() {
-            parent.owner.run([&] {
-                const auto channel = live::find(parent.state, "channels", key);
-                parent.owner.setLiveChannelMix(key, gain.getValue(), live::channelPan(channel), mute.getToggleState(), solo.getToggleState());
+            const bool stale=dragActive && (dragGeneration!=boundGeneration ||
+                dragWasSource!=sourceMode || (sourceMode && (dragItem!=sourceItem || dragStem!=sourceId)));
+            dragActive=false;
+            if(stale || !parent.owner.liveDocument ||
+               boundGeneration!=parent.owner.liveDocumentGeneration) {
+                parent.owner.app.cancel_mix_preview();return;
+            }
+            if(sourceMode) {
+                if(!currentSource()) {parent.owner.app.cancel_mix_preview();return;}
+                parent.owner.run([&]{
+                    parent.owner.setLivePlaybackStemMix(sourceItem,sourceId,gain.getValue(),
+                        mute.getToggleState(),solo.getToggleState());
+                });
+            } else parent.owner.run([&] {
+                const auto channel = live::find(parent.owner.liveDocument->interfaceState, "channels", key);
+                if(channel.isObject())parent.owner.setLiveChannelMix(key, gain.getValue(), live::channelPan(channel), mute.getToggleState(), solo.getToggleState());
             });
         }
         LiveTimeline &parent;
         LiveChannelControls inputs;
+        juce::String sourceItem,sourceId,dragItem,dragStem;
+        std::uint64_t boundGeneration{},dragGeneration{};
+        bool sourceMode{},sourceAvailable{},dragActive{},dragWasSource{};
         juce::TextButton mute{"M"}, solo{"S"}, arm{"R"};
         juce::TextButton instrumentSelector{"Choose VSTi"};
         juce::Slider gain;
@@ -1887,7 +2006,15 @@ class LiveTimeline final : public juce::Component, public juce::DragAndDropTarge
         int clipLane(const Item& item,int y) const {
             const auto* lane=parent.laneAt(y);if(!lane)return -1;
             const auto rows=live::playbackRows(parent.state,item.value["id"].toString());
-            if(lane->container && rows.size()!=1)return -1;
+            if(lane->container) {
+                int own=-1;
+                for(std::size_t i=0;i<rows.size();++i)
+                    if(live::playbackGroupForRow(parent.state,item.value["id"].toString(),rows[i])==lane->channel) {
+                        if(own>=0)return -1;
+                        own=static_cast<int>(i);
+                    }
+                return own;
+            }
             return parent.playbackIndexForChannel(item.value["id"].toString(),lane->channel);
         }
         juce::String clipAt(const Item& item,int index,float x,int* edge=nullptr) const {
@@ -2529,7 +2656,7 @@ class LiveTimeline final : public juce::Component, public juce::DragAndDropTarge
             int y = lanesTop;
             for (const auto &lane : lanes) {
                 const auto channel = live::find(state, "channels", lane.channel);
-                if (lane.container) paintPlaybackContainer(g, item, y);
+                if (lane.container) paintPlaybackContainer(g, item, y, lane.channel);
                 else {
                     const int playbackIndex = playbackIndexForChannel(id, lane.channel);
                     if (playbackIndex >= 0) paintAudio(g, item, y, static_cast<std::size_t>(playbackIndex));
@@ -2552,9 +2679,6 @@ class LiveTimeline final : public juce::Component, public juce::DragAndDropTarge
                 return static_cast<int>(i);
         return -1;
     }
-    int playbackLaneY() const {
-        return channelY(live::primaryPlaybackId(state));
-    }
     mrs::Sample sampleAt(const Item &item, double x) const {
         const auto project = owner.project();
         const auto &meter = project->time.meters.front();
@@ -2563,18 +2687,17 @@ class LiveTimeline final : public juce::Component, public juce::DragAndDropTarge
             std::llround(bar * static_cast<double>(4 * mrs::ppq * meter.numerator / meter.denominator)));
         return mrs::Timeline(project->time, project->sample_rate).to_samples(tick);
     }
-    void paintPlaybackContainer(juce::Graphics &g, const Item &item, int y) const {
+    void paintPlaybackContainer(juce::Graphics &g, const Item &item, int y,const juce::String& group) const {
         const auto id = item.value["id"].toString();
         const auto rows = live::playbackRows(state, id);
-        const auto primary=live::playbackContainer(state);
         std::vector<std::size_t> own;
         for(std::size_t i=0;i<rows.size();++i)
-            if(live::playbackGroupForRow(state,id,rows[i])==primary)
+            if(live::playbackGroupForRow(state,id,rows[i])==group)
                 own.push_back(i);
         if(own.empty()) {
             if (const auto *tracks = item.value["tracks"].getArray()) for (const auto &track : *tracks)
-                if (track["channelId"].toString() == primary) {
-                    paintTrack(g, item, primaryChannel(), track, y); break;
+                if (track["channelId"].toString() == group) {
+                    paintTrack(g, item, live::find(state,"channels",group), track, y); break;
                 }
             return;
         }
@@ -2632,17 +2755,6 @@ class LiveTimeline final : public juce::Component, public juce::DragAndDropTarge
             }
         }
     }
-    void commitMix() {
-        if (!owner.liveDocument) return;
-        const auto channel = primaryChannel();
-        if (channel.isObject()) owner.run([&] {
-            owner.setLiveChannelMix(channel["id"].toString(), playbackGain.getValue(), live::channelPan(channel),
-                                    playbackMute.getToggleState(), playbackSolo.getToggleState());
-        });
-    }
-    juce::var primaryChannel() const {
-        return live::find(state,"channels",live::primaryPlaybackId(state));
-    }
     const live::PlaybackLane *laneAt(int y) const {
         if (y < lanesTop) return nullptr;
         const auto i = static_cast<std::size_t>((y - lanesTop) / rowHeight);
@@ -2653,30 +2765,38 @@ class LiveTimeline final : public juce::Component, public juce::DragAndDropTarge
             if (lanes[i].channel == id && !lanes[i].container) return lanesTop + static_cast<int>(i) * rowHeight;
         return -rowHeight;
     }
-    int containerY() const {
+    int containerY(const juce::String& channel) const {
         for (std::size_t i = 0; i < lanes.size(); ++i)
-            if (lanes[i].container) return lanesTop + static_cast<int>(i) * rowHeight;
+            if (lanes[i].container && lanes[i].channel==channel) return lanesTop + static_cast<int>(i) * rowHeight;
         return -rowHeight;
     }
     void syncChannel() {
-        const int foldY = containerY() - viewport.getViewPositionY();
+        const auto primary=live::primaryPlaybackId(state);
+        const int primaryY=containerY(primary);
+        const int foldY = primaryY - viewport.getViewPositionY();
         stemsFold.setBounds(5, foldY + 8, 22, 24);
-        stemsFold.setVisible(containerY() >= lanesTop && foldY + rowHeight > 0 && foldY < getHeight());
+        stemsFold.setVisible(primaryY >= lanesTop && foldY + rowHeight > 0 && foldY < getHeight());
         stemsFold.setButtonText(live::playbackExpanded(state) ? "v" : ">");
-        const auto current =
-            owner.liveDocument ? owner.liveDocument->interfaceState["currentItem"].toString() : juce::String();
-        const auto bindings = owner.liveDocument ? live::playbackRows(owner.liveDocument->interfaceState, current)
-                                                 : std::vector<juce::var>();
-        juce::String channelsKey = primaryChannel()["id"].toString() + "|";
-        const auto channels = owner.liveDocument ? owner.liveDocument->interfaceState["channels"] : juce::var();
+        const auto show=owner.liveDocument?owner.liveDocument->interfaceState:juce::var();
+        const auto current=show["currentItem"].toString();
+        const auto bindings=current.isNotEmpty()?live::playbackRows(show,current):std::vector<juce::var>();
+        juce::String channelsKey = live::primaryPlaybackId(show) + "|";
+        const auto channels = show["channels"];
         if (const auto *entries = channels.getArray()) for (const auto &channel : *entries)
             channelsKey += channel["id"].toString()+"#"+channel["type"].toString()+"|";
+        // Group and source controls have distinct roles even if they share a
+        // channel ID. The group set does not change just by folding stems.
+        for(const auto& lane:lanes)if(lane.container)channelsKey+="group:"+lane.channel+"|";
         if (channelsKey != stemControlsKey) {
             stemControlsKey = channelsKey;
             stemControls.clear();
+            groupControls.clear();
             editorGlyphs.clear();
+            for(const auto& lane:lanes)if(lane.container) {
+                auto group=std::make_unique<GroupMix>(*this,lane.channel,lane.channel==primary);
+                addAndMakeVisible(*group);groupControls.push_back(std::move(group));
+            }
             if (const auto *entries = channels.getArray()) for (const auto &channel : *entries) {
-                if (channel["id"] == primaryChannel()["id"]) continue;
                 const auto channelId=channel["id"].toString();
                 auto control=std::make_unique<StemMix>(*this,channelId);
                 addAndMakeVisible(*control);stemControls.push_back(std::move(control));
@@ -2723,22 +2843,21 @@ class LiveTimeline final : public juce::Component, public juce::DragAndDropTarge
             const int indent = lane && lane->child ? 14 : 0;
             control->setBounds(indent, top, juce::jmax(0, channelWidth - indent), 98);
             control->setVisible(y >= lanesTop && top + 98 > 0 && top < getHeight());
-            control->sync(live::find(owner.liveDocument->interfaceState, "channels", control->key));
+            const auto source=std::find_if(bindings.begin(),bindings.end(),[&](const auto& row){
+                return live::playbackChannelId(show,row)==control->key;
+            });
+            const auto stem=source==bindings.end() || source==bindings.begin()
+                ?juce::String(): (*source)["id"].toString();
+            control->sync(live::find(show,"channels",control->key),current,
+                          source==bindings.end()?juce::var():*source,stem);
         }
-        const auto row = primaryChannel();
-        const auto y = playbackLaneY() - viewport.getViewPositionY();
-        const bool visible = y >= lanesTop - viewport.getViewPositionY() && y + rowHeight > 0 && y < getHeight();
-        for (auto *control : std::array<juce::Component *, 3>{&playbackMute, &playbackSolo, &playbackGain}) {
-            control->setVisible(visible && playbackLaneY() >= lanesTop);
-            control->setEnabled(primaryChannel().isObject());
+        for(auto& control:groupControls) {
+            const int y=containerY(control->key);
+            const int top=y+26-viewport.getViewPositionY();
+            control->setBounds(14,top,juce::jmax(0,channelWidth-14),98);
+            control->setVisible(y>=lanesTop && top+98>0 && top<getHeight());
+            control->sync(show,current);
         }
-        playbackMute.setBounds(22, y + 58, 26, 22);
-        playbackSolo.setBounds(50, y + 58, 26, 22);
-        playbackGain.setBounds(20, y + 84, juce::jmax(0, channelWidth - 26), 24);
-        playbackMute.setToggleState(static_cast<bool>(row["mute"]), juce::dontSendNotification);
-        playbackSolo.setToggleState(static_cast<bool>(row["solo"]), juce::dontSendNotification);
-        if (!playbackGain.isMouseButtonDown())
-            playbackGain.setValue(row.isObject() ? static_cast<double>(row["gain"]) : 0., juce::dontSendNotification);
     }
     void paintTrack(juce::Graphics &g, const Item &item, const juce::var &channel, const juce::var &track,
                     int y) const {
@@ -2861,8 +2980,7 @@ class LiveTimeline final : public juce::Component, public juce::DragAndDropTarge
     PlayheadLine playhead;
     juce::TextButton addTrack{"+ Track"}, stemsFold;
     std::vector<live::PlaybackLane> lanes;
-    juce::TextButton playbackMute{"M"}, playbackSolo{"S"};
-    juce::Slider playbackGain;
+    std::vector<std::unique_ptr<GroupMix>> groupControls;
     std::vector<std::unique_ptr<StemMix>> stemControls;
     std::vector<EditorGlyph> editorGlyphs;
     juce::String stemControlsKey;

@@ -4375,6 +4375,54 @@ void liveInterfaceSmoke(const juce::File &fixture) {
             direct.undoLiveInterface(true);
             liveCheck(live::playbackRows(direct.liveDocument->interfaceState,id).size()==3,
                       "Redo restores selected Playback stem assignments");
+            // #279: Old item-wide levels are the audible fallback for both
+            // groups, until a specific parent receives its own override.
+            direct.editLiveInterface("Legacy Playback group level", [&](auto& state) {
+                live::put(live::require(state,"items",id),"playbackGroupGain",-3.);
+            });
+            const auto groupGainFor=[&](const juce::String& channel) {
+                const auto& show=direct.liveDocument->interfaceState;
+                return live::itemPlaybackGain(show,id,channel);
+            };
+            const auto audioGainFor=[&](const juce::String& channel) {
+                const auto& show=direct.liveDocument->interfaceState;
+                for(const auto& row:live::playbackRows(show,id))
+                    if(live::playbackChannelId(show,row)==channel)
+                        return live::playbackMix(show,id,row).gain;
+                throw std::runtime_error("Missing independent Playback test stem");
+            };
+            const auto childChannel=live::playbackRows(direct.liveDocument->interfaceState,id)[2]["id"].toString();
+            const auto mainBaseline=audioGainFor(mainChannel);
+            const auto secondBaseline=audioGainFor(secondChannel);
+            const auto childBaseline=audioGainFor(childChannel);
+            liveCheck(groupGainFor(mainChannel)==-3. && groupGainFor(secondChannel)==-3.,
+                      "#279 legacy item level remains the fallback for both independent groups");
+            const auto beforeGroupEdit=direct.liveDocument->signature();
+            direct.setLiveItemPlaybackGainFor(id,-9.,mainChannel);
+            liveCheck(groupGainFor(mainChannel)==-9. && groupGainFor(secondChannel)==-3. &&
+                      std::abs(audioGainFor(mainChannel)-mainBaseline*std::pow(10.,-6./20.))<.00001 &&
+                      std::abs(audioGainFor(secondChannel)-secondBaseline)<.00001 &&
+                      std::abs(audioGainFor(childChannel)-childBaseline)<.00001,
+                      "#279 first group's item gain changes only its own Core mix");
+            direct.undoLiveInterface();
+            liveCheck(direct.liveDocument->signature()==beforeGroupEdit &&
+                      groupGainFor(mainChannel)==-3.,
+                      "#279 group Undo removes the optional override without changing legacy data");
+            direct.undoLiveInterface(true);
+            direct.setLiveItemPlaybackGainFor(id,-12.,secondChannel);
+            liveCheck(groupGainFor(mainChannel)==-9. && groupGainFor(secondChannel)==-12. &&
+                      std::abs(audioGainFor(mainChannel)-mainBaseline*std::pow(10.,-6./20.))<.00001 &&
+                      std::abs(audioGainFor(secondChannel)-secondBaseline*std::pow(10.,-9./20.))<.00001 &&
+                      std::abs(audioGainFor(childChannel)-childBaseline*std::pow(10.,-9./20.))<.00001,
+                      "#279 second group level includes its first source and child, not first Backing");
+            auto* panelGroupGain=dynamic_cast<juce::Slider*>(liveComponent(*playbackPanel,"live-item-playback-gain"));
+            liveCheck(panelGroupGain!=nullptr,"#279 Playback panel has a real group fader");
+            direct.livePlaybackSelectedChannel=secondChannel;
+            playbackPanel->sync();
+            liveCheck(panelGroupGain->getValue()==-12.,"#279 panel reads selected second group level");
+            direct.livePlaybackSelectedChannel=mainChannel;
+            playbackPanel->sync();
+            liveCheck(panelGroupGain->getValue()==-9.,"#279 panel restores selected first group level");
             const auto independentShow=folder.getChildFile("independent-playback.mrlive");
             direct.liveDocument->write(independentShow);
             const auto restored=LiveDocument::read(independentShow);
@@ -4384,6 +4432,9 @@ void liveInterfaceSmoke(const juce::File &fixture) {
                       live::find(restored.interfaceState,"channels",restoredRows[2]["id"].toString())
                         ["playbackParent"].toString()==secondChannel,
                       "Save/Reopen keeps manual Playback channels, sources and stem-group ownership");
+            liveCheck(live::itemPlaybackGain(restored.interfaceState,id,mainChannel)==-9. &&
+                      live::itemPlaybackGain(restored.interfaceState,id,secondChannel)==-12.,
+                      "#279 Save/Reopen preserves separate group overrides and legacy fallback");
         }
         Desktop multi(true, false, true);
         multi.importLiveShow(fixture);
@@ -4410,6 +4461,76 @@ void liveInterfaceSmoke(const juce::File &fixture) {
         liveCheck(liveComponent(aggregateMixer,"live-mixer-gain-"+live::playbackContainer(multi.liveDocument->interfaceState)) &&
                       !liveComponent(aggregateMixer,"live-mixer-gain-"+stemKey),
                   "Mixer exposes aggregate Playback without separate stem strips");
+        {
+            // #279: exercise the native controls, not just model setters.
+            const auto root=live::primaryPlaybackId(multi.liveDocument->interfaceState);
+            const bool wasExpanded=live::playbackExpanded(multi.liveDocument->interfaceState);
+            multi.setLivePlaybackStemsExpanded(true);
+            LiveTimeline levelTimeline(multi);
+            levelTimeline.setSize(1400,1600);
+            levelTimeline.refresh();
+            auto* parentGain=dynamic_cast<juce::Slider*>(liveComponent(levelTimeline,"live-channel-gain"));
+            auto* firstGain=dynamic_cast<juce::Slider*>(liveComponent(levelTimeline,"live-timeline-lane-gain-"+root));
+            auto* otherGain=dynamic_cast<juce::Slider*>(liveComponent(levelTimeline,"live-timeline-lane-gain-"+stemKey));
+            auto* firstMute=dynamic_cast<juce::TextButton*>(liveComponent(levelTimeline,"live-timeline-lane-mute-"+root));
+            liveCheck(parentGain && firstGain && otherGain && firstMute &&
+                      parentGain->getParentComponent()->isVisible() &&
+                      firstGain->getParentComponent()->isVisible() &&
+                      otherGain->getParentComponent()->isVisible() &&
+                      parentGain->getParentComponent()->getY()<firstGain->getParentComponent()->getY(),
+                      "#279 item group fader is on the parent row, separate from both source controls");
+            const auto groupBefore=parentGain->getValue();
+            const auto firstBefore=firstGain->getValue();
+            const auto otherBefore=otherGain->getValue();
+            const auto channelBefore=live::find(multi.liveDocument->interfaceState,"channels",root);
+            const double mixerBefore=static_cast<double>(channelBefore["gain"]);
+            const double mixerTarget=mixerBefore==-6.?-9.:-6.;
+            const bool muteBefore=static_cast<bool>(channelBefore["mute"]);
+            const bool soloBefore=static_cast<bool>(channelBefore["solo"]);
+            multi.setLiveChannelMix(root,mixerTarget,live::channelPan(channelBefore),muteBefore,soloBefore);
+            levelTimeline.refresh();
+            liveCheck(parentGain->getValue()==groupBefore && firstGain->getValue()==firstBefore &&
+                      otherGain->getValue()==otherBefore,
+                      "#279 moving the show Mixer fader does not move the item or first stem faders");
+            multi.undoLiveInterface();levelTimeline.refresh();
+            const double groupTarget=groupBefore==-11.?-10.:-11.;
+            parentGain->setValue(groupTarget,juce::sendNotificationSync);
+            liveCheck(live::itemPlaybackGain(multi.liveDocument->interfaceState,id,root)==groupTarget &&
+                      static_cast<double>(live::find(multi.liveDocument->interfaceState,"channels",root)["gain"])==mixerBefore &&
+                      static_cast<double>(live::playback(multi.liveDocument->interfaceState,id)["gain"])==firstBefore &&
+                      static_cast<double>(live::playbackStem(multi.liveDocument->interfaceState,id,stemKey)["gain"])==otherBefore,
+                      "#279 Timeline parent fader writes only the selected item's group level");
+            multi.undoLiveInterface();levelTimeline.refresh();
+            const double firstTarget=firstBefore==-7.?-8.:-7.;
+            firstGain->setValue(firstTarget,juce::sendNotificationSync);
+            liveCheck(static_cast<double>(live::playback(multi.liveDocument->interfaceState,id)["gain"])==firstTarget &&
+                      static_cast<double>(live::playbackStem(multi.liveDocument->interfaceState,id,stemKey)["gain"])==otherBefore &&
+                      live::itemPlaybackGain(multi.liveDocument->interfaceState,id,root)==groupBefore &&
+                      static_cast<double>(live::find(multi.liveDocument->interfaceState,"channels",root)["gain"])==mixerBefore,
+                      "#279 first Timeline stem fader changes only its source, never the Mixer");
+            multi.undoLiveInterface();levelTimeline.refresh();
+            const double otherTarget=otherBefore==-8.?-9.:-8.;
+            otherGain->setValue(otherTarget,juce::sendNotificationSync);
+            liveCheck(static_cast<double>(live::playbackStem(multi.liveDocument->interfaceState,id,stemKey)["gain"])==otherTarget &&
+                      static_cast<double>(live::playback(multi.liveDocument->interfaceState,id)["gain"])==firstBefore,
+                      "#279 another Timeline stem writes only its own item source");
+            multi.undoLiveInterface();levelTimeline.refresh();
+            const bool firstMuteBefore=firstMute->getToggleState();
+            firstMute->setToggleState(!firstMuteBefore,juce::dontSendNotification);
+            firstMute->onClick();
+            liveCheck(static_cast<bool>(live::playback(multi.liveDocument->interfaceState,id)["mute"])==!firstMuteBefore &&
+                      static_cast<bool>(live::find(multi.liveDocument->interfaceState,"channels",root)["mute"])==muteBefore,
+                      "#279 first Timeline stem Mute is not group Mute");
+            multi.undoLiveInterface();levelTimeline.refresh();
+            multi.setLivePlaybackStemsExpanded(false);
+            levelTimeline.refresh();
+            liveCheck(parentGain->getParentComponent()->isVisible() &&
+                      !firstGain->getParentComponent()->isVisible() &&
+                      !otherGain->getParentComponent()->isVisible(),
+                      "#279 folding keeps group control visible and hides both stem controls");
+            multi.setLivePlaybackStemsExpanded(wasExpanded);
+            multi.syncLivePlayback();
+        }
         multi.app.connect(std::make_unique<LivePlaybackTestDevice>(4), {0, 48000, 128, {0, 1}, {0, 1, 2, 3}, 1});
         std::array<float, 512> audio{};
         const auto renderMulti = [&] {
