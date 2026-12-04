@@ -146,8 +146,8 @@ public:
     void setLivePlaybackStemMix(const juce::String&, const juce::String&, double, bool, bool);
     void previewLivePlaybackStemMix(const juce::String&, const juce::String&, double, bool, bool);
     void setLiveItemPlaybackGain(double);
-    void setLiveItemPlaybackGainFor(const juce::String&, double);
-    void previewLiveItemPlaybackGain(const juce::String&, double);
+    void setLiveItemPlaybackGainFor(const juce::String&, double, const juce::String& group = {});
+    void previewLiveItemPlaybackGain(const juce::String&, double, const juce::String& group = {});
     void setLivePlaybackStemsExpanded(bool);
     void reorderLiveChannel(const juce::String& source, const juce::String& target, bool after);
     void setLiveChannelMix(const juce::String&, double, double, bool, bool);

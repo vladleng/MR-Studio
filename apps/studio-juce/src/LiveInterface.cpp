@@ -321,8 +321,10 @@ struct LivePlaybackScalarValues {
 bool sameLivePlaybackScalar(const LivePlaybackScalarValues& a,const LivePlaybackScalarValues& b,bool group) {
     return a.gain==b.gain&&(group||(a.mute==b.mute&&a.solo==b.solo));
 }
-LivePlaybackScalarValues livePlaybackValues(const juce::var& row,bool group) {
-    return {row[group?"playbackGroupGain":"gain"],
+LivePlaybackScalarValues livePlaybackValues(const juce::var& row,bool group,const juce::String& groupId={}) {
+    // Capture the raw optional override, not its effective legacy fallback,
+    // so Undo restores even the absence of the new property exactly.
+    return {group ? row["playbackGroupGains"][juce::Identifier(groupId)] : row["gain"],
             group?false:static_cast<bool>(row["mute"]),
             group?false:static_cast<bool>(row["solo"])};
 }
@@ -341,10 +343,25 @@ class LivePlaybackScalarEdit final : public juce::UndoableAction {
         auto& state=owner->liveDocument->interfaceState;
         auto row=group?live::find(state,"items",itemId):live::playbackStem(state,itemId,stemId);
         if(!row.isObject())return false;
-        if(group && value.gain.isVoid())
-            row.getDynamicObject()->removeProperty(juce::Identifier("playbackGroupGain"));
-        else live::put(row,group?"playbackGroupGain":"gain",value.gain);
-        if(!group) {
+        if(group) {
+            // stemId is the stable Playback parent ID in a group edit.
+            const auto groupKey=juce::Identifier(stemId);
+            auto gains=row["playbackGroupGains"];
+            if(value.gain.isVoid()) {
+                if(auto* object=gains.getDynamicObject()) {
+                    object->removeProperty(groupKey);
+                    if(object->getProperties().size()==0)
+                        row.getDynamicObject()->removeProperty(juce::Identifier("playbackGroupGains"));
+                }
+            } else {
+                if(!gains.isObject()) {
+                    gains=live::object();
+                    live::put(row,"playbackGroupGains",gains);
+                }
+                live::put(gains,groupKey,value.gain);
+            }
+        } else {
+            live::put(row,"gain",value.gain);
             live::put(row,"mute",value.mute);
             live::put(row,"solo",value.solo);
         }
@@ -355,7 +372,7 @@ class LivePlaybackScalarEdit final : public juce::UndoableAction {
                 live::playbackStem(saved,itemId,stemId);
             // Only the rare Undo-to-saved path needs a full dirty comparison.
             // Ordinary fader commits never serialize a VST3-heavy show.
-            if(savedRow.isObject()&&sameLivePlaybackScalar(livePlaybackValues(savedRow,group),value,group))
+            if(savedRow.isObject()&&sameLivePlaybackScalar(livePlaybackValues(savedRow,group,stemId),value,group))
                 owner->updateLiveDirty();
         }
         ++owner->livePlaybackScalarRevision;
@@ -1349,30 +1366,38 @@ void Desktop::setLivePlaybackStemsExpanded(bool expanded) {
 void Desktop::setLiveItemPlaybackGain(double gain) {
     if(liveDocument)setLiveItemPlaybackGainFor(liveDocument->interfaceState["currentItem"].toString(),gain);
 }
-void Desktop::setLiveItemPlaybackGainFor(const juce::String &id,double gain) {
+void Desktop::setLiveItemPlaybackGainFor(const juce::String &id,double gain,const juce::String& group) {
     if(!liveDocument)return;
-    const auto row=live::find(liveDocument->interfaceState,"items",id);
+    const auto& state=liveDocument->interfaceState;
+    const auto row=live::find(state,"items",id);
     if(!row.isObject())throw std::runtime_error("Playback item was removed");
+    const auto target=group.isEmpty()?live::primaryPlaybackId(state):group;
+    if(target.isEmpty() || live::find(state,"channels",target)["type"].toString()!="Playback" ||
+       live::playbackGroupForChannel(state,id,target)!=target)
+        throw std::runtime_error("Playback group was removed");
     if(!std::isfinite(gain)||gain < -60.||gain > 12.)
         throw std::runtime_error("Invalid Item Playback level");
-    const auto before=livePlaybackValues(row,true);
+    const auto before=livePlaybackValues(row,true,target);
     const LivePlaybackScalarValues after{gain,false,false};
-    if(live::itemPlaybackGain(liveDocument->interfaceState,id)==gain) {
+    if(live::itemPlaybackGain(state,id,target)==gain) {
         app.cancel_mix_preview();return;
     }
     liveShowEditing=true;liveTypingLabel.clear();
     liveUndo.beginNewTransaction("Item Playback level");
-    liveUndo.perform(new LivePlaybackScalarEdit(*this,id,{},true,before,after));
+    liveUndo.perform(new LivePlaybackScalarEdit(*this,id,target,true,before,after));
     liveUndo.beginNewTransaction();
 }
-void Desktop::previewLiveItemPlaybackGain(const juce::String& id,double gain) {
+void Desktop::previewLiveItemPlaybackGain(const juce::String& id,double gain,const juce::String& group) {
     if(!liveDocument||!livePlaybackReady()||livePlaybackLoading||
        livePlaybackItem!=id||liveDocument->interfaceState["currentItem"].toString()!=id||
        !std::isfinite(gain)||gain < -60.||gain > 12.)return;
     const auto& state=liveDocument->interfaceState;
     const auto rows=live::playbackRows(state,id);
     const auto current=project();
-    const live::PlaybackLevelOverride levelOverride{true,gain,false,false};
+    const auto target=group.isEmpty()?live::primaryPlaybackId(state):group;
+    if(target.isEmpty() || live::find(state,"channels",target)["type"].toString()!="Playback" ||
+       live::playbackGroupForChannel(state,id,target)!=target)return;
+    const live::PlaybackLevelOverride levelOverride{true,gain,false,false,target};
     std::vector<std::pair<mrs::Id,mrs::Track::Mix>> mixes;
     for(std::size_t i=0;i<rows.size()&&i<current->tracks.size();++i)
         mixes.emplace_back(current->tracks[i].id,live::playbackMix(state,id,rows[i],nullptr,&levelOverride));
