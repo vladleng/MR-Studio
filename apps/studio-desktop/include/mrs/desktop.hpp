@@ -416,6 +416,11 @@ public:
     // it to the device callback at the next block boundary.
     std::shared_ptr<processing::PreparedGraph> prepare_insert_graph(
         std::optional<Id>,const std::vector<NativeInsert>&,bool explicitParameters=false);
+    // Live can prepare a saved instrument before its mixer track exists.
+    std::shared_ptr<processing::PreparedGraph> prepare_live_instrument_graph(
+        const std::vector<NativeInsert>&,bool explicitParameters);
+    std::optional<processing::ProcessConfig> live_instrument_graph_config() const;
+    std::uint64_t audio_device_generation() const { return audio_device_generation_; }
     bool stage_insert_graphs_live(
         const std::vector<std::pair<std::optional<Id>,std::shared_ptr<processing::PreparedGraph>>>&);
     enum class LiveInsertSwitchState {none,pending,applied,failed};
@@ -650,6 +655,7 @@ private:
     // Runtime source aliases preserve ProjectStore Undo while archives use Media/... paths.
     std::map<std::string,std::filesystem::path> owned_media_;
     std::optional<audio::DeviceConfig> device_config_;
+    std::uint64_t audio_device_generation_{};
     std::vector<int> default_inputs_;
     std::optional<audio::DeviceInfo> device_info_;
     void validate_hardware(const Project&, const audio::DeviceConfig&) const;

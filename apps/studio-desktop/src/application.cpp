@@ -1182,6 +1182,28 @@ bool Application::apply_insert_parameters_live(std::optional<Id> track,const std
                 "Prepared Sub-patch slot/order/class differs from its model");
     return runtime->second.graph->enqueue_parameters(desired,true);
 }
+namespace {
+std::shared_ptr<processing::PreparedGraph> prepare_insert_chain(
+    const std::vector<NativeInsert>& inserts,processing::ProcessConfig config,bool explicitParameters,
+    bool requireInstrument=false) {
+    if(inserts.empty())return {};
+    auto saved=std::make_shared<const processing::GraphState>(processing::insert_graph(inserts));
+#ifdef MRS_HAS_VST3
+    processing::ProcessorFactory factory=processing::hosted_factory;
+    if(requireInstrument) {
+        const auto first=saved->nodes.front().id;
+        factory=[first](const processing::NodeState& node) {
+            return node.id==first ? processing::vst3_instrument_factory(node) : processing::hosted_factory(node);
+        };
+    }
+#else
+    require(!requireInstrument,"VST3 hosting is unavailable");
+    processing::ProcessorFactory factory=processing::native_factory;
+#endif
+    return std::make_shared<processing::PreparedGraph>(
+        processing::GraphSnapshot{saved,0,false,false},config,std::move(factory),explicitParameters);
+}
+}
 std::shared_ptr<processing::PreparedGraph> Application::prepare_insert_graph(
     std::optional<Id> track,const std::vector<NativeInsert>& inserts,bool explicitParameters) {
     require(device_&&device_config_,"Connect audio before preparing a Live Patch");
@@ -1190,18 +1212,21 @@ std::shared_ptr<processing::PreparedGraph> Application::prepare_insert_graph(
     const auto block=device_config_->buffer_frames;
     const bool instrument=track&&std::any_of(project->tracks.begin(),project->tracks.end(),
         [&](const auto& row){return row.id==*track&&row.kind==TrackKind::instrument;});
-    if(inserts.empty())return {};
-    auto saved=std::make_shared<const processing::GraphState>(processing::insert_graph(inserts));
-    return std::make_shared<processing::PreparedGraph>(
-        processing::GraphSnapshot{saved,0,false,false},
-        processing::ProcessConfig{project->sample_rate,channels,block,block,instrument}
-#ifdef MRS_HAS_VST3
-        ,processing::hosted_factory
-#else
-        ,processing::native_factory
-#endif
-        ,explicitParameters
-    );
+    return prepare_insert_chain(inserts,{project->sample_rate,channels,block,block,instrument},explicitParameters);
+}
+std::optional<processing::ProcessConfig> Application::live_instrument_graph_config() const {
+    if(!device_config_||audio_name_=="Offline clock (no sound)")return {};
+    const auto& config=*device_config_;
+    return processing::ProcessConfig{config.sample_rate,
+        static_cast<std::uint32_t>(config.outputs.size()),config.buffer_frames,config.buffer_frames,true};
+}
+std::shared_ptr<processing::PreparedGraph> Application::prepare_live_instrument_graph(
+    const std::vector<NativeInsert>& inserts,bool explicitParameters) {
+    const auto config=live_instrument_graph_config();
+    require(config.has_value(),"Connect audio before preparing a Live instrument");
+    require(!inserts.empty()&&inserts.front().kind==InsertKind::vst3,
+            "The first Live instrument slot requires a VST3 instrument");
+    return prepare_insert_chain(inserts,*config,explicitParameters,true);
 }
 bool Application::stage_insert_graphs_live(
     const std::vector<std::pair<std::optional<Id>,std::shared_ptr<processing::PreparedGraph>>>& requests) {
@@ -3678,6 +3703,7 @@ void Application::connect(std::unique_ptr<audio::IAudioDevice> device, audio::De
 }
 void Application::disconnect() {
     require_not_recording();
+    ++audio_device_generation_;
     midi_inputs_.reset();midi_route_revision_=~std::uint64_t{};instrument_errors_.clear();
     if (device_) { device_->close(); device_.reset(); }
     external_midi_->panic();if(midi_outputs_)midi_outputs_->routes({});

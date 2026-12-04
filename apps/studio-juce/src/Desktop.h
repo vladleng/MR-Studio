@@ -301,6 +301,21 @@ public:
     std::map<juce::String,LivePreparedPatchGraph> liveLookaheadPatchGraphs;
     std::map<juce::String,juce::String> livePatchPrepareErrors;
     juce::String livePatchScheduleItem;
+    // Own inactive instrument graphs for the open show's active setlist.
+    // Preparation and retirement run on the control thread, outside handoff.
+    void syncLiveInstrumentPool();
+    struct PreparedLiveInstrument {
+        std::vector<mrs::NativeInsert> inserts;
+        bool explicitParameters{};
+        std::shared_ptr<mrs::processing::PreparedGraph> graph;
+        juce::String error;
+    };
+    std::map<live::InstrumentPatchReference,std::shared_ptr<PreparedLiveInstrument>> liveInstrumentPool;
+    std::vector<std::shared_ptr<PreparedLiveInstrument>> liveInstrumentWarmup;
+    std::optional<std::pair<std::uint64_t,std::uint64_t>> liveInstrumentPoolRevision;
+    std::optional<mrs::processing::ProcessConfig> liveInstrumentPoolConfig;
+    std::uint64_t liveInstrumentDeviceGeneration{};
+    bool liveInstrumentPreparing{};
     bool livePlaybackReady() const;
     bool liveTransportReady() const;
     juce::String livePlaybackItem, livePlaybackFile, livePlaybackMixKey, livePlaybackRegionsKey, livePlaybackError, liveMusicalKey;

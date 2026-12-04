@@ -2171,6 +2171,129 @@ void liveChannelReorderSmoke(const juce::File& fixture) {
               "#309 rejects a stem drop outside its owning Playback group");
 }
 } // namespace
+#ifdef MRS_HAS_VST3
+static void liveInstrumentPoolSmoke(const juce::File& folder) {
+    const auto fixture=juce::SystemStats::getEnvironmentVariable("MRS_LIVE_TEST_VST3",{});
+    if(fixture.isEmpty())return;
+    const auto module=folder.getChildFile("pool-instrument.vst3");
+    liveCheck(juce::File(fixture).copyFileTo(module),"Copy hosted instrument fixture");
+    const auto plugins=mrs::processing::probe_vst3(module.getFullPathName().toStdString());
+    liveCheck(!plugins.empty(),"Probe hosted instrument fixture");
+    mrs::NativeInsert instrument;
+    instrument.id={"pool-instrument"};
+    instrument.kind=mrs::InsertKind::vst3;
+    instrument.plugin_path=plugins.front().path;
+    instrument.class_id=plugins.front().class_id;
+    instrument.plugin_name=plugins.front().name;
+    const auto withSound=[&](float gain) {
+        auto result=instrument;
+        std::vector<std::byte> bytes(sizeof(gain));
+        std::memcpy(bytes.data(),&gain,sizeof(gain));
+        result.component_state=result.controller_state=mrs::SharedBytes(std::move(bytes));
+        return result;
+    };
+    Desktop host(true,false,true);
+    juce::String channel,itemA,itemB,patchA,alias,patchB,unused,missing,subB;
+    host.editLiveInterface("Pool fixture",[&](auto& state) {
+        channel=live::addChannel(state,"Instrument","Pool synth");
+        itemA=live::addItem(state,"Pool A");
+        itemB=live::addItem(state,"Pool B");
+        const auto browserOnly=live::addItem(state,"Pool Browser only");
+        auto& row=live::require(state,"channels",channel);
+        patchA=live::addChannelPatch(state,row,{withSound(.25f)},"A","blue");
+        alias=live::addChannelPatch(state,row,{withSound(.25f)},"Alias","blue");
+        patchB=live::addChannelPatch(state,row,{withSound(.75f)},"B","blue");
+        unused=live::addChannelPatch(state,row,{withSound(.4f)},"Unused","blue");
+        auto absent=withSound(.6f);
+        absent.plugin_path=folder.getChildFile("missing-instrument.vst3").getFullPathName().toStdString();
+        missing=live::addChannelPatch(state,row,{absent},"Missing","blue");
+        subB=live::createDefaultSubPatch(live::require(row,"patches",patchB),"blue");
+        const auto assign=[&](const juce::String& item,const juce::String& patch,
+                              double start,const juce::String& sub={}) {
+            for(auto& track:live::array(live::require(state,"items",item),"tracks")) {
+                if(track["channelId"].toString()!=channel)continue;
+                auto block=live::blockSpan(start,2.);
+                if(sub.isNotEmpty())block=live::fullDefaultSubPatchSpan(block,sub);
+                auto& spans=live::property(track,"spans");
+                live::put(spans,juce::Identifier(patch),block);
+                live::array(track,"patchOrder").add(patch);
+            }
+        };
+        assign(itemA,patchA,0.);
+        assign(itemA,alias,2.);
+        assign(itemB,patchB,0.,subB);
+        assign(itemB,missing,2.);
+        assign(browserOnly,unused,0.);
+        live::insertEntry(state,itemA);
+        live::insertEntry(state,itemB);
+        live::insertEntry(state,itemA);
+    });
+    const auto connect=[&](std::uint32_t block) {
+        host.app.connect(std::make_unique<LivePlaybackTestDevice>(),{0,48000,block,{}, {0,1},1});
+    };
+    connect(128);
+    const auto counts=std::pair{LivePlaybackTestDevice::starts,LivePlaybackTestDevice::stops};
+    const auto saved=live::canonical(host.liveDocument->interfaceState);
+    const auto model=host.app.services().projects->state().project;
+    const auto warm=[&] {
+        for(int tick=0;tick<5;++tick)host.syncLiveInstrumentPool();
+    };
+    const auto graph=[&](const juce::String& patch,const juce::String& sub={}) {
+        return host.liveInstrumentPool.at({channel,patch,sub})->graph;
+    };
+    warm();
+    const auto a=graph(patchA),b=graph(patchB,subB);
+    liveCheck(a&&b&&a==graph(alias)&&a!=b&&a->config().instrument,
+              "Instrument pool shares identical sounds and keeps distinct vendor states apart");
+    const auto value=[&](const auto& graph) {
+        const auto parameters=graph->parameter_infos(instrument.id);
+        const auto gain=std::find_if(parameters.begin(),parameters.end(),
+                                    [](const auto& parameter){return parameter.id==100;});
+        liveCheck(gain!=parameters.end(),"Prepared instrument exposes the fixture parameter");
+        return gain->initial;
+    };
+    liveCheck(value(a)==.25f&&value(b)==.75f,"Each prepared VSTi restored its own vendor state");
+    liveCheck(host.liveInstrumentPool.size()==4&&!graph(missing)&&
+              host.liveInstrumentPool.at({channel,missing,{}})->error.isNotEmpty(),
+              "Pool prepares only setlist references and retains missing-plugin failures");
+    liveCheck(host.project()->tracks.empty()&&host.app.services().projects->state().project==model&&
+              live::canonical(host.liveDocument->interfaceState)==saved&&
+              counts==std::pair{LivePlaybackTestDevice::starts,LivePlaybackTestDevice::stops},
+              "Pool warmup leaves Core tracks, transport device and show untouched");
+
+    // Selection/transport do not own the warmed state. An edit does invalidate
+    // the changed sound, while unrelated aliases retain their graph identity.
+    live::put(host.liveDocument->interfaceState,"currentItem",itemB);
+    ++host.liveUiRevision;
+    host.app.play();
+    std::array<float,256> output{};
+    host.app.engine()->process(nullptr,output.data(),128);
+    warm();
+    host.app.stop();
+    host.app.engine()->process(nullptr,output.data(),128);
+    warm();
+    liveCheck(graph(patchA)==a&&graph(patchB,subB)==b,
+              "Prepared instruments survive Play, Stop and Item selection");
+    host.editLiveInterface("Change prepared state",[&](auto& state) {
+        auto& patch=live::require(live::require(state,"channels",channel),"patches",patchB);
+        live::put(patch,"inserts",live::encodeLivePatchInserts(state,{withSound(.8f)}));
+    });
+    warm();
+    const auto edited=graph(patchB,subB);
+    liveCheck(graph(patchA)==a&&edited&&edited!=b&&value(edited)==.8f,
+              "Updating opaque state replaces only the changed sound");
+    host.undoLiveInterface(false);
+    warm();
+    const auto restored=graph(patchB,subB);
+    liveCheck(graph(patchA)==a&&restored&&restored!=edited&&value(restored)==.75f,
+              "Undo reconciles retained instruments with the restored state");
+    connect(256);
+    warm();
+    liveCheck(graph(patchA)&&graph(patchA)!=a&&graph(patchA)->config().max_block==256,
+              "Audio reconnect invalidates prepared instruments");
+}
+#endif
+
 void liveInterfaceSmoke(const juce::File &fixture) {
     live::test::playbackViews();
     live::test::timelineEditing();
@@ -3050,6 +3173,7 @@ void liveInterfaceSmoke(const juce::File &fixture) {
     }
 #ifdef MRS_HAS_VST3
     if(juce::SystemStats::getEnvironmentVariable("MRS_LIVE_TEST_VST3",{}).isNotEmpty()) {
+        liveInstrumentPoolSmoke(folder);
         Desktop runtimePilot(true,false,true);runtimePilot.importLiveShow(fixture);
         const auto runtimeChannel=runtimePilot.liveDocument->interfaceState["channels"][1]["id"].toString();
         juce::String runtimeOther;

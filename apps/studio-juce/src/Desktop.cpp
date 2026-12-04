@@ -1640,6 +1640,7 @@ void Desktop::timerCallback(){
         mrs::diagnostics::event("processing_recovered count="+std::to_string(recovered));
     }
     syncLivePlayback();pollLivePreflightJobs();
+    syncLiveInstrumentPool();
 #if defined(MRS_PROJECT_IMPORT_UI)
     pollProjectImportPreview();pollProjectImportCreate();
 #endif

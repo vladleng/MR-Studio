@@ -922,6 +922,10 @@ void Desktop::prepareLiveInterface(bool saved) {
     liveBrowserItem.clear();
     liveChannelTracks.clear(); // Previous Core project replaced.
     liveLoadedPatches.clear(); // Authoring sound identity is not a saved Patch.
+    resetLivePatchSchedule();
+    liveInstrumentWarmup.clear();
+    liveInstrumentPool.clear();
+    liveInstrumentPoolRevision.reset();
     liveAutoMonitorError.clear();
     app.stop_library_preview();
     livePlaybackStore.reset();
@@ -3481,6 +3485,83 @@ void Desktop::syncLivePlayback() {
         liveEmptyRevision = std::pair{app.services().projects->state().revision, app.graphs()->state().revision};
     syncLivePatchSchedule();
     syncLivePreload();
+}
+void Desktop::syncLiveInstrumentPool() {
+    // Hosted processors are created/retired on the same thread as the other
+    // Live insert graphs. A vendor may pump window messages during loading.
+    if(liveInstrumentPreparing)return;
+    const juce::ScopedValueSetter<bool> preparing(liveInstrumentPreparing,true);
+    const auto config=liveDocument&&liveDocument->projects.empty()
+        ? app.live_instrument_graph_config() : std::nullopt;
+    const auto device=app.audio_device_generation();
+    if(config!=liveInstrumentPoolConfig||device!=liveInstrumentDeviceGeneration) {
+        liveInstrumentWarmup.clear();
+        liveInstrumentPool.clear();
+        liveInstrumentPoolRevision.reset();
+        liveInstrumentPoolConfig=config;
+        liveInstrumentDeviceGeneration=device;
+    }
+    if(!config||app.recording()||livePlaybackLoading||livePendingItem.isNotEmpty())return;
+    mrs::audio::RealtimeState head;
+    if(!app.engine()->try_state(head)||head.playback!=mrs::PlaybackState::stopped||!app.audio_running())return;
+
+    const auto revision=std::pair{liveUiRevision,liveEdits.mutation};
+    if(liveInstrumentPoolRevision!=revision) {
+        const auto& state=liveDocument->interfaceState;
+        decltype(liveInstrumentPool) next;
+        std::map<juce::String,std::vector<std::shared_ptr<PreparedLiveInstrument>>> sounds;
+        for(const auto& [ref,sound]:liveInstrumentPool)
+            if(!sound->inserts.empty())
+                sounds[ref.channelId].push_back(sound);
+        std::vector<std::shared_ptr<PreparedLiveInstrument>> warmup;
+        std::set<PreparedLiveInstrument*> queued;
+        for(const auto& ref:live::setlistInstrumentPatches(state)) {
+            auto sound=std::make_shared<PreparedLiveInstrument>();
+            const auto patch=live::find(live::find(state,"channels",ref.channelId),"patches",ref.patchId);
+            const auto sub=ref.subPatchId.isEmpty()?juce::var{}:live::find(patch,"subPatches",ref.subPatchId);
+            try {
+                if(ref.subPatchId.isNotEmpty()&&!sub.isObject())
+                    throw std::runtime_error("Timeline references a missing Sub-patch");
+                auto inserts=live::completeLiveSubPatchInserts(state,patch,sub);
+                if(inserts.empty()||inserts.front().kind!=mrs::InsertKind::vst3)
+                    throw std::runtime_error("The first Live instrument slot requires a VST3 instrument");
+                const bool explicitParameters=sub["overrides"].isArray()&&sub["overrides"].size()>0;
+                auto& known=sounds[ref.channelId];
+                const auto equivalent=std::find_if(known.begin(),known.end(),[&](const auto& saved) {
+                    return saved->explicitParameters==explicitParameters&&saved->inserts==inserts;
+                });
+                if(equivalent!=known.end())sound=*equivalent;
+                else {
+                    sound->inserts=std::move(inserts);
+                    sound->explicitParameters=explicitParameters;
+                    known.push_back(sound);
+                }
+                if(!sound->graph&&sound->error.isEmpty()&&queued.insert(sound.get()).second)
+                    warmup.push_back(sound);
+            } catch(const std::exception& error) {
+                sound->error=juce::String::fromUTF8(error.what());
+            }
+            next.emplace(ref,std::move(sound));
+        }
+        // Retiring one reference must leave a shared sound alive if another
+        // block still needs it. Preparation order follows the setlist.
+        liveInstrumentPool.swap(next);
+        std::reverse(warmup.begin(),warmup.end());
+        liveInstrumentWarmup.swap(warmup);
+        liveInstrumentPoolRevision=revision;
+    }
+    if(liveInstrumentWarmup.empty())return;
+    auto sound=std::move(liveInstrumentWarmup.back());
+    liveInstrumentWarmup.pop_back();
+    try {
+        auto graph=app.prepare_live_instrument_graph(sound->inserts,sound->explicitParameters);
+        // Hosted VST3 graphs report live_safe=false. That report is not a
+        // preparation failure; routing and handoff eligibility are separate.
+        if(!graph)throw std::runtime_error("The prepared instrument is unavailable");
+        sound->graph=std::move(graph);
+    } catch(const std::exception& error) {
+        sound->error=juce::String::fromUTF8(error.what());
+    }
 }
 void Desktop::resetLivePatchSchedule() {
     liveScheduledPatches.clear();
