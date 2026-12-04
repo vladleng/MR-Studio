@@ -12,6 +12,7 @@ class MidiClipPanel final : public juce::Component {
 public:
     MidiClipPanel(Desktop& d,mrs::Id clip):owner(d),id(std::move(clip)),roll(d,id),controllerLane(d,id){
         setLookAndFeel(&owner.theme);setName("Piano roll");
+        getProperties().set("mrs-midi-editor",true);
         velocityHeight=owner.view.midiVelocityHeight;laneHeight=owner.view.midiControllerHeight;
         for(auto* b:{&drumMode,&drumMap,&expand,&collapse})b->setVisible(false);
         addAndMakeVisible(controllerLane);controllerLane.setComponentID("embedded-controllers");controllerLane.setEmbedded();controllerLane.setVisible(owner.view.controllersOpen);
@@ -40,6 +41,14 @@ public:
             roll.mouseWheelMove(anchored,w);
         };
         addAndMakeVisible(sideViewport);sideViewport.setViewedComponent(&sideBody,false);sideViewport.setScrollBarsShown(true,false);
+        if(!owner.standaloneLive){
+            addChildComponent(musicalLanes);musicalLanes.setComponentID("midi-musical-lanes");musicalLanes.setInterceptsMouseClicks(false,false);
+            for(auto* b:{&showSections,&showChords}){sideBody.addAndMakeVisible(*b);b->getProperties().set("channelFont",true);b->setWantsKeyboardFocus(false);}
+            showSections.setComponentID("midi-show-sections");showSections.setTitle("Show Sections");showSections.setTooltip("Show or hide Sections");
+            showChords.setComponentID("midi-show-chord-track");showChords.setTitle("Show Chord Track");showChords.setTooltip("Show or hide Chord Track");
+            showSections.onClick=[this]{owner.view.midiShowSections=!owner.view.midiShowSections;updateMusicalLanes();owner.syncMidiEditorTools();owner.saveSettings();};
+            showChords.onClick=[this]{owner.view.midiShowChords=!owner.view.midiShowChords;updateMusicalLanes();owner.syncMidiEditorTools();owner.saveSettings();};
+        }
         addAndMakeVisible(viewport);viewport.setViewedComponent(&roll,false);viewport.setScrollBarsShown(true,true);
         controllerLane.toFront(false);addAndMakeVisible(divider);addAndMakeVisible(blockDivider);
         for(std::size_t i=0;i<quickCC.size();++i){auto& b=quickCC[i];const int cc=ccNumbers[i];divider.addAndMakeVisible(b);b.setButtonText("CC"+juce::String(cc));b.setTitle("Show controller "+juce::String(cc)+" lane");b.setComponentID("controller-cc"+juce::String(cc));b.getProperties().set("channelFont",true);b.onClick=[this,cc]{roll.cancel();controllerLane.selectCC(cc);};}
@@ -131,11 +140,13 @@ public:
         selector.setVisible(showDetails);for(auto& l:labels)l.setVisible(showDetails);
         for(auto& f:fields)f.setVisible(showDetails);
         for(auto* b:{&add,&apply,&remove})b->setVisible(showDetails);hint.setVisible(showDetails);
-        int y=178+drumTools;selector.setBounds(6,y,w,24);y+=28;
+        const int musicalTools=owner.standaloneLive?0:28;
+        if(musicalTools){showSections.setBounds(6,174+drumTools,half,24);showChords.setBounds(10+half,174+drumTools,half,24);}
+        int y=178+drumTools+musicalTools;selector.setBounds(6,y,w,24);y+=28;
         for(std::size_t i=0;i<fields.size();++i){labels[i].setBounds(6,y,76,24);fields[i].setBounds(82,y,w-76,24);y+=28;}
         add.setBounds(6,y,w,24);apply.setBounds(6,y+28,half,24);remove.setBounds(10+half,y+28,half,24);
         hint.setBounds(6,y+56,w,58);hint.setTooltip(hint.getText());
-        if(!showDetails)y=178+drumTools;else y+=118;
+        if(!showDetails)y=178+drumTools+musicalTools;else y+=118;
         auto& form=controllerLane.controlsContent();form.setVisible(controllerLane.isVisible());
         controllerLane.layoutControls(width);form.setTopLeftPosition(0,y);
         sideBody.setSize(width,juce::jmax(getHeight(),y+(form.isVisible()?form.getHeight():0)));
@@ -290,6 +301,7 @@ private:
     // One project grid for both Piano Roll and Drum Grid; Live retains its prior preference path.
     void syncToolbarPreferences(){
         follow.setToggleState(owner.view.midiFollowPlayhead,juce::dontSendNotification);
+        updateMusicalLanes();
         syncNoteColors();
         const auto spec=noteGridFromView();const bool enabled=gridSnapEnabled();
         if(roll.gridSpec!=spec||roll.snapGrid!=enabled){
@@ -455,8 +467,62 @@ private:
         void apply(int h) { if(total) owner.setBlockHeight(h); else owner.setLaneHeight(h); }
     } divider{*this},blockDivider{*this,true};
     void updateQuickCC(){for(std::size_t i=0;i<quickCC.size();++i)quickCC[i].setToggleState(controllerLane.displayedCC()==ccNumbers[i],juce::dontSendNotification);}
-    static constexpr int rollTop=36,dividerHeight=22,maxRowHeight=48,quantizePanelHeight=80;
-    int editorRollTop() const{return rollTop+(quantizePanel.isVisible()&&!owner.standaloneLive?quantizePanelHeight:0);}
+    static constexpr int rollTop=36,dividerHeight=22,maxRowHeight=48,quantizePanelHeight=80,musicalLaneHeight=22;
+    juce::TextButton showSections{"Sections"},showChords{"Chords"};
+    bool sectionsVisible() const{return !owner.standaloneLive&&owner.view.midiShowSections;}
+    bool chordsVisible() const{return !owner.standaloneLive&&owner.view.midiShowChords;}
+    int musicalHeaderHeight() const{return musicalLaneHeight*(static_cast<int>(sectionsVisible())+static_cast<int>(chordsVisible()));}
+    int musicalHeaderTop() const{return rollTop+(quantizePanel.isVisible()&&!owner.standaloneLive?quantizePanelHeight:0);}
+    int editorRollTop() const{return musicalHeaderTop()+musicalHeaderHeight();}
+    void updateMusicalLanes(){
+        if(owner.standaloneLive)return;
+        const bool changed=showSections.getToggleState()!=sectionsVisible()||showChords.getToggleState()!=chordsVisible();
+        showSections.setToggleState(sectionsVisible(),juce::dontSendNotification);
+        showChords.setToggleState(chordsVisible(),juce::dontSendNotification);
+        musicalLanes.setVisible(musicalHeaderHeight()>0);
+        if(changed)resized();
+        musicalLanes.repaint();
+    }
+    // Read-only project-tick projection, fixed above the vertically scrolling roll.
+    // The note ruler, note hit testing and controller coordinates remain unchanged.
+    struct MusicalLanes final:juce::Component{
+        MidiClipPanel& editor;
+        explicit MusicalLanes(MidiClipPanel& e):editor(e){}
+        juce::Rectangle<float> span(mrs::Tick start,mrs::Tick end,int row) const{
+            const auto xAt=[&](mrs::Tick t){return editor.roll.railWidth()+static_cast<float>(static_cast<double>(t)/mrs::ppq)*editor.roll.beatWidth-editor.viewport.getViewPositionX();};
+            const float x=xAt(start);
+            return {x,static_cast<float>(row)+1.f,std::max(1.f,xAt(end)-x),static_cast<float>(musicalLaneHeight-2)};
+        }
+        void paint(juce::Graphics& g) override{
+            g.fillAll(juce::Colour(surface));
+            const auto p=editor.owner.project();
+            const int rail=editor.roll.railWidth(),right=std::min(getWidth(),editor.viewport.getViewWidth());
+            g.setFont(Theme::channelFont());
+            const auto lane=[&](int row,const juce::String& title,const auto& items,auto name,auto colour){
+                g.setColour(juce::Colour(panel));g.fillRect(0,row,getWidth(),musicalLaneHeight);
+                g.setColour(juce::Colour(outline));g.drawHorizontalLine(row+musicalLaneHeight-1,0.f,static_cast<float>(getWidth()));
+                g.setColour(juce::Colours::lightgrey);g.drawText(title,2,row,std::max(0,rail-4),musicalLaneHeight,juce::Justification::centredLeft,true);
+                if(right<=rail)return;
+                const juce::Rectangle<int> plot{rail,row,right-rail,musicalLaneHeight};
+                g.saveState();g.reduceClipRegion(plot);
+                for(const auto& item:items){
+                    const auto rect=span(item.start,item.end,row).getIntersection(plot.toFloat());
+                    if(rect.isEmpty())continue;
+                    const auto rgb=colour(item);const auto ink=juce::Colour(0xff000000u|(rgb&0xffffffu));
+                    g.setColour(ink.withAlpha(clipFillAlpha));g.fillRect(rect);
+                    g.setColour(juce::Colour(outline));g.drawRect(rect,.5f);
+                    if(rect.getWidth()>8.f){g.setColour(ObjectPalette::ink(rgb&0xffffffu,clipFillAlpha,arrangementCanvas));g.drawText(name(item),rect.toNearestInt().reduced(3,0),juce::Justification::centredLeft,true);}
+                }
+                g.restoreState();
+            };
+            int row=0;
+            if(editor.sectionsVisible()){
+                lane(row,rail>80?"Sections":"Sec.",p->sections,[](const auto& s){return juce::String::fromUTF8(s.name.c_str());},[](const auto& s){return s.color;});
+                row+=musicalLaneHeight;
+            }
+            if(editor.chordsVisible())lane(row,rail>80?"Chord Track":"Chord",p->chords,[](const auto& c){return juce::String::fromUTF8(c.symbol.c_str());},[](const auto& c){return c.color.value_or(0x414c58u);});
+        }
+    } musicalLanes{*this};
     int clampLaneHeight(int height) const{
         // Keep room for the ruler, a full pitch row even at maximum zoom, and the scrollbar.
         const int minRollHeight=PianoRoll::ruler+maxRowHeight+viewport.getScrollBarThickness();
@@ -491,6 +557,7 @@ private:
         const bool showLane=controllerLane.isVisible(), showVelocity=velocity.isVisible();
         lastRollExtent={roll.getWidth(),roll.getHeight()};
         divider.setVisible(showLane); blockDivider.setVisible(showVelocity);
+        musicalLanes.setBounds(x,musicalHeaderTop(),width,musicalHeaderHeight());
         const int top=editorRollTop();juce::Rectangle<int> rollArea{x,top,width,juce::jmax(0,getHeight()-top)};
         const int capacity=blockCapacity();
         const int ccHeight=showLane?(showVelocity?std::min(laneHeight,std::max(0,capacity-minVelocityHeight)):clampLaneHeight(laneHeight)):0;
@@ -515,7 +582,7 @@ private:
     juce::TextButton fullScreen{"Full screen"},zoomIn{"Zoom +"},zoomOut{"Zoom -"},copy{"Copy"},paste{"Paste"},selectAll{"Select all"},musical{"Musical edit..."},controllers{"Controllers"},attach{"Attach"},details{"Note details"};
     void deferFullScreen(){juce::Component::SafePointer<MidiClipPanel> safe(this);juce::MessageManager::callAsync([safe]{if(!safe)return;safe->roll.cancel();safe->controllerLane.cancelGesture();if(!safe->fullScreenActive){safe->returnAttached=static_cast<bool>(safe->getProperties()["mrs-attached"]);if(safe->returnAttached){safe->owner.attachClipEditor(safe,safe->id,false,false);safe->owner.view.editorAttached=true;}if(auto* w=safe->findParentComponentOfClass<EditorWindow>()){safe->fullScreenActive=true;w->onClose=[safe]{if(!safe)return;if(safe->fullScreenActive){if(auto* host=safe->findParentComponentOfClass<EditorWindow>())host->setFullScreen(false);safe->fullScreenActive=false;if(safe->returnAttached){safe->owner.attachClipEditor(safe,safe->id,true,false);safe->setVisible(false);}safe->resized();}safe->owner.setWorkspace(mrs::desktop::Workspace::arrange);};w->setFullScreen(true);safe->resized();}}else{if(auto* w=safe->findParentComponentOfClass<EditorWindow>())w->setFullScreen(false);safe->fullScreenActive=false;if(safe->returnAttached)safe->owner.attachClipEditor(safe,safe->id,true,false);safe->resized();}});}
     void deferAttach(){juce::Component::SafePointer<MidiClipPanel> safe(this);juce::MessageManager::callAsync([safe]{if(safe){safe->roll.cancel();safe->controllerLane.cancelGesture();if(safe->fullScreenActive){if(auto* w=safe->findParentComponentOfClass<EditorWindow>())w->setFullScreen(false);safe->fullScreenActive=false;}safe->owner.attachClipEditor(safe,safe->id,!static_cast<bool>(safe->getProperties()["mrs-attached"]));}});}
-    void alignControllers(){if(viewport.getWidth()<=0)return;controllerLane.setTimeView(roll.clip.source_offset-roll.clip.start+static_cast<double>(viewport.getViewPositionX())/roll.beatWidth*mrs::ppq,juce::jmax(1,viewport.getWidth()-roll.railWidth()-ControllerPanel::timeViewRightInset)/roll.beatWidth*mrs::ppq,roll.railWidth());}
+    void alignControllers(){if(musicalLanes.isVisible())musicalLanes.repaint();if(viewport.getWidth()<=0)return;controllerLane.setTimeView(roll.clip.source_offset-roll.clip.start+static_cast<double>(viewport.getViewPositionX())/roll.beatWidth*mrs::ppq,juce::jmax(1,viewport.getWidth()-roll.railWidth()-ControllerPanel::timeViewRightInset)/roll.beatWidth*mrs::ppq,roll.railWidth());}
     void wheel(float delta,juce::ModifierKeys mods,float x,float y){roll.cancel();const auto vx=viewport.getViewPositionX(),vy=viewport.getViewPositionY();if(mods.isCtrlDown()){if(mods.isShiftDown()){const float before=roll.beatWidth;roll.beatWidth=juce::jlimit(24.f,384.f,before*std::pow(1.25f,delta*4));roll.sync();viewport.setViewPosition(juce::jmax(0,static_cast<int>((x-roll.railWidth())*roll.beatWidth/before-(x-vx-roll.railWidth()))),vy);}else{const float before=roll.rowHeight;roll.rowHeight=juce::jlimit(8.f,static_cast<float>(maxRowHeight),before+std::round(delta*24));roll.sync();viewport.setViewPosition(vx,juce::jmax(0,static_cast<int>((y-PianoRoll::ruler)*roll.rowHeight/before-(y-vy-PianoRoll::ruler))));}}else if(mods.isShiftDown())viewport.setViewPosition(juce::jmax(0,vx-static_cast<int>(delta*160)),vy);else viewport.setViewPosition(vx,juce::jmax(0,vy-static_cast<int>(delta*128)));alignControllers();}
     void zoom(float factor){const auto x=viewport.getViewPositionX();roll.cancel();roll.beatWidth=juce::jlimit(24.f,384.f,roll.beatWidth*factor);roll.sync();viewport.setViewPosition(static_cast<int>(x*factor),viewport.getViewPositionY());alignControllers();}
     juce::ComboBox selector;
@@ -758,6 +825,56 @@ void noteGridSmoke(){
         d.spaceKey(false);editor.playheadMode.onClick();
     }
     editor.setDrumMode(false);d.app.disconnect();
+    // #469: UI-only lane preferences and global tick alignment, in both modes.
+    d.app.set_meters(d.project()->time,{{1,4,4},{2,3,4}});
+    d.app.add_section("Verse",2*mrs::ppq,6*mrs::ppq,0x526d80);
+    d.app.add_chord("Cmaj7",2*mrs::ppq,4*mrs::ppq);
+    {
+        const auto revision=d.app.services().projects->state().revision;
+        for(bool drums:{false,true}){
+            editor.setDrumMode(drums,false);
+            for(bool sections:{false,true})for(bool chords:{false,true}){
+                if(d.view.midiShowSections!=sections)editor.showSections.onClick();
+                if(d.view.midiShowChords!=chords)editor.showChords.onClick();
+                const auto saved=ViewSettings::decode(d.view.encode());
+                const int height=MidiClipPanel::musicalLaneHeight*(static_cast<int>(sections)+static_cast<int>(chords));
+                check(saved.midiShowSections==sections&&saved.midiShowChords==chords,"#469 independent persisted lane visibility");
+                check(editor.musicalLanes.isVisible()==(height>0)&&editor.musicalLanes.getHeight()==height&&editor.viewport.getY()==editor.musicalHeaderTop()+height,"#469 hidden lanes release all height");
+                editor.viewport.setViewPosition(40,0);
+                for(float zoom:{96.f,144.f}){
+                    roll.beatWidth=zoom;roll.sync();
+                    const auto r=editor.musicalLanes.span(2*mrs::ppq,4*mrs::ppq,0);
+                    check(std::abs(r.getX()-(roll.railWidth()+2.f*zoom-editor.viewport.getViewPositionX()))<.01f&&std::abs(r.getWidth()-2.f*zoom)<.01f,"#469 lane geometry uses the same global ticks, rail, scroll and zoom");
+                }
+            }
+        }
+        check(d.app.services().projects->state().revision==revision,"#469 lane preferences and mode projection do not mutate project");
+        editor.setDrumMode(false,false);
+        editor.viewport.setViewPosition(40,0);
+        const auto chordRect=editor.musicalLanes.span(2*mrs::ppq,4*mrs::ppq,MidiClipPanel::musicalLaneHeight);
+        const auto point=chordRect.getCentre().toInt();
+        const auto renderLane=[&]{return editor.musicalLanes.createComponentSnapshot(editor.musicalLanes.getLocalBounds(),true,1.f,juce::SoftwareImageType{});};
+        const auto painted=renderLane().getPixelAt(point.x,point.y);
+        check(d.app.undo(),"#469 Undo chord");roll.sync();
+        const auto empty=renderLane().getPixelAt(point.x,point.y);
+        check(painted!=empty,"#469 chord paint follows current project after Undo");
+        check(d.app.redo(),"#469 Redo chord");roll.sync();
+        check(renderLane().getPixelAt(point.x,point.y)==painted,"#469 chord paint restored by Redo");
+        { MidiClipPanel reopened(d,clip);check(reopened.showSections.getToggleState()&&reopened.showChords.getToggleState(),"#469 reopened editor preserves lane visibility"); }
+        editor.showSections.onClick();editor.showChords.onClick();
+        roll.beatWidth=96.f;roll.sync();
+    }
+    // Exercise the existing dock divider, not a second maximize mode.
+    d.setSize(1600,1000);d.view.editorAttached=true;d.openClipEditor(clip);
+    auto* attached=d.dockedEditor.get();
+    check(attached!=nullptr,"#469 MIDI editor attached");
+    d.resizeMixer(10000);
+    check(d.arrangeArea.getHeight()==0&&d.mixerDivider.getY()==d.arrangeArea.getY()&&d.dockedEditor.get()==attached,"#469 existing divider reaches the top of Arrange");
+    d.setSize(1600,800);
+    check(d.arrangeArea.getHeight()==0&&d.dockedEditor.get()==attached,"#469 shrinking window clamps the dock to available height");
+    d.resizeMixer(500);
+    check(d.arrangeArea.getHeight()>0&&d.dockedEditor.get()==attached,"#469 existing divider restores arrangement without replacing the editor");
+    d.closeEditors();
     const auto folder=juce::File::getCurrentWorkingDirectory();
     auto save=[&](juce::Component& component,const juce::String& name,float scale){
         auto stream=folder.getChildFile(name+"-"+juce::String(static_cast<int>(scale*100))+".png").createOutputStream();

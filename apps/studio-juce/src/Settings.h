@@ -43,6 +43,7 @@ struct ViewSettings {
     juce::String separationModel; // Stable catalogue ID; app preference, never project state
     bool noteClipColors{}, noteInstrumentColors{}; // Legacy/global standalone Live preference; Studio stores its mode per track.
     bool midiFollowPlayhead{},midiResumePlayback{true},midiQuantizeOpen{};
+    bool midiShowSections{},midiShowChords{}; // Studio UI preferences, not project data.
     int midiVelocityHeight{62}, midiControllerHeight{180};
     // Piano roll / drum grid snap grid: note value divisor, shape and swing
     // percentage. A view preference only; it never enters the project.
@@ -86,6 +87,7 @@ struct ViewSettings {
         object->setProperty("midiFollowPlayhead",midiFollowPlayhead);
         object->setProperty("midiResumePlayback",midiResumePlayback);
         object->setProperty("midiQuantizeOpen",midiQuantizeOpen);
+        object->setProperty("midiShowSections",midiShowSections);object->setProperty("midiShowChords",midiShowChords);
         object->setProperty("midiVelocityHeight",midiVelocityHeight); object->setProperty("midiControllerHeight",midiControllerHeight);
         object->setProperty("midiGridDivisor",midiGridDivisor); object->setProperty("midiGridShape",midiGridShape);
         object->setProperty("midiGridSwing",midiGridSwing); object->setProperty("midiGridSnap",midiGridSnap);
@@ -144,6 +146,8 @@ struct ViewSettings {
         if(value["midiFollowPlayhead"].isBool())result.midiFollowPlayhead=static_cast<bool>(value["midiFollowPlayhead"]);
         if(value["midiResumePlayback"].isBool())result.midiResumePlayback=static_cast<bool>(value["midiResumePlayback"]);
         if(value["midiQuantizeOpen"].isBool())result.midiQuantizeOpen=static_cast<bool>(value["midiQuantizeOpen"]);
+        if(value["midiShowSections"].isBool())result.midiShowSections=static_cast<bool>(value["midiShowSections"]);
+        if(value["midiShowChords"].isBool())result.midiShowChords=static_cast<bool>(value["midiShowChords"]);
         if(value["midiVelocityHeight"].isInt())result.midiVelocityHeight=juce::jlimit(24,8192,static_cast<int>(value["midiVelocityHeight"]));
         if(value["midiControllerHeight"].isInt())result.midiControllerHeight=juce::jlimit(1,8192,static_cast<int>(value["midiControllerHeight"]));
         if(value["midiGridDivisor"].isInt())result.midiGridDivisor=juce::jlimit(1,64,static_cast<int>(value["midiGridDivisor"]));
@@ -181,7 +185,7 @@ struct ViewSettings {
         if(value.hasProperty("channelInspector"))result.channelInspector=static_cast<bool>(value["channelInspector"]);
         if(value["channelInspectorWidth"].isInt())result.channelInspectorWidth=juce::jlimit(240,360,static_cast<int>(value["channelInspectorWidth"]));
         if(value.hasProperty("mixerHeight"))result.mixerHeight=juce::jlimit(260,2160,static_cast<int>(value["mixerHeight"]));
-        if(value.hasProperty("editorHeight"))result.editorHeight=juce::jlimit(500,1400,static_cast<int>(value["editorHeight"]));
+        if(value.hasProperty("editorHeight"))result.editorHeight=juce::jmax(500,static_cast<int>(value["editorHeight"]));
         auto scale=static_cast<double>(value["pixelsPerSecond"]);
         result.pixelsPerSecond=std::isfinite(scale)?juce::jlimit(.1,2400.,scale):30.;
         result.windowState=value["windowState"].toString().substring(0,1024);
