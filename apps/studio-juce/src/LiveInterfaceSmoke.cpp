@@ -3895,8 +3895,12 @@ void liveInterfaceSmoke(const juce::File &fixture) {
     auto *mixer = liveComponent(desktop, "live-mixer");
     liveCheck(mixer && mixer->isVisible(), "Mixer drawer opens independently of item Browser");
     const auto grid = layout.bounds("song.timeline", desktop.getWidth(), desktop.getHeight());
-    liveCheck(mixer->getX() == grid.getX() && mixer->getWidth() == grid.getWidth(),
-              "Mixer dock starts at the timeline grid and spans its width");
+    const auto headers = layout.bounds("track.channels", desktop.getWidth(), desktop.getHeight());
+    const auto* stripViewport = liveComponent(*mixer, "live-mixer-strips");
+    liveCheck(mixer->getX() == headers.getX() && mixer->getRight() == grid.getRight() &&
+                  stripViewport && mixer->getX() + stripViewport->getX() == grid.getX() &&
+                  stripViewport->getWidth() == grid.getWidth(),
+              "Mixer dock covers track headers, while channel strips start at the timeline grid");
     livePreview(desktop, "mixer");
     mixerToggle->onClick(); livePump();
     liveCheck(!mixer->isVisible(), "Repeated Mixer toggle closes drawer");
