@@ -206,7 +206,7 @@ class LiveMixer final : public juce::Component, public juce::DragAndDropTarget {
         rackWidth=juce::jmax(0,trackHeaderWidth);
         const auto dock=stripBounds.withLeft(stripBounds.getX()-rackWidth);
         setBounds(dock);
-        if(dock.getSize()==previous.getSize())resized();
+        if(dock.getWidth()==previous.getWidth()&&dock.getHeight()==previous.getHeight())resized();
     }
     void resized() override {
         auto available=getLocalBounds();
