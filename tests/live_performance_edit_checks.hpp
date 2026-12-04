@@ -13,7 +13,6 @@ inline void performanceModeEdits() {
     put(require(state,"items",item),"sections",juce::Array<juce::var>{section});
     map(performance(state),"modes").getDynamicObject()->removeProperty("mode-section");
     performance(state).getDynamicObject()->removeProperty("modes");
-    saveItem(state,item);const auto savedModes=itemMetadataDirtyState(state,item);
     const auto original=canonical(state);
     check(!performanceModePatch(state,item,item,mrs::PerformanceMode::normal),"Default Normal has no Undo transaction");
     for(const auto mode:{mrs::PerformanceMode::skip,mrs::PerformanceMode::stop,mrs::PerformanceMode::loop}){
@@ -21,20 +20,12 @@ inline void performanceModeEdits() {
         const auto next=patch->apply(state,true);const auto target=validatePerformanceModeChange(state,next);
         check(target.item==item&&target.target=="mode-section"&&target.effective&&itemPerformanceMode(next,"mode-section")==mode,
               "All Section modes have the same typed, owner-validated edit path");
-        check(savedModes.dirty(next,item)==itemDirty(next,item)&&savedModes.dirty(next,item),
-              "Existing cards detect local mode changes without rebuilding their opaque dirty baseline");
-        const auto cachedModes=savedModes.cachedModeMetadata;
-        const auto note=valuePatch(next,{"items",EditStep::id(item),"notes"},"Typing after a mode edit").apply(next,true);
-        (void)savedModes.dirty(note,item);
-        check(savedModes.cachedModeMetadata.getDynamicObject()==cachedModes.getDynamicObject(),
-              "Notes patches retain the cached Item-mode subset instead of rescanning all show modes");
         check(canonical(patch->apply(next,false))==original&&canonical(state)==original,
               "Mode Undo removes a newly created container and never mutates the source show");
         const auto reset=performanceModePatch(next,item,"mode-section",mrs::PerformanceMode::normal);
         const auto cleared=reset->apply(next,true);
         check(!cleared["performance"]["modes"].hasProperty("mode-section")&&
               sameShowValue(reset->apply(cleared,false),next),"Normal removes the override; Undo restores it exactly");
-        check(!savedModes.dirty(cleared,item)&&!itemDirty(cleared,item),"Returning to Normal restores the existing card's saved indicator");
         check(!performanceModePatch(next,item,"mode-section",mode),"Same mode is a no-op");
         check(patchByteDelta(state,*patch,true)==editJsonBytes(next)-editJsonBytes(state),
               "Mode map creation retains the exact shared JSON byte budget");
@@ -60,7 +51,7 @@ inline void performanceModeEdits() {
     check(!validatePerformanceModeChange(explicitNormal,normalPatch->apply(explicitNormal,true)).effective,
           "Removing a redundant legacy Normal override leaves runtime semantics unchanged");
     auto unrelated=state.clone();setPerformanceMode(unrelated,other,other,mrs::PerformanceMode::skip);
-    check(!savedModes.dirty(unrelated,item),"A different Item's mode does not dirty this card");
+    check(itemPerformanceMode(unrelated,item)==mrs::PerformanceMode::normal,"A different Item's mode does not affect the current Item");
 }
 inline void performanceModeEditTimings() {
     using Clock=std::chrono::steady_clock;

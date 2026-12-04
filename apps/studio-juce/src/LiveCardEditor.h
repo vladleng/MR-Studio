@@ -97,7 +97,7 @@ class LiveCardEditor final : public juce::Component {
     }
 
   private:
-    static constexpr std::array<const char *, 6> keys{"name", "metadata", "progress", "priority", "status", "saved"};
+    static constexpr std::array<const char *, 5> keys{"name", "metadata", "progress", "priority", "status"};
     class Preview final : public juce::Component {
       public:
         explicit Preview(LiveCardEditor &source) : editor(source) {

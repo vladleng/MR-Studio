@@ -1045,7 +1045,7 @@ void Desktop::confirmDeleteLiveItem(const juce::String& id) {
         for(const auto& entry:*list["entries"].getArray())
             if(entry["itemId"].toString()==id){affected.add(list["name"].toString());break;}
     auto* alert=new StudioAlertWindow(*this,"Delete Item?",
-        live::find(state,"items",id)["name"].toString()+"\n\nDelete this Item, its saved version and unused owned stems.\nSetlists: "+
+        live::find(state,"items",id)["name"].toString()+"\n\nDelete this Item and unused owned stems.\nSetlists: "+
         (affected.isEmpty()?juce::String("None"):affected.joinIntoString(", "))+
         "\nThis saves the Show and clears its Undo history. Shared media is kept.",
         juce::MessageBoxIconType::WarningIcon);
@@ -3721,11 +3721,9 @@ void exportAudioSmoke(){
     const auto rows=live::playbackRows(exported.interfaceState,item);
     check(rows.size()==1&&rows[0]["file"].toString()==portableStemFile.getFullPathName(),"native item relinks exported WAV");
     check(rows[0]["exportedStemId"].toString()==juce::String::fromUTF8(stems->selectedTracks().front().value.c_str()),"export persists stable source track identity");
-    const auto saved=juce::JSON::parse(exported.interfaceState["library"][juce::Identifier(item)].toString());
-    check(live::playback(saved,item)["exportedStemId"]==rows[0]["exportedStemId"],"saved export version retains media identity");
     check(exported.interfaceState["setlists"][0]["entries"].size()==0,"export does not insert performance entry");
     // Direct export preparation must preserve the target's existing contents
-    // and selection, including saved snapshots, while adding a distinct Item.
+    // and selection, while adding a distinct Item.
     auto target=exported.clone();target.managedMedia=true;
     live::insertEntry(target.interfaceState,item);
     live::put(target.interfaceState,"currentItem",item);
@@ -3733,11 +3731,9 @@ void exportAudioSmoke(){
     check(live::find(target.interfaceState,"channels",live::primaryPlaybackId(target.interfaceState))["name"].toString()=="Playback"&&
           live::find(target.interfaceState,"channels",namedLane)["playbackParent"].toString()==live::primaryPlaybackId(target.interfaceState),
           "#438 Portable Item uses a Playback container and named child");
-    live::saveItem(target.interfaceState,item);
     const auto oldState=target.signature();
     const auto oldItem=live::find(target.interfaceState,"items",item).clone();
     const auto oldChannels=target.interfaceState["channels"].clone();
-    const auto oldLibrary=target.interfaceState["library"][juce::Identifier(item)];
     const auto oldLists=target.interfaceState["setlists"].clone();
     const auto prepared=live::appendStudioExportItem(target,*d.project(),0,96000,
         "backing",stems->selectedTracks(),stemFile.getParentDirectory(),false,false);
@@ -3745,9 +3741,8 @@ void exportAudioSmoke(){
     const auto& appended=prepared.document.interfaceState;
     check(appended["items"].size()==2&&appended["currentItem"].toString()==item&&
           live::sameShowValue(appended["setlists"],oldLists)&&live::sameShowValue(appended["channels"],oldChannels)&&
-          live::sameShowValue(live::find(appended,"items",item),oldItem)&&
-          appended["library"][juce::Identifier(item)]==oldLibrary,
-          "direct export keeps existing Item, channel, Browser snapshot, Setlist and selection");
+          live::sameShowValue(live::find(appended,"items",item),oldItem),
+          "direct export keeps existing Item, channel, Setlist and selection");
     const auto appendedRows=live::playbackRows(appended,prepared.itemId);
     check(appendedRows.size()==1&&appendedRows[0]["exportedStemId"]==rows[0]["exportedStemId"]&&
           live::playbackChannelId(appended,appendedRows[0])==namedLane&&
@@ -3783,7 +3778,7 @@ void exportAudioSmoke(){
     check(reopened.interfaceState["items"].size()==2&&newItem!=item&&
           live::sameShowValue(reopened.interfaceState["setlists"],beforeAppend.interfaceState["setlists"])&&
           live::sameShowValue(reopened.interfaceState["channels"],beforeAppend.interfaceState["channels"])&&
-          reopened.interfaceState["library"][juce::Identifier(item)]==beforeAppend.interfaceState["library"][juce::Identifier(item)],
+          live::sameShowValue(live::find(reopened.interfaceState,"items",item),oldItem),
           "direct export Save/Reopen preserves existing concert data");
     const auto directRows=live::playbackRows(reopened.interfaceState,newItem);
     const auto originalRows=live::playbackRows(reopened.interfaceState,item);
@@ -3799,8 +3794,7 @@ void exportAudioSmoke(){
         check(rejected&&mrs::sha256_file(live::mediaFsPath(concert))==externalDigest,
               "changed target rejected without overwriting external edit");
     }
-    // #437 Audio-only Update Item: two independently authored concert
-    // snapshots and a shared original WAV must survive a selective replacement.
+    // #437 Audio-only Update Item keeps concert settings and a shared original WAV.
     {
         auto edit=LiveDocument::read(concert);
         auto& editState=edit.interfaceState;
@@ -3812,8 +3806,6 @@ void exportAudioSmoke(){
         live::put(otherStem,"gain",-3.);
         live::insertEntry(editState,newItem);
         auto currentUpdateStem=live::playback(editState,newItem);
-        live::put(currentUpdateStem,"gain",-4.);
-        live::saveItem(editState,newItem);
         live::put(currentUpdateStem,"gain",-7.);
         edit.write(concert);
         const auto baseline=LiveDocument::read(concert);
@@ -3866,33 +3858,22 @@ void exportAudioSmoke(){
         const auto updated=LiveDocument::read(concert);
         const auto updatedRows=live::playbackRows(updated.interfaceState,newItem);
         const auto baselineRows=live::playbackRows(baseline.interfaceState,newItem);
-        const auto updatedSaved=juce::JSON::parse(updated.interfaceState["library"][juce::Identifier(newItem)].toString());
-        const auto baselineSaved=juce::JSON::parse(baseline.interfaceState["library"][juce::Identifier(newItem)].toString());
         const auto newFile=juce::File(updatedRows[0]["file"].toString());
         check(updatedRows.size()==2&&newFile!=juce::File(baselineRows[0]["file"].toString())&&
               mrs::sha256_file(live::mediaFsPath(newFile))==mrs::sha256_file(live::mediaFsPath(replacement))&&
-              updatedRows[0]["gain"]==juce::var(-7.)&&live::playback(updatedSaved,newItem)["gain"]==juce::var(-4.)&&
-              live::playback(updatedSaved,newItem)["file"]==updatedRows[0]["file"]&&
+              updatedRows[0]["gain"]==juce::var(-7.)&&
               live::sameShowValue(updatedRows[1],baselineRows[1])&&
               live::sameShowValue(updated.interfaceState["items"],baseline.interfaceState["items"])&&
               live::sameShowValue(updated.interfaceState["channels"],baseline.interfaceState["channels"])&&
               live::sameShowValue(updated.interfaceState["setlists"],baseline.interfaceState["setlists"])&&
-              updated.interfaceState["library"][juce::Identifier(item)]==baseline.interfaceState["library"][juce::Identifier(item)]&&
               live::playbackRows(updated.interfaceState,item)[0]["file"]==originalRows[0]["file"]&&
               juce::File(originalRows[0]["file"].toString()).existsAsFile(),
-              "#437 selective update preserves other stems, shared media, IDs, channel mix and independent saved gain");
-        auto expectedSaved=baselineSaved.clone();
-        auto expectedUpdateStem=live::playback(expectedSaved,newItem);
-        live::put(expectedUpdateStem,"file",newFile.getFullPathName());
-        check(live::sameShowValue(expectedSaved,updatedSaved),"#437 only selected source path changes in saved version");
-
-        // Reuse a free named channel, but never overwrite a same-name occupied
-        // channel. New bindings must exist in the independent Browser snapshot.
+              "#437 selective update preserves other stems, shared media, IDs, channel mix and working stem gain");
         auto expanded=updated.clone();
         auto& expandedState=expanded.interfaceState;
         const auto reusableLane=live::addChannel(expandedState,"Playback","Update fixture free lane");
         live::put(live::require(expandedState,"channels",reusableLane),"playbackParent",live::primaryPlaybackId(expandedState));
-        expanded.write(concert); // saved version deliberately has no new lane
+        expanded.write(concert);
         auto addedProject=*d.project();
         auto newSource=addedProject.tracks.front();newSource.id=mrs::Id{"update-fixture-new"};
         newSource.name="Update fixture free lane";addedProject.tracks.push_back(newSource);
@@ -3907,20 +3888,16 @@ void exportAudioSmoke(){
         }
         const auto expandedDoc=LiveDocument::read(concert);
         const auto expandedRows=live::playbackRows(expandedDoc.interfaceState,newItem);
-        const auto expandedSaved=juce::JSON::parse(expandedDoc.interfaceState["library"][juce::Identifier(newItem)].toString());
-        const auto expandedSavedRows=live::playbackRows(expandedSaved,newItem);
-        check(expandedRows.size()==4&&expandedSavedRows.size()==4&&
+        check(expandedRows.size()==4&&
               expandedRows[2]["exportedStemId"].toString()=="update-fixture-new"&&
               live::playbackChannelId(expandedDoc.interfaceState,expandedRows[2])==reusableLane&&
               expandedRows[3]["exportedStemId"].toString()=="update-fixture-collision"&&
               live::playbackChannelId(expandedDoc.interfaceState,expandedRows[3])!=secondaryLane&&
-              live::playbackChannelId(expandedSaved,expandedSavedRows[3])==live::playbackChannelId(expandedDoc.interfaceState,expandedRows[3])&&
-              expandedSavedRows[2]["file"]==expandedRows[2]["file"]&&
               live::sameShowValue(expandedRows[1],updatedRows[1])&&
               expandedRows[0]["file"]==updatedRows[0]["file"]&&
-              expandedRows[0]["gain"]==juce::var(-7.)&&expandedSavedRows[0]["gain"]==juce::var(-4.)&&
+              expandedRows[0]["gain"]==juce::var(-7.)&&
               live::sameShowValue(expandedDoc.interfaceState["setlists"],updated.interfaceState["setlists"]),
-              "#437 named lane reuse, occupied-name collision, and saved version preserve concert mix and audio");
+              "#437 named lane reuse, occupied-name collision, preserve concert mix and audio");
         // Retire only now-unreferenced replacements; the additional
         // stems deliberately share the first replacement and keep it alive.
         const auto replacement2=staging.getChildFile("retirement").getChildFile("stem-1.wav");
@@ -3980,12 +3957,10 @@ void exportAudioSmoke(){
         }
         const auto afterChords=LiveDocument::read(concert);
         const auto chordRows=live::musicalRows(afterChords.interfaceState,newItem,live::MusicalLane::chords);
-        const auto musicalSaved=juce::JSON::parse(afterChords.interfaceState["library"][juce::Identifier(newItem)].toString());
         check(chordRows.size()==1&&chordRows[0]["symbol"].toString()=="Dm7"&&
-              live::sameShowValue(live::musicalRows(musicalSaved,newItem,live::MusicalLane::chords),chordRows)&&
               live::sameShowValue(live::musicalRows(afterChords.interfaceState,newItem,live::MusicalLane::sections),sectionRows)&&
               live::itemPerformanceMode(afterChords.interfaceState,sectionId)==mrs::PerformanceMode::loop,
-              "#437 selected Chords update both versions; existing section and mode retained");
+              "#437 selected Chords update the Item; existing section and mode retained");
         // A changed meter/tempo at equal seconds, with ALL selected existing
         // identities. Keep the protected section and concert settings.
         auto timingProject=addedProject;
@@ -4011,13 +3986,12 @@ void exportAudioSmoke(){
                   "#437 compatible timing update published");
         }
         const auto timingDoc=LiveDocument::read(concert);
-        const auto timingSaved=juce::JSON::parse(timingDoc.interfaceState["library"][juce::Identifier(newItem)].toString());
         check(live::find(timingDoc.interfaceState,"items",newItem)["meter"].toString()=="3/4"&&
-              live::find(timingSaved,"items",newItem)["tempo"]==juce::var(90.)&&
+              live::find(timingDoc.interfaceState,"items",newItem)["tempo"]==juce::var(90.)&&
               live::sameShowValue(live::musicalRows(timingDoc.interfaceState,newItem,live::MusicalLane::sections),sectionRows)&&
               live::itemPerformanceMode(timingDoc.interfaceState,sectionId)==mrs::PerformanceMode::loop&&
               live::sameShowValue(timingDoc.interfaceState["setlists"],afterChords.interfaceState["setlists"]),
-              "#437 timing updates both versions without altering unselected musical data or setlist");
+              "#437 timing update preserves the working grid without altering unselected musical data or setlist");
     }
     // A missing second staged stem fails after copying the first new WAV.
     // MediaCopy must roll back the owned file and leave the original JSON.

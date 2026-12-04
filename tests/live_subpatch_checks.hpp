@@ -295,12 +295,6 @@ inline void subPatchChainVariants() {
     put(trackOf(state),"patchId",patchId);
     put(trackOf(state),"subPatchId","sub-rhythm");
     validate(state);
-    saveItem(state,item);
-    check(!itemDirty(state,item),"Saved item keeps its sub-patch selection");
-    put(trackOf(state),"subPatchId","");
-    check(itemDirty(state,item),"Changing the sub-patch selection dirties the saved item version");
-    saveItem(state,item);
-    check(!itemDirty(state,item),"An item saved on Base is clean");
     put(trackOf(state),"subPatchId","sub-rhythm");
     {
         auto broken=state.clone();
@@ -450,11 +444,9 @@ inline void subPatchChainVariants() {
     {
         auto edited=state.clone();
         put(trackOf(edited),"subPatchId","sub-rhythm");
-        saveItem(edited,item);
         clearSubPatchReferences(edited,channel,patchId,"sub-rhythm");
         check(trackOf(edited)["subPatchId"].isVoid(),
               "Removing a sub-patch clears the item selection");
-        clearLibrarySubPatchReferences(edited,channel,patchId,"sub-rhythm");
         auto& subs=array(require(require(edited,"channels",channel),"patches",patchId),"subPatches");
         int index=-1;
         for(int i=0;i<subs.size();++i)
@@ -462,13 +454,6 @@ inline void subPatchChainVariants() {
         check(index>=0,"Test sub-patch exists before deletion");
         subs.remove(index);
         validate(edited);
-        const auto saved=libraryItem(edited,item);
-        bool savedReference=false;
-        if(const auto* tracks=saved["tracks"].getArray())
-            for(const auto& track:*tracks)
-                if(track["channelId"].toString()==channel&&!track["subPatchId"].isVoid())
-                    savedReference=true;
-        check(!savedReference,"Deleting a sub-patch clears its saved Browser reference");
     }
 }
 

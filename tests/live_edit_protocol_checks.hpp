@@ -110,10 +110,10 @@ inline void editProtocol() {
     auto mutableLeaf=containerModel["performance"]["newContainer"];
     put(mutableLeaf,"value",2);
     check(static_cast<int>(containerPatch.after.value["value"])==1,"Mutable model leaves never alias Undo snapshots");
-    saveItem(state,id);auto baseline=itemMetadataDirtyState(state,id);
     for(const char* key:{"name","key","notes"}) {
         const auto changed=valuePatch(state,{"items",EditStep::id(id),key},"Changed").apply(state,true);
-        check(baseline.dirty(changed,id)==itemDirty(changed,id),"Bounded metadata dirty index agrees with canonical saved content");
+        check(find(changed,"items",id)[key].toString()=="Changed"&&
+              find(state,"items",id)[key].toString()!="Changed","Scalar metadata patches update only the detached working Item");
     }
 }
 }

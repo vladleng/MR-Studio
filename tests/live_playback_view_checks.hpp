@@ -41,7 +41,6 @@ inline void playbackViews() {
     auto row = object(); put(row, "file", "one.wav"); put(row, "gain", 0.); put(row, "mute", false); put(row, "solo", false);
     auto drumRow = row.clone(); put(drumRow, "id", drums); auto bassRow = row.clone(); put(bassRow, "id", bass);
     put(row, "stems", juce::Array<juce::var>{drumRow, bassRow}); put(map(performance(state), "nativePlayback"), item, row);
-    saveItem(state, item);
     auto lanes = playbackLanes(state);
     check(lanes.size() == 3 && lanes[0].channel == keys && lanes[1].channel == backing && lanes[1].container && lanes[2].channel == vocal,
           "Collapsed Playback replaces its flat stem channels with one parent lane");
@@ -51,7 +50,7 @@ inline void playbackViews() {
     check(lanes.size() == 6 && lanes[1].container && lanes[2].channel == backing && lanes[2].child &&
               lanes[3].channel == drums && lanes[3].child && lanes[4].channel == bass && lanes[4].child && lanes[5].channel == vocal,
           "Expansion inserts every stem, including the primary WAV, directly under Playback");
-    check(canonical(state) == before && !itemDirty(state, item), "Display projection/fold does not rewrite item content, IDs or media");
+    check(canonical(state) == before, "Display projection/fold does not rewrite item content, IDs or media");
     put(require(state,"channels",backing),"gain",-6.);put(require(state,"channels",drums),"gain",-3.);
     auto source=drumRow.clone();put(source,"gain",-2.);
     check(close(playbackMix(state,item,source).gain,static_cast<float>(std::pow(10.,-11./20.))),

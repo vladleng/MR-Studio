@@ -359,7 +359,7 @@ class LivePlaybackScalarEdit final : public juce::UndoableAction {
                 owner->updateLiveDirty();
         }
         ++owner->livePlaybackScalarRevision;
-        ++owner->liveUiRevision; // Refresh saved-state indicators after commit, not while dragging.
+        ++owner->liveUiRevision;
         owner->syncLivePlayback();
         return true;
     }
@@ -586,16 +586,6 @@ void Desktop::editLiveOrganizerTasks(const juce::String& itemId,const juce::Stri
     if(live::sameShowValue(before,after))return;
     performLiveValuePatch("Organizer "+operation,{"performance","itemTasks",itemId},after,
                           live::EditImpact::metadata|live::EditImpact::editor);
-}
-void Desktop::saveLiveItemForAll(const juce::String& itemId) {
-    if(!liveDocument||!live::find(liveDocument->interfaceState,"items",itemId).isObject())
-        throw std::runtime_error("Show item no longer exists");
-    const auto& state=liveDocument->interfaceState;
-    const auto existing=state["library"];
-    const auto before=existing[juce::Identifier(itemId)];
-    const auto value=juce::JSON::toString(live::itemVersion(state,itemId),true,17);
-    if(before.isString()&&before.toString()==value)return;
-    performLiveValuePatch("Save for All",{"library",itemId},value,live::EditImpact::cards);
 }
 void Desktop::setLiveOrganizerField(const juce::String& itemId,const juce::String& taskId,
                                      const juce::Identifier& key,const juce::var& input) {
@@ -1084,7 +1074,7 @@ void Desktop::selectLiveItem(const juce::String &id, const juce::String &entry) 
         app.engine()->state().playback==mrs::PlaybackState::playing)
         throw std::runtime_error("Stop Playback before changing items with Live Input; seamless switching awaits #301");
     // Authoring loads are temporary to the current Item: changing Items
-    // invalidates the loaded-sound identity, never a saved library entry.
+    // invalidates the loaded-sound identity.
     if(liveDocument && liveDocument->interfaceState["currentItem"].toString()!=id)
         liveLoadedPatches.clear();
     // Explicit show selection exits Browser inspection and its independent audition.
@@ -2329,7 +2319,6 @@ void Desktop::deleteLiveChannelSubPatch(const juce::String& requested,const juce
                 }
                 if(changed)live::put(track,"spans",spans);
             }
-        live::clearLibrarySubPatchReferences(state,channel,patchId,subPatchId);
         subs.remove(index);
         live::prunePatchStates(state);
     });
@@ -2837,11 +2826,10 @@ void Desktop::deleteLiveChannelPatch(const juce::String& requested,const juce::S
         for(int i=0;i<bank.size();++i)
             if(bank[i]["id"].toString()==patchId) {index=i;break;}
         if(index<0)throw std::runtime_error("Channel patch no longer exists");
-        // Item references (including saved Browser versions) are cleared in the
+        // Item references are cleared in the
         // same Undo step and unreferenced opaque state is dropped, so a deleted
         // patch cannot leave stale data behind.
         live::clearChannelPatchReferences(state,channel,patchId);
-        live::clearLibraryPatchReferences(state,channel,patchId);
         bank.remove(index);
         live::prunePatchStates(state);
     });

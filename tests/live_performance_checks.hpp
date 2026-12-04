@@ -12,10 +12,7 @@ inline void performancePolicies(){
         check(newPlan.end==16*96000,"A new empty item has a sixteen-bar performance extent");}
     put(require(state,"items",item),"bars",8.);
     check(itemPerformanceMode(state,item)==mrs::PerformanceMode::normal,"Missing legacy mode defaults to normal");
-    saveItem(state,item);setPerformanceMode(state,item,"part",mrs::PerformanceMode::loop);
-    check(itemDirty(state,item),"Section mode belongs to saved item content");
-    const auto saved=itemVersion(state,item);
-    check(saved["performance"]["modes"]["part"].toString()=="loop","Browser version retains section mode");
+    setPerformanceMode(state,item,"part",mrs::PerformanceMode::loop);
     setPerformanceMode(state,item,item,mrs::PerformanceMode::stop);
     auto reopened=juce::JSON::parse(juce::JSON::toString(state));validatePerformance(reopened);
     check(itemPerformanceMode(reopened,item)==mrs::PerformanceMode::stop && itemPerformanceMode(reopened,"part")==mrs::PerformanceMode::loop,
@@ -79,9 +76,7 @@ inline void performancePolicies(){
     check(cut.start==96000&&cut.end==192000&&cut.sections.front().start==96000,
           "Item start clips the runtime policy without changing authored section/media positions");
     check(mrs::performanceDecision(cut,cut.end).target==cut.start,"Trimmed Item loop returns to its actual start");
-    saveItem(trimmed,item);const auto dirty=itemMetadataDirtyState(trimmed,item);
     put(range,"start",.5);
-    check(dirty.dirty(trimmed,item)&&itemDirty(trimmed,item),"Trim start participates in cached and canonical saved Item comparison");
     const auto roundtrip=juce::JSON::parse(juce::JSON::toString(trimmed));validatePerformance(roundtrip);
     check(static_cast<double>(roundtrip["performance"]["arrangement"][juce::Identifier(item)]["start"])==.5,
           "Item start persists in show JSON");
