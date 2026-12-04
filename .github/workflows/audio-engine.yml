@@ -105,7 +105,7 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ needs.plan.outputs.sha }}
-          fetch-depth: 2
+          fetch-depth: ${{ github.event_name == 'pull_request' && needs.plan.outputs.scope == 'live' && '0' || '2' }}
       - name: Reject superseded candidate
         env:
           GH_TOKEN: ${{ github.token }}
@@ -156,6 +156,16 @@ jobs:
           "live_version=$liveVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "artifact_version=$artifactVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           Write-Host "Check scope: $scope; ARA build: $buildAra"
+      - name: Select Release object cache or clean build
+        id: release_cache
+        shell: pwsh
+        run: |
+          if($env:CHECK_SCOPE -eq 'studio-ui' -and $env:BUILD_ARA -eq 'true'){
+            'profile=studio-ara' >> $env:GITHUB_OUTPUT
+          }elseif($env:CHECK_SCOPE -eq 'live' -and $env:BUILD_ARA -eq 'false'){
+            python tools/ci/live_cache_scope.py
+            if($LASTEXITCODE){throw 'Live cache selection failed'}
+          }
       - name: Check repository package inputs before SDK download
         if: env.CHECK_SCOPE != 'separation'
         shell: pwsh
@@ -194,14 +204,17 @@ jobs:
           if($LASTEXITCODE){throw 'Python MIDI interchange tests failed'}
           python tools/separation/probe_cpu.py --output build/separation-cpu-runtime.json
           if($LASTEXITCODE){throw 'Torch CPU dispatch probe failed'}
-      - name: Install pinned compiler cache for Studio UI Release
-        if: env.CHECK_SCOPE == 'studio-ui' && env.BUILD_ARA == 'true'
+      - name: Install pinned Release compiler cache
+        if: steps.release_cache.outputs.profile != ''
+        id: install_release_cache
+        continue-on-error: ${{ steps.release_cache.outputs.profile == 'live-no-ara' }}
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
           version: v0.16.0
       - name: Verify Release compiler and cache identity
-        if: env.CHECK_SCOPE == 'studio-ui' && env.BUILD_ARA == 'true'
+        if: steps.install_release_cache.outcome == 'success'
         id: release_toolchain
+        continue-on-error: ${{ steps.release_cache.outputs.profile == 'live-no-ara' }}
         shell: pwsh
         run: |
           . ./tools/ci/Initialize-DesignCompiler.ps1
@@ -215,18 +228,18 @@ jobs:
           if($LASTEXITCODE){throw 'sccache unavailable'}
           ninja --version
           if($LASTEXITCODE){throw 'Ninja unavailable'}
-      - name: Restore Studio UI Release compiled object cache
-        if: env.CHECK_SCOPE == 'studio-ui' && env.BUILD_ARA == 'true'
+      - name: Restore Release compiled object cache
+        if: steps.release_toolchain.outcome == 'success'
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         continue-on-error: true
         with:
           path: ${{ env.SCCACHE_DIR }}
-          key: mrs-release-objects-v1-studio-ara-${{ runner.os }}-${{ runner.arch }}-${{ steps.release_toolchain.outputs.key }}-${{ hashFiles('tools/ci/sdk-lock.json') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: mrs-release-objects-v1-${{ steps.release_cache.outputs.profile }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.release_toolchain.outputs.key }}-${{ hashFiles('tools/ci/sdk-lock.json') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            mrs-release-objects-v1-studio-ara-${{ runner.os }}-${{ runner.arch }}-${{ steps.release_toolchain.outputs.key }}-${{ hashFiles('tools/ci/sdk-lock.json') }}-
+            mrs-release-objects-v1-${{ steps.release_cache.outputs.profile }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.release_toolchain.outputs.key }}-${{ hashFiles('tools/ci/sdk-lock.json') }}-
       - name: Configure JUCE VST3 ASIO
         shell: pwsh
-        run: ./tools/ci/Configure-Windows.ps1 -Ara:($env:BUILD_ARA -eq 'true') -StudioOnly:($env:STUDIO_ONLY -eq 'true') -CompileCache:($env:CHECK_SCOPE -eq 'studio-ui' -and $env:BUILD_ARA -eq 'true')
+        run: ./tools/ci/Configure-Windows.ps1 -Ara:($env:BUILD_ARA -eq 'true') -StudioOnly:($env:STUDIO_ONLY -eq 'true') -CompileCache:('${{ steps.release_toolchain.outcome }}' -eq 'success')
       - name: Packaging configure preflight
         if: env.CHECK_SCOPE != 'separation'
         shell: pwsh
@@ -239,7 +252,7 @@ jobs:
         id: build
         shell: pwsh
         run: |
-          if($env:CHECK_SCOPE -eq 'studio-ui' -and $env:BUILD_ARA -eq 'true'){
+          if('${{ steps.release_toolchain.outcome }}' -eq 'success'){
             . ./tools/ci/Initialize-DesignCompiler.ps1
           }
           $args=@('--build','build/windows','--config','Release','--parallel','2')
@@ -264,7 +277,7 @@ jobs:
           & cmake @args
           if($LASTEXITCODE){throw 'Release build failed'}
       - name: Record actual Release compiler-cache hits and misses
-        if: always() && env.CHECK_SCOPE == 'studio-ui' && env.BUILD_ARA == 'true' && steps.build.outcome != 'skipped' && steps.release_toolchain.outcome == 'success'
+        if: always() && steps.build.outcome != 'skipped' && steps.release_toolchain.outcome == 'success'
         shell: pwsh
         run: |
           sccache --show-stats
@@ -273,12 +286,12 @@ jobs:
           if($LASTEXITCODE){Write-Warning 'Release cache server already stopped or unavailable'}
           exit 0
       - name: Save reusable Release compiled object cache
-        if: always() && env.CHECK_SCOPE == 'studio-ui' && env.BUILD_ARA == 'true' && steps.build.outcome == 'success'
+        if: always() && steps.release_toolchain.outcome == 'success' && steps.build.outcome == 'success'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
         continue-on-error: true
         with:
           path: ${{ env.SCCACHE_DIR }}
-          key: mrs-release-objects-v1-studio-ara-${{ runner.os }}-${{ runner.arch }}-${{ steps.release_toolchain.outputs.key }}-${{ hashFiles('tools/ci/sdk-lock.json') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: mrs-release-objects-v1-${{ steps.release_cache.outputs.profile }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.release_toolchain.outputs.key }}-${{ hashFiles('tools/ci/sdk-lock.json') }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Stage and verify package binaries before tests
         id: stage
         if: env.CHECK_SCOPE != 'separation'
