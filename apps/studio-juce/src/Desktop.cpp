@@ -1381,7 +1381,8 @@ void Desktop::resized(){if(homeVisible&&home){for(auto* child:getChildren())if(c
     const bool instrumentChannels=std::any_of(project()->tracks.begin(),project()->tracks.end(),[](const auto& track){return track.kind==mrs::TrackKind::instrument;});
     const int footerHeight=getWidth()<1500?58:42;
     const bool araDock=showEdit&&static_cast<bool>(dockedEditor->getProperties()["mrs-ara-editor"]);
-    const int maxHeight=araDock?juce::jmax(0,getHeight()-94-footerHeight):juce::jmax(instrumentChannels?436+(showMix?mixerNameExtra:0):260,getHeight()-292);
+    const bool fullHeightEditor=araDock||(showEdit&&!standaloneLive&&static_cast<bool>(dockedEditor->getProperties()["mrs-midi-editor"]));
+    const int maxHeight=fullHeightEditor?juce::jmax(0,getHeight()-94-footerHeight):juce::jmax(instrumentChannels?436+(showMix?mixerNameExtra:0):260,getHeight()-292);
     const int insertHeight=mixerInsertHeight();
     // mixerHeight remains the legacy base height, not the total dock height.
     // Keep the fixed fader/pan and lower controls; reserve one visible send row on tracks.
@@ -1453,7 +1454,8 @@ void Desktop::resizeMixer(int height){
     const auto previousHeight=app.workspace()==mrs::desktop::Workspace::edit?view.editorHeight:view.mixerHeight;
     if(app.workspace()==mrs::desktop::Workspace::edit){
         const bool araDock=dockedEditor&&static_cast<bool>(dockedEditor->getProperties()["mrs-ara-editor"]);
-        const int maximum=araDock?juce::jmax(0,getHeight()-94-(getWidth()<1500?58:42)):juce::jmax(500,getHeight()-290);
+        const bool fullHeightEditor=araDock||(!standaloneLive&&dockedEditor&&static_cast<bool>(dockedEditor->getProperties()["mrs-midi-editor"]));
+        const int maximum=fullHeightEditor?juce::jmax(0,getHeight()-94-(getWidth()<1500?58:42)):juce::jmax(500,getHeight()-290);
         view.editorHeight=juce::jlimit(juce::jmin(500,maximum),maximum,height);
     }
     else {
@@ -2488,7 +2490,7 @@ void Arrangement::resized(){if(layoutTrackHeight!=trackHeight)rebuildFolderLayou
     const std::array<juce::Component*,5> lanes{markers.get(),sections.get(),chords.get(),tempos.get(),meters.get()};
     constexpr std::array<int,5> heights{24,33,24,32,32};int laneY=20;
     for(int i=0;i<5;++i){const bool visible=laneVisible(i);lanes[i]->setVisible(visible);lanes[i]->setBounds(0,laneY,getWidth(),visible?heights[i]:0);if(visible)laneY+=heights[i];laneButtons[i]->setBounds(112+i*26,0,24,20);laneButtons[i]->setToggleState(visible,juce::dontSendNotification);}
-    rowsBody.setBounds(0,headerHeight(),left-6,getHeight()-headerHeight());
+    rowsBody.setBounds(0,headerHeight(),left-6,juce::jmax(0,getHeight()-headerHeight()));
     for(std::size_t i=0;i<rows.size();++i){const int y=trackY(static_cast<int>(i))-static_cast<int>(vertical);rows[i]->setBounds(0,y,left-6,trackHeight-2);rows[i]->setVisible(y+trackHeight>0 && y<rowsBody.getHeight());}
     for(std::size_t i=0;i<folderRows.size();++i){if(folderRows[i].header<0)continue;auto& folderHeader=folderHeaders[static_cast<std::size_t>(folderRows[i].header)];const int y=folderRows[i].y-static_cast<int>(vertical);const bool typed=owner.trackLayout()&&owner.trackLayout()->hasVariant(TrackHeaderLayout::Type::folder);folderHeader->setBounds(0,y,left-6,folderRows[i].height-(typed?2:1));folderHeader->setVisible(y+folderRows[i].height>0&&y<rowsBody.getHeight());}playhead.update();}
 int Arrangement::trackAt(float y) const{const float local=y-headerHeight()+vertical;if(local<0)return -1;for(std::size_t i=0;i<trackPositions.size();++i)if(trackPositions[i]>=0&&local>=trackPositions[i]&&local<trackPositions[i]+trackHeight)return static_cast<int>(i);return local>=contentHeight?static_cast<int>(trackPositions.size()):-1;}
