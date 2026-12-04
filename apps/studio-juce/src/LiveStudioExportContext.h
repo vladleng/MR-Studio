@@ -27,11 +27,21 @@ inline std::shared_ptr<const mrs::Project> studioStereoMixMetadata(std::shared_p
     copy->tracks.push_back(std::move(track));
     return copy;
 }
+// A manually planned Item is a valid first-export target, but an Item
+// with manually attached audio must not be mistaken for an empty one.
+inline bool studioEmptyUpdateTarget(const juce::var& state,const juce::String& itemId) {
+    const auto item=find(state,"items",itemId);
+    if(!item.isObject()||!playbackRows(state,itemId).empty())return false;
+    if(const auto* tracks=item["tracks"].getArray())for(const auto& track:*tracks)
+        if(!track["media"].isVoid()||track["recordTrack"].isObject())return false;
+    return true;
+}
 inline bool studioUpdateModeCompatible(const juce::var& state,const juce::String& item,
                                        bool mix,const juce::String& identity={}) {
     const auto rows=playbackRows(state,item);
+    if(rows.empty())return studioEmptyUpdateTarget(state,item);
     const bool hasMix=std::any_of(rows.begin(),rows.end(),[](const auto& row){return studioStereoMixIdentity(row["exportedStemId"]);});
-    if(!mix)return !hasMix;
+    if(!mix)return !hasMix&&std::any_of(rows.begin(),rows.end(),[](const auto& row){return named(row["exportedStemId"]);});
     return rows.size()==1&&studioStereoMixIdentity(rows.front()["exportedStemId"])&&
            (identity.isEmpty()||rows.front()["exportedStemId"].toString()==identity);
 }
@@ -184,9 +194,12 @@ inline bool studioNamedChild(const juce::var& channel,const juce::String& primar
 inline void appendStudioUpdateStem(juce::var& state,const juce::String& item,
                                   const juce::String& name,const juce::String& identity,
                                   const juce::File& file) {
-    const auto primary=primaryPlaybackId(state);
-    if(primary.isEmpty())
-        throw std::runtime_error("Missing Playback parent for new stem");
+    auto primary=primaryPlaybackId(state);
+    if(primary.isEmpty()){
+        if(!studioEmptyUpdateTarget(state,item))
+            throw std::runtime_error("Missing Playback parent for new stem");
+        primary=addChannel(state,"Playback","Playback");
+    }
     juce::String lane;
     for(const auto& entry:*state["channels"].getArray()){
         const auto id=entry["id"].toString();
@@ -375,7 +388,7 @@ public:
         const bool mix=selected.size()==1&&selected.front()==studioStereoMixId(project);
         const auto mixIdentity=mix?juce::String::fromUTF8(selected.front().value.c_str()):juce::String();
         if(!studioUpdateModeCompatible(state,itemId,mix,mixIdentity))
-            throw std::runtime_error("Stereo Mix and Multitrack cannot be combined in Update Item; choose the original export mode");
+            throw std::runtime_error("Choose an empty Item or a compatible previously exported Item; manual audio and incompatible export modes cannot be replaced");
         const auto context=studioExportContext(project,begin,end,item["name"].toString(),includeSections,includeChords);
         const double duration=static_cast<double>(end-begin)/project.sample_rate;
         const double tolerance=1./48000.+1./project.sample_rate;

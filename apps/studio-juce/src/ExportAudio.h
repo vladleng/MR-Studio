@@ -52,7 +52,7 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
     juce::ComboBox range,liveDestination,updateItem,liveRenderMode;
     juce::ToggleButton transferSections{"Sections"},transferChords{"Chords"},transferTiming{"Timing / Length"};
     juce::String portableFolder,showFile;
-    juce::StringArray updateIds;
+    juce::StringArray updateIds,emptyUpdateIds;
     std::string updateDigest;
     bool previousUpdateMode{};
     bool appendSections{true},appendChords{true};
@@ -65,8 +65,9 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
         return id>0&&id<=updateIds.size()?updateIds[id-1]:juce::String();
     }
     void refreshUpdateItems(){
-        updateItem.clear(juce::dontSendNotification);updateIds.clear();updateDigest.clear();
+        updateItem.clear(juce::dontSendNotification);updateIds.clear();emptyUpdateIds.clear();updateDigest.clear();
         if(!updateMode())return;
+        transferTiming.setToggleState(updateTiming,juce::dontSendNotification);
         updateItem.setTextWhenNothingSelected("Choose existing Item");
         if(showFile.isEmpty())return;
         try{
@@ -82,20 +83,20 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
             const auto& state=document.interfaceState;
             for(const auto& entry:*state["items"].getArray()){
                 const auto itemId=entry["id"].toString();
-                const auto rows=live::playbackRows(state,itemId);
-                if(std::none_of(rows.begin(),rows.end(),[](const auto& row){return live::named(row["exportedStemId"]);}))continue;
                 const auto mixId=live::studioStereoMixId(*owner.project());
                 if(!live::studioUpdateModeCompatible(state,itemId,stereoMixMode(),
                     juce::String::fromUTF8(mixId.value.c_str())))continue;
+                const bool empty=live::studioEmptyUpdateTarget(state,itemId);
                 updateIds.add(itemId);
+                if(empty)emptyUpdateIds.add(itemId);
                 // Duplicate titles are legal. Show a stable ID suffix and
                 // retain the complete identity behind the menu entry.
-                updateItem.addItem(entry["name"].toString()+"  ["+itemId+"]",updateIds.size());
+                updateItem.addItem(entry["name"].toString()+(empty?" (Empty)":"")+"  ["+itemId+"]",updateIds.size());
             }
             updateDigest=digest;
-            detail.setText(updateIds.isEmpty()?"No compatible exported Items for this render mode.":"Choose the Item and optional musical data to update.",juce::dontSendNotification);
+            detail.setText(updateIds.isEmpty()?"No compatible Items for this render mode.":"Choose an empty or previously exported Item and optional musical data.",juce::dontSendNotification);
         }catch(const std::exception& error){
-            updateItem.clear(juce::dontSendNotification);updateIds.clear();updateDigest.clear();
+            updateItem.clear(juce::dontSendNotification);updateIds.clear();emptyUpdateIds.clear();updateDigest.clear();
             detail.setText(juce::String::fromUTF8(error.what()),juce::dontSendNotification);
         }
     }
@@ -385,7 +386,13 @@ public:
             addAndMakeVisible(updateItem);updateItem.setVisible(false);
             liveDestination.addItem("New Item in Show",1);liveDestination.addItem("Portable Item",2);
             liveDestination.addItem("Update Item",3);
-            updateItem.onChange=[this]{updateRange();};
+            updateItem.onChange=[this]{
+                transferTiming.setToggleState(emptyUpdateIds.contains(selectedUpdateId())||updateTiming,juce::dontSendNotification);
+                updateRange();
+            };
+            transferTiming.onClick=[this]{
+                if(updateMode()&&!emptyUpdateIds.contains(selectedUpdateId()))updateTiming=transferTiming.getToggleState();
+            };
             liveDestination.setSelectedId(1,juce::dontSendNotification);
             transferSections.setToggleState(true,juce::dontSendNotification);
             transferChords.setToggleState(true,juce::dontSendNotification);
@@ -443,7 +450,8 @@ public:
                     transferSections.setToggleState(updateSections,juce::dontSendNotification);
                     transferChords.setToggleState(updateChords,juce::dontSendNotification);
                 }else{
-                    updateSections=transferSections.getToggleState();updateChords=transferChords.getToggleState();updateTiming=transferTiming.getToggleState();
+                    updateSections=transferSections.getToggleState();updateChords=transferChords.getToggleState();
+                    if(!emptyUpdateIds.contains(selectedUpdateId()))updateTiming=transferTiming.getToggleState();
                     transferSections.setToggleState(appendSections,juce::dontSendNotification);
                     transferChords.setToggleState(appendChords,juce::dontSendNotification);
                 }

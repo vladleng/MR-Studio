@@ -4117,6 +4117,115 @@ void exportAudioSmoke(){
           live::playbackRows(updatedMix.interfaceState,directMixId).size()==1&&
           live::playbackRows(updatedMix.interfaceState,directMixId).front()["exportedStemId"].toString()==mixIdentity,
           "#438 Stereo Mix update preserves stable Item and source identity");
+    // #508: manually planned Items have no Playback sources or export identity.
+    // Start with no Playback channels, as a newly created Show can be empty.
+    LiveDocument planned;planned.ensureInterface();planned.managedMedia=true;
+    const auto plannedStems=live::addItem(planned.interfaceState,"Planned stems");
+    const auto plannedMix=live::addItem(planned.interfaceState,"Planned mix");
+    live::put(live::require(planned.interfaceState,"items",plannedStems),"notes","Keep concert notes");
+    live::insertEntry(planned.interfaceState,plannedStems);
+    live::insertEntry(planned.interfaceState,plannedMix);
+    const auto plannedFile=live::writeManagedShowCopy(planned,temp.root.getChildFile("Planned.mrlive"));
+    const auto plannedBefore=LiveDocument::read(plannedFile);
+    const auto plannedDigest=mrs::sha256_file(live::mediaFsPath(plannedFile));
+    {
+        live::StudioShowExportTarget destination(plannedFile);
+        rejected=false;
+        try{(void)destination.publishUpdate(*d.project(),0,96000,plannedStems,
+            stems->selectedTracks(),stemFile.getParentDirectory());}
+        catch(const std::exception&){rejected=true;}
+        check(rejected&&mrs::sha256_file(live::mediaFsPath(plannedFile))==plannedDigest,
+              "#508 first fill requires explicit timing when the placeholder grid differs");
+    }
+    {
+        live::StudioShowExportTarget destination(plannedFile);
+        rejected=false;
+        try{(void)destination.publishUpdate(twoTracks,0,96000,plannedStems,twoIds,
+            stemFile.getParentDirectory(),{},false,false,true);}
+        catch(const std::exception&){rejected=true;}
+        check(rejected&&mrs::sha256_file(live::mediaFsPath(plannedFile))==plannedDigest&&
+              plannedFile.getParentDirectory().getChildFile("Media").findChildFiles(juce::File::findFiles,true,"*.wav").isEmpty(),
+              "#508 failed first fill rolls back media and Show");
+    }
+    stems->showFile=plannedFile.getFullPathName();
+    stems->folder.setText(stems->showFile,false);
+    stems->refreshUpdateItems();stems->updateRange();
+    check(stems->stereoMixMode()&&stems->updateItem.getNumItems()==2&&
+          stems->emptyUpdateIds.contains(plannedStems)&&stems->emptyUpdateIds.contains(plannedMix),
+          "#508 empty Items available for Stereo Mix");
+    stems->liveRenderMode.setSelectedId(1,juce::sendNotificationSync);
+    check(stems->updateItem.getNumItems()==2&&!stems->start.isEnabled(),
+          "#508 empty Items available for Multitrack without implicit selection");
+    const auto choosePlanned=[&](const juce::String& id){
+        const auto index=stems->updateIds.indexOf(id);
+        check(index>=0,"#508 planned target available");
+        stems->updateItem.setSelectedId(index+1,juce::sendNotificationSync);
+        check(stems->selectedUpdateId()==id&&stems->start.isEnabled(),"#508 explicit planned target selection");
+    };
+    choosePlanned(plannedStems);
+    check(stems->transferTiming.getToggleState()&&!stems->transferSections.getToggleState()&&
+          !stems->transferChords.getToggleState(),"#508 first fill timing defaults on, other musical data remains opt-in");
+    renderLiveMix();
+    const auto filledStems=LiveDocument::read(plannedFile);
+    const auto filledRows=live::playbackRows(filledStems.interfaceState,plannedStems);
+    check(filledStems.interfaceState["items"].size()==2&&filledRows.size()==1&&
+          filledRows.front()["exportedStemId"].toString()==juce::String::fromUTF8(stems->selectedTracks().front().value.c_str())&&
+          juce::File(filledRows.front()["file"].toString()).existsAsFile()&&
+          live::primaryPlaybackId(filledStems.interfaceState).isNotEmpty()&&
+          live::find(filledStems.interfaceState,"items",plannedStems)["notes"].toString()=="Keep concert notes"&&
+          live::sameShowValue(filledStems.interfaceState["setlists"],plannedBefore.interfaceState["setlists"]),
+          "#508 first Multitrack fill creates only needed channels and preserves Item/Setlist");
+    choosePlanned(plannedStems);
+    check(!stems->transferTiming.getToggleState(),"#508 ordinary update does not inherit empty-target timing default");
+    renderLiveMix();
+    const auto repeatedStems=LiveDocument::read(plannedFile);
+    check(repeatedStems.interfaceState["items"].size()==2&&
+          live::playbackRows(repeatedStems.interfaceState,plannedStems).size()==1&&
+          live::playbackRows(repeatedStems.interfaceState,plannedStems).front()["file"]==filledRows.front()["file"],
+          "#508 repeated Multitrack update preserves target and deduplicates WAV");
+    stems->liveRenderMode.setSelectedId(2,juce::sendNotificationSync);
+    check(stems->updateItem.getNumItems()==1&&!stems->updateIds.contains(plannedStems),
+          "#508 populated Multitrack Item not offered in Stereo Mix mode");
+    choosePlanned(plannedMix);
+    check(stems->transferTiming.getToggleState(),"#508 first Stereo Mix fill defaults timing on");
+    renderLiveMix();
+    const auto filledMix=LiveDocument::read(plannedFile);
+    check(filledMix.interfaceState["items"].size()==2&&
+          live::playbackRows(filledMix.interfaceState,plannedMix).size()==1&&
+          live::playbackRows(filledMix.interfaceState,plannedMix).front()["exportedStemId"].toString()==mixIdentity&&
+          live::sameShowValue(filledMix.interfaceState["setlists"],plannedBefore.interfaceState["setlists"]),
+          "#508 first Stereo Mix fill preserves planned Item and Setlist");
+    choosePlanned(plannedMix);
+    check(!stems->transferTiming.getToggleState(),"#508 repeated Stereo Mix update keeps timing opt-in");
+    renderLiveMix();
+    auto withManual=LiveDocument::read(plannedFile);
+    check(withManual.interfaceState["items"].size()==2&&
+          live::playbackRows(withManual.interfaceState,plannedMix).size()==1&&
+          live::playbackRows(withManual.interfaceState,plannedMix).front()["exportedStemId"].toString()==mixIdentity,
+          "#508 repeated Stereo Mix update preserves identity");
+    auto& manualState=withManual.interfaceState;
+    const auto manualId=live::addItem(manualState,"Manually imported WAV");
+    const auto sourceItem=live::find(manualState,"items",plannedStems);
+    for(const auto* key:{"tempo","meter","duration","bars"})
+        live::put(live::require(manualState,"items",manualId),key,sourceItem[key]);
+    live::bindPlaybackSource(manualState,manualId,live::primaryPlaybackId(manualState),filledRows.front()["file"].toString(),false);
+    withManual.write(plannedFile);
+    const auto manualDigest=mrs::sha256_file(live::mediaFsPath(plannedFile));
+    stems->refreshUpdateItems();stems->updateRange();
+    check(stems->updateItem.getNumItems()==1&&stems->updateIds.contains(plannedMix)&&
+          !stems->updateIds.contains(manualId),"#508 manual-only WAV not offered for Stereo Mix");
+    stems->liveRenderMode.setSelectedId(1,juce::sendNotificationSync);
+    check(stems->updateItem.getNumItems()==1&&stems->updateIds.contains(plannedStems)&&
+          !stems->updateIds.contains(manualId),"#508 manual-only WAV and Stereo Mix excluded for Multitrack");
+    {
+        live::StudioShowExportTarget destination(plannedFile);
+        rejected=false;
+        try{(void)destination.publishUpdate(*d.project(),0,96000,manualId,
+            stems->selectedTracks(),stemFile.getParentDirectory(),{},false,false,true);}
+        catch(const std::exception&){rejected=true;}
+        check(rejected&&mrs::sha256_file(live::mediaFsPath(plannedFile))==manualDigest,
+              "#508 publisher rejects manual-only audio without changing Show");
+    }
     check(d.app.services().projects->state().project==before.project,"stem export preserves project");
     d.exportWindow->closeButtonPressed();
 }
