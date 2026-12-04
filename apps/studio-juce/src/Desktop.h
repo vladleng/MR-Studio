@@ -290,10 +290,19 @@ public:
         juce::String itemId,channelId,patchId,subPatchId;
         bool snapshot{};
     };
+    struct PreparedLiveInstrument;
     struct LivePendingGraphChange {
         LiveScheduledPatch choice;
         std::shared_ptr<mrs::processing::PreparedGraph> graph;
+        std::shared_ptr<PreparedLiveInstrument> instrument{};
     };
+    void stageLivePatchChanges();
+    bool usesLiveInstrumentPool(const juce::String& item,const juce::String& channel) const;
+    void queueLiveInstrumentPatch(const LiveScheduledPatch&);
+    void retireEditedLiveInstrument(const juce::String& channel);
+    const std::vector<mrs::NativeInsert>* liveRuntimeInserts(const juce::String&,const mrs::Project&) const;
+    struct LiveStoppedInstrumentTarget {juce::String itemId;double bar{};};
+    std::map<juce::String,LiveStoppedInstrumentTarget> liveStoppedInstrumentTargets;
     std::map<juce::String,LiveScheduledPatch> liveScheduledPatches;
     std::vector<LivePendingGraphChange> livePendingGraphChanges;
     struct LivePreparedPatchGraph {juce::String key;std::shared_ptr<mrs::processing::PreparedGraph> graph;};

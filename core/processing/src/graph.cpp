@@ -337,6 +337,23 @@ std::uint64_t PreparedGraph::reverb_tail_frames(const Id& id) const{
     return reverb->tail_frames();
 }
 void PreparedGraph::panic() noexcept { impl_->panic_requested = true; }
+void PreparedGraph::release_instrument_notes() noexcept {
+    auto& graph=*impl_;
+    if(!graph.config.instrument||graph.nodes.empty())return;
+    auto& instrument=graph.nodes.front();
+    instrument.processor->reset();
+    MidiBuffer release;
+    for(std::uint8_t channel=0;channel<16;++channel) {
+        (void)release.push({0,MidiKind::cc,channel,64,0});
+        (void)release.push({0,MidiKind::cc,channel,66,0});
+        (void)release.push({0,MidiKind::cc,channel,123,0});
+    }
+    MidiBuffer discarded;
+    std::fill_n(instrument.audio.data(),graph.config.channels,0.f);
+    instrument.processor->process({{instrument.audio.data(),graph.config.channels},1,
+        graph.config.channels,release.view(),{},discarded});
+}
+
 void PreparedGraph::reset_anticipation() noexcept {
     for(auto& node:impl_->nodes){node.processor->reset_anticipation();node.bypass_delay.reset();for(auto& edge:node.inputs)edge.delay.reset();}
     for(auto& delay:impl_->output_delays)delay.reset();

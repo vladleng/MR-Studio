@@ -254,7 +254,23 @@ class LiveMixer final : public juce::Component, public juce::DragAndDropTarget {
             name.setText(channel["name"].toString(), juce::dontSendNotification);
             const auto kind=channel["type"].toString();
             inputs.setVisible(kind!="Playback");inputs.sync();
-            const auto saved=channel["liveInput"];
+            auto saved=channel["liveInput"];
+            const auto snapshot=owner.project();
+            if(const auto* active=owner.liveRuntimeInserts(id,*snapshot);active&&saved.isObject()) {
+                // Display slot metadata only. Opaque plugin state stays in the
+                // runtime and must never be serialized by the mixer meter tick.
+                juce::Array<juce::var> slots;
+                for(const auto& insert:*active) {
+                    auto slot=live::object();
+                    live::put(slot,"id",juce::String::fromUTF8(insert.id.value.c_str()));
+                    live::put(slot,"name",juce::String::fromUTF8(insert.plugin_name.c_str()));
+                    live::put(slot,"kind",insert.kind==mrs::InsertKind::vst3?"vst3":"gain");
+                    live::put(slot,"bypass",insert.bypass);
+                    slots.add(slot);
+                }
+                saved=live::shallowEditCopy(saved);
+                live::put(saved,"inserts",juce::var(slots));
+            }
             const bool instrument=kind=="Instrument" && (!saved.isObject() || static_cast<int>(saved["version"])==2);
             const bool relayout=instrumentSelector.isVisible()!=instrument ||
                 insertViewport.isVisible()!=(kind!="Playback");

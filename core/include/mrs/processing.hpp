@@ -220,6 +220,8 @@ public:
     void warm_reverb(const Id&); // NON-RT, graph/device quiescent: activate staged IR, reset history
     std::uint64_t reverb_tail_frames(const Id&) const; // quiescent render-range bound, not PDC
     void panic() noexcept;
+    // Device-owned instrument only. Flush release events into discarded audio.
+    void release_instrument_notes() noexcept;
     void reset_anticipation() noexcept; // single quiescent DSP owner, retain parameter targets
     // Single audio-thread consumer; no allocation, locks or I/O.
     void process(float* interleaved, std::uint32_t frames, Sample position=0,bool playing=false,double tempo=120,double quarter=0,std::span<const MidiEvent> live_midi={},MeterContext meter={}) noexcept;

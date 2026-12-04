@@ -2221,6 +2221,7 @@ static void liveInstrumentPoolSmoke(const juce::File& folder) {
         };
         assign(itemA,patchA,0.);
         assign(itemA,alias,2.);
+        assign(itemA,patchB,4.,subB);
         assign(itemB,patchB,0.,subB);
         assign(itemB,missing,2.);
         assign(browserOnly,unused,0.);
@@ -2291,6 +2292,78 @@ static void liveInstrumentPoolSmoke(const juce::File& folder) {
     warm();
     liveCheck(graph(patchA)&&graph(patchA)!=a&&graph(patchA)->config().max_block==256,
               "Audio reconnect invalidates prepared instruments");
+
+    const auto pooledA=graph(patchA),pooledB=graph(patchB,subB);
+    mrs::Track track{mrs::Id{"live-input-"+channel.toStdString()},"Pool synth",mrs::TrackKind::instrument,{}};
+    track.input=-1;
+    track.inserts={withSound(.5f)};
+    track.mix.gain=.5f;
+    const auto trackId=track.id;
+    host.app.update_live_channels({}, {track});
+    host.liveChannelTracks.emplace(channel,trackId);
+    auto& showState=host.liveDocument->interfaceState;
+    auto& channelRow=live::require(showState,"channels",channel);
+    live::put(channelRow,"liveInput",live::liveInputProfile(track,"","Live PCM test",track.inserts));
+    const auto select=[&](const juce::String& item) {
+        live::put(showState,"currentItem",item);
+        host.livePlaybackItem=item;
+        ++host.liveUiRevision;
+        warm();
+    };
+    const auto handoffDevice=std::pair{LivePlaybackTestDevice::starts,LivePlaybackTestDevice::stops};
+    const auto engine=host.app.engine();
+    std::array<float,512> audio{};
+    const auto block=[&] {engine->process(nullptr,audio.data(),256);};
+    const auto tick=[&] {host.app.poll();host.syncLivePatchSchedule();block();host.app.poll();};
+    const auto activeIdentity=[&] {return host.app.insert_runtime_identity(trackId);};
+    const auto note=[&](mrs::processing::MidiKind kind,std::uint8_t key,std::uint8_t value) {
+        liveCheck(engine->enqueue_live_midi({engine->midi_generation(),0,{0,kind,0,key,value}}),
+                  "Queue hosted fixture MIDI");
+    };
+    select(itemB);
+    host.applyLiveItemDefaultPatches();
+    tick();
+    liveCheck(activeIdentity()==pooledB->instance_identity(),"Item default adopts the exact pooled Sub-patch in Stop");
+    host.loadStoppedLiveTimelinePatches(itemB,2.);
+    tick();
+    liveCheck(activeIdentity()==pooledB->instance_identity()&&host.livePreloadError.startsWith("Patch: "),
+              "Missing VSTi leaves the previous instrument active");
+
+    select(itemA);
+    host.applyLiveItemDefaultPatches();
+    tick();
+    liveCheck(activeIdentity()==pooledA->instance_identity()&&host.project()->tracks.front().inserts==std::vector{withSound(.25f)},
+              "Stop handoff publishes the corresponding Core insert state");
+    host.app.play();
+    block();
+    note(mrs::processing::MidiKind::note_on,60,127);
+    note(mrs::processing::MidiKind::note_on,61,127);
+    note(mrs::processing::MidiKind::cc,64,127);
+    block();
+    note(mrs::processing::MidiKind::note_off,61,0);
+    block();
+    liveCheck(audio.back()>.2f,"A is sounding a held note and a sustained note before the switch");
+
+    // Advance the actual transport across the B Sub-patch boundary. A seek or
+    // Stop here would panic A and would mask a missing handoff release.
+    for(int count=0;count<1700&&activeIdentity()!=pooledB->instance_identity();++count)tick();
+    liveCheck(activeIdentity()==pooledB->instance_identity()&&engine->state().playback==mrs::PlaybackState::playing,
+              "Play crossed into B on the retained graph with continuous transport");
+    std::array<float,512> retiredOutput{};
+    pooledA->process(retiredOutput.data(),256);
+    liveCheck(retiredOutput.back()==0.f,"Detached A has already released held notes and sustain");
+    note(mrs::processing::MidiKind::note_on,62,127);
+    block();
+    liveCheck(std::abs(audio.back()-.375f)<.01f,"Only B responds, with the original channel fader");
+    host.app.stop();
+    block();
+    host.loadStoppedLiveTimelinePatches(itemA,0.);
+    tick();
+    liveCheck(activeIdentity()==pooledA->instance_identity()&&audio.back()==0.f&&
+              handoffDevice==std::pair{LivePlaybackTestDevice::starts,LivePlaybackTestDevice::stops}&&
+              host.project()->tracks.front().mix.gain==.5f&&
+              live::decodeLiveInputProfile(channelRow["liveInput"]).inserts==track.inserts,
+              "A returns silent and unchanged, with the same device, fader and authored profile");
 }
 #endif
 

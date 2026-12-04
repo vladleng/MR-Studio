@@ -298,6 +298,12 @@ std::shared_ptr<AudioEngine::PreparedInsertSwitch> AudioEngine::prepare_insert_s
         for(const auto& earlier:result->changes)
             if(earlier.track==change.track)
                 throw std::invalid_argument("insert switch repeats a channel");
+        if(change.release_instrument) {
+            const auto& prior=current.inserts[change.track];
+            if((prior&&(!prior->config().instrument||prior->anticipation_safe()))||
+               !change.graph||!change.graph->config().instrument||change.graph->anticipation_safe())
+                throw std::invalid_argument("Live instrument release requires device-owned chains");
+        }
         result->previous.push_back(current.inserts[change.track]);
         result->changes.push_back(std::move(change));
     }
@@ -525,9 +531,25 @@ void AudioEngine::adopt_insert_switch() noexcept {
             next->phase.store(TransitionPhase::cancelled,std::memory_order_release);
             return;
         }
-    // Swap prepared storage only: no allocation/free, locks, I/O or transport reset.
-    for(auto& change:next->changes)
-        std::swap(graph_.inserts[change.track],change.graph);
+    // A worker fault can leave the outgoing graph in use. Cancel before
+    // touching any processor in that case.
+    if(processing_fault_.load(std::memory_order_relaxed)) {
+        next->phase.store(TransitionPhase::cancelled,std::memory_order_release);
+        return;
+    }
+    for(auto& change:next->changes) {
+        auto& current=graph_.inserts[change.track];
+        if(change.release_instrument&&current!=change.graph) {
+            if(current)current->release_instrument_notes();
+            if(change.graph)change.graph->panic();
+            audition_tails_[change.track]={};
+            audition_live_notes_[change.track].reset();
+            audition_live_sustain_[change.track]={};
+            audition_live_busy_[change.track]={};
+        }
+        // Both owners retain their references until control-thread acknowledgement.
+        std::swap(current,change.graph);
+    }
     const bool compensationChanged=next->compensation.output!=compensation_.output||
         next->compensation.master!=compensation_.master||
         next->compensation.track_paths!=compensation_.track_paths;
@@ -1569,9 +1591,6 @@ bool AudioEngine::render_master_block(std::span<float> device_scratch, std::span
 }
 void AudioEngine::process_block(const float* input, float* output, std::uint32_t frames, std::uint32_t input_flags,
                                 float* master_capture, std::span<const StemBlockCapture> stems) noexcept {
-    // The device callback owns adoption. A same-engine ahead producer never
-    // consumes a live channel switch.
-    if(!speculative_)adopt_insert_switch();
     const auto external_now=graph_.external_midi?midi_clock_ns():0;
     const ScopedNoDenormals no_denormals;
     profile_block_=profile_->enabled.load(std::memory_order_relaxed);
@@ -1584,6 +1603,9 @@ void AudioEngine::process_block(const float* input, float* output, std::uint32_t
         if (output) std::fill_n(output, static_cast<std::size_t>(frames) * config_.output_channels, 0.0F);
         return;
     }
+    // The device callback owns adoption. A same-engine ahead producer never
+    // consumes a live channel switch.
+    if(!speculative_)adopt_insert_switch();
     if(processing_fault_.load(std::memory_order_relaxed)) {
         if(mixed_owner_){rt_.playback=PlaybackState::paused;publish();}
         std::fill_n(output,static_cast<std::size_t>(frames)*config_.output_channels,0.f);
