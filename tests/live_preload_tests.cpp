@@ -171,6 +171,37 @@ void live_channels(const std::filesystem::path& file) {
     app.activate_playback(media,layout);app.play();render();render();
     check(out[400]>.15f&&out[402]>.15f&&out[401]>.03f&&out[403]>.03f,
           "Independent monitored channels and WAV Playback share the graph");
+    // #498: characterize the existing block-boundary graph handoff before
+    // introducing a show-owned VSTi pool. Native gain graphs are deterministic
+    // stand-ins; this is not a vendor VSTi or held-MIDI-note acceptance test.
+    {
+        const auto model=app.services().projects->state().project;
+        const auto opens=calls->opens,closes=calls->closes,starts=calls->starts,stops=calls->stops;
+        auto quieter=left.inserts;
+        quieter.front().gain=.25f;
+        const auto a=app.prepare_insert_graph(left.id,left.inserts);
+        const auto b=app.prepare_insert_graph(left.id,quieter);
+        check(a&&b&&a->instance_identity()!=b->instance_identity(),
+              "Prepared graphs have distinct runtime identities");
+        const auto switchTo=[&](const std::shared_ptr<processing::PreparedGraph>& graph,float expected) {
+            check(app.stage_insert_graphs_live({{left.id,graph}}),
+                  "Stage a retained graph while playing");
+            render();app.poll();render();render();
+            check(app.live_insert_switch_state()==Application::LiveInsertSwitchState::applied&&
+                  app.insert_runtime_identity(left.id)==graph->instance_identity(),
+                  "Block-boundary handoff adopts the exact retained graph");
+            check(std::abs(out[400]-expected)<.025f&&out[402]>.15f&&out[401]>.03f&&out[403]>.03f,
+                  "Only the selected chain changes; other Live input and Playback remain audible");
+            check(engine->state().playback==PlaybackState::playing&&
+                  calls->opens==opens&&calls->closes==closes&&calls->starts==starts&&calls->stops==stops,
+                  "Retained graph handoff does not stop or reopen the device or transport");
+            check(app.services().projects->state().project==model,
+                  "Performance graph handoff does not edit the project model");
+        };
+        switchTo(a,.2f);
+        switchTo(b,.1f);
+        switchTo(a,.2f);
+    }
     rejects([&]{app.activate_playback(media,layout);});
     app.stop();render();
     auto current=app.services().projects->state().project;
