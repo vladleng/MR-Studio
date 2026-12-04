@@ -3505,10 +3505,10 @@ void Desktop::syncLiveInstrumentPool() {
     mrs::audio::RealtimeState head;
     if(!app.engine()->try_state(head)||head.playback!=mrs::PlaybackState::stopped||!app.audio_running())return;
 
-    const auto revision=std::pair{liveUiRevision,liveEdits.mutation};
-    if(liveInstrumentPoolRevision!=revision) {
+    const auto poolRevision=std::pair{liveUiRevision,liveEdits.mutation};
+    if(liveInstrumentPoolRevision!=poolRevision) {
         const auto& state=liveDocument->interfaceState;
-        decltype(liveInstrumentPool) next;
+        decltype(liveInstrumentPool) reconciledPool;
         std::map<juce::String,std::vector<std::shared_ptr<PreparedLiveInstrument>>> sounds;
         for(const auto& [ref,sound]:liveInstrumentPool)
             if(!sound->inserts.empty())
@@ -3541,14 +3541,14 @@ void Desktop::syncLiveInstrumentPool() {
             } catch(const std::exception& error) {
                 sound->error=juce::String::fromUTF8(error.what());
             }
-            next.emplace(ref,std::move(sound));
+            reconciledPool.emplace(ref,std::move(sound));
         }
         // Retiring one reference must leave a shared sound alive if another
         // block still needs it. Preparation order follows the setlist.
-        liveInstrumentPool.swap(next);
+        liveInstrumentPool.swap(reconciledPool);
         std::reverse(warmup.begin(),warmup.end());
         liveInstrumentWarmup.swap(warmup);
-        liveInstrumentPoolRevision=revision;
+        liveInstrumentPoolRevision=poolRevision;
     }
     if(liveInstrumentWarmup.empty())return;
     auto sound=std::move(liveInstrumentWarmup.back());
