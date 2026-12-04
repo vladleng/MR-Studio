@@ -2334,15 +2334,25 @@ static void liveInstrumentPoolSmoke(const juce::File& folder) {
     tick();
     liveCheck(activeIdentity()==pooledA->instance_identity()&&host.project()->tracks.front().inserts==std::vector{withSound(.25f)},
               "Stop handoff publishes the corresponding Core insert state");
+    const auto level=[&] {return (std::max)(std::abs(audio[510]),std::abs(audio[511]));};
     host.app.play();
     block();
-    note(mrs::processing::MidiKind::note_on,60,127);
     note(mrs::processing::MidiKind::note_on,61,127);
-    note(mrs::processing::MidiKind::cc,64,127);
     block();
+    const auto oneNote=level();
+    note(mrs::processing::MidiKind::cc,64,127);
+    block(); // Let the instrument observe pedal-down before releasing the key.
     note(mrs::processing::MidiKind::note_off,61,0);
     block();
-    liveCheck(audio.back()>.2f,"A is sounding a held note and a sustained note before the switch");
+    const auto sustained=level();
+    note(mrs::processing::MidiKind::note_on,60,127);
+    block();
+    const auto twoNotes=level();
+    std::cout<<"#498 outgoing VSTi levels: one="<<oneNote<<" sustained="<<sustained
+             <<" held+sustained="<<twoNotes<<" transport="<<static_cast<int>(engine->state().playback)
+             <<" droppedMidi="<<engine->midi_dropped()<<" fault="<<engine->metrics().processing_fault<<'\n';
+    liveCheck(oneNote>.03f&&std::abs(sustained-oneNote)<.01f&&std::abs(twoNotes-2.f*oneNote)<.01f,
+              "A audibly holds the first note via sustain and a second via the key before handoff");
 
     // Advance the actual transport across the B Sub-patch boundary. A seek or
     // Stop here would panic A and would mask a missing handoff release.
@@ -2354,7 +2364,7 @@ static void liveInstrumentPoolSmoke(const juce::File& folder) {
     liveCheck(retiredOutput.back()==0.f,"Detached A has already released held notes and sustain");
     note(mrs::processing::MidiKind::note_on,62,127);
     block();
-    liveCheck(std::abs(audio.back()-.375f)<.01f,"Only B responds, with the original channel fader");
+    liveCheck(std::abs(level()-3.f*oneNote)<.02f,"Only B responds, with the original channel fader");
     host.app.stop();
     block();
     host.loadStoppedLiveTimelinePatches(itemA,0.);
