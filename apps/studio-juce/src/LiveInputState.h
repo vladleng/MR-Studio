@@ -793,13 +793,13 @@ inline void replaceCapturedPatch(juce::var& state,const juce::String& channelId,
 }
 inline void replaceCapturedSubPatch(juce::var& state,const juce::String& channelId,
                                     const juce::String& patchId,const juce::String& subId,
-                                    const std::vector<mrs::NativeInsert>& captured) {
+                                    const std::vector<mrs::NativeInsert>& captured,
+                                    SubPatchCaptureMode mode=SubPatchCaptureMode::automatic) {
     auto& patch=require(require(state,"channels",channelId),"patches",patchId);
     auto& sub=require(patch,"subPatches",subId);
     juce::var fresh;
     try {
-        fresh=captureSubPatchFromBase(state,patch,captured,
-                                      SubPatchCaptureMode::automatic);
+        fresh=captureSubPatchFromBase(state,patch,captured,mode);
     } catch(const std::runtime_error& error) {
         const auto message=juce::String::fromUTF8(error.what());
         if(!message.startsWith("No exposed VST3 parameter changes") &&

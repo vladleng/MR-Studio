@@ -94,7 +94,9 @@ class LiveMixer final : public juce::Component, public juce::DragAndDropTarget {
             power.setTooltip(ready?power.getTitle():stateText);
             power.setEnabled(ready&&!owner.app.recording()&&owner.livePendingGraphChanges.empty());
             level.setEnabled(!owner.app.recording());
-            editor.setEnabled(ready&&!owner.app.recording());
+            const bool canOpen=owner.canAuthorLiveInstrument();
+            editor.setEnabled(ready&&canOpen);
+            editor.setTooltip(canOpen?"Open instrument editor":"Stop playback to edit the instrument");
             if(sounding!=active) {
                 sounding=active;
                 repaint();

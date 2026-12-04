@@ -308,13 +308,24 @@ public:
     void syncLiveInstrumentOutputs();
     void toggleLiveRackPower(const live::InstrumentPatchReference&);
     void openLiveRackEditor(const live::InstrumentPatchReference&);
-    void openLiveInstrumentGraphEditor(juce::String,const juce::String&,std::shared_ptr<mrs::processing::PreparedGraph>,const mrs::Id&);
+    struct LiveInstrumentEditorSound {
+        live::InstrumentPatchReference ref;
+        std::vector<mrs::NativeInsert> inserts;
+        std::shared_ptr<mrs::processing::PreparedGraph> graph;
+        std::uint64_t showGeneration{};
+    };
+    enum class LiveInstrumentEditorSave { update, newPatch, newSubPatch };
+    bool canAuthorLiveInstrument() const;
+    std::vector<mrs::NativeInsert> liveInstrumentEditorInserts(const live::InstrumentPatchReference&) const;
+    LiveInstrumentEditorSound prepareLiveInstrumentEditor(const live::InstrumentPatchReference&);
+    void saveLiveInstrumentEditor(LiveInstrumentEditorSound&,LiveInstrumentEditorSave,const juce::String& name={});
 
     const std::vector<mrs::NativeInsert>* liveRuntimeInserts(const juce::String&,const mrs::Project&) const;
     struct LiveStoppedInstrumentTarget {juce::String itemId;double bar{};};
     std::map<juce::String,LiveStoppedInstrumentTarget> liveStoppedInstrumentTargets;
     std::map<juce::String,LiveScheduledPatch> liveScheduledPatches;
     std::map<juce::String,LiveScheduledPatch> liveRackTimelineAnchors;
+    std::set<juce::String> liveRackLibraryRefresh;
     std::vector<LivePendingGraphChange> livePendingGraphChanges;
     struct LivePreparedPatchGraph {juce::String key;std::shared_ptr<mrs::processing::PreparedGraph> graph;};
     std::map<juce::String,LivePreparedPatchGraph> livePreparedPatchGraphs;
@@ -444,7 +455,7 @@ public:
     ViewSettings view;
     bool knifeMode{}; // transient editing tool, never persisted
     void setKnifeMode(bool enabled);
-    void closeEditors(bool keepMidi=false);
+    void closeEditors(bool keepMidi=false,bool keepRack=false);
     void refreshInsertEditors();
     void closeUnpinnedEditors();
     void audioSettings();

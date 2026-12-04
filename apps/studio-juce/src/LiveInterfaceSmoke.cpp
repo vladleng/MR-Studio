@@ -2448,6 +2448,56 @@ static void liveInstrumentPoolSmoke(const juce::File& folder) {
               "Explicit Stop seek restores the Timeline instrument after manual Power activation");
     host.setLiveInstrumentOutput(rackB,{.25f,true});
 
+    const auto currentItemBeforeEditor=host.liveDocument->interfaceState["currentItem"].toString();
+    const auto itemsBeforeEditor=host.liveDocument->interfaceState["items"].clone();
+    warm();
+    host.openLiveRackEditor(rackA);
+    auto& editWindow=*host.windows.back();
+    auto* patchMenu=dynamic_cast<juce::ComboBox*>(liveComponent(editWindow,"live-rack-editor-patch"));
+    auto* subMenu=dynamic_cast<juce::ComboBox*>(liveComponent(editWindow,"live-rack-editor-sub-patch"));
+    auto* updateButton=dynamic_cast<juce::TextButton*>(liveComponent(editWindow,"live-rack-editor-update"));
+    liveCheck(patchMenu&&subMenu&&updateButton&&patchMenu->getText()=="A"&&
+              subMenu->getText()=="Default (Patch)","Rack editor exposes its Patch and dependent base choice");
+    for(int i=0;i<patchMenu->getNumItems();++i)
+        if(patchMenu->getItemText(i)=="B") {
+            patchMenu->setSelectedItemIndex(i,juce::sendNotificationSync);
+            break;
+        }
+    liveCheck(patchMenu->getText()=="B"&&subMenu->getNumItems()==2,
+              "Selecting another Patch refreshes the dependent Sub-patch list");
+    subMenu->setSelectedItemIndex(1,juce::sendNotificationSync);
+    const auto nativeParent=static_cast<HWND>(editWindow.getPeer()->getNativeHandle());
+    const auto nativeHost=FindWindowExW(nativeParent,nullptr,L"STATIC",L"MR Live instrument");
+    const auto nativeEditor=FindWindowExW(nativeHost,nullptr,L"MRSVstFixtureEditor",nullptr);
+    liveCheck(nativeHost&&nativeEditor&&subMenu->getSelectedItemIndex()==1,
+              "Sub-patch selection reattaches the original vendor editor");
+    SendMessageW(nativeEditor,WM_COMMAND,MAKEWPARAM(2,BN_CLICKED),0);
+    updateButton->onClick();
+    liveCheck(host.message.isEmpty()&&host.liveInstrumentEditorInserts(rackB).front()==withSound(.625f)&&
+              activeIdentity()==pooledA->instance_identity()&&
+              handoffDevice==std::pair{LivePlaybackTestDevice::starts,LivePlaybackTestDevice::stops},
+              "Update captures the inactive Sub-patch by ID without changing the routed VSTi or device");
+    host.closeEditors();
+    host.undoLiveInterface(false);
+    liveCheck(host.liveInstrumentEditorInserts(rackB).front()==withSound(.75f),"Rack Update is undoable");
+    host.undoLiveInterface(true);
+    liveCheck(host.liveInstrumentEditorInserts(rackB).front()==withSound(.625f),"Rack Redo restores the updated Sub-patch");
+    warm();
+
+    auto author=host.prepareLiveInstrumentEditor(rackB);
+    host.saveLiveInstrumentEditor(author,Desktop::LiveInstrumentEditorSave::newSubPatch,"Rack variation");
+    const auto clonedSub=author.ref;
+    liveCheck(clonedSub.patchId==patchB&&clonedSub.subPatchId!=subB&&
+              host.liveInstrumentEditorInserts(clonedSub).front()==withSound(.625f),
+              "New Sub-patch captures the selected sound under another ID");
+    host.saveLiveInstrumentEditor(author,Desktop::LiveInstrumentEditorSave::newPatch,"Rack copy");
+    const auto clonedPatch=author.ref;
+    liveCheck(clonedPatch.patchId!=patchB&&clonedPatch.subPatchId.isEmpty()&&
+              host.liveInstrumentEditorInserts(clonedPatch).front()==withSound(.625f)&&
+              live::sameShowValue(itemsBeforeEditor,host.liveDocument->interfaceState["items"])&&
+              host.liveDocument->interfaceState["currentItem"].toString()==currentItemBeforeEditor,
+              "New Patch captures unchanged references and leaves Item timelines intact");
+
     const auto save=folder.getChildFile("instrument-rack.mrlive");
     host.liveDocument->write(save);
     const auto reopened=LiveDocument::read(save);
@@ -2458,6 +2508,10 @@ static void liveInstrumentPoolSmoke(const juce::File& folder) {
     const auto outputB=live::instrumentOutput(reopenedB,live::find(reopenedB,"subPatches",subB));
     liveCheck(outputA.gain==.5f&&!outputA.bypass&&outputB.gain==.25f&&outputB.bypass,
               "Patch and Sub-patch preserve independent Rack controls through Save/Open");
+    liveCheck(live::find(reopenedB,"subPatches",clonedSub.subPatchId).isObject()&&
+              live::find(reopenedChannel,"patches",clonedPatch.patchId).isObject()&&
+              live::sameShowValue(itemsBeforeEditor,reopened.interfaceState["items"]),
+              "Rack editor saves new library IDs without rewriting Item assignments");
 }
 #endif
 
