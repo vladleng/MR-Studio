@@ -1393,6 +1393,15 @@ inline void validate(const juce::var &state) {
         const auto gain = item["playbackGroupGain"];
         if (!gain.isVoid() && (!number(gain) || static_cast<double>(gain) < -60 || static_cast<double>(gain) > 12))
             throw std::runtime_error("Item Playback level must be -60..12 dB");
+        const auto groupLevels = item["playbackGroupGains"];
+        if (!groupLevels.isVoid()) {
+            if (!groupLevels.isObject() || groupLevels.getDynamicObject()->getProperties().size()>128)
+                throw std::runtime_error("Invalid item Playback group levels");
+            for (const auto& entry : groupLevels.getDynamicObject()->getProperties())
+                if (!named(juce::var(entry.name.toString())) || !number(entry.value) ||
+                    static_cast<double>(entry.value)<-60. || static_cast<double>(entry.value)>12.)
+                    throw std::runtime_error("Invalid item Playback group level");
+        }
     }
     std::set<juce::String> channelIds;
     for (const auto &channel : *state["channels"].getArray()) {

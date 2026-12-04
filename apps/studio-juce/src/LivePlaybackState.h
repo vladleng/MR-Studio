@@ -121,10 +121,20 @@ inline double importedStemGain(const juce::var &state, const juce::String &item,
         if (track["channelId"].toString() == channel && number(track["playbackGain"])) return static_cast<double>(track["playbackGain"]);
     return 0.;
 }
-inline double itemPlaybackGain(const juce::var &state, const juce::String &id) {
-    const auto value = find(state, "items", id)["playbackGroupGain"];
-    return value.isVoid() ? 0. : static_cast<double>(value);
+// Legacy shows used one item-wide value for every musical Playback.
+// A per-group override preserves that audible baseline until this group is edited.
+inline double itemPlaybackGain(const juce::var &state, const juce::String &id,
+                               const juce::String &group = {}) {
+    const auto item = find(state, "items", id);
+    const auto channel = group.isEmpty() ? primaryPlaybackId(state) : group;
+    const auto overrides = item["playbackGroupGains"];
+    const auto value = channel.isNotEmpty() && overrides.isObject()
+        ? overrides[juce::Identifier(channel)] : juce::var();
+    if (!value.isVoid()) return static_cast<double>(value);
+    const auto legacy = item["playbackGroupGain"];
+    return legacy.isVoid() ? 0. : static_cast<double>(legacy);
 }
+inline juce::String playbackGroupForRow(const juce::var &, const juce::String &, const juce::var &);
 // Show/editor channel pan is percent (-100..100). Core uses a normalized scalar.
 inline double channelPan(const juce::var &channel) {
     return static_cast<double>(channel["pan"]) / 100.;
@@ -143,6 +153,7 @@ struct PlaybackLevelOverride {
     bool group{};
     double gain{};
     bool mute{}, solo{};
+    juce::String groupChannel{};
 };
 inline mrs::Track::Mix playbackMix(const juce::var &state, const juce::String &id,
                                    const juce::var &row, const PlaybackMixOverride* preview=nullptr,
@@ -181,8 +192,10 @@ inline mrs::Track::Mix playbackMix(const juce::var &state, const juce::String &i
     };
     const double parentGain=groupChild?gainFor(parent):0.;
     mrs::Track::Mix mix;
-    const double itemLevel=levelOverride&&levelOverride->group?
-        levelOverride->gain:itemPlaybackGain(state,id);
+    const auto groupChannel = playbackGroupForRow(state,id,row);
+    const bool groupPreview = levelOverride && levelOverride->group &&
+        (levelOverride->groupChannel.isEmpty() || levelOverride->groupChannel==groupChannel);
+    const double itemLevel = groupPreview ? levelOverride->gain : itemPlaybackGain(state,id,groupChannel);
     const double stemLevel=levelOverride&&!levelOverride->group?
         levelOverride->gain:static_cast<double>(row["gain"]);
     const bool stemMute=levelOverride&&!levelOverride->group?
@@ -206,7 +219,7 @@ inline juce::var playbackChannelMixSnapshot(const juce::var& state) {
     if (const auto* entries=state["channels"].getArray())
         for (const auto& channel:*entries) {
             auto mix=object();
-            for(const auto* key:{"id","type","gain","pan","mute","solo"})
+            for(const auto* key:{"id","type","gain","pan","mute","solo","playbackParent","playbackIndependent"})
                 put(mix,key,channel[key]);
             channels.add(std::move(mix));
         }
@@ -214,7 +227,9 @@ inline juce::var playbackChannelMixSnapshot(const juce::var& state) {
 }
 inline juce::String playbackMixKey(const juce::var &state, const juce::String &id) {
     return canonical(playback(state, id)) + canonical(liveAudio(state)) +
-           juce::String(itemPlaybackGain(state, id), 17) + canonical(playbackChannelMixSnapshot(state)) +
+           canonical(find(state,"items",id)["playbackGroupGain"]) +
+           canonical(find(state,"items",id)["playbackGroupGains"]) +
+           primaryPlaybackId(state) + canonical(playbackChannelMixSnapshot(state)) +
            canonical(state["performance"]["clips"]);
 }
 // Browser regions are in bars, keyed by the item track ID. Native-only
@@ -606,10 +621,9 @@ inline bool playbackExpanded(const juce::var &state) {
 }
 inline std::vector<PlaybackLane> playbackLanes(const juce::var &state) {
     std::vector<PlaybackLane> result;
-    const auto primary=playbackContainer(state);
     std::map<juce::String,std::set<juce::String>> children;
     std::set<juce::String> roots;
-    bool primarySource=false;
+    std::set<juce::String> rootSources;
     if(const auto *items=state["items"].getArray())
         for(const auto &item:*items) {
             const auto itemId=item["id"].toString();
@@ -618,9 +632,10 @@ inline std::vector<PlaybackLane> playbackLanes(const juce::var &state) {
             for(const auto& row:rows) {
                 const auto channelId=playbackChannelId(state,row);
                 const auto group=playbackGroupForRow(state,itemId,row);
-                primarySource=primarySource || channelId==primary;
-                if(group==channelId)roots.insert(channelId);
-                else children[group].insert(channelId);
+                if(group==channelId) {
+                    roots.insert(channelId);
+                    rootSources.insert(channelId);
+                } else children[group].insert(channelId);
             }
         }
     // Explicit empty children are valid destinations in an expanded group.
@@ -639,9 +654,12 @@ inline std::vector<PlaybackLane> playbackLanes(const juce::var &state) {
             for(const auto &group:children)
                 nested=nested || (group.second.contains(id) && !roots.contains(id));
             if(nested)continue;
-            result.push_back({id,id==primary,false});
+            const bool playbackRoot=channel["type"].toString()=="Playback";
+            result.push_back({id,playbackRoot,false});
             if(!playbackExpanded(state))continue;
-            if(id==primary && primarySource)result.push_back({primary,false,true});
+            // Each independent group has the same parent + first source projection.
+            // The source is not an extra channel in the show or Core.
+            if(playbackRoot && rootSources.contains(id))result.push_back({id,false,true});
             // Preserve show channel order, not lexicographic UUID order:
             // the existing Playback UI and saved stem ordering depend on it.
             for(const auto &child:*channels) {
