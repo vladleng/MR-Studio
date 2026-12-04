@@ -43,7 +43,7 @@ class EditorWindow final : public juce::DocumentWindow {
 public:
     EditorWindow(juce::String,juce::Component*,bool show=true);
     void closeButtonPressed() override;
-    void fitNativeEditor(int,int);
+    void fitNativeEditor(int width,int height,int minimumContentWidth=1,int toolbarHeight=0);
     void setOwner(juce::Component&);
     std::function<void()> onClose;
 };

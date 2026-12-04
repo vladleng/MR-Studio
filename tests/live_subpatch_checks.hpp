@@ -283,6 +283,16 @@ inline void subPatchChainVariants() {
         check(forcedSnapshot["type"].toString()=="snapshot" &&
               forcedSnapshot["states"].size()==1,
               "#374 F: explicit Snapshot works when parameters and state both change");
+        auto updatedSnapshot=autoState.clone();
+        replaceCapturedSubPatch(updatedSnapshot,channel,patchId,"sub-snapshot",both,
+                                SubPatchCaptureMode::snapshot);
+        const auto updatedParent=find(find(updatedSnapshot,"channels",channel),"patches",patchId);
+        const auto updatedVariant=find(updatedParent,"subPatches","sub-snapshot");
+        check(opaqueSubPatch(updatedVariant)&&
+              patchInsertsWithSubPatch(updatedSnapshot,updatedParent,updatedVariant)[0].component_state==
+                  both[0].component_state,
+              "#498: updating an opaque Sub-patch retains its ID and full vendor state");
+        validate(updatedSnapshot);
         auto missing=autoState.clone();
         missing["patchStates"].getDynamicObject()->removeProperty(juce::Identifier(hash));
         checkThrows([&]{validate(missing);},

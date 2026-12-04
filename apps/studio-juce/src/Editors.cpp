@@ -496,8 +496,7 @@ private:
     void resizeWindow() {
         lastScale=window->getPeer()->getPlatformScaleFactor();
         const auto headerPixels=juce::roundToInt(toolbar*lastScale);
-        window->fitNativeEditor(juce::jmax(lastWidth,juce::roundToInt(440*lastScale)),
-                                lastHeight+headerPixels);
+        window->fitNativeEditor(lastWidth,lastHeight,440,toolbar);
         SetWindowPos(host,nullptr,0,headerPixels,lastWidth,lastHeight,SWP_NOZORDER|SWP_NOACTIVATE);
     }
     void observeEdits() {
@@ -544,7 +543,7 @@ private:
         const bool available=!dialogOpen&&owner.canAuthorLiveInstrument();
         patchSelect.setEnabled(available&&!patchIds.isEmpty());
         subSelect.setEnabled(available&&!subIds.isEmpty());
-        update.setEnabled(available&&dirty&&!stale);
+        update.setEnabled(available&&!stale);
         create.setEnabled(available&&!stale);
         status.setText(stale?"Reload required":dirty?"Unsaved":"Saved",juce::dontSendNotification);
         status.setColour(juce::Label::textColourId,liveReferenceTokens().colour(
@@ -552,7 +551,6 @@ private:
     }
     void save(Save operation,const juce::String& name={}) {
         observeEdits();
-        if(operation==Save::update&&!dirty)return;
         owner.saveLiveInstrumentEditor(sound,operation,name);
         (void)sound.graph->consume_edits();
         dirty=false;

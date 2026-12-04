@@ -2443,15 +2443,16 @@ static void liveInstrumentPoolSmoke(const juce::File& folder) {
     host.app.stop();
     block();
     host.loadStoppedLiveTimelinePatches(itemA,0.);
-    tick();
-    liveCheck(activeIdentity()==pooledA->instance_identity(),
-              "Explicit Stop seek restores the Timeline instrument after manual Power activation");
+    tick(); // The audio thread adopts A and Application acknowledges the graph.
+    tick(); // Live publishes the acknowledged Patch identity before enabling authoring.
+    liveCheck(activeIdentity()==pooledA->instance_identity()&&host.canAuthorLiveInstrument(),
+              "Explicit Stop seek restores A and enables authoring after Live acknowledges the switch");
     host.setLiveInstrumentOutput(rackB,{.25f,true});
 
     const auto currentItemBeforeEditor=host.liveDocument->interfaceState["currentItem"].toString();
     const auto itemsBeforeEditor=host.liveDocument->interfaceState["items"].clone();
     warm();
-    host.openLiveRackEditor(rackA);
+    host.openLiveInsertEditor(channel,instrument.id);
     auto& editWindow=*host.windows.back();
     auto* patchMenu=dynamic_cast<juce::ComboBox*>(liveComponent(editWindow,"live-rack-editor-patch"));
     auto* subMenu=dynamic_cast<juce::ComboBox*>(liveComponent(editWindow,"live-rack-editor-sub-patch"));
@@ -2484,6 +2485,7 @@ static void liveInstrumentPoolSmoke(const juce::File& folder) {
     liveCheck(host.liveInstrumentEditorInserts(rackB).front()==withSound(.625f),"Rack Redo restores the updated Sub-patch");
     warm();
 
+    liveCheck(host.canAuthorLiveInstrument(),"Library Undo/Redo leaves the Rack editor available in Stop");
     auto author=host.prepareLiveInstrumentEditor(rackB);
     host.saveLiveInstrumentEditor(author,Desktop::LiveInstrumentEditorSave::newSubPatch,"Rack variation");
     const auto clonedSub=author.ref;

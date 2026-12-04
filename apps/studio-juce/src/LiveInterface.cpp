@@ -2935,10 +2935,25 @@ void Desktop::openLiveInsertEditor(const juce::String& requested,const mrs::Id& 
     const auto snapshot=project();
     const auto* active=liveRuntimeInserts(channel,*snapshot);
     const auto& inserts=active?*active:profile.inserts;
-    const auto at=std::find_if(inserts.begin(),inserts.end(),
+    auto at=std::find_if(inserts.begin(),inserts.end(),
         [&](const auto& fx){return fx.id==slot;});
+    // The Timeline editor glyph addresses the channel's configured instrument
+    // slot. The loaded Patch can supply a different VSTi and insert ID.
+    if(profile.instrument&&active&&!active->empty()&&!profile.inserts.empty()&&
+       slot==profile.inserts.front().id)
+        at=inserts.begin();
     if(at==inserts.end())throw std::runtime_error("Channel plugin changed; reopen the FX menu");
     if(at->kind!=mrs::InsertKind::vst3)throw std::runtime_error("Choose a VST3 plugin editor");
+    if(profile.instrument&&at==inserts.begin()&&canAuthorLiveInstrument()) {
+        const auto loaded=liveLoadedPatches.find(channel);
+        if(loaded!=liveLoadedPatches.end()) {
+            const live::InstrumentPatchReference ref{channel,loaded->second.patchId,loaded->second.subPatchId};
+            if(liveInstrumentRefActive(ref)) {
+                openLiveRackEditor(ref);
+                return;
+            }
+        }
+    }
 
     // An explicit editor request may prepare a channel when a saved VST3 is
     // available. Monitor follows valid Audio/MIDI input routing; transport stays stopped.
@@ -2946,7 +2961,7 @@ void Desktop::openLiveInsertEditor(const juce::String& requested,const mrs::Id& 
     const auto track=liveInputTrack(channel);
     if(!track)throw std::runtime_error("Cannot activate the channel plugin editor");
     retireEditedLiveInstrument(channel);
-    openInsert(*track,slot);
+    openInsert(*track,at->id);
 }
 void Desktop::syncAutomaticLiveMonitoring() {
     if (!liveDocument || !liveDocument->projects.empty() ||

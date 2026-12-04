@@ -148,12 +148,13 @@ EditorWindow::EditorWindow(juce::String name,juce::Component* content,bool show)
     setVisible(show);
 }
 void EditorWindow::closeButtonPressed(){if(onClose)onClose();if(static_cast<bool>(getProperties().getWithDefault("mrs-hide-on-close",true)))setVisible(false);}
-void EditorWindow::fitNativeEditor(int width,int height){
+void EditorWindow::fitNativeEditor(int width,int height,int minimumContentWidth,int toolbarHeight){
     const double scale=getPeer()?getPeer()->getPlatformScaleFactor():1.;
     if(width<1||height<1||width>4096||height>4096||!std::isfinite(scale)||scale<=0)
         throw std::runtime_error("Invalid native editor dimensions");
     setResizeLimits(1,1,8192,8192);
-    setContentComponentSize(juce::jmax(1,juce::roundToInt(width/scale)),juce::jmax(1,juce::roundToInt(height/scale)));
+    setContentComponentSize(juce::jmax(minimumContentWidth,juce::roundToInt(width/scale)),
+                            juce::jmax(1,juce::roundToInt(height/scale))+toolbarHeight);
 }
 
 // Persistent channel inspector. Every control calls the existing Application
