@@ -368,6 +368,45 @@ inline juce::String playbackGroupForChannel(const juce::var &state,const juce::S
     }
     return channel;
 }
+// Show structure is edited only in Live. Resolve the same legacy grouping as
+// playback without writing metadata merely to inspect an old Show.
+inline bool isPlaybackGroup(const juce::var& state,const juce::String& id) {
+    return id.isNotEmpty() && find(state,"channels",id)["type"].toString()=="Playback" &&
+        playbackGroupForChannel(state,{},id)==id;
+}
+inline juce::String addPlaybackStemChannel(juce::var& state,const juce::String& group,
+                                         const juce::String& name) {
+    if(!isPlaybackGroup(state,group)||!named(juce::var(name)))
+        throw std::runtime_error("Choose a Playback group and a stem channel name");
+    const auto id=addChannel(state,"Playback",name.trim());
+    put(require(state,"channels",id),"playbackParent",group);
+    return id;
+}
+inline bool canRemoveEmptyChannel(const juce::var& state,const juce::String& id) {
+    if(!find(state,"channels",id).isObject())return false;
+    for(const auto& item:*state["items"].getArray()) {
+        for(const auto& row:playbackRows(state,item["id"].toString()))
+            if(playbackChannelId(state,row)==id)return false;
+        for(const auto& track:*item["tracks"].getArray())
+            if(track["channelId"].toString()==id &&
+               (!track["media"].isVoid()||track["recordTrack"].isObject()))return false;
+    }
+    for(const auto& channel:*state["channels"].getArray())
+        if(channel["playbackParent"].toString()==id)return false;
+    return true;
+}
+inline void removeEmptyChannel(juce::var& state,const juce::String& id) {
+    if(!canRemoveEmptyChannel(state,id))throw std::runtime_error("Channel is in use or has child channels");
+    auto* channels=property(state,"channels").getArray();
+    for(int i=channels->size();--i>=0;)
+        if((*channels)[i]["id"].toString()==id)channels->remove(i);
+    if(state["performance"]["primaryPlaybackChannel"].toString()==id)
+        performance(state).getDynamicObject()->removeProperty("primaryPlaybackChannel");
+    for(auto& item:*property(state,"items").getArray())
+        if(auto* tracks=property(item,"tracks").getArray())
+            for(int i=tracks->size();--i>=0;)
+                if((*tracks)[i]["channelId"].toString()==id)tracks->remove(i);
+}
 // An empty old Playback channel becomes an independent group on first WAV
 // attachment. This is a targeted metadata repair and does not relabel old
 // child stems already in use; no new persistence format is required.

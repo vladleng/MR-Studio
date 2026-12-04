@@ -35,12 +35,18 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
         std::unique_ptr<juce::ToggleButton> toggle;
         bool eligible{};
         std::unique_ptr<StemColourStrip> strip;
+        std::unique_ptr<juce::ComboBox> destination;
     };
     void layoutStemRows(int rowHeight){
         for(std::size_t i=0;i<stemRows.size();++i){
             const auto y=static_cast<int>(i)*rowHeight;
             stemRows[i].strip->setBounds(4,y+3,5,rowHeight-6);
-            stemRows[i].toggle->setBounds(14,y,std::max(1,trackList.getWidth()-18),rowHeight);
+            auto bounds=juce::Rectangle<int>(14,y,std::max(1,trackList.getWidth()-18),rowHeight);
+            if(assignmentMode()) {
+                stemRows[i].destination->setBounds(bounds.removeFromRight(bounds.getWidth()/2).reduced(2,1));
+                bounds.removeFromRight(6);
+            }
+            stemRows[i].toggle->setBounds(bounds);
         }
     }
     std::vector<StemRow> stemRows;
@@ -50,6 +56,12 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
     juce::TextButton wav{"WAV   |   48 kHz / 24 bit"},mp3{"MP3   |   320 kbps CBR"},browse{"Browse..."},start{"Export"},cancel{"Cancel"},reveal{"Open folder"};
     juce::TextEditor name,folder;
     juce::ComboBox range,liveDestination,updateItem,liveRenderMode;
+    juce::ComboBox playbackGroup;
+    juce::Label playbackLabel,assignmentStatus;
+    juce::TextButton reloadShow{"Reload Show"},checkAssignments{"Check assignments"};
+    juce::StringArray playbackIds,channelIds;
+    std::optional<live::StudioShowPreview> showPreview;
+    juce::String previewError;
     juce::ToggleButton transferSections{"Sections"},transferChords{"Chords"},transferTiming{"Timing / Length"};
     juce::String portableFolder,showFile;
     juce::StringArray updateIds,emptyUpdateIds;
@@ -60,27 +72,61 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
     bool stereoMixMode()const{return liveExport&&liveRenderMode.getSelectedId()==2;}
     bool updateMode() const {return liveExport&&liveDestination.getSelectedId()==3;}
     bool directMode() const {return liveExport&&(liveDestination.getSelectedId()==1||updateMode());}
+    bool assignmentMode()const{return directMode()&&!stereoMixMode();}
+    juce::String selectedPlaybackId()const {
+        const auto id=playbackGroup.getSelectedId();
+        return id>0&&id<=playbackIds.size()?playbackIds[id-1]:juce::String();
+    }
+    std::vector<live::StudioStemAssignment> selectedAssignments()const {
+        std::vector<live::StudioStemAssignment> result;
+        for(const auto& row:stemRows)if(row.eligible&&row.toggle->getToggleState()) {
+            const auto id=row.destination->getSelectedId();
+            result.push_back({row.id,id>0&&id<=channelIds.size()?channelIds[id-1]:juce::String()});
+        }
+        return result;
+    }
+    void refreshAssignmentChannels() {
+        channelIds=showPreview?live::studioPlaybackChannels(showPreview->document.interfaceState,selectedPlaybackId()):juce::StringArray();
+        for(auto& row:stemRows) {
+            row.destination->clear(juce::dontSendNotification);
+            row.destination->setTextWhenNothingSelected("Choose Playback channel");
+            for(int i=0;i<channelIds.size();++i) {
+                const auto channel=live::find(showPreview->document.interfaceState,"channels",channelIds[i]);
+                row.destination->addItem(channel["name"].toString()+" ["+channelIds[i].substring(0,8)+"]",i+1);
+            }
+        }
+        updateRange();
+    }
+    void checkAssignmentMap() {
+        try {
+            if(!showPreview)throw std::runtime_error("Choose a saved Show first");
+            showPreview->requireCurrent();
+            const auto selected=selectedTracks();const auto assignments=selectedAssignments();
+            live::validateStudioAssignments(showPreview->document.interfaceState,selectedPlaybackId(),selected,assignments);
+            assignmentStatus.setText(juce::String(static_cast<int>(assignments.size()))+" stems assigned; no conflicts.",juce::dontSendNotification);
+        }catch(const std::exception& error) {
+            assignmentStatus.setText(juce::String::fromUTF8(error.what()),juce::dontSendNotification);
+        }
+    }
     juce::String selectedUpdateId()const{
         const auto id=updateItem.getSelectedId();
         return id>0&&id<=updateIds.size()?updateIds[id-1]:juce::String();
     }
     void refreshUpdateItems(){
         updateItem.clear(juce::dontSendNotification);updateIds.clear();emptyUpdateIds.clear();updateDigest.clear();
-        if(!updateMode())return;
-        transferTiming.setToggleState(updateTiming,juce::dontSendNotification);
+        showPreview.reset();previewError.clear();playbackIds.clear();playbackGroup.clear(juce::dontSendNotification);
+        refreshAssignmentChannels();
+        if(!directMode())return;
+        if(updateMode())transferTiming.setToggleState(updateTiming,juce::dontSendNotification);
         updateItem.setTextWhenNothingSelected("Choose existing Item");
         if(showFile.isEmpty())return;
         try{
-            const juce::File file(showFile);
-            if(!file.existsAsFile()||!file.hasFileExtension("mrlive")||file.getSize()>live::maximumShowBytes)
-                throw std::runtime_error("Choose an existing .mrlive Show");
-            const auto digest=mrs::sha256_file(live::mediaFsPath(file));
-            const auto document=LiveDocument::read(file);
-            if(!document.managedMedia||!document.projects.empty())
-                throw std::runtime_error("Save the target as a native managed Show before updating");
-            if(mrs::sha256_file(live::mediaFsPath(file))!=digest)
-                throw std::runtime_error("Show changed while reading; choose it again");
-            const auto& state=document.interfaceState;
+            showPreview=live::StudioShowPreview::read(juce::File(showFile));
+            const auto& state=showPreview->document.interfaceState;
+            playbackIds=live::studioPlaybackGroups(state);
+            for(int i=0;i<playbackIds.size();++i)
+                playbackGroup.addItem(live::find(state,"channels",playbackIds[i])["name"].toString()+" ["+playbackIds[i].substring(0,8)+"]",i+1);
+            if(!updateMode()){updateRange();return;}
             for(const auto& entry:*state["items"].getArray()){
                 const auto itemId=entry["id"].toString();
                 const auto mixId=live::studioStereoMixId(*owner.project());
@@ -93,10 +139,12 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
                 // retain the complete identity behind the menu entry.
                 updateItem.addItem(entry["name"].toString()+(empty?" (Empty)":"")+"  ["+itemId+"]",updateIds.size());
             }
-            updateDigest=digest;
+            updateDigest=showPreview->digest;
             detail.setText(updateIds.isEmpty()?"No compatible Items for this render mode.":"Choose an empty or previously exported Item and optional musical data.",juce::dontSendNotification);
         }catch(const std::exception& error){
             updateItem.clear(juce::dontSendNotification);updateIds.clear();emptyUpdateIds.clear();updateDigest.clear();
+            previewError=juce::String::fromUTF8(error.what());
+            showPreview.reset();playbackIds.clear();playbackGroup.clear(juce::dontSendNotification);refreshAssignmentChannels();
             detail.setText(juce::String::fromUTF8(error.what()),juce::dontSendNotification);
         }
     }
@@ -153,7 +201,19 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
         durationLabel.setText(r?"Duration  "+timeText(seconds)+"    |    "+mode:"Selected range is unavailable",juce::dontSendNotification);
         const bool validItem=updateMode()?selectedUpdateId().isNotEmpty()&&!updateDigest.empty():name.getText().trim().isNotEmpty();
         start.setEnabled(!busy&&r.has_value()&&(!liveExport||stereoMixMode()||(selected>0&&selected<=32))&&validItem&&folder.getText().trim().isNotEmpty()&&
-            (!directMode()||juce::File(folder.getText()).existsAsFile()));
+            (!directMode()||juce::File(folder.getText()).existsAsFile())&&!assignmentMode());
+        for(auto& row:stemRows) {
+            row.destination->setVisible(assignmentMode());
+            row.destination->setEnabled(!busy&&row.eligible&&row.toggle->getToggleState()&&!channelIds.isEmpty());
+        }
+        if(assignmentMode()) {
+            assignmentStatus.setText(previewError.isNotEmpty()?previewError:!showPreview?"Choose a saved Show to read its Playback channels.":
+                playbackIds.isEmpty()?"No Playback groups. Create one in MR Live, save, then Reload Show.":
+                selectedPlaybackId().isEmpty()?"Choose Playback, then assign each selected Studio track.":
+                channelIds.isEmpty()?"No stem channels. Add them in MR Live, save, then Reload Show.":
+                "Choose channels, then Check assignments.",juce::dontSendNotification);
+            detail.setText("Direct Multitrack export is paused until New / Update Item integration.\nStereo Mix and Portable Item export remain available.",juce::dontSendNotification);
+        }
         if(liveExport&&!stereoMixMode()&&selected>32)durationLabel.setText("MR Live supports up to 32 stems",juce::dontSendNotification);
     }
     void enableSettings(bool enabled){
@@ -161,6 +221,7 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
         if(liveExport){
             selectAll.setEnabled(enabled&&!stereoMixMode());selectNone.setEnabled(enabled&&!stereoMixMode());
             liveDestination.setEnabled(enabled);updateItem.setEnabled(enabled);liveRenderMode.setEnabled(enabled);
+            playbackGroup.setEnabled(enabled);reloadShow.setEnabled(enabled);checkAssignments.setEnabled(enabled);
             transferSections.setEnabled(enabled);transferChords.setEnabled(enabled);transferTiming.setEnabled(enabled&&updateMode());
             for(auto& row:stemRows)row.toggle->setEnabled(enabled&&row.eligible&&!stereoMixMode());
         }
@@ -177,6 +238,14 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
         if(mix)ids={live::studioStereoMixId(*owner.project())};
         if(liveExport&&ids.empty())return;
         try{
+            if(assignmentMode()) {
+                if(!showPreview||folder.getText()!=showFile)
+                    throw std::runtime_error("Choose a saved Show and confirm stem assignments");
+                showPreview->requireCurrent();
+                const auto assignments=selectedAssignments();
+                live::validateStudioAssignments(showPreview->document.interfaceState,selectedPlaybackId(),ids,assignments);
+                throw std::runtime_error("Direct Multitrack export is paused until New / Update Item integration");
+            }
             if(owner.app.recording()||owner.app.engine()->state().playback==mrs::PlaybackState::playing)throw std::runtime_error("Stop playback or recording before export");
             const bool updating=updateMode();
             const auto targetItemId=selectedUpdateId();
@@ -312,7 +381,7 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
             juce::String reason=juce::String::fromUTF8(e.what());
             try{releasePlan();}catch(const std::exception& restore){reason+=" | "+juce::String::fromUTF8(restore.what());}
             busy=false;enableSettings(true);cancel.setButtonText("Close");operation.setText("Export failed",juce::dontSendNotification);
-            detail.setText(reason,juce::dontSendNotification);updateRange();
+            updateRange();detail.setText(reason,juce::dontSendNotification);
         }
     }
     void timerCallback()override{
@@ -377,6 +446,15 @@ public:
         const auto p=owner.project();const mrs::Timeline time(p->time,p->sample_rate);
         if(liveExport){
             wav.setVisible(false);mp3.setVisible(false);
+            labelText(playbackLabel,"PLAYBACK  /  SAVED SHOW");labelText(assignmentStatus,"");
+            addAndMakeVisible(playbackGroup);addAndMakeVisible(reloadShow);addAndMakeVisible(checkAssignments);
+            playbackGroup.setComponentID("export-playback-group");playbackGroup.setTitle("Playback group");
+            playbackGroup.setTextWhenNothingSelected("Choose Playback");
+            reloadShow.setComponentID("export-reload-show");checkAssignments.setComponentID("export-check-assignments");
+            reloadShow.setTooltip("Read the latest saved .mrlive and confirm assignments again. Unsaved Live edits are not read.");
+            reloadShow.onClick=[this]{refreshUpdateItems();updateRange();};
+            playbackGroup.onChange=[this]{refreshAssignmentChannels();};
+            checkAssignments.onClick=[this]{checkAssignmentMap();};
             addAndMakeVisible(liveDestination);addAndMakeVisible(liveRenderMode);addAndMakeVisible(transferSections);addAndMakeVisible(transferChords);
             liveRenderMode.addItem("Multitrack Stems",1);liveRenderMode.addItem("Stereo Mix",2);
             liveRenderMode.setSelectedId(1,juce::dontSendNotification);
@@ -412,8 +490,13 @@ public:
                 toggle->setEnabled(eligible);
                 toggle->onClick=[this]{updateRange();};
                 auto strip=std::make_unique<StemColourStrip>(stemTrackColour(track));
+                auto destination=std::make_unique<juce::ComboBox>();
+                destination->setComponentID("export-stem-destination-"+juce::String::fromUTF8(track.id.value.c_str()));
+                destination->setTitle("Playback channel for "+juce::String::fromUTF8(track.name.c_str()));
+                destination->onChange=[this]{updateRange();};
+                trackList.addAndMakeVisible(*destination);
                 trackList.addAndMakeVisible(*strip);trackList.addAndMakeVisible(*toggle);
-                stemRows.push_back({track.id,std::move(toggle),eligible,std::move(strip)});
+                stemRows.push_back({track.id,std::move(toggle),eligible,std::move(strip),std::move(destination)});
             }
             selectAll.onClick=[this]{setAllTracks(true);};selectNone.onClick=[this]{setAllTracks(false);};
             start.setButtonText("Export Item");
@@ -461,14 +544,16 @@ public:
             transferTiming.setToggleState(updateMode()?updateTiming:true,juce::dontSendNotification);
             transferTiming.setEnabled(updateMode());
             start.setButtonText(updateMode()?"Update Item":liveExport?"Export Item":"Export");
-            if(updateMode())refreshUpdateItems();
+            for(auto* c:std::array<juce::Component*,5>{&playbackGroup,&playbackLabel,&reloadShow,&assignmentStatus,&checkAssignments})c->setVisible(assignmentMode());
+            refreshUpdateItems();
             updateRange();resized();
         };
         liveDestination.onChange=configureDestination;
         liveRenderMode.onChange=[this]{
             const bool visible=!stereoMixMode();
             trackHeading.setVisible(visible);trackViewport.setVisible(visible);selectAll.setVisible(visible);selectNone.setVisible(visible);
-            if(updateMode())refreshUpdateItems();
+            for(auto* c:std::array<juce::Component*,5>{&playbackGroup,&playbackLabel,&reloadShow,&assignmentStatus,&checkAssignments})c->setVisible(assignmentMode());
+            refreshUpdateItems();
             updateRange();resized();
         };
         configureDestination();
@@ -484,7 +569,7 @@ public:
                     if(direct)safe->showFile=path;else safe->portableFolder=path;
                     if(safe->directMode()==direct){
                         safe->folder.setText(path,false);
-                        if(safe->updateMode())safe->refreshUpdateItems();
+                        if(direct)safe->refreshUpdateItems();
                         safe->updateRange();
                     }
                 }});
@@ -492,7 +577,7 @@ public:
         range.onChange=[this]{updateRange();};name.onTextChange=[this]{updateRange();};
         start.onClick=[this]{begin();};cancel.onClick=[this]{requestClose();};
         reveal.onClick=[this]{if(finished){if(liveExport)output.revealToUser();else output.getParentDirectory().revealToUser();}};reveal.setVisible(false);
-        selectFormat(liveExport?1:owner.view.exportFormat);setSize(liveExport?640:580,liveExport?590:500);
+        selectFormat(liveExport?1:owner.view.exportFormat);setSize(liveExport?700:580,liveExport?700:500);
     }
     ~ExportAudioPanel()override{
         stopTimer();chooser.reset();if(progress)progress->stop.request_stop();
@@ -520,6 +605,13 @@ public:
             folderLabel.setBounds(area.removeFromTop(18));auto destination=area.removeFromTop(28);
             browse.setBounds(destination.removeFromRight(84));destination.removeFromRight(6);folder.setBounds(destination);
             area.removeFromTop(6);
+            if(assignmentMode()) {
+                playbackLabel.setBounds(area.removeFromTop(18));
+                auto playback=area.removeFromTop(28);
+                reloadShow.setBounds(playback.removeFromRight(100));playback.removeFromRight(6);playbackGroup.setBounds(playback);
+                assignmentStatus.setBounds(area.removeFromTop(38));
+                area.removeFromTop(4);
+            }
             auto fields=area.removeFromTop(47);
             auto item=fields.removeFromLeft(fields.getWidth()/2-4);fields.removeFromLeft(8);
             nameLabel.setBounds(item.removeFromTop(18));
@@ -531,6 +623,7 @@ public:
             transferSections.setBounds(musical.removeFromLeft(110));transferChords.setBounds(musical.removeFromLeft(110));
             auto footer=area.removeFromBottom(32);
             start.setBounds(footer.removeFromRight(120));footer.removeFromRight(8);cancel.setBounds(footer.removeFromRight(118));reveal.setBounds(footer.removeFromLeft(106));
+            if(assignmentMode())checkAssignments.setBounds(footer.reduced(8,0));
             auto result=area.removeFromBottom(112);
             operation.setBounds(result.removeFromTop(23));bar.setBounds(result.removeFromTop(14));metrics.setBounds(result.removeFromTop(23));detail.setBounds(result);
             if(!stereoMixMode()){

@@ -2170,8 +2170,54 @@ void liveChannelReorderSmoke(const juce::File& fixture) {
               live::primaryPlaybackId(grouped)==root,
               "#309 rejects a stem drop outside its owning Playback group");
 }
+void liveEmptyStemChannelsSmoke(const juce::File& fixture) {
+    Desktop host(true,false,true);
+    host.importLiveShow(fixture);
+    const auto root=live::primaryPlaybackId(host.liveDocument->interfaceState);
+    const auto before=host.liveDocument->interfaceState.clone();
+    juce::String stem;
+    host.editLiveInterface("Add Stem Channel",[&](auto& state) {
+        stem=live::addPlaybackStemChannel(state,root,"Planned stem");
+    });
+    liveCheck(live::find(host.liveDocument->interfaceState,"channels",stem)["playbackParent"].toString()==root &&
+        live::canRemoveEmptyChannel(host.liveDocument->interfaceState,stem) &&
+        !live::canRemoveEmptyChannel(host.liveDocument->interfaceState,root),
+        "#508 empty child has stable ID and protects its parent without WAV");
+    host.undoLiveInterface();
+    liveCheck(live::sameShowValue(host.liveDocument->interfaceState,before),"#508 Add Stem Channel Undo");
+    host.undoLiveInterface(true);
+    liveCheck(live::find(host.liveDocument->interfaceState,"channels",stem).isObject(),"#508 Add Stem Channel Redo retains ID");
+    host.renameLiveObject("channels",stem,"Renamed stem");
+    liveCheck(live::find(host.liveDocument->interfaceState,"channels",stem)["name"].toString()=="Renamed stem",
+        "#508 rename keeps child ID");
+    struct SavedShow {
+        juce::File file=juce::File::getSpecialLocation(juce::File::tempDirectory)
+            .getNonexistentChildFile("mr-live-empty-stem-508",".mrlive",false);
+        ~SavedShow(){file.deleteFile();}
+    } saved;
+    host.liveDocument->write(saved.file);
+    const auto reopened=LiveDocument::read(saved.file);
+    liveCheck(live::sameShowValue(reopened.interfaceState,host.liveDocument->interfaceState),
+        "#508 empty renamed channel and Item slots survive Save/Reopen");
+    auto occupied=reopened.interfaceState.clone();
+    const auto item=live::addItem(occupied,"Other Item");
+    live::bindPlaybackSource(occupied,item,stem,"used.wav",false);
+    liveCheck(!live::canRemoveEmptyChannel(occupied,stem),"#508 WAV used by another Item protects channel");
+    bool rejected=false;
+    try{live::removeEmptyChannel(occupied,stem);}catch(const std::exception&){rejected=true;}
+    liveCheck(rejected && live::find(occupied,"channels",stem).isObject(),"#508 occupied channel cannot be removed programmatically");
+    rejected=false;
+    try{live::addPlaybackStemChannel(occupied,stem,"Nested");}catch(const std::exception&){rejected=true;}
+    liveCheck(rejected,"#508 a child cannot become a nested Playback group");
+    host.editLiveInterface("Remove empty channel",[&](auto& state){live::removeEmptyChannel(state,stem);});
+    liveCheck(!live::find(host.liveDocument->interfaceState,"channels",stem).isObject(),"#508 remove free child");
+    host.undoLiveInterface();
+    liveCheck(live::find(host.liveDocument->interfaceState,"channels",stem)["name"].toString()=="Renamed stem",
+        "#508 removing free child is undoable with ID and name intact");
+}
 } // namespace
 void liveInterfaceSmoke(const juce::File &fixture) {
+    liveEmptyStemChannelsSmoke(fixture);
     live::test::playbackViews();
     live::test::timelineEditing();
     live::test::clipEditing();

@@ -4014,21 +4014,94 @@ void exportAudioSmoke(){
     }
     check(rollbackShow.getParentDirectory().getChildFile("Media").findChildFiles(juce::File::findFiles,true,"*.wav").isEmpty(),
           "failed multi-stem publication removes newly copied WAV");
-    // Exercise the direct destination through the actual renderer/UI worker.
+    {
+        LiveDocument assignmentShow;assignmentShow.ensureInterface();assignmentShow.managedMedia=true;
+        auto& state=assignmentShow.interfaceState;
+        const auto first=live::addChannel(state,"Playback","First Playback");
+        const auto bass=live::addPlaybackStemChannel(state,first,"Bass");
+        const auto drums=live::addPlaybackStemChannel(state,first,"Drums");
+        const auto other=live::addChannel(state,"Playback","Second Playback");
+        live::put(live::require(state,"channels",other),"playbackIndependent",true);
+        const auto otherBass=live::addPlaybackStemChannel(state,other,"Bass");
+        live::addItem(state,"Planned Item");
+        const auto show=live::writeManagedShowCopy(assignmentShow,temp.root.getChildFile("Assignment.mrlive"));
+        const auto digest=mrs::sha256_file(live::mediaFsPath(show));
+        stems->liveDestination.setSelectedId(1,juce::sendNotificationSync);
+        stems->showFile=show.getFullPathName();stems->folder.setText(stems->showFile,false);
+        stems->reloadShow.onClick();
+        check(stems->playbackIds.size()==2&&stems->selectedPlaybackId().isEmpty()&&stems->channelIds.isEmpty(),
+              "#508 saved Show lists groups separately and requires explicit Playback choice");
+        stems->playbackGroup.setSelectedId(stems->playbackIds.indexOf(first)+1,juce::sendNotificationSync);
+        check(stems->channelIds.size()==2&&stems->channelIds.contains(bass)&&stems->channelIds.contains(drums)&&
+              !stems->channelIds.contains(otherBass)&&stems->stemRows.front().destination->getSelectedId()==0,
+              "#508 destinations include empty children of selected group only; no automatic assignment");
+        stems->checkAssignments.onClick();
+        check(stems->assignmentStatus.getText().contains("Assign every stem"),"#508 missing assignment explained");
+        stems->stemRows.front().destination->setSelectedId(stems->channelIds.indexOf(bass)+1,juce::sendNotificationSync);
+        stems->checkAssignments.onClick();
+        check(stems->selectedAssignments().front().channel==bass&&stems->assignmentStatus.getText().contains("no conflicts")&&
+              !stems->start.isEnabled(),"#508 valid assignment is keyed by channel ID; publication stays gated");
+        const std::vector<live::StudioStemAssignment> conflict{{twoIds[0],bass},{twoIds[1],bass}};
+        rejected=false;
+        try{live::validateStudioAssignments(state,first,twoIds,conflict);}catch(const std::exception&){rejected=true;}
+        check(rejected,"#508 two sources cannot silently share one destination");
+        auto valid=conflict;valid[1].channel=drums;
+        live::validateStudioAssignments(state,first,twoIds,valid);
+        valid[1].channel=otherBass;rejected=false;
+        try{live::validateStudioAssignments(state,first,twoIds,valid);}catch(const std::exception&){rejected=true;}
+        check(rejected,"#508 cross-group channel assignment rejected");
+        valid[1].channel="deleted-channel";rejected=false;
+        try{live::validateStudioAssignments(state,first,twoIds,valid);}catch(const std::exception&){rejected=true;}
+        check(rejected,"#508 deleted channel assignment rejected");
+        auto unsaved=LiveDocument::read(show);
+        live::put(live::require(unsaved.interfaceState,"channels",bass),"name","Bass renamed");
+        check(stems->showPreview->document.interfaceState["channels"][1]["name"].toString()=="Bass"&&
+              mrs::sha256_file(live::mediaFsPath(show))==digest,"#508 unsaved Live structure does not change saved preview");
+        unsaved.write(show);
+        const auto renamedDigest=mrs::sha256_file(live::mediaFsPath(show));
+        stems->checkAssignments.onClick();
+        check(stems->assignmentStatus.getText().contains("Show changed"),"#508 saved changes invalidate assignment map");
+        stems->start.onClick();
+        check(!stems->busy&&!d.app.export_active()&&stems->detail.getText().contains("Show changed"),
+              "#508 stale assignment is rejected before renderer preparation");
+        stems->reloadShow.onClick();
+        check(stems->selectedPlaybackId().isEmpty()&&stems->selectedAssignments().front().channel.isEmpty(),
+              "#508 reload requires explicit group and assignments again");
+        stems->playbackGroup.setSelectedId(stems->playbackIds.indexOf(first)+1,juce::sendNotificationSync);
+        check(stems->channelIds.contains(bass)&&stems->stemRows.front().destination->getItemText(stems->channelIds.indexOf(bass)).contains("Bass renamed"),
+              "#508 reload sees saved rename with same channel ID");
+        stems->stemRows.front().destination->setSelectedId(stems->channelIds.indexOf(bass)+1,juce::sendNotificationSync);
+        stems->playbackGroup.setSelectedId(stems->playbackIds.indexOf(other)+1,juce::sendNotificationSync);
+        check(stems->channelIds.size()==1&&stems->channelIds.contains(otherBass)&&
+              stems->stemRows.front().destination->getSelectedId()==0,"#508 changing Playback clears earlier assignments");
+        stems->liveRenderMode.setSelectedId(2,juce::sendNotificationSync);
+        check(!stems->playbackGroup.isVisible()&&!stems->checkAssignments.isVisible()&&!stems->stemRows.front().destination->isVisible(),
+              "#508 Stereo Mix has no assignment UI");
+        stems->liveRenderMode.setSelectedId(1,juce::sendNotificationSync);
+        stems->liveDestination.setSelectedId(2,juce::sendNotificationSync);
+        check(!stems->playbackGroup.isVisible()&&!stems->stemRows.front().destination->isVisible(),
+              "#508 Portable Item has no Show assignment UI");
+        check(mrs::sha256_file(live::mediaFsPath(show))==renamedDigest,
+              "#508 selection does not write Show");
+    }
+    // Checkpoint 2 intentionally gates the old name-based Multitrack UI.
+    // Keep its publisher regression fixtures below for the later integration.
     stems->liveDestination.setSelectedId(1,juce::sendNotificationSync);
     stems->showFile=rollbackShow.getFullPathName();
     stems->folder.setText(stems->showFile,false);
     stems->name.setText("Direct Item",false);
     stems->transferSections.setToggleState(false,juce::dontSendNotification);
     stems->transferChords.setToggleState(false,juce::dontSendNotification);
-    stems->updateRange();check(stems->start.isEnabled(),"direct Show selection enables export");
-    stems->start.onClick();check(stems->busy,"direct export worker started");
-    const auto directLimit=std::chrono::steady_clock::now()+std::chrono::seconds(15);
-    while(stems->busy&&std::chrono::steady_clock::now()<directLimit){
-        stems->timerCallback();std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    stems->refreshUpdateItems();stems->updateRange();
+    check(!stems->start.isEnabled(),"#508 checkpoint 2 blocks legacy direct Multitrack export");
+    stems->start.onClick();
+    check(!stems->busy&&!d.app.export_active()&&mrs::sha256_file(live::mediaFsPath(rollbackShow))==rollbackDigest,
+          "#508 programmatic Export cannot bypass assignment gate or render");
+    {
+        live::StudioShowExportTarget destination(rollbackShow);
+        check(destination.publish(*d.project(),0,96000,"Direct Item",stems->selectedTracks(),
+            stemFile.getParentDirectory(),false,false).has_value(),"legacy direct publisher fixture");
     }
-    if(stems->busy||!stems->finished||d.app.export_active())
-        throw std::runtime_error("direct export did not complete: "+stems->detail.getText().toStdString());
     const auto directDoc=LiveDocument::read(rollbackShow);
     check(directDoc.interfaceState["items"].size()==1&&directDoc.interfaceState["setlists"][0]["entries"].size()==0,
           "direct dialog creates Browser Item only");
@@ -4037,8 +4110,6 @@ void exportAudioSmoke(){
     check(publishedRows.size()==1&&live::playbackChannelId(directDoc.interfaceState,publishedRows.front())!=live::primaryPlaybackId(directDoc.interfaceState)&&
           live::find(directDoc.interfaceState,"channels",live::playbackChannelId(directDoc.interfaceState,publishedRows.front()))["name"].toString()==juce::String::fromUTF8(d.project()->tracks.front().name.c_str()),
           "#437 Missing named child is created for first exported stem");
-    check(stems->barValue==1.&&stems->metrics.getText().contains("Remaining  00:00"),
-          "#437 Publication completes progress and remaining time");
     const auto directFile=juce::File(publishedRows[0]["file"].toString());
     const auto expectedName=live::mediaPathLabel(juce::String::fromUTF8(d.project()->tracks.front().name.c_str()),"Stem")+".wav";
     check(directFile.existsAsFile()&&directFile.getFileName()==expectedName&&
@@ -4052,7 +4123,7 @@ void exportAudioSmoke(){
           stems->transferTiming.isVisible()&&!stems->transferTiming.getToggleState(),
           "#437 Update mode requires an explicit target; musical data and timing opt-in");
     stems->updateItem.setSelectedId(1,juce::sendNotificationSync);
-    check(stems->selectedUpdateId()==directId&&stems->start.isEnabled(),"#437 selected Item ID enables Update");
+    check(stems->selectedUpdateId()==directId&&!stems->start.isEnabled(),"#508 selected Item retains ID while direct Multitrack publication is gated");
     const auto previewDigest=stems->updateDigest;
     {
         auto externallyChanged=LiveDocument::read(rollbackShow);
@@ -4066,19 +4137,19 @@ void exportAudioSmoke(){
     stems->refreshUpdateItems();stems->updateRange();
     check(!stems->start.isEnabled(),"#437 refreshed preview requires explicit selection");
     stems->updateItem.setSelectedId(1,juce::sendNotificationSync);
-    stems->start.onClick();check(stems->busy,"#437 Update worker started");
-    const auto updateLimit=std::chrono::steady_clock::now()+std::chrono::seconds(15);
-    while(stems->busy&&std::chrono::steady_clock::now()<updateLimit){
-        stems->timerCallback();std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    stems->start.onClick();
+    check(!stems->busy&&!d.app.export_active(),"#508 direct Update cannot start the old renderer path");
+    {
+        live::StudioShowExportTarget destination(rollbackShow);
+        check(destination.publishUpdate(*d.project(),0,96000,directId,stems->selectedTracks(),
+            stemFile.getParentDirectory()).has_value(),"legacy Update publisher fixture");
     }
-    if(stems->busy||!stems->finished||d.app.export_active())
-        throw std::runtime_error("Update export did not complete: "+stems->detail.getText().toStdString());
     const auto updatedDirect=LiveDocument::read(rollbackShow);
     check(updatedDirect.interfaceState["items"].size()==1&&
           updatedDirect.interfaceState["items"][0]["id"].toString()==directId&&
           updatedDirect.interfaceState["setlists"][0]["entries"].size()==0&&
           live::playbackRows(updatedDirect.interfaceState,directId)[0]["file"]==directFile.getFullPathName()&&
-          !stems->start.isEnabled(),"#437 modal Update preserves Item identity and deduplicates identical WAV");
+          !stems->start.isEnabled(),"#437 publisher Update preserves Item identity and deduplicates identical WAV");
     stems->liveRenderMode.setSelectedId(2,juce::sendNotificationSync);
     check(stems->updateItem.getNumItems()==0&&!stems->start.isEnabled()&&!stems->trackViewport.isVisible(),
           "#438 Stereo Mix cannot update a multitrack Item");
@@ -4160,12 +4231,18 @@ void exportAudioSmoke(){
         const auto index=stems->updateIds.indexOf(id);
         check(index>=0,"#508 planned target available");
         stems->updateItem.setSelectedId(index+1,juce::sendNotificationSync);
-        check(stems->selectedUpdateId()==id&&stems->start.isEnabled(),"#508 explicit planned target selection");
+        check(stems->selectedUpdateId()==id&&stems->start.isEnabled()==stems->stereoMixMode(),"#508 explicit target selection; Multitrack remains gated at checkpoint 2");
     };
     choosePlanned(plannedStems);
     check(stems->transferTiming.getToggleState()&&!stems->transferSections.getToggleState()&&
           !stems->transferChords.getToggleState(),"#508 first fill timing defaults on, other musical data remains opt-in");
-    renderLiveMix();
+    {
+        live::StudioShowExportTarget destination(plannedFile);
+        check(destination.publishUpdate(*d.project(),0,96000,plannedStems,stems->selectedTracks(),
+            stemFile.getParentDirectory(),{},false,false,stems->transferTiming.getToggleState()).has_value(),
+            "#508 legacy first/repeated fill publisher remains covered");
+    }
+    stems->refreshUpdateItems();
     const auto filledStems=LiveDocument::read(plannedFile);
     const auto filledRows=live::playbackRows(filledStems.interfaceState,plannedStems);
     check(filledStems.interfaceState["items"].size()==2&&filledRows.size()==1&&
@@ -4177,7 +4254,13 @@ void exportAudioSmoke(){
           "#508 first Multitrack fill creates only needed channels and preserves Item/Setlist");
     choosePlanned(plannedStems);
     check(!stems->transferTiming.getToggleState(),"#508 ordinary update does not inherit empty-target timing default");
-    renderLiveMix();
+    {
+        live::StudioShowExportTarget destination(plannedFile);
+        check(destination.publishUpdate(*d.project(),0,96000,plannedStems,stems->selectedTracks(),
+            stemFile.getParentDirectory(),{},false,false,stems->transferTiming.getToggleState()).has_value(),
+            "#508 legacy first/repeated fill publisher remains covered");
+    }
+    stems->refreshUpdateItems();
     const auto repeatedStems=LiveDocument::read(plannedFile);
     check(repeatedStems.interfaceState["items"].size()==2&&
           live::playbackRows(repeatedStems.interfaceState,plannedStems).size()==1&&
@@ -4239,7 +4322,7 @@ void ui::Desktop::showExportAudio(bool forLive){
     exportWindow.reset();
     auto* content=new ExportAudioPanel(*this,forLive);
     exportWindow=std::make_unique<EditorWindow>(forLive?"Export to MR Live":"Export Audio",content,false);
-    exportWindow->setLookAndFeel(&theme);exportWindow->setResizable(true,false);exportWindow->setResizeLimits(forLive?600:520,forLive?610:530,1000,900);
+    exportWindow->setLookAndFeel(&theme);exportWindow->setResizable(true,false);exportWindow->setResizeLimits(forLive?700:520,forLive?700:530,1000,900);
     exportWindow->setOwner(*this);exportWindow->getProperties().set("mrs-hide-on-close",false);
     exportWindow->onClose=[content]{content->requestClose();};
     exportWindow->setVisible(true);applyGraphiteWindowCaption(*exportWindow);exportWindow->enterModalState(true,nullptr,false);
