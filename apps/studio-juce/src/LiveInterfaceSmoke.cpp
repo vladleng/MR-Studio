@@ -2295,7 +2295,7 @@ static void liveInstrumentPoolSmoke(const juce::File& folder) {
 
     const auto pooledA=graph(patchA),pooledB=graph(patchB,subB);
     mrs::Track track{mrs::Id{"live-input-"+channel.toStdString()},"Pool synth",mrs::TrackKind::instrument,{}};
-    track.input=-1;
+    track.input=-2; // Core instruments have no physical audio input.
     track.inserts={withSound(.5f)};
     track.mix.gain=.5f;
     const auto trackId=track.id;
