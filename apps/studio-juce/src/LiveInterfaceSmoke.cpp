@@ -942,10 +942,12 @@ void liveManagedMediaSmoke(const juce::File& wave) {
         auto legacyState=legacyJson["interface"];
         auto obsolete=legacyState.clone();
         live::put(live::require(legacyState,"items",first),"notes","Latest working notes");
-        live::put(live::playback(legacyState,first),"gain",-9.);
-        live::put(live::playback(legacyState,first),"trimEnd",.5);
+        auto workingStem=live::playback(legacyState,first);
+        live::put(workingStem,"gain",-9.);
+        live::put(workingStem,"trimEnd",.5);
         live::put(live::require(obsolete,"items",first),"name","Old snapshot name");
-        live::put(live::playback(obsolete,first),"file",one.getRelativePathFrom(legacyFile.getParentDirectory()));
+        auto obsoleteStem=live::playback(obsolete,first);
+        live::put(obsoleteStem,"file",one.getRelativePathFrom(legacyFile.getParentDirectory()));
         live::put(obsolete,"items",juce::Array<juce::var>{live::find(obsolete,"items",first)});
         live::put(live::map(legacyState,"library"),first,juce::JSON::toString(obsolete,true,17));
         liveCheck(legacyFile.replaceWithText(juce::JSON::toString(legacyJson,false,17)), "Write old v2 fixture");
