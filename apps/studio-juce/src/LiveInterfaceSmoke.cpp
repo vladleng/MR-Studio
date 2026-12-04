@@ -2419,7 +2419,7 @@ void liveInterfaceSmoke(const juce::File &fixture) {
         loaded.write(roundtrip);
         const auto reopened = LiveDocument::read(roundtrip);
         liveCheck(live::canonical(reopened.interfaceState) == live::canonical(loaded.interfaceState),
-                  "Old save and Browser versions round-trip without pan conversion in the document");
+                  "Legacy show round-trips without converting authored pan");
         auto invalid = state.clone(); auto channel = invalid["channels"][0]; live::put(channel, "pan", 101.);
         bool rejected = false;
         try { live::validate(invalid); } catch (const std::exception &) { rejected = true; }
@@ -3531,22 +3531,27 @@ void liveInterfaceSmoke(const juce::File &fixture) {
     liveCheck(notesField && notesField->isVisible() && nameField && tempoField, "Item fields are visible without Properties or Apply");
     liveCheck(notesField->getY() < tempoField->getY(), "Notes are directly below tasks, above musical properties");
     int rootActions = 0;
-    bool hasOldItemAction = false;
+    bool actionsShareRow = true;
+    int actionsY = -1;
     juce::StringArray availableActions;
     int statusWidth = -1;
     for (auto *child : card.getChildren()) {
         if (auto *button = dynamic_cast<juce::TextButton *>(child)) {
+            if (rootActions == 0)
+                actionsY = button->getY();
+            actionsShareRow = actionsShareRow && button->getY() == actionsY;
             ++rootActions;
             availableActions.add(button->getButtonText());
         }
         if (auto *statusBox = dynamic_cast<LiveStatusBox *>(child))
             statusWidth = statusBox->getWidth();
     }
-    hasOldItemAction = availableActions.contains("Priority / Progress...") ||
+    const bool hasOldItemAction = availableActions.contains("Save for All") ||
+                       availableActions.contains("Priority / Progress...") ||
                        availableActions.contains("Add to Setlist") ||
                        availableActions.contains("Undo show") || availableActions.contains("Redo show");
-    liveCheck(rootActions == 4 && !hasOldItemAction && statusWidth == 94,
-              "Item context keeps four compact actions and a narrower Status control");
+    liveCheck(rootActions == 3 && actionsShareRow && !hasOldItemAction && statusWidth == 94,
+              "#499 Item context puts its three actions in one row and keeps the compact Status control");
     const auto oldNotes = live::find(desktop.liveDocument->interfaceState, "items", id)["notes"].toString();
     card.addToDesktop(juce::ComponentPeer::windowIsTemporary);
     card.toFront(true); livePump();
