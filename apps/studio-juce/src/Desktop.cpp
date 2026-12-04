@@ -4026,6 +4026,18 @@ void exportAudioSmoke(){
         live::addItem(state,"Planned Item");
         const auto show=live::writeManagedShowCopy(assignmentShow,temp.root.getChildFile("Assignment.mrlive"));
         const auto digest=mrs::sha256_file(live::mediaFsPath(show));
+        // Older Show stems can inherit the primary group without an explicit
+        // playbackParent. Resolve them without rewriting the saved structure.
+        auto legacy=state.clone();
+        const auto legacyItem=legacy["items"][0]["id"].toString();
+        live::bindPlaybackSource(legacy,legacyItem,first,"root.wav",false);
+        live::bindPlaybackSource(legacy,legacyItem,bass,"bass.wav",false);
+        live::bindPlaybackSource(legacy,legacyItem,drums,"drums.wav",false);
+        for(const auto& lane:{bass,drums})
+            live::require(legacy,"channels",lane).getDynamicObject()->removeProperty("playbackParent");
+        const auto legacyBefore=live::canonical(legacy);
+        check(live::studioPlaybackGroups(legacy).size()==2&&live::studioPlaybackChannels(legacy,first).size()==2&&
+              live::canonical(legacy)==legacyBefore,"#508 legacy grouping is read without a format migration");
         stems->liveDestination.setSelectedId(1,juce::sendNotificationSync);
         stems->showFile=show.getFullPathName();stems->folder.setText(stems->showFile,false);
         stems->reloadShow.onClick();

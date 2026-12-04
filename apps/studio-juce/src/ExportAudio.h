@@ -205,7 +205,10 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
         for(auto& row:stemRows) {
             row.destination->setVisible(assignmentMode());
             row.destination->setEnabled(!busy&&row.eligible&&row.toggle->getToggleState()&&!channelIds.isEmpty());
+            const auto destinationId=row.destination->getSelectedId();
+            row.destination->setTooltip(destinationId>0&&destinationId<=channelIds.size()?channelIds[destinationId-1]:"Choose an existing Playback channel");
         }
+        playbackGroup.setTooltip(selectedPlaybackId());
         if(assignmentMode()) {
             assignmentStatus.setText(previewError.isNotEmpty()?previewError:!showPreview?"Choose a saved Show to read its Playback channels.":
                 playbackIds.isEmpty()?"No Playback groups. Create one in MR Live, save, then Reload Show.":
@@ -488,6 +491,7 @@ public:
                 if(track.mix.solo)title+="  [Solo]";
                 auto toggle=std::make_unique<juce::ToggleButton>(title);
                 toggle->setEnabled(eligible);
+                toggle->setTooltip(title);
                 toggle->onClick=[this]{updateRange();};
                 auto strip=std::make_unique<StemColourStrip>(stemTrackColour(track));
                 auto destination=std::make_unique<juce::ComboBox>();

@@ -344,9 +344,10 @@ inline juce::String playbackGroupForChannel(const juce::var &state,const juce::S
                                             const juce::String &channel) {
     const auto primary=playbackChannelId(state,juce::var());
     if(channel.isEmpty())return primary;
-    for(const auto &row:playbackRows(state,item))
-        if(playbackChannelId(state,row)==channel)
-            return playbackGroupForRow(state,item,row);
+    if(item.isNotEmpty())
+        for(const auto &row:playbackRows(state,item))
+            if(playbackChannelId(state,row)==channel)
+                return playbackGroupForRow(state,item,row);
     const auto target=find(state,"channels",channel);
     const auto parent=target["playbackParent"].toString();
     if(find(state,"channels",parent)["type"].toString()=="Playback" && parent!=channel)
