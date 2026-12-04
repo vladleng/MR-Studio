@@ -3,7 +3,9 @@ $ErrorActionPreference='Stop'
 $sdk=(Resolve-Path -LiteralPath 'build/sdk').Path
 $asio=(Resolve-Path -LiteralPath 'build/private-sdk/asio.zip').Path
 if($CompileCache){
- if(!$StudioOnly -or !$Ara){throw 'Release cache is only enabled for Studio-only ASIO/ARA candidates'}
+ $studioCache=$StudioOnly -and $Ara -and $env:CHECK_SCOPE -eq 'studio-ui'
+ $liveCache=!$StudioOnly -and !$Ara -and $env:CHECK_SCOPE -eq 'live'
+ if(!$studioCache -and !$liveCache){throw 'Unsupported Release profile for compiler cache'}
  . (Join-Path $PSScriptRoot 'Initialize-DesignCompiler.ps1')
  $generator=@('-G','Ninja Multi-Config','-DCMAKE_CONFIGURATION_TYPES=Release','-DCMAKE_C_COMPILER=cl.exe','-DCMAKE_CXX_COMPILER=cl.exe','-DCMAKE_C_COMPILER_LAUNCHER=sccache','-DCMAKE_CXX_COMPILER_LAUNCHER=sccache','-DMRS_RELEASE_COMPILE_CACHE=ON')
  sccache --zero-stats
