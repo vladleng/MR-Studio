@@ -26,9 +26,6 @@ permissions:
   actions: read
 env:
   RELEASE_BANNER: 'MR Studio 0.17.0-Upd2 / MR Live 0.9.8 — Windows Release'
-concurrency:
-  group: windows-${{ (github.event_name == 'pull_request' && github.event.action == 'edited' && github.event.changes.title.from != null && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.ref == 'main' && !startsWith(github.event.changes.title.from, '[candidate:') && ((startsWith(github.event.pull_request.title, '[candidate:studio]') || startsWith(github.event.pull_request.title, '[candidate:studio-ui]')) || startsWith(github.event.pull_request.title, '[candidate:live]') || startsWith(github.event.pull_request.title, '[candidate:studio-live]'))) && format('candidate-{0}', github.event.pull_request.number) || github.event_name == 'workflow_dispatch' && format('{0}-{1}-{2}-{3}', github.ref, inputs.checks, inputs.integration, inputs.ara) || github.run_id }}
-  cancel-in-progress: true
 jobs:
   plan:
     if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.action == 'edited' && github.event.changes.title.from != null && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.ref == 'main' && !startsWith(github.event.changes.title.from, '[candidate:') && ((startsWith(github.event.pull_request.title, '[candidate:studio]') || startsWith(github.event.pull_request.title, '[candidate:studio-ui]')) || startsWith(github.event.pull_request.title, '[candidate:live]') || startsWith(github.event.pull_request.title, '[candidate:studio-live]'))) }}
@@ -40,13 +37,6 @@ jobs:
       ara: ${{ steps.request.outputs.ara }}
       sha: ${{ steps.request.outputs.sha }}
       ref: ${{ steps.request.outputs.ref }}
-      automatic: ${{ steps.request.outputs.automatic }}
-      need_core: ${{ steps.evidence.outputs.need_core }}
-      need_gui: ${{ steps.evidence.outputs.need_gui }}
-      need_contracts: ${{ steps.evidence.outputs.need_contracts }}
-      need_runtime: ${{ steps.evidence.outputs.need_runtime }}
-      need_separation: ${{ steps.evidence.outputs.need_separation }}
-      need_mp3: ${{ steps.evidence.outputs.need_mp3 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -63,55 +53,10 @@ jobs:
         run: |
           python3 -m unittest discover -s tests -p test_package_versions.py
           python3 tools/ci/verify_package_versions.py --banner "$RELEASE_BANNER"
-      - name: Reuse completed evidence and schedule only missing checks
-        id: evidence
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          CANDIDATE_SHA: ${{ steps.request.outputs.sha }}
-          CANDIDATE_REF: ${{ steps.request.outputs.ref }}
-          RELEASE_CHECKS: ${{ steps.request.outputs.scope }}
-          INTEGRATION: ${{ steps.request.outputs.integration }}
-          CI_GATE_MODE: ${{ steps.request.outputs.automatic == 'true' && 'plan' || 'manual-plan' }}
-        run: python3 tools/ci/verify_ci_evidence.py
-
-  core:
-    needs: plan
-    if: ${{ needs.plan.outputs.automatic == 'true' && needs.plan.outputs.need_core == 'true' }}
-    uses: ./.github/workflows/core-contracts.yml
-    with:
-      checks: profile
-
-  gui:
-    needs: plan
-    if: ${{ needs.plan.outputs.automatic == 'true' && needs.plan.outputs.need_gui == 'true' }}
-    uses: ./.github/workflows/windows-juce-gui-compile.yml
-    with:
-      live: ${{ needs.plan.outputs.scope != 'studio' }}
-
-  contracts:
-    needs: plan
-    if: ${{ needs.plan.outputs.automatic == 'true' && needs.plan.outputs.need_contracts == 'true' }}
-    uses: ./.github/workflows/transcription-contracts.yml
-
-  runtime:
-    needs: plan
-    if: ${{ needs.plan.outputs.automatic == 'true' && needs.plan.outputs.need_runtime == 'true' }}
-    uses: ./.github/workflows/transcription-runtime.yml
-
-  separation:
-    needs: plan
-    if: ${{ needs.plan.outputs.automatic == 'true' && needs.plan.outputs.need_separation == 'true' }}
-    uses: ./.github/workflows/separation.yml
-
-  mp3:
-    needs: plan
-    if: ${{ needs.plan.outputs.automatic == 'true' && needs.plan.outputs.need_mp3 == 'true' }}
-    uses: ./.github/workflows/windows-mp3-export.yml
 
   preflight:
-    needs: [plan, core, gui, contracts, runtime, separation, mp3]
-    if: ${{ !cancelled() && needs.plan.result == 'success' }}
-    timeout-minutes: 35
+    needs: plan
+    timeout-minutes: 5
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -125,13 +70,15 @@ jobs:
           CANDIDATE_REF: ${{ needs.plan.outputs.ref }}
           RELEASE_CHECKS: ${{ needs.plan.outputs.scope }}
           INTEGRATION: ${{ needs.plan.outputs.integration }}
-          CI_GATE_MODE: ${{ needs.plan.outputs.automatic == 'true' && 'automatic' || 'verify' }}
-          CI_NEEDS: ${{ toJSON(needs) }}
         run: python3 tools/ci/verify_ci_evidence.py
 
   studio:
     needs: [plan, preflight]
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.preflight.result == 'success' }}
+    # Only admitted requests enter this queue. Never cancel a running build.
+    concurrency:
+      group: windows-build-${{ needs.plan.outputs.ref }}
+      cancel-in-progress: false
     runs-on: windows-2022
     timeout-minutes: 60
     outputs:

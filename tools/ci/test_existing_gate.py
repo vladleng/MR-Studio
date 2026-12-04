@@ -2,7 +2,7 @@
 import unittest
 from pathlib import Path
 from ci_evidence import definition_hash
-from verify_ci_evidence import verify_existing, verify_automatic, plan_missing, PendingCheck, WORKFLOWS
+from verify_ci_evidence import verify_existing, WORKFLOWS
 
 SHA = 'a' * 40
 class ExistingEvidenceTests(unittest.TestCase):
@@ -78,7 +78,7 @@ class ExistingEvidenceTests(unittest.TestCase):
     def test_other_sha_does_not_qualify(self):
         self.runs[0]['head_sha']='b'*40
         with self.assertRaises(ValueError):self.verify()
-    def test_release_uses_only_explicit_missing_dependencies(self):
+    def test_release_requires_read_only_preflight_before_windows(self):
         release=Path('.github/workflows/audio-engine.yml').read_text()
         self.assertIn('types: [edited]', release)
         self.assertIn("!startsWith(github.event.changes.title.from, '[candidate:')", release)
@@ -87,19 +87,24 @@ class ExistingEvidenceTests(unittest.TestCase):
         self.assertIn("  package:\n    needs: [plan, studio]", release)
         self.assertIn("needs.plan.result == 'success' && needs.studio.result == 'success' && needs.studio.outputs.scope != 'separation'", release)
         self.assertIn('python3 tools/ci/verify_ci_evidence.py', release)
-        for name in WORKFLOWS:
-            self.assertIn("needs.plan.outputs.automatic == 'true' && needs.plan.outputs.need_" + name + " == 'true'", release)
+        plan, rest = release.split('  preflight:\n', 1)
+        preflight, studio = rest.split('  studio:\n', 1)
+        self.assertNotIn('concurrency:', plan + preflight)
+        self.assertNotIn('uses: ./.github/workflows/', plan + preflight)
+        self.assertIn('needs: plan', preflight)
+        self.assertIn('timeout-minutes: 5', preflight)
+        self.assertIn('python3 tools/ci/verify_ci_evidence.py', preflight)
+        self.assertIn('CANDIDATE_SHA: ${{ needs.plan.outputs.sha }}', preflight)
+        self.assertIn('concurrency:', studio)
+        self.assertIn('cancel-in-progress: false', studio)
 
     def test_ui_candidate_does_not_wait_for_unrelated_checks(self):
         for run in self.runs[1:]:
             run.update(status='in_progress', conclusion=None)
-        self.assertEqual(plan_missing(SHA, 'studio-ui', False, self.runs, lambda _, n:self.data[n]), (set(),set()))
-        needs = {name: {'result': 'skipped'} for name in WORKFLOWS}
-        needs['plan'] = {'result': 'success', 'outputs': {'need_'+name: 'false' for name in WORKFLOWS}}
-        self.assertEqual(len(verify_automatic(SHA,'studio-ui',False,self.runs,lambda _,n:self.data[n],'feature',needs,200)),1)
-        self.runs[0].update(status='completed',conclusion='failure')
-        with self.assertRaises(ValueError):
-            verify_automatic(SHA,'studio-ui',False,self.runs,lambda _,n:self.data[n],'feature',needs,200)
+        self.assertEqual(len(self.verify('studio-ui')), 1)
+        self.runs[0].update(status='completed', conclusion='failure')
+        with self.assertRaisesRegex(ValueError, 'core:'):
+            self.verify('studio-ui')
 
     def test_ui_release_requires_targeted_runtime_tests(self):
         release=Path('.github/workflows/audio-engine.yml').read_text()
@@ -121,60 +126,33 @@ class ExistingEvidenceTests(unittest.TestCase):
         self.assertIn("steps.test.outcome == 'success'",release)
         self.assertIn('add_test(NAME juce_note_grid COMMAND MoonRiverStudioJuce --note-grid-smoke)',Path('cmake/Juce.cmake').read_text())
 
-    def test_plan_reuses_and_schedules_missing_only(self):
-        self.runs = [r for r in self.runs if r['path'] != '.github/workflows/'+WORKFLOWS['runtime']]
-        missing, pending = plan_missing(SHA, 'studio', False, self.runs, lambda _, n: self.data[n])
-        self.assertEqual(missing, {'runtime'})
-        self.assertFalse(pending)
+    def test_pending_names_run_without_suggesting_a_relaunch(self):
+        self.runs[0].update(status='in_progress', conclusion=None,
+                            html_url='https://github.com/example/repo/actions/runs/1')
+        with self.assertRaises(ValueError) as caught:
+            self.verify()
+        message = str(caught.exception)
+        self.assertIn('core: in_progress', message)
+        self.assertIn('/actions/runs/1', message)
+        self.assertIn('Wait for this check', message)
+        self.assertNotIn('gh workflow run', message)
 
-    def test_plan_classifies_pending_and_rejects_failure(self):
-        self.runs[0]['status'] = 'in_progress'
-        self.runs[0]['conclusion'] = None
-        missing, pending = plan_missing(SHA, 'studio', False, self.runs, lambda _, n: self.data[n])
-        self.assertFalse(missing)
-        self.assertEqual(pending, {'core'})
+    def test_failure_points_to_existing_run_not_a_candidate_retry(self):
         self.runs[0].update(status='completed', conclusion='failure')
-        with self.assertRaisesRegex(ValueError, 'core:'):
-            plan_missing(SHA, 'studio', False, self.runs, lambda _, n: self.data[n])
+        with self.assertRaises(ValueError) as caught:
+            self.verify()
+        message = str(caught.exception)
+        self.assertIn('core: completed/failure', message)
+        self.assertIn('Inspect the failed check', message)
+        self.assertNotIn('gh workflow run', message)
 
-    def test_missing_runtime_is_scheduled_while_core_runs(self):
-        self.runs[0].update(status='in_progress', conclusion=None)
-        self.runs = [r for r in self.runs if r['path'] != '.github/workflows/'+WORKFLOWS['runtime']]
-        missing, pending = plan_missing(SHA, 'studio', False, self.runs, lambda _, n: self.data[n])
-        self.assertEqual(missing, {'runtime'})
-        self.assertEqual(pending, {'core'})
-        gate = Path('tools/ci/verify_ci_evidence.py').read_text()
-        plan = gate.split("if mode in ('plan', 'manual-plan'):", 1)[1].split('    runs = list_runs()', 1)[0]
-        self.assertNotIn('while True:', plan)
-
-    def test_auto_gate_requires_actual_job_and_evidence(self):
-        self.runs = [r for r in self.runs if r['path'] != '.github/workflows/'+WORKFLOWS['runtime']]
-        needs = {name: {'result': 'skipped'} for name in WORKFLOWS}
-        needs['plan'] = {'result': 'success', 'outputs': {
-            'need_'+name: 'true' if name == 'runtime' else 'false' for name in WORKFLOWS}}
-        needs['runtime']['result'] = 'success'
-        def verify():
-            return verify_automatic(SHA, 'studio', False, self.runs,
-                                    lambda _, n: self.data[n], 'feature', needs, 200)
-        self.assertEqual(len(verify()), 4)
-        self.runs[0].update(status='in_progress', conclusion=None)
-        with self.assertRaises(PendingCheck):
-            verify()
-        self.runs[0].update(status='completed', conclusion='success')
-        self.assertEqual(len(verify()), 4)
-        # A new standalone failure must block even if reused evidence was valid at planning time.
-        self.runs[0].update(status='completed', conclusion='failure')
-        with self.assertRaises(ValueError):
-            verify()
-        self.runs[0].update(status='completed', conclusion='success')
-        needs['runtime']['result'] = 'skipped'
-        with self.assertRaises(ValueError):
-            verify()
-        needs['runtime']['result'] = 'success'
-        self.data['runtime']['sha'] = 'b'*40
-        with self.assertRaises(ValueError):
-            verify()
-
+    def test_expired_evidence_requires_a_fresh_standalone_check(self):
+        def artifact(_, name):
+            if name == 'core':
+                raise ValueError('successful execution evidence missing or expired')
+            return self.data[name]
+        with self.assertRaisesRegex(ValueError, r'expired.*gh workflow run core-contracts.yml'):
+            verify_existing(SHA, 'studio', False, self.runs, artifact, 'feature')
 
     def test_native_midi_gate_and_independent_release_contracts(self):
         gui = Path('.github/workflows/windows-juce-gui-compile.yml').read_text()
