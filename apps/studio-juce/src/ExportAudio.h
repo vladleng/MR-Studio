@@ -603,8 +603,7 @@ public:
             auto header=area.removeFromTop(29);
             formatLabel.setBounds(header.removeFromRight(205));
             heading.setBounds(header);subheading.setBounds(area.removeFromTop(22));area.removeFromTop(8);
-            auto modes=area.removeFromTop(28);
-            liveDestination.setBounds(modes.removeFromLeft(modes.getWidth()/2-4));modes.removeFromLeft(8);liveRenderMode.setBounds(modes);
+            liveRenderMode.setBounds(area.removeFromTop(28));
             area.removeFromTop(6);
             folderLabel.setBounds(area.removeFromTop(18));auto destination=area.removeFromTop(28);
             browse.setBounds(destination.removeFromRight(84));destination.removeFromRight(6);folder.setBounds(destination);
@@ -616,6 +615,7 @@ public:
                 assignmentStatus.setBounds(area.removeFromTop(38));
                 area.removeFromTop(4);
             }
+            liveDestination.setBounds(area.removeFromTop(28));area.removeFromTop(6);
             auto fields=area.removeFromTop(47);
             auto item=fields.removeFromLeft(fields.getWidth()/2-4);fields.removeFromLeft(8);
             nameLabel.setBounds(item.removeFromTop(18));

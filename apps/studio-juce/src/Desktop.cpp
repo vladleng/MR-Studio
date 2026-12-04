@@ -4044,6 +4044,11 @@ void exportAudioSmoke(){
         check(stems->playbackIds.size()==2&&stems->selectedPlaybackId().isEmpty()&&stems->channelIds.isEmpty(),
               "#508 saved Show lists groups separately and requires explicit Playback choice");
         stems->playbackGroup.setSelectedId(stems->playbackIds.indexOf(first)+1,juce::sendNotificationSync);
+        check(stems->folder.getBottom()<=stems->playbackGroup.getY()&&
+              stems->playbackGroup.getBottom()<=stems->liveDestination.getY()&&
+              stems->liveDestination.getBottom()<=stems->name.getY()&&
+              stems->stemRows.front().toggle->getRight()<stems->stemRows.front().destination->getX(),
+              "#508 Show, Playback, operation, Item and separate assignment columns follow the intended layout");
         check(stems->channelIds.size()==2&&stems->channelIds.contains(bass)&&stems->channelIds.contains(drums)&&
               !stems->channelIds.contains(otherBass)&&stems->stemRows.front().destination->getSelectedId()==0,
               "#508 destinations include empty children of selected group only; no automatic assignment");
