@@ -300,6 +300,14 @@ public:
     bool usesLiveInstrumentPool(const juce::String& item,const juce::String& channel) const;
     void queueLiveInstrumentPatch(const LiveScheduledPatch&);
     void retireEditedLiveInstrument(const juce::String& channel);
+    live::InstrumentOutput liveInstrumentOutput(const live::InstrumentPatchReference&) const;
+    bool liveInstrumentRefActive(const live::InstrumentPatchReference&) const;
+    void previewLiveInstrumentOutput(const live::InstrumentPatchReference&,live::InstrumentOutput);
+    void setLiveInstrumentOutput(const live::InstrumentPatchReference&,live::InstrumentOutput);
+    void syncLiveInstrumentOutputs();
+    void openLiveRackEditor(const live::InstrumentPatchReference&);
+    void openLiveInstrumentGraphEditor(juce::String,const juce::String&,std::shared_ptr<mrs::processing::PreparedGraph>,const mrs::Id&);
+
     const std::vector<mrs::NativeInsert>* liveRuntimeInserts(const juce::String&,const mrs::Project&) const;
     struct LiveStoppedInstrumentTarget {juce::String itemId;double bar{};};
     std::map<juce::String,LiveStoppedInstrumentTarget> liveStoppedInstrumentTargets;

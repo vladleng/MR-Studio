@@ -367,7 +367,74 @@ void pluginChromeSmoke(Desktop& owner,std::optional<mrs::Id> target,mrs::Id slot
     if(!stream||!juce::PNGImageFormat().writeImageToStream(content.createComponentSnapshot(content.getLocalBounds()),*stream))throw std::runtime_error("P3 toolbar screenshot");
 }
 void reconnectPluginWindow(EditorWindow& window){if(auto* content=dynamic_cast<PluginPanel*>(window.getContentComponent()))content->reconnect(window);}
-void retirePluginWindow(EditorWindow& window){if(auto* content=dynamic_cast<PluginPanel*>(window.getContentComponent()))content->retire();if(auto* content=dynamic_cast<FxPanel*>(window.getContentComponent()))content->retireSpace();}
+// The Rack opens the exact graph independently of the mixer's active slot.
+// The host window owns that graph until the vendor view has detached.
+class RackPluginPanel final:public juce::Component,private juce::Timer {
+public:
+    RackPluginPanel(Desktop& desktop,std::shared_ptr<mrs::processing::PreparedGraph> prepared,mrs::Id insert)
+        :owner(desktop),graph(std::move(prepared)),slot(std::move(insert)){setSize(640,480);}
+    ~RackPluginPanel() override {retire();}
+    void retire() {
+        stopTimer();
+        spaceBridge.reset();
+        if(graph)graph->close_editor(slot);
+        if(host&&IsWindow(host))DestroyWindow(host);
+        host=nullptr;
+        graph.reset();
+    }
+    void attach(EditorWindow& editor) {
+        window=&editor;
+        host=CreateWindowExW(0,L"STATIC",L"MR Live instrument",WS_CHILD|WS_VISIBLE|WS_CLIPCHILDREN,
+                            0,0,640,480,static_cast<HWND>(editor.getPeer()->getNativeHandle()),nullptr,GetModuleHandleW(nullptr),nullptr);
+        int width{},height{};
+        if(!host||!graph->open_editor(slot,host,width,height))
+            throw std::runtime_error("This VST3 instrument has no available native editor");
+        juce::Component::SafePointer<RackPluginPanel> safe(this);
+        spaceBridge=std::make_unique<NativeEditorSpace>(editor,[safe] {
+            juce::MessageManager::callAsync([safe] {
+                if(safe&&safe->host&&safe->window->isVisible()) {
+                    safe->owner.spaceKey(false);safe->owner.spaceKey(true);safe->owner.spaceKey(false);
+                }
+            });
+        });
+        lastWidth=width;lastHeight=height;
+        editor.fitNativeEditor(width,height);
+        SetWindowPos(host,nullptr,0,0,width,height,SWP_NOZORDER|SWP_NOACTIVATE);
+        startTimerHz(10);
+    }
+private:
+    void timerCallback() override {
+        RECT bounds{};
+        if(host&&window&&window->isVisible()&&GetClientRect(host,&bounds)&&bounds.right>0&&bounds.bottom>0&&
+           (bounds.right!=lastWidth||bounds.bottom!=lastHeight)) {
+            lastWidth=bounds.right;lastHeight=bounds.bottom;
+            window->fitNativeEditor(lastWidth,lastHeight);
+        }
+    }
+    Desktop& owner;
+    std::shared_ptr<mrs::processing::PreparedGraph> graph;
+    mrs::Id slot;
+    HWND host{};
+    EditorWindow* window{};
+    int lastWidth{},lastHeight{};
+    std::unique_ptr<NativeEditorSpace> spaceBridge;
+};
+void Desktop::openLiveInstrumentGraphEditor(juce::String title,const juce::String& key,
+    std::shared_ptr<mrs::processing::PreparedGraph> graph,const mrs::Id& slot) {
+    closeUnpinnedEditors();
+    auto* content=new RackPluginPanel(*this,std::move(graph),slot);
+    auto editor=std::make_unique<EditorWindow>(std::move(title),content,false);
+    editor->setLookAndFeel(&theme);
+    editor->setOwner(*this);
+    editor->getProperties().set("mrs-rack-editor",key);
+    editor->getProperties().set("mrs-native-editor",true);
+    editor->onClose=[content]{content->retire();};
+    content->attach(*editor);
+    editor->setVisible(true);
+    windows.push_back(std::move(editor));
+    editorGeneration=app.insert_generation();
+}
+void retirePluginWindow(EditorWindow& window){if(auto* rack=dynamic_cast<RackPluginPanel*>(window.getContentComponent()))rack->retire();if(auto* content=dynamic_cast<PluginPanel*>(window.getContentComponent()))content->retire();if(auto* content=dynamic_cast<FxPanel*>(window.getContentComponent()))content->retireSpace();}
 void Desktop::refreshInsertEditors(){
     app.engine()->set_profiling(false);app.close_plugin_editors();
     for(auto& window:windows){if(static_cast<bool>(window->getProperties()["mrs-midi-clip"]))continue;

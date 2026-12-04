@@ -48,6 +48,8 @@ struct PreparedGraph::Impl {
     std::array<TimingCounter,max_nodes> timings;
     std::map<std::string,std::vector<ParameterValue>> last_parameters;
     ProcessConfig config;
+    std::atomic<float> instrument_gain{1.f};
+    float previous_instrument_gain{1.f};
     LatencyReport report;
     std::vector<Node> nodes;
     std::vector<std::size_t> order, outputs;
@@ -337,6 +339,14 @@ std::uint64_t PreparedGraph::reverb_tail_frames(const Id& id) const{
     return reverb->tail_frames();
 }
 void PreparedGraph::panic() noexcept { impl_->panic_requested = true; }
+void PreparedGraph::set_instrument_output_gain(float gain) noexcept {
+    static_assert(std::atomic<float>::is_always_lock_free);
+    impl_->instrument_gain.store(gain,std::memory_order_relaxed);
+}
+void PreparedGraph::adopt_instrument_output_gain(float gain) noexcept {
+    set_instrument_output_gain(gain);
+    impl_->previous_instrument_gain=gain;
+}
 void PreparedGraph::release_instrument_notes() noexcept {
     auto& graph=*impl_;
     if(!graph.config.instrument||graph.nodes.empty())return;
@@ -422,6 +432,18 @@ void PreparedGraph::process(float* audio, std::uint32_t frames,Sample position,b
             node.processor->process({{node.audio.data(),count},frames,p.config.channels,
                 node.midi.view(),{node.parameters.data(),node.parameter_count},node.output,position,playing,tempo,quarter,meter});
             if(profiling)p.timings[index].record(elapsed_ns(start),frames);
+        }
+        if(p.config.instrument&&index==0) {
+            const auto target=p.instrument_gain.load(std::memory_order_relaxed);
+            const auto previous=p.previous_instrument_gain;
+            if(target!=1.f||previous!=1.f) {
+                for(std::uint32_t frame=0;frame<frames;++frame) {
+                    const auto gain=previous+(target-previous)*static_cast<float>(frame+1)/static_cast<float>(frames);
+                    for(std::uint32_t channel=0;channel<p.config.channels;++channel)
+                        node.audio[static_cast<std::size_t>(frame)*p.config.channels+channel]*=gain;
+                }
+            }
+            p.previous_instrument_gain=target;
         }
         // Sanitize each node before its output feeds other nodes.
         for (std::size_t i = 0; i < count; ++i) if (!std::isfinite(node.audio[i])) node.audio[i] = 0;

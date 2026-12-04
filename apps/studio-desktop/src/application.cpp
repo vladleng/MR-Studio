@@ -1104,6 +1104,15 @@ std::uint64_t Application::insert_runtime_identity(std::optional<Id> track) cons
     const auto at=insert_runtime_.find(track?track->value:std::string{});
     return at==insert_runtime_.end()||!at->second.graph?0:at->second.graph->instance_identity();
 }
+std::shared_ptr<processing::PreparedGraph> Application::live_instrument_graph(const Id& track) const {
+    const auto at=insert_runtime_.find(track.value);
+    if(at!=insert_runtime_.end()&&at->second.graph&&at->second.graph->config().instrument)return at->second.graph;
+    return {};
+}
+void Application::set_live_instrument_output_gain(const Id& track,float gain) {
+    require(std::isfinite(gain)&&gain>=0.f&&gain<=16.f,"Invalid Live instrument output gain");
+    if(const auto graph=live_instrument_graph(track))graph->set_instrument_output_gain(gain);
+}
 std::vector<NativeInsert> Application::insert_parameter_settings(std::optional<Id> track) const {
     const auto project=services_.projects->state().project;
     std::vector<NativeInsert> settings;
@@ -1239,7 +1248,7 @@ bool Application::stage_insert_graphs_live(
     live_insert_switch_applied_=false;
     PendingLiveInsertSwitch pending;
     std::vector<audio::AudioEngine::InsertGraphChange> changes;
-    for(const auto& [track,graph,inserts]:requests) {
+    for(const auto& [track,graph,inserts,gain]:requests) {
         require(track.has_value(),"Live channel graph switch requires a channel");
         const auto mixer=std::find(mixer_tracks_.begin(),mixer_tracks_.end(),*track);
         require(mixer!=mixer_tracks_.end(),"Live channel is not prepared in the mixer");
@@ -1252,9 +1261,10 @@ bool Application::stage_insert_graphs_live(
                                           [&](const auto& row){return row.id==*track;});
             require(target!=project->tracks.end()&&target->kind==TrackKind::instrument,
                     "Pooled insert switch requires an active instrument channel");
+            require(std::isfinite(gain)&&gain>=0.f&&gain<=16.f,"Invalid Live instrument output gain");
             pending.instrument_inserts.emplace(track->value,*inserts);
         } else if(head.playback!=PlaybackState::playing)return false;
-        changes.push_back({static_cast<std::size_t>(mixer-mixer_tracks_.begin()),graph,inserts!=nullptr});
+        changes.push_back({static_cast<std::size_t>(mixer-mixer_tracks_.begin()),graph,inserts!=nullptr,gain});
     }
     auto transition=engine_->prepare_insert_switch(std::move(changes));
     if(!engine_->stage_insert_switch(transition))return false;

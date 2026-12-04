@@ -547,6 +547,7 @@ void AudioEngine::adopt_insert_switch() noexcept {
             audition_live_sustain_[change.track]={};
             audition_live_busy_[change.track]={};
         }
+        if(change.release_instrument)change.graph->adopt_instrument_output_gain(change.instrument_gain);
         // Both owners retain their references until control-thread acknowledgement.
         std::swap(current,change.graph);
     }

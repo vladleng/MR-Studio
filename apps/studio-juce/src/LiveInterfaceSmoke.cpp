@@ -2374,6 +2374,46 @@ static void liveInstrumentPoolSmoke(const juce::File& folder) {
               host.project()->tracks.front().mix.gain==.5f&&
               live::decodeLiveInputProfile(channelRow["liveInput"]).inserts==track.inserts,
               "A returns silent and unchanged, with the same device, fader and authored profile");
+
+    const live::InstrumentPatchReference rackA{channel,patchA,{}},rackB{channel,patchB,subB};
+    host.syncLivePatchSchedule(); // publish the acknowledged A selection
+    host.setLiveInstrumentOutput(rackA,{.5f,false});
+    host.setLiveInstrumentOutput(rackB,{.25f,true});
+    note(mrs::processing::MidiKind::note_on,63,127);
+    block();block();
+    liveCheck(std::abs(level()-.5f*oneNote)<.01f,"Rack gain scales only the instrument output");
+    host.setLiveInstrumentOutput(rackA,{.5f,true});
+    block();block();
+    liveCheck(level()==0.f&&host.project()->tracks.front().mix.gain==.5f,
+              "Instrument Bypass silences its output independently of the fader");
+    host.undoLiveInterface(false);
+    block();block();
+    liveCheck(std::abs(level()-.5f*oneNote)<.01f,"Rack Undo restored the sounding instrument output");
+
+    warm();
+    LiveMixer rack(host);
+    rack.setSize(960,400);
+    rack.sync();
+    const auto* rackViewport=liveComponent(rack,"live-instrument-rack");
+    auto* open=dynamic_cast<juce::TextButton*>(liveComponent(rack,"live-instrument-rack-editor:"+channel+"|"+patchB+"|"+subB));
+    liveCheck(rackViewport&&rackViewport->isVisible()&&rackViewport->getX()==0&&open&&open->isEnabled(),
+              "The open mixer has a left rack and editor controls for inactive VSTi");
+    open->onClick();
+    liveCheck(host.message.isEmpty()&&activeIdentity()==pooledA->instance_identity()&&
+              !host.windows.empty()&&host.windows.back()->isVisible(),
+              "Opening an inactive VSTi editor leaves A active");
+    host.closeEditors();
+
+    const auto save=folder.getChildFile("instrument-rack.mrlive");
+    host.liveDocument->write(save);
+    const auto reopened=LiveDocument::read(save);
+    const auto reopenedChannel=live::find(reopened.interfaceState,"channels",channel);
+    const auto reopenedA=live::find(reopenedChannel,"patches",patchA);
+    const auto reopenedB=live::find(reopenedChannel,"patches",patchB);
+    const auto outputA=live::instrumentOutput(reopenedA);
+    const auto outputB=live::instrumentOutput(reopenedB,live::find(reopenedB,"subPatches",subB));
+    liveCheck(outputA.gain==.5f&&!outputA.bypass&&outputB.gain==.25f&&outputB.bypass,
+              "Patch and Sub-patch preserve independent Rack controls through Save/Open");
 }
 #endif
 
