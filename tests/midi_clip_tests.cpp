@@ -166,13 +166,12 @@ void render_loaded_instrument(const std::filesystem::path& fixture) {
     app.new_project();
     NativeInsert instrument;instrument.id=new_id();instrument.kind=InsertKind::vst3;
     instrument.plugin_path=info.path;instrument.class_id=info.class_id;instrument.plugin_name=info.name;
-    const auto first=app.add_instrument_track("Kit 1",instrument);
-    instrument.id=new_id();
-    const auto second=app.add_instrument_track("Kit 2",instrument);
+    const auto first=app.add_instrument_track("Kit 1");
+    const auto second=app.add_instrument_track("Kit 2");
     NativeInsert gain;gain.id=new_id();gain.kind=InsertKind::gain;gain.gain=.5f;
-    auto firstChain=app.services().projects->state().project->tracks.front().inserts;
-    firstChain.push_back(gain);
-    app.set_inserts(first,firstChain);
+    app.set_inserts(first,{instrument,gain});
+    instrument.id=new_id();
+    app.set_inserts(second,{instrument});
     const auto firstClip=app.create_midi_clip(first,0,4);
     app.set_midi_notes(firstClip,{{new_id(),0,2,36,127,9},{new_id(),0,1,38,127,9}});
     const auto secondClip=app.create_midi_clip(second,0,4);
@@ -181,10 +180,12 @@ void render_loaded_instrument(const std::filesystem::path& fixture) {
     app.connect(std::make_unique<ManualDevice>(),{0,48000,128,{}, {0,1}});
     std::array<float,256> live{};
     const auto pump=[&]{app.engine()->process(nullptr,live.data(),128);app.poll();};
+    // The fixture uses VST3's normalized, quantized MIDI pitch-bend value.
+    const auto near=[](float actual,float expected){return std::abs(actual-expected)<5e-5f;};
     for(int i=0;i<3;++i)pump();
     app.play();pump();
     const auto reference=live;
-    CHECK(reference[0]==.25f&&reference[2*25]==.0625f&&reference[2*50]==0.f);
+    CHECK(near(reference[0],.25f)&&near(reference[2*25],.0625f)&&reference[2*50]==0.f);
     app.stop();pump();
     const auto before=app.services().projects->state().project;
     const auto identity=app.insert_runtime_identity(first);
@@ -199,11 +200,10 @@ void render_loaded_instrument(const std::filesystem::path& fixture) {
     const auto mix=dir.path/"mix.wav";
     CHECK(app.export_wav(mix,0,128).completed);
     const auto mixed=open_wav(mix);
-    CHECK(mixed.frames()==128&&std::equal(reference.begin(),reference.end(),mixed.samples.begin(),
-        [](float a,float b){return std::abs(a-b)<2e-6f;}));
+    CHECK(mixed.frames()==128&&std::equal(reference.begin(),reference.end(),mixed.samples.begin(),near));
     const auto stem=app.prepare_stem_export(0,128,std::array{first});
-    CHECK(stem->render_stems({[](std::size_t track,std::span<const float> pcm){
-        CHECK(track==0&&pcm.front()==.5f&&pcm[2*25]==.25f);
+    CHECK(stem->render_stems({[&](std::size_t track,std::span<const float> pcm){
+        CHECK(track==0&&pcm.size()==256&&near(pcm.front(),.5f)&&near(pcm[2*25],.25f));
     }}).completed);
     app.finish_master_export(stem);
     CHECK(app.services().projects->state().project==before&&app.audio_running());
@@ -225,7 +225,7 @@ void render_loaded_instrument(const std::filesystem::path& fixture) {
     CHECK(single->render().completed);
     app.finish_instrument_freeze(single,true);
     const auto dry=frozen_audio(first);
-    CHECK(dry.samples.front()==1.f&&dry.samples[2*25]==.5f);
+    CHECK(near(dry.samples.front(),1.f)&&near(dry.samples[2*25],.5f));
     app.unfreeze_instrument(first);
     CHECK(!app.services().projects->state().project->freeze_for(first));
     for(int i=0;i<3;++i)pump();
@@ -233,8 +233,9 @@ void render_loaded_instrument(const std::filesystem::path& fixture) {
     const auto batch=app.prepare_freeze_batch({first,second},FreezeMode::with_inserts);
     CHECK(batch->render(0).completed&&batch->render(1).completed);
     app.finish_freeze_batch(batch,true);
-    CHECK(frozen_audio(first).samples.front()==.5f&&frozen_audio(second).samples.front()==.5f);
-    app.unfreeze_instrument(first);app.unfreeze_instrument(second);
+    CHECK(near(frozen_audio(first).samples.front(),.5f)&&near(frozen_audio(second).samples.front(),.5f));
+    app.unfreeze_instrument(first);pump();
+    app.unfreeze_instrument(second);
     CHECK(app.audio_running()&&app.services().projects->state().project->clips.size()==2);
 }
 void application(const std::filesystem::path& fixture,bool velocityOnly=false){Directory dir;const auto plugin=dir.path/"instrument.vst3";std::filesystem::copy_file(fixture,plugin);auto u=plugin.u8string();auto info=probe_vst3(std::string(u.begin(),u.end())).front();NativeInsert fx;fx.id=new_id();fx.kind=InsertKind::vst3;fx.plugin_path=info.path;fx.class_id=info.class_id;fx.plugin_name=info.name;
