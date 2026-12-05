@@ -491,25 +491,30 @@ class LiveTimeline final : public juce::Component, public juce::DragAndDropTarge
         const juce::StringArray types{"Instrument", "Player", "Playback", "Audio"};
         if (id.isEmpty()) for (int i = 0; i < types.size(); ++i) menu.addItem(i + 1, types[i]);
         else {
+            menu.addItem(12, "Add Stem Channel...", live::isPlaybackGroup(state,id));
             menu.addItem(10, "Rename channel...");
             // Removing a source-bearing channel requires explicit media management; keep its audio intact.
-            bool used = false;
-            if (owner.liveDocument) for (const auto &item : *state["items"].getArray())
-                for (const auto &row : live::playbackRows(state, item["id"].toString()))
-                    used = used || live::playbackChannelId(state, row) == id;
-            if (const auto *channels=state["channels"].getArray())
-                for(const auto &channel:*channels)
-                    used=used || channel["playbackParent"].toString()==id;
-            menu.addItem(11, "Remove empty channel", !used);
+            menu.addItem(11, "Remove empty channel", live::canRemoveEmptyChannel(state,id));
         }
         const auto generation=owner.liveDocumentGeneration;
         juce::Component::SafePointer<Desktop> safe(&owner);
         menu.showMenuAsync(liveMenuOptions(*this),[safe,id,types,generation](int result){
             if(!safe || !result || !safe->liveDocument || safe->liveDocumentGeneration!=generation)return;
+            if(result==12) {
+                safe->textDialog("Stem channel name", "Stem", [safe,id,generation](auto name) {
+                    if(!safe||!safe->liveDocument||safe->liveDocumentGeneration!=generation||name.trim().isEmpty())return;
+                    safe->run([&] {
+                        safe->editLiveInterface("Add Stem Channel",[&](auto& model) {
+                            live::addPlaybackStemChannel(model,id,name);
+                        });
+                    });
+                });return;
+            }
             if (result == 10) {
                 const auto channel = live::find(safe->liveDocument->interfaceState, "channels", id);
-                safe->textDialog("Channel name", channel["name"].toString(), [safe, id](auto name) {
-                    if (safe && name.trim().isNotEmpty()) safe->run([&] { safe->renameLiveObject("channels",id,name); });
+                safe->textDialog("Channel name", channel["name"].toString(), [safe, id,generation](auto name) {
+                    if (safe && safe->liveDocument && safe->liveDocumentGeneration==generation && name.trim().isNotEmpty())
+                        safe->run([&] { safe->renameLiveObject("channels",id,name); });
                 }); return;
             }
             safe->run([&] {
@@ -524,15 +529,7 @@ class LiveTimeline final : public juce::Component, public juce::DragAndDropTarge
                         return;
                     }
                     if (result != 11) return;
-                    auto *channels = live::property(model, "channels").getArray();
-                    for (int i = channels->size(); --i >= 0;)
-                        if ((*channels)[i]["id"].toString() == id) channels->remove(i);
-                    if(model["performance"]["primaryPlaybackChannel"].toString()==id)
-                        live::performance(model).getDynamicObject()->removeProperty("primaryPlaybackChannel");
-                    for (auto &item : *live::property(model, "items").getArray())
-                        if (auto *tracks = live::property(item, "tracks").getArray())
-                            for (int i = tracks->size(); --i >= 0;)
-                                if ((*tracks)[i]["channelId"].toString() == id) tracks->remove(i);
+                    live::removeEmptyChannel(model,id);
                 });
                 if(added.isNotEmpty()) {
                     const auto created=live::find(safe->liveDocument->interfaceState,"channels",added);

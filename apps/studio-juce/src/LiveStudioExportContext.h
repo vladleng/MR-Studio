@@ -7,10 +7,75 @@
 #include <algorithm>
 #include <cmath>
 #include <optional>
+#include <set>
 #include <stop_token>
 
 // Studio -> native Live show. Do not approximate unsupported timing maps.
 namespace ui::live {
+struct StudioStemAssignment {
+    mrs::Id source;
+    juce::String channel;
+};
+inline juce::StringArray studioPlaybackGroups(const juce::var& state) {
+    juce::StringArray result;
+    for(const auto& channel:*state["channels"].getArray()) {
+        const auto id=channel["id"].toString();
+        if(isPlaybackGroup(state,id))result.add(id);
+    }
+    return result;
+}
+inline juce::StringArray studioPlaybackChannels(const juce::var& state,const juce::String& group) {
+    juce::StringArray result;
+    if(!isPlaybackGroup(state,group))return result;
+    for(const auto& channel:*state["channels"].getArray()) {
+        const auto id=channel["id"].toString();
+        if(id!=group && channel["type"].toString()=="Playback" &&
+           playbackGroupForChannel(state,{},id)==group)result.add(id);
+    }
+    return result;
+}
+// Source IDs identify renderer inputs only. The destination is always the
+// explicitly selected Show channel ID, never a source ID or a WAV filename.
+inline void validateStudioAssignments(const juce::var& state,const juce::String& group,
+        std::span<const mrs::Id> selected,std::span<const StudioStemAssignment> assignments) {
+    if(!isPlaybackGroup(state,group))throw std::runtime_error("Choose an existing Playback group");
+    if(selected.empty()||selected.size()>32||assignments.size()!=selected.size())
+        throw std::runtime_error("Assign every selected stem (1..32 stems)");
+    const auto channels=studioPlaybackChannels(state,group);
+    std::set<juce::String> destinations;
+    std::set<std::string> sources;
+    for(std::size_t i=0;i<selected.size();++i) {
+        const auto& assignment=assignments[i];
+        if(assignment.source!=selected[i]||!sources.insert(assignment.source.value).second)
+            throw std::runtime_error("Missing or duplicate source in stem assignment");
+        if(assignment.channel.isEmpty()||!channels.contains(assignment.channel))
+            throw std::runtime_error("Assign every stem to an existing channel of this Playback");
+        if(!destinations.insert(assignment.channel).second)
+            throw std::runtime_error("Two stems cannot use the same Playback channel");
+    }
+}
+struct StudioShowPreview {
+    juce::File file;
+    LiveDocument document;
+    std::string digest;
+    static StudioShowPreview read(const juce::File& requested) {
+        const auto savedFile=canonicalShowFile(requested);
+        if(!savedFile.existsAsFile()||!savedFile.hasFileExtension("mrlive")||savedFile.getSize()>maximumShowBytes)
+            throw std::runtime_error("Choose an existing .mrlive Show");
+        auto savedDigest=mrs::sha256_file(mediaFsPath(savedFile));
+        auto savedDocument=LiveDocument::read(savedFile);
+        if(!savedDocument.managedMedia||!savedDocument.projects.empty())
+            throw std::runtime_error("Save the target as a native managed Show first");
+        StudioShowPreview result{savedFile,std::move(savedDocument),std::move(savedDigest)};
+        result.requireCurrent();
+        return result;
+    }
+    void requireCurrent()const {
+        if(!file.existsAsFile()||file.getSize()>maximumShowBytes||
+           mrs::sha256_file(mediaFsPath(file))!=digest)
+            throw std::runtime_error("Show changed. Reload Show and confirm stem assignments again.");
+    }
+};
 // Master mix has a reserved, stable identity separate from real track IDs.
 // This synthetic Track exists only in detached export metadata, never in Core.
 inline mrs::Id studioStereoMixId(const mrs::Project& project) {
@@ -27,11 +92,21 @@ inline std::shared_ptr<const mrs::Project> studioStereoMixMetadata(std::shared_p
     copy->tracks.push_back(std::move(track));
     return copy;
 }
+// A manually planned Item is a valid first-export target, but an Item
+// with manually attached audio must not be mistaken for an empty one.
+inline bool studioEmptyUpdateTarget(const juce::var& state,const juce::String& itemId) {
+    const auto item=find(state,"items",itemId);
+    if(!item.isObject()||!playbackRows(state,itemId).empty())return false;
+    if(const auto* tracks=item["tracks"].getArray())for(const auto& track:*tracks)
+        if(!track["media"].isVoid()||track["recordTrack"].isObject())return false;
+    return true;
+}
 inline bool studioUpdateModeCompatible(const juce::var& state,const juce::String& item,
                                        bool mix,const juce::String& identity={}) {
     const auto rows=playbackRows(state,item);
+    if(rows.empty())return studioEmptyUpdateTarget(state,item);
     const bool hasMix=std::any_of(rows.begin(),rows.end(),[](const auto& row){return studioStereoMixIdentity(row["exportedStemId"]);});
-    if(!mix)return !hasMix;
+    if(!mix)return !hasMix&&std::any_of(rows.begin(),rows.end(),[](const auto& row){return named(row["exportedStemId"]);});
     return rows.size()==1&&studioStereoMixIdentity(rows.front()["exportedStemId"])&&
            (identity.isEmpty()||rows.front()["exportedStemId"].toString()==identity);
 }
@@ -184,9 +259,12 @@ inline bool studioNamedChild(const juce::var& channel,const juce::String& primar
 inline void appendStudioUpdateStem(juce::var& state,const juce::String& item,
                                   const juce::String& name,const juce::String& identity,
                                   const juce::File& file) {
-    const auto primary=primaryPlaybackId(state);
-    if(primary.isEmpty())
-        throw std::runtime_error("Missing Playback parent for new stem");
+    auto primary=primaryPlaybackId(state);
+    if(primary.isEmpty()){
+        if(!studioEmptyUpdateTarget(state,item))
+            throw std::runtime_error("Missing Playback parent for new stem");
+        primary=addChannel(state,"Playback","Playback");
+    }
     juce::String lane;
     for(const auto& entry:*state["channels"].getArray()){
         const auto id=entry["id"].toString();
@@ -375,7 +453,7 @@ public:
         const bool mix=selected.size()==1&&selected.front()==studioStereoMixId(project);
         const auto mixIdentity=mix?juce::String::fromUTF8(selected.front().value.c_str()):juce::String();
         if(!studioUpdateModeCompatible(state,itemId,mix,mixIdentity))
-            throw std::runtime_error("Stereo Mix and Multitrack cannot be combined in Update Item; choose the original export mode");
+            throw std::runtime_error("Choose an empty Item or a compatible previously exported Item; manual audio and incompatible export modes cannot be replaced");
         const auto context=studioExportContext(project,begin,end,item["name"].toString(),includeSections,includeChords);
         const double duration=static_cast<double>(end-begin)/project.sample_rate;
         const double tolerance=1./48000.+1./project.sample_rate;
