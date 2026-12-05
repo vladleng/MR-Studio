@@ -535,6 +535,53 @@ inline void movePlaybackLane(juce::var& state,const juce::String& item,
         else put(map(performance(state),"clips"),targetTrack,regions);
     }
 }
+inline bool hasPlaybackGroupWav(const juce::var& state,const juce::String& group) {
+    if(!isPlaybackGroup(state,group))return false;
+    for(const auto& item:*state["items"].getArray())
+        if(playbackChannelHasSource(state,item["id"].toString(),group))return true;
+    return false;
+}
+// Run only as an explicit Show edit. Keep the existing group and move its
+// source rows in place so their WAV, trims, routing and export identity survive.
+inline juce::String separateFirstPlaybackStem(juce::var& state,const juce::String& group,
+                                              const juce::String& name) {
+    if(!isPlaybackGroup(state,group))throw std::runtime_error("Choose a Playback group");
+    std::vector<juce::String> items;
+    for(const auto& item:*state["items"].getArray()) {
+        const auto id=item["id"].toString();
+        if(!playbackChannelHasSource(state,id,group))continue;
+        const auto row=playbackStem(state,id,playbackStemForChannel(state,id,group));
+        if(static_cast<bool>(row["cue"]))
+            throw std::runtime_error("The group has a Cue WAV. Resolve its routing before moving group WAVs.");
+        items.push_back(id);
+    }
+    if(items.empty())throw std::runtime_error("This Playback group has no WAVs to move");
+
+    const auto child=addPlaybackStemChannel(state,group,name);
+    auto& channels=array(state,"channels");
+    const auto channel=channels.removeAndReturn(channels.size()-1);
+    int position=channels.size();
+    for(int i=0;i<channels.size();++i) {
+        const auto id=channels[i]["id"].toString();
+        if(id==group)position=i+1;
+        else if(channels[i]["type"].toString()=="Playback" && playbackGroupForChannel(state,{},id)==group) {
+            position=i;
+            break;
+        }
+    }
+    channels.insert(position,channel);
+
+    for(const auto& item:items) {
+        const auto stem=playbackStemForChannel(state,item,group);
+        const auto gain=playbackStem(state,item,stem)["gain"];
+        movePlaybackLane(state,item,stem,child);
+        auto sourceTrack=channelItemTrack(state,item,group);
+        auto childTrack=channelItemTrack(state,item,child);
+        if(sourceTrack.isObject())put(sourceTrack,"playbackGain",0.);
+        put(childTrack,"playbackGain",gain);
+    }
+    return child;
+}
 inline juce::var defaultPlaybackRegions(const juce::var &row,double sourceBars,double secondsPerBar) {
     const double start=static_cast<double>(row["trimStart"])/secondsPerBar;
     const double end=row["trimEnd"].isVoid()?sourceBars:static_cast<double>(row["trimEnd"])/secondsPerBar;

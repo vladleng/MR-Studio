@@ -2215,6 +2215,92 @@ void liveEmptyStemChannelsSmoke(const juce::File& fixture) {
     liveCheck(live::find(host.liveDocument->interfaceState,"channels",stem)["name"].toString()=="Renamed stem",
         "#508 removing free child is undoable with ID and name intact");
 }
+void liveSeparateFirstStemSmoke(const juce::File& wave) {
+    LiveDocument legacy;
+    legacy.ensureInterface();
+    auto& state=legacy.interfaceState;
+    const auto group=live::addChannel(state,"Playback","Backing");
+    const auto existing=live::addPlaybackStemChannel(state,group,"Drums");
+    const auto otherGroup=live::addChannel(state,"Playback","Spare");
+    auto backing=live::find(state,"channels",group);
+    live::put(backing,"gain",-3.);
+    live::put(backing,"pan",15.);
+    const auto first=live::addItem(state,"First song");
+    const auto second=live::addItem(state,"Second song");
+    const auto unaffected=live::addItem(state,"Other song");
+    live::insertEntry(state,first);
+    live::insertEntry(state,second);
+    for(const auto& item:{first,second}) {
+        live::bindPlaybackSource(state,item,group,wave.getFullPathName(),false);
+        auto source=live::playback(state,item);
+        live::put(source,"gain",item==first?-7.:-10.);
+        live::put(source,"outputs",juce::Array<juce::var>{0,1});
+        live::put(live::map(live::require(state,"items",item),"playbackGroupGains"),group,-4.);
+        live::setPlaybackRegions(state,item,{},live::defaultPlaybackRegions(source,.5,2.));
+    }
+    live::bindPlaybackSource(state,first,existing,wave.getFullPathName(),false);
+    live::bindPlaybackSource(state,unaffected,otherGroup,wave.getFullPathName(),false);
+    live::put(live::performance(state),"stemsExpanded",true);
+
+    const auto original=wave.getSiblingFile("first-stem-legacy.mrlive");
+    legacy.write(original);
+    const auto originalDigest=mrs::sha256_file(live::mediaFsPath(original));
+    const auto waveDigest=mrs::sha256_file(live::mediaFsPath(wave));
+    const auto copy=live::writeManagedShowCopy(LiveDocument::read(original),wave.getSiblingFile("first-stem-copy.mrlive"));
+    Desktop host(true,false,true);
+    host.openFile(copy);
+    const auto before=host.liveDocument->interfaceState.clone();
+    liveCheck(live::hasPlaybackGroupWav(before,group),"#508 opening the old Show leaves its group WAVs bound");
+    const auto copiedWave=juce::File(live::playback(before,first)["file"].toString());
+    auto cueState=before.clone();
+    auto cue=live::playback(cueState,second);
+    live::put(cue,"cue",true);
+    const auto beforeCue=cueState.clone();
+    bool cueRejected=false;
+    try{(void)live::separateFirstPlaybackStem(cueState,group,"Full Mix");}
+    catch(const std::exception&){cueRejected=true;}
+    liveCheck(cueRejected&&live::sameShowValue(cueState,beforeCue),"#508 group Cue prevents an ambiguous routing change");
+
+    juce::String stem;
+    host.editLiveInterface("Move group WAVs to first stem",[&](auto& model){
+        stem=live::separateFirstPlaybackStem(model,group,"Full Mix");
+    });
+    const auto converted=host.liveDocument->interfaceState.clone();
+    const auto channels=live::studioPlaybackChannels(converted,group);
+    liveCheck(channels.size()==2&&channels[0]==stem&&channels[1]==existing&&
+              !live::hasPlaybackGroupWav(converted,group)&&live::primaryPlaybackId(converted)==group,
+              "#508 group header has no WAV and the moved stem is first in saved order");
+    for(const auto& item:{first,second}) {
+        const auto oldRow=live::playback(before,item);
+        const auto newRow=live::playback(converted,item);
+        liveCheck(live::playbackChannelId(converted,newRow)==stem&&newRow["file"]==oldRow["file"]&&
+                  live::playbackRows(converted,item).size()==live::playbackRows(before,item).size()&&
+                  live::sameShowValue(live::playbackRegions(converted,item,newRow),live::playbackRegions(before,item,oldRow))&&
+                  live::playbackMix(converted,item,newRow)==live::playbackMix(before,item,oldRow)&&
+                  live::playbackOutputs(newRow)==live::playbackOutputs(oldRow)&&
+                  live::channelItemTrack(converted,item,stem)["playbackGain"]==oldRow["gain"],
+                  "#508 conversion keeps WAV, clip timing, audible mix and routing for each Item");
+    }
+    liveCheck(live::sameShowValue(live::find(before,"channels",group),live::find(converted,"channels",group))&&
+              live::sameShowValue(live::playback(before,unaffected),live::playback(converted,unaffected))&&
+              live::sameShowValue(before["setlists"],converted["setlists"]),
+              "#508 group settings and other Items remain intact");
+    host.undoLiveInterface();
+    liveCheck(live::sameShowValue(host.liveDocument->interfaceState,before),"#508 one Undo restores all legacy bindings");
+    host.undoLiveInterface(true);
+    liveCheck(live::sameShowValue(host.liveDocument->interfaceState,converted),"#508 Redo retains the new stem ID");
+    host.renameLiveObject("channels",stem,"Concert mix");
+    const auto renamed=host.liveDocument->interfaceState.clone();
+    liveCheck(live::find(renamed,"channels",stem)["name"].toString()=="Concert mix"&&
+              live::find(renamed,"channels",group)["name"].toString()=="Backing","#508 first stem renames independently");
+    host.saveFile(copy);
+    host.openFile(copy);
+    liveCheck(live::sameShowValue(host.liveDocument->interfaceState,renamed)&&
+              mrs::sha256_file(live::mediaFsPath(original))==originalDigest&&
+              mrs::sha256_file(live::mediaFsPath(wave))==waveDigest&&
+              mrs::sha256_file(live::mediaFsPath(copiedWave))==waveDigest,
+              "#508 Save/Reopen preserves the conversion and the original Show and WAV are unchanged");
+}
 } // namespace
 #ifdef MRS_HAS_VST3
 static void liveInstrumentPoolSmoke(const juce::File& folder) {
@@ -4147,6 +4233,7 @@ void liveInterfaceSmoke(const juce::File &fixture) {
                 u16(8192);
         }
         liveManagedMediaSmoke(waveFile);
+        liveSeparateFirstStemSmoke(waveFile);
         liveDisplayPollingSmoke(fixture,waveFile);
         liveItemEditorCommitSmoke(fixture);
     liveOrganizerCommitSmoke(fixture);

@@ -492,6 +492,9 @@ class LiveTimeline final : public juce::Component, public juce::DragAndDropTarge
         if (id.isEmpty()) for (int i = 0; i < types.size(); ++i) menu.addItem(i + 1, types[i]);
         else {
             menu.addItem(12, "Add Stem Channel...", live::isPlaybackGroup(state,id));
+            if(live::hasPlaybackGroupWav(state,id))
+                menu.addItem(13, "Move group WAVs to first stem...", !owner.app.recording() &&
+                    owner.app.engine()->state().playback!=mrs::PlaybackState::playing);
             menu.addItem(10, "Rename channel...");
             // Removing a source-bearing channel requires explicit media management; keep its audio intact.
             menu.addItem(11, "Remove empty channel", live::canRemoveEmptyChannel(state,id));
@@ -500,6 +503,18 @@ class LiveTimeline final : public juce::Component, public juce::DragAndDropTarge
         juce::Component::SafePointer<Desktop> safe(&owner);
         menu.showMenuAsync(liveMenuOptions(*this),[safe,id,types,generation](int result){
             if(!safe || !result || !safe->liveDocument || safe->liveDocumentGeneration!=generation)return;
+            if(result==13) {
+                safe->textDialog("Move group WAVs in all Items to a new first stem", "Full Mix", [safe,id,generation](auto name) {
+                    if(!safe||!safe->liveDocument||safe->liveDocumentGeneration!=generation||name.trim().isEmpty())return;
+                    safe->run([&] {
+                        if(safe->app.recording()||safe->app.engine()->state().playback==mrs::PlaybackState::playing)
+                            throw std::runtime_error("Stop playback or recording before moving group WAVs");
+                        safe->editLiveInterface("Move group WAVs to first stem",[&](auto& model) {
+                            live::separateFirstPlaybackStem(model,id,name);
+                        });
+                    });
+                });return;
+            }
             if(result==12) {
                 safe->textDialog("Stem channel name", "Stem", [safe,id,generation](auto name) {
                     if(!safe||!safe->liveDocument||safe->liveDocumentGeneration!=generation||name.trim().isEmpty())return;
