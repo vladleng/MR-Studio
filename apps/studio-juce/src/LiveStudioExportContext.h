@@ -6,6 +6,7 @@
 #include <mrs/core.hpp>
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <optional>
 #include <set>
 #include <stop_token>
@@ -54,6 +55,20 @@ inline void validateStudioAssignments(const juce::var& state,const juce::String&
             throw std::runtime_error("Two stems cannot use the same Playback channel");
     }
 }
+struct StudioPlaybackAssignment {
+    juce::String group;
+    std::vector<StudioStemAssignment> stems;
+
+    void validate(const juce::var& state,std::span<const mrs::Id> selected) const {
+        validateStudioAssignments(state,group,selected,stems);
+        for(const auto& stem:stems) {
+            const auto channel=find(state,"channels",stem.channel);
+            if(channel["playbackParent"].toString()!=group ||
+               static_cast<bool>(channel["playbackIndependent"]))
+                throw std::runtime_error("Legacy stem has no saved Playback parent. Assign an explicit child channel in MR Live.");
+        }
+    }
+};
 struct StudioShowPreview {
     juce::File file;
     LiveDocument document;
@@ -195,7 +210,8 @@ struct StudioExportAppend {
 inline StudioExportAppend appendStudioExportItem(const LiveDocument& target,
         const mrs::Project& project,mrs::Sample begin,mrs::Sample end,
         const juce::String& title,std::span<const mrs::Id> selected,
-        const juce::File& stagedDirectory,bool includeSections=true,bool includeChords=true) {
+        const juce::File& stagedDirectory,bool includeSections=true,bool includeChords=true,
+        const StudioPlaybackAssignment* assignment=nullptr) {
     if(!target.managedMedia||!target.projects.empty())
         throw std::runtime_error("Save the target as a native managed Show before direct export");
     if(!named(juce::var(title))||selected.empty()||selected.size()>32)
@@ -214,27 +230,32 @@ inline StudioExportAppend appendStudioExportItem(const LiveDocument& target,
         usedTracks.push_back(id);
         names.push_back(juce::String::fromUTF8(track->name.c_str()));
     }
-    // Reuse the Show's primary Playback and compatible named child channels.
-    // Never rename/reconfigure an existing channel. New shared channels use
-    // the normal addChannel contract (empty track slots in existing Items).
-    auto primary=primaryPlaybackId(show);
-    if(primary.isEmpty())primary=addChannel(show,"Playback","Playback");
     std::vector<juce::String> channels;
-    for(std::size_t i=0;i<names.size();++i) {
-        juce::String channel;
-        for(const auto& entry:*show["channels"].getArray()) {
-            const auto id=entry["id"].toString();
-            if(entry["type"].toString()=="Playback"&&entry["playbackParent"].toString()==primary&&
-               !static_cast<bool>(entry["playbackIndependent"])&&entry["name"].toString()==names[i]&&
-               std::find(channels.begin(),channels.end(),id)==channels.end()) {
-                channel=id;break;
+    if(assignment) {
+        assignment->validate(show,selected);
+        for(const auto& stem:assignment->stems)channels.push_back(stem.channel);
+    } else {
+        // Reuse the Show's primary Playback and compatible named child channels.
+        // Never rename/reconfigure an existing channel. New shared channels use
+        // the normal addChannel contract (empty track slots in existing Items).
+        auto primary=primaryPlaybackId(show);
+        if(primary.isEmpty())primary=addChannel(show,"Playback","Playback");
+        for(std::size_t i=0;i<names.size();++i) {
+            juce::String channel;
+            for(const auto& entry:*show["channels"].getArray()) {
+                const auto id=entry["id"].toString();
+                if(entry["type"].toString()=="Playback"&&entry["playbackParent"].toString()==primary&&
+                   !static_cast<bool>(entry["playbackIndependent"])&&entry["name"].toString()==names[i]&&
+                   std::find(channels.begin(),channels.end(),id)==channels.end()) {
+                    channel=id;break;
+                }
             }
+            if(channel.isEmpty()) {
+                channel=addChannel(show,"Playback",names[i]);
+                put(require(show,"channels",channel),"playbackParent",primary);
+            }
+            channels.push_back(channel);
         }
-        if(channel.isEmpty()) {
-            channel=addChannel(show,"Playback",names[i]);
-            put(require(show,"channels",channel),"playbackParent",primary);
-        }
-        channels.push_back(channel);
     }
     context.targetItemId=addItem(show,title);
     put(require(show,"items",context.targetItemId),"meter",context.sourceMeter);
@@ -280,6 +301,61 @@ inline void appendStudioUpdateStem(juce::var& state,const juce::String& item,
     bindPlaybackSource(state,item,lane,file.getFullPathName(),false);
     auto row=playbackStem(state,item,playbackStemForChannel(state,item,lane));
     put(row,"exportedStemId",identity);
+}
+
+// Retain the Item Track slots. Their saved gain is also used when an
+// empty destination receives a WAV again.
+inline std::vector<juce::File> detachStudioExportedStems(juce::var& state,
+        const juce::String& itemId,std::map<juce::String,juce::var>& previous) {
+    std::vector<juce::File> retired;
+    std::vector<juce::var> retained;
+    for(const auto& row:playbackRows(state,itemId)) {
+        auto source=row.clone();
+        source.getDynamicObject()->removeProperty("stems");
+        if(named(row["exportedStemId"])) {
+            const auto channel=playbackChannelId(state,row);
+            auto track=channelItemTrack(state,itemId,channel);
+            if(track.isObject()&&number(row["gain"]))put(track,"playbackGain",row["gain"]);
+            previous.emplace(channel,std::move(source));
+            retired.emplace_back(row["file"].toString());
+            resetPlaybackRegions(state,itemId,row);
+        } else {
+            retained.push_back(std::move(source));
+        }
+    }
+    auto bindings=map(performance(state),"nativePlayback");
+    if(retained.empty()) {
+        bindings.getDynamicObject()->removeProperty(juce::Identifier(itemId));
+    } else {
+        auto root=retained.front();
+        juce::Array<juce::var> children;
+        for(std::size_t i=1;i<retained.size();++i)children.add(retained[i]);
+        if(!children.isEmpty())put(root,"stems",children);
+        put(bindings,itemId,root);
+    }
+    return retired;
+}
+
+inline void validateStudioUpdateSlots(const juce::var& state,const juce::String& itemId,
+                                      const StudioPlaybackAssignment& assignment) {
+    std::size_t retained=0;
+    for(const auto& row:playbackRows(state,itemId))
+        if(!named(row["exportedStemId"]))++retained;
+    if(retained+assignment.stems.size()>32)
+        throw std::runtime_error("Playback supports up to 32 sources, including manual WAVs");
+    for(const auto& stem:assignment.stems) {
+        const auto track=channelItemTrack(state,itemId,stem.channel);
+        if(!track["media"].isVoid()||!track["recordTrack"].isVoid())
+            throw std::runtime_error("Destination contains manually attached or recorded audio");
+        if(playbackChannelHasSource(state,itemId,stem.channel)) {
+            const auto row=playbackStem(state,itemId,playbackStemForChannel(state,itemId,stem.channel));
+            if(!named(row["exportedStemId"]))
+                throw std::runtime_error("Destination contains a manual WAV. Choose a different stem channel.");
+        } else if(track.isObject()) {
+            const auto clips=state["performance"]["clips"][juce::Identifier(track["id"].toString())];
+            if(clips.size()>0)throw std::runtime_error("Destination contains existing clips");
+        }
+    }
 }
 
 // Musical data can change independently of audio and concert settings.
@@ -399,16 +475,17 @@ public:
     // its explicit Item choice to the exact bytes seen by the user.
     void requirePreviewDigest(const std::string& expected)const{
         if(expected.empty()||expected!=digest_)
-            throw std::runtime_error("Target Show changed since Item selection. Choose the Show again.");
+            throw std::runtime_error("Target Show changed. Reload Show and confirm the destination again.");
         checkUnchanged();
     }
     std::optional<juce::String> publish(const mrs::Project& project,mrs::Sample begin,mrs::Sample end,
         const juce::String& title,std::span<const mrs::Id> selected,const juce::File& staged,
-        bool includeSections,bool includeChords,std::stop_token stop={}) {
+        bool includeSections,bool includeChords,std::stop_token stop={},
+        const StudioPlaybackAssignment* assignment=nullptr) {
         if(stop.stop_requested())return std::nullopt;
         checkUnchanged();
         auto prepared=appendStudioExportItem(target_,project,begin,end,title,selected,staged,
-                                             includeSections,includeChords);
+                                             includeSections,includeChords,assignment);
         auto& state=prepared.document.interfaceState;
         ShowMediaCopy media(file_);
         // Own only the new Item's WAVs. Existing Items are
@@ -436,13 +513,13 @@ public:
         media.commit(); // noexcept; the JSON now owns the media
         return prepared.itemId;
     }
-    // Replace known sources by stable identity and add genuinely new
-    // sources in free named child lanes. Never replace a manual WAV by
-    // label or ordinal. Timing changes require explicit selection and
-    // compatible concert state in the working Item.
+    // Assigned exports replace the entire marked set. The unassigned
+    // publisher retains the legacy source-identity update contract used
+    // by Stereo Mix and existing regression fixtures.
     std::optional<juce::String> publishUpdate(const mrs::Project& project,mrs::Sample begin,mrs::Sample end,
         const juce::String& itemId,std::span<const mrs::Id> selected,const juce::File& staged,
-        std::stop_token stop={},bool includeSections=false,bool includeChords=false,bool includeTiming=false) {
+        std::stop_token stop={},bool includeSections=false,bool includeChords=false,bool includeTiming=false,
+        const StudioPlaybackAssignment* assignment=nullptr) {
         if(stop.stop_requested())return std::nullopt;
         checkUnchanged();
         auto candidate=target_.clone();
@@ -458,6 +535,17 @@ public:
         const double duration=static_cast<double>(end-begin)/project.sample_rate;
         const double tolerance=1./48000.+1./project.sample_rate;
         const bool timingChanged=!studioUpdateTimingMatches(item,context,duration,tolerance);
+        std::map<juce::String,juce::var> previous;
+        std::map<juce::String,juce::String> manualGroups;
+        std::vector<juce::File> retired;
+        if(assignment) {
+            assignment->validate(state,selected);
+            validateStudioUpdateSlots(state,itemId,*assignment);
+            for(const auto& row:playbackRows(state,itemId))
+                if(!named(row["exportedStemId"]))
+                    manualGroups.emplace(playbackChannelId(state,row),playbackGroupForRow(state,itemId,row));
+            retired=detachStudioExportedStems(state,itemId,previous);
+        }
         std::set<juce::String> selectedIdentities;
         for(const auto& id:selected)selectedIdentities.insert(juce::String::fromUTF8(id.value.c_str()));
         studioUpdateTiming(state,itemId,context,duration,tolerance,selectedIdentities,includeTiming);
@@ -465,7 +553,6 @@ public:
         if(includeChords)studioUpdateMusicalLane(state,itemId,MusicalLane::chords,context.chords);
         if(timingChanged||includeSections||includeChords)validateStudioUpdatedBounds(state,itemId);
         ShowMediaCopy media(file_);
-        std::vector<juce::File> retired;
         std::set<juce::String> used;
         for(std::size_t i=0;i<selected.size();++i) {
             if(stop.stop_requested())return std::nullopt;
@@ -475,15 +562,27 @@ public:
                 [&](const auto& value){return value.id==selected[i];});
             if(track==project.tracks.end())throw std::runtime_error("Missing source track in update");
             juce::var current;
-            for(const auto& row:playbackRows(state,itemId))
-                if(row["exportedStemId"].toString()==identity)current=row;
+            if(!assignment)
+                for(const auto& row:playbackRows(state,itemId))
+                    if(row["exportedStemId"].toString()==identity)current=row;
             const auto source=staged.getChildFile("stem-"+juce::String(static_cast<int>(i+1))+".wav");
             const auto wav=mrs::audio::inspect_wav(mediaFsPath(source));
             if(wav.sample_rate!=48000||wav.bits!=24||wav.channels!=2||
                std::abs(static_cast<double>(wav.frame_count)/wav.sample_rate-duration)>tolerance)
                 throw std::runtime_error("Invalid rendered replacement WAV format or length");
             const auto trackName=juce::String::fromUTF8(track->name.c_str());
-            if(current.isObject()){
+            if(assignment) {
+                const auto& channel=assignment->stems[i].channel;
+                const auto owned=media.own(source,state,itemId,trackName);
+                bindPlaybackSource(state,itemId,channel,owned.getFullPathName(),false);
+                auto row=playbackStem(state,itemId,playbackStemForChannel(state,itemId,channel));
+                put(row,"exportedStemId",identity);
+                if(const auto prior=previous.find(channel);prior!=previous.end()) {
+                    for(const auto* key:{"gain","mute","solo","outputs"})
+                        if(!prior->second[key].isVoid())put(row,key,prior->second[key]);
+                }
+                validateExportedStemExtent(state,itemId,row,wav);
+            }else if(current.isObject()){
                 const auto previous=mrs::audio::inspect_wav(mediaFsPath(juce::File(current["file"].toString())));
                 if(!(includeTiming&&timingChanged)&&
                    std::abs(static_cast<double>(previous.frame_count)/previous.sample_rate-duration)>tolerance)
@@ -497,6 +596,13 @@ public:
                 appendStudioUpdateStem(state,itemId,trackName,identity,owned);
             }
         }
+        if(assignment)
+            for(const auto& row:playbackRows(state,itemId)) {
+                const auto channel=playbackChannelId(state,row);
+                const auto prior=manualGroups.find(channel);
+                if(prior!=manualGroups.end() && playbackGroupForRow(state,itemId,row)!=prior->second)
+                    throw std::runtime_error("Export would change the routing of a legacy manual WAV");
+            }
         candidate.validate();
         checkUnchanged();
         if(stop.stop_requested())return std::nullopt;
