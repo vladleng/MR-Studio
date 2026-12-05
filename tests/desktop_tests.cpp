@@ -533,6 +533,14 @@ void offline_export() {
     CHECK(!cancelled.completed&&cancelled.frames_written==512&&app.audio_running());
     rejects([&]{app.export_master(0,32,{[](std::span<const float>){throw std::runtime_error("sink failure");}});});
     CHECK(app.audio_running()&&app.engine()->state().sample==head.sample&&app.services().projects->state().project==before.project);
+    // Export reads committed clip settings before the device adopts the edit.
+    app.set_clip_fades(before.project->clips.front(),32,0);
+    data.clear();
+    CHECK(app.export_master(0,64,{sink}).completed);
+    CHECK(data.size()==128&&data[0]==0.f&&data[1]==0.f);
+    CHECK(std::abs(data[64]-0.0152587890625f)<1e-7f);
+    app.engine()->process(nullptr,scratch.data(),128);
+    app.poll();
     app.set_hardware_output(track,{2,3});data.clear();
     CHECK(app.export_master(0,8,{sink}).completed);
     CHECK(data.size()==16&&std::all_of(data.begin(),data.end(),[](float value){return value==0.f;}));
