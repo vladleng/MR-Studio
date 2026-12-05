@@ -535,7 +535,7 @@ public:
         const double duration=static_cast<double>(end-begin)/project.sample_rate;
         const double tolerance=1./48000.+1./project.sample_rate;
         const bool timingChanged=!studioUpdateTimingMatches(item,context,duration,tolerance);
-        std::map<juce::String,juce::var> previous;
+        std::map<juce::String,juce::var> previousByChannel;
         std::map<juce::String,juce::String> manualGroups;
         std::vector<juce::File> retired;
         if(assignment) {
@@ -544,7 +544,7 @@ public:
             for(const auto& row:playbackRows(state,itemId))
                 if(!named(row["exportedStemId"]))
                     manualGroups.emplace(playbackChannelId(state,row),playbackGroupForRow(state,itemId,row));
-            retired=detachStudioExportedStems(state,itemId,previous);
+            retired=detachStudioExportedStems(state,itemId,previousByChannel);
         }
         std::set<juce::String> selectedIdentities;
         for(const auto& id:selected)selectedIdentities.insert(juce::String::fromUTF8(id.value.c_str()));
@@ -577,7 +577,7 @@ public:
                 bindPlaybackSource(state,itemId,channel,owned.getFullPathName(),false);
                 auto row=playbackStem(state,itemId,playbackStemForChannel(state,itemId,channel));
                 put(row,"exportedStemId",identity);
-                if(const auto prior=previous.find(channel);prior!=previous.end()) {
+                if(const auto prior=previousByChannel.find(channel);prior!=previousByChannel.end()) {
                     for(const auto* key:{"gain","mute","solo","outputs"})
                         if(!prior->second[key].isVoid())put(row,key,prior->second[key]);
                 }

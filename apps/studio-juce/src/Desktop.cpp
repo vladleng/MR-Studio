@@ -4192,9 +4192,9 @@ void exportAudioSmoke(){
         }
         const auto replaced=LiveDocument::read(show);
         const auto& saved=replaced.interfaceState;
-        const auto rows=live::playbackRows(saved,plannedItem);
+        const auto replacementRows=live::playbackRows(saved,plannedItem);
         const auto bassRow=live::playbackStem(saved,plannedItem,live::playbackStemForChannel(saved,plannedItem,bass));
-        check(rows.size()==2&&!live::playbackChannelHasSource(saved,plannedItem,movedSlot)&&
+        check(replacementRows.size()==2&&!live::playbackChannelHasSource(saved,plannedItem,movedSlot)&&
               bassRow["gain"]==juce::var(-9.)&&bassRow["exportedStemId"].toString()=="recreated-studio-source"&&
               live::channelItemTrack(saved,plannedItem,movedSlot)["playbackGain"]==juce::var(-7.)&&
               live::itemPlaybackGain(saved,plannedItem,first)==-4.&&juce::File(manual).existsAsFile(),
