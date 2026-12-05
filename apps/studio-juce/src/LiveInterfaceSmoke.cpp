@@ -2478,6 +2478,15 @@ static void liveInstrumentPoolSmoke(const juce::File& folder) {
               activeIdentity()==pooledA->instance_identity()&&
               handoffDevice==std::pair{LivePlaybackTestDevice::starts,LivePlaybackTestDevice::stops},
               "Update captures the inactive Sub-patch by ID without changing the routed VSTi or device");
+    SendMessageW(nativeEditor,WM_COMMAND,MAKEWPARAM(2,BN_CLICKED),0);
+    const auto savedMutation=host.liveEdits.mutation;
+    updateButton->onClick();
+    liveCheck(host.message.isEmpty()&&host.liveEdits.mutation==savedMutation,
+              "Update succeeds without an Undo step when the vendor reports the same sound");
+    SendMessageW(nativeEditor,WM_COMMAND,MAKEWPARAM(2,BN_CLICKED),0);
+    editWindow.closeButtonPressed();
+    liveCheck(!editWindow.isVisible()&&host.liveEdits.mutation==savedMutation,
+              "A vendor edit notification without a state change does not prevent closing");
     host.closeEditors();
     host.undoLiveInterface(false);
     liveCheck(host.liveInstrumentEditorInserts(rackB).front()==withSound(.75f),"Rack Update is undoable");
@@ -2499,6 +2508,23 @@ static void liveInstrumentPoolSmoke(const juce::File& folder) {
               live::sameShowValue(itemsBeforeEditor,host.liveDocument->interfaceState["items"])&&
               host.liveDocument->interfaceState["currentItem"].toString()==currentItemBeforeEditor,
               "New Patch captures unchanged references and leaves Item timelines intact");
+
+    const auto libraryChannel=live::find(host.liveDocument->interfaceState,"channels",channel);
+    const auto libraryPatch=live::find(libraryChannel,"patches",clonedPatch.patchId);
+    const auto defaultSub=libraryPatch["subPatches"][0]["id"].toString();
+    const live::InstrumentPatchReference opaqueEdit{channel,clonedPatch.patchId,defaultSub};
+    host.openLiveRackEditor(opaqueEdit);
+    auto& opaqueWindow=*host.windows.back();
+    auto* opaqueUpdate=dynamic_cast<juce::TextButton*>(liveComponent(opaqueWindow,"live-rack-editor-update"));
+    const auto opaqueParent=static_cast<HWND>(opaqueWindow.getPeer()->getNativeHandle());
+    const auto opaqueHost=FindWindowExW(opaqueParent,nullptr,L"STATIC",L"MR Live instrument");
+    const auto opaqueView=FindWindowExW(opaqueHost,nullptr,L"MRSVstFixtureEditor",nullptr);
+    liveCheck(opaqueHost&&opaqueView&&opaqueUpdate,"Open a Parameters Sub-patch in the Rack editor");
+    SendMessageW(opaqueView,WM_COMMAND,MAKEWPARAM(3,BN_CLICKED),0);
+    opaqueUpdate->onClick();
+    liveCheck(host.message.isEmpty()&&host.liveInstrumentEditorInserts(opaqueEdit).front()==withSound(.875f),
+              "Update saves an opaque vendor preset change even when exposed parameters match");
+    host.closeEditors();
 
     const auto save=folder.getChildFile("instrument-rack.mrlive");
     host.liveDocument->write(save);

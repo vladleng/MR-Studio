@@ -487,11 +487,17 @@ private:
         sound=std::move(prepared);
         host=nextHost;
         lastWidth=width;lastHeight=height;
-        dirty=sound.graph->consume_edits();
-        stale=false;
-        syncChoices();
         resizeWindow();
         ShowWindow(host,SW_SHOWNA);
+        try {sound.saved=owner.captureLiveInstrumentEditor(sound);}
+        catch(const std::exception&) {
+            // Some plug-ins reject state capture even though their UI can open.
+            sound.saved.reset();
+        }
+        (void)sound.graph->consume_edits();
+        dirty=false;
+        stale=false;
+        syncChoices();
     }
     void resizeWindow() {
         lastScale=window->getPeer()->getPlatformScaleFactor();
@@ -559,6 +565,10 @@ private:
     void confirmLeave(std::function<void()> continuation) {
         if(dialogOpen)return;
         observeEdits();
+        if(dirty&&sound.saved) {
+            try {dirty=owner.captureLiveInstrumentEditor(sound)!=*sound.saved;}
+            catch(const std::exception&) { /* Keep the unsaved-changes guard on capture failure. */ }
+        }
         if(!dirty) {
             owner.run(std::move(continuation));
             return;

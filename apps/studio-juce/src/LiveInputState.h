@@ -735,13 +735,15 @@ inline juce::var captureSubPatchFromBase(juce::var& state,const juce::var& patch
 inline void replaceCapturedPatch(juce::var& state,const juce::String& channelId,
                                  const juce::String& patchId,
                                  const std::vector<mrs::NativeInsert>& captured,
-                                 const juce::var& parameterBaseline={}) {
+                                 const juce::var& parameterBaseline={},bool allowUnchanged=false) {
     auto& target=require(require(state,"channels",channelId),"patches",patchId);
     const auto before=decodeLivePatchInserts(state,target);
     if(before==captured &&
        (!parameterBaseline.isArray()||
-        sameShowValue(target["parameterBaseline"],parameterBaseline)))
+        sameShowValue(target["parameterBaseline"],parameterBaseline))) {
+        if(allowUnchanged)return;
         throw std::runtime_error("No plugin changes to save in this Patch");
+    }
     // The Patch owns the common chain; Update can add/remove inserts, but every
     // Sub-patch retains its per-insert state only for the *same* plugin slot.
     // Newly added inserts inherit their Patch state in every variation.
@@ -794,7 +796,8 @@ inline void replaceCapturedPatch(juce::var& state,const juce::String& channelId,
 inline void replaceCapturedSubPatch(juce::var& state,const juce::String& channelId,
                                     const juce::String& patchId,const juce::String& subId,
                                     const std::vector<mrs::NativeInsert>& captured,
-                                    SubPatchCaptureMode mode=SubPatchCaptureMode::automatic) {
+                                    SubPatchCaptureMode mode=SubPatchCaptureMode::automatic,
+                                    bool allowUnchanged=false) {
     auto& patch=require(require(state,"channels",channelId),"patches",patchId);
     auto& sub=require(patch,"subPatches",subId);
     juce::var fresh;
@@ -812,8 +815,10 @@ inline void replaceCapturedSubPatch(juce::var& state,const juce::String& channel
     }
     if(sameShowValue(sub["overrides"],fresh["overrides"]) &&
        sameShowValue(sub["states"],fresh["states"]) &&
-       sub["type"].toString()==fresh["type"].toString())
+       sub["type"].toString()==fresh["type"].toString()) {
+        if(allowUnchanged)return;
         throw std::runtime_error("Sub-patch already contains these changes");
+    }
     if(auto* obj=sub.getDynamicObject()) {
         obj->removeProperty("inserts");obj->removeProperty("overrides");
         obj->removeProperty("states");

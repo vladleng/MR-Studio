@@ -3771,15 +3771,12 @@ Desktop::LiveInstrumentEditorSound Desktop::prepareLiveInstrumentEditor(
     } else {
         graph=app.prepare_live_instrument_graph(inserts,explicitParameters);
     }
-    return {ref,std::move(inserts),std::move(graph),liveDocumentGeneration};
+    return {ref,std::move(inserts),std::move(graph),liveDocumentGeneration,{}};
 }
-void Desktop::saveLiveInstrumentEditor(LiveInstrumentEditorSound& sound,LiveInstrumentEditorSave operation,
-                                      const juce::String& name) {
-    if(!canAuthorLiveInstrument())
-        throw std::runtime_error("Stop Live transport before saving an instrument sound");
-    if(sound.showGeneration!=liveDocumentGeneration||!sound.graph||
-       sound.inserts!=liveInstrumentEditorInserts(sound.ref))
-        throw std::runtime_error("This sound changed in the library. Reload it before saving");
+Desktop::LiveInstrumentEditorSettings Desktop::captureLiveInstrumentEditor(
+    const LiveInstrumentEditorSound& sound) const {
+    // Rack editor graphs are detached from the audio scheduler.
+    (void)sound.graph->consume_edits();
     const auto capturedGraph=sound.graph->capture();
     auto captured=sound.inserts;
     auto exposed=captured;
@@ -3797,6 +3794,18 @@ void Desktop::saveLiveInstrumentEditor(LiveInstrumentEditorSound& sound,LiveInst
             if(info.automatable&&!info.hidden&&std::isfinite(info.initial)&&info.initial>=0.f&&info.initial<=1.f)
                 exposed[i].parameters.push_back({info.id,info.initial});
     }
+    return {std::move(captured),std::move(exposed)};
+}
+void Desktop::saveLiveInstrumentEditor(LiveInstrumentEditorSound& sound,LiveInstrumentEditorSave operation,
+                                      const juce::String& name) {
+    if(!canAuthorLiveInstrument())
+        throw std::runtime_error("Stop Live transport before saving an instrument sound");
+    if(sound.showGeneration!=liveDocumentGeneration||!sound.graph||
+       sound.inserts!=liveInstrumentEditorInserts(sound.ref))
+        throw std::runtime_error("This sound changed in the library. Reload it before saving");
+    auto settings=captureLiveInstrumentEditor(sound);
+    if(operation==LiveInstrumentEditorSave::update&&sound.saved==settings)return;
+
     const auto& state=liveDocument->interfaceState;
     auto draft=state.clone();
     const auto& ref=sound.ref;
@@ -3804,10 +3813,10 @@ void Desktop::saveLiveInstrumentEditor(LiveInstrumentEditorSound& sound,LiveInst
     auto& channel=live::require(draft,"channels",ref.channelId);
     auto& patch=live::require(channel,"patches",ref.patchId);
     const auto colour=patch["color"].toString();
-    const auto parameterBaseline=live::encodeLivePatchParameterBaseline(exposed);
+    const auto parameterBaseline=live::encodeLivePatchParameterBaseline(settings.exposed);
     juce::String action;
     if(operation==LiveInstrumentEditorSave::newPatch) {
-        nextRef.patchId=live::addChannelPatch(draft,channel,captured,name,colour);
+        nextRef.patchId=live::addChannelPatch(draft,channel,settings.inserts,name,colour);
         nextRef.subPatchId.clear();
         auto& added=live::require(channel,"patches",nextRef.patchId);
         live::put(added,"parameterBaseline",parameterBaseline);
@@ -3823,7 +3832,7 @@ void Desktop::saveLiveInstrumentEditor(LiveInstrumentEditorSound& sound,LiveInst
                 throw std::runtime_error("A sub-patch with this name already exists");
         juce::var variant;
         try {
-            variant=live::captureSubPatchFromBase(draft,patch,exposed,live::SubPatchCaptureMode::snapshot);
+            variant=live::captureSubPatchFromBase(draft,patch,settings.exposed,live::SubPatchCaptureMode::snapshot);
         } catch(const std::runtime_error& error) {
             const auto reason=juce::String::fromUTF8(error.what());
             if(!reason.startsWith("No exposed VST3 parameter changes")&&
@@ -3841,21 +3850,26 @@ void Desktop::saveLiveInstrumentEditor(LiveInstrumentEditorSound& sound,LiveInst
         subs.add(variant);
         action="New instrument Sub-patch";
     } else if(ref.subPatchId.isEmpty()) {
-        live::replaceCapturedPatch(draft,ref.channelId,ref.patchId,captured,parameterBaseline);
+        live::replaceCapturedPatch(draft,ref.channelId,ref.patchId,settings.inserts,parameterBaseline,true);
         action="Update instrument Patch";
     } else {
         const auto sub=live::find(patch,"subPatches",ref.subPatchId);
         auto mode=live::SubPatchCaptureMode::automatic;
-        if(live::opaqueSubPatch(sub))mode=live::SubPatchCaptureMode::snapshot;
-        else if(sub["type"].toString()=="parameters"&&patch["parameterBaseline"].isArray()) {
+        // Vendor preset changes may live exclusively in opaque VST3 state.
+        const bool opaqueOnly=sound.saved&&settings.inserts!=sound.saved->inserts&&
+            live::sameShowValue(parameterBaseline,live::encodeLivePatchParameterBaseline(sound.saved->exposed));
+        if(live::opaqueSubPatch(sub)||opaqueOnly)mode=live::SubPatchCaptureMode::snapshot;
+        else if(sub["type"].toString()=="parameters"&&patch["parameterBaseline"].isArray())
             mode=live::SubPatchCaptureMode::parameters;
+        auto variant=settings.exposed;
+        if(mode==live::SubPatchCaptureMode::parameters) {
             const auto base=live::decodeLivePatchInserts(draft,patch);
             for(std::size_t i=0;i<base.size();++i) {
-                exposed[i].component_state=base[i].component_state;
-                exposed[i].controller_state=base[i].controller_state;
+                variant[i].component_state=base[i].component_state;
+                variant[i].controller_state=base[i].controller_state;
             }
         }
-        live::replaceCapturedSubPatch(draft,ref.channelId,ref.patchId,ref.subPatchId,exposed,mode);
+        live::replaceCapturedSubPatch(draft,ref.channelId,ref.patchId,ref.subPatchId,variant,mode,true);
         action="Update instrument Sub-patch";
     }
     live::validate(draft);
@@ -3866,6 +3880,7 @@ void Desktop::saveLiveInstrumentEditor(LiveInstrumentEditorSound& sound,LiveInst
         live::EditImpact::editor|live::EditImpact::timeline|live::EditImpact::cards|live::EditImpact::instrumentLibrary);
     sound.ref=nextRef;
     sound.inserts=liveInstrumentEditorInserts(nextRef);
+    sound.saved=std::move(settings);
 }
 void Desktop::queueLiveInstrumentPatch(const LiveScheduledPatch& target) {
     const auto track=liveInputTrack(target.channelId);

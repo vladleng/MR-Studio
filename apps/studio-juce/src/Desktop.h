@@ -308,16 +308,22 @@ public:
     void syncLiveInstrumentOutputs();
     void toggleLiveRackPower(const live::InstrumentPatchReference&);
     void openLiveRackEditor(const live::InstrumentPatchReference&);
+    struct LiveInstrumentEditorSettings {
+        std::vector<mrs::NativeInsert> inserts,exposed;
+        bool operator==(const LiveInstrumentEditorSettings&) const=default;
+    };
     struct LiveInstrumentEditorSound {
         live::InstrumentPatchReference ref;
         std::vector<mrs::NativeInsert> inserts;
         std::shared_ptr<mrs::processing::PreparedGraph> graph;
         std::uint64_t showGeneration{};
+        std::optional<LiveInstrumentEditorSettings> saved;
     };
     enum class LiveInstrumentEditorSave { update, newPatch, newSubPatch };
     bool canAuthorLiveInstrument() const;
     std::vector<mrs::NativeInsert> liveInstrumentEditorInserts(const live::InstrumentPatchReference&) const;
     LiveInstrumentEditorSound prepareLiveInstrumentEditor(const live::InstrumentPatchReference&);
+    LiveInstrumentEditorSettings captureLiveInstrumentEditor(const LiveInstrumentEditorSound&) const;
     void saveLiveInstrumentEditor(LiveInstrumentEditorSound&,LiveInstrumentEditorSave,const juce::String& name={});
 
     const std::vector<mrs::NativeInsert>* liveRuntimeInserts(const juce::String&,const mrs::Project&) const;

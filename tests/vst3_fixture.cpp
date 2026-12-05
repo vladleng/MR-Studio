@@ -93,7 +93,12 @@ public:
     void edit(){setParamNormalized(100,0.75);if(componentHandler){componentHandler->beginEdit(100);componentHandler->performEdit(100,0.75);componentHandler->endEdit(100);}}
     class View final : public CPluginView{
         Fixture* owner_;HWND child_{};inline static int attachedViews_{};
-        static LRESULT CALLBACK proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){auto owner=reinterpret_cast<Fixture*>(GetWindowLongPtrW(hwnd,GWLP_USERDATA));if(msg==WM_COMMAND&&owner){if(LOWORD(wp)==2){owner->gain_=0.625f;owner->setParamNormalized(100,0.625);if(owner->componentHandler)owner->componentHandler->restartComponent(kParamValuesChanged);}else owner->edit();return 0;}return DefWindowProcW(hwnd,msg,wp,lp);}
+        static LRESULT CALLBACK proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){auto owner=reinterpret_cast<Fixture*>(GetWindowLongPtrW(hwnd,GWLP_USERDATA));if(msg==WM_COMMAND&&owner){if(LOWORD(wp)==2||LOWORD(wp)==3){
+            owner->gain_=LOWORD(wp)==2?0.625f:0.875f;
+            // Command 3 models a vendor preset with an opaque sound change and unchanged exposed parameters.
+            if(LOWORD(wp)==2)owner->setParamNormalized(100,0.625);
+            if(owner->componentHandler)owner->componentHandler->restartComponent(kParamValuesChanged);
+        }else owner->edit();return 0;}return DefWindowProcW(hwnd,msg,wp,lp);}
     public:
         explicit View(Fixture* owner):owner_(owner){rect={0,0,320,120};owner_->addRef();}
         ~View() override{owner_->release();}
