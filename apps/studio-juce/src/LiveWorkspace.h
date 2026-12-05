@@ -312,8 +312,8 @@ class LiveWorkspace final : public juce::Component, private juce::Timer {
         const int width = juce::jmin(380, juce::jmax(220, getWidth() - setlist.getRight() - 16));
         browserItems.setBounds(setlist.getRight() + 2, setlist.getY(), width, setlist.getHeight());
         if (browserVisible) browserItems.toFront(false);
-        mixer.setBounds(timelineBounds.getX(), timelineBounds.getBottom() - dockHeight,
-                        timelineBounds.getWidth(), dockHeight);
+        mixer.setDockBounds(timelineBounds.withTop(timelineBounds.getBottom()-dockHeight),
+                            timelineBounds.getX()-channelBounds.getX());
         mixerDivider.setBounds(timelineBounds.getX(), timelineBounds.getBottom()-dockHeight-4,
                                timelineBounds.getWidth(), 7);
         if (mixerVisible) {mixer.toFront(false);mixerDivider.toFront(false);}

@@ -2216,6 +2216,378 @@ void liveEmptyStemChannelsSmoke(const juce::File& fixture) {
         "#508 removing free child is undoable with ID and name intact");
 }
 } // namespace
+#ifdef MRS_HAS_VST3
+static void liveInstrumentPoolSmoke(const juce::File& folder) {
+    const auto fixture=juce::SystemStats::getEnvironmentVariable("MRS_LIVE_TEST_VST3",{});
+    if(fixture.isEmpty())return;
+    const auto module=folder.getChildFile("pool-instrument.vst3");
+    liveCheck(juce::File(fixture).copyFileTo(module),"Copy hosted instrument fixture");
+    const auto plugins=mrs::processing::probe_vst3(module.getFullPathName().toStdString());
+    liveCheck(!plugins.empty(),"Probe hosted instrument fixture");
+    mrs::NativeInsert instrument;
+    instrument.id={"pool-instrument"};
+    instrument.kind=mrs::InsertKind::vst3;
+    instrument.plugin_path=plugins.front().path;
+    instrument.class_id=plugins.front().class_id;
+    instrument.plugin_name=plugins.front().name;
+    const auto withSound=[&](float gain) {
+        auto result=instrument;
+        std::vector<std::byte> bytes(sizeof(gain));
+        std::memcpy(bytes.data(),&gain,sizeof(gain));
+        result.component_state=result.controller_state=mrs::SharedBytes(std::move(bytes));
+        return result;
+    };
+    Desktop host(true,false,true);
+    juce::String channel,itemA,itemB,patchA,alias,patchB,unused,missing,subB;
+    host.editLiveInterface("Pool fixture",[&](auto& state) {
+        channel=live::addChannel(state,"Instrument","Pool synth");
+        itemA=live::addItem(state,"Pool A");
+        itemB=live::addItem(state,"Pool B");
+        const auto browserOnly=live::addItem(state,"Pool Browser only");
+        auto& row=live::require(state,"channels",channel);
+        patchA=live::addChannelPatch(state,row,{withSound(.25f)},"A","blue");
+        alias=live::addChannelPatch(state,row,{withSound(.25f)},"Alias","blue");
+        patchB=live::addChannelPatch(state,row,{withSound(.75f)},"B","blue");
+        unused=live::addChannelPatch(state,row,{withSound(.4f)},"Unused","blue");
+        auto absent=withSound(.6f);
+        absent.plugin_path=folder.getChildFile("missing-instrument.vst3").getFullPathName().toStdString();
+        missing=live::addChannelPatch(state,row,{absent},"Missing","blue");
+        subB=live::createDefaultSubPatch(live::require(row,"patches",patchB),"blue");
+        const auto assign=[&](const juce::String& item,const juce::String& patch,
+                              double start,const juce::String& sub={}) {
+            for(auto& track:live::array(live::require(state,"items",item),"tracks")) {
+                if(track["channelId"].toString()!=channel)continue;
+                auto block=live::blockSpan(start,2.);
+                if(sub.isNotEmpty())block=live::fullDefaultSubPatchSpan(block,sub);
+                auto& spans=live::property(track,"spans");
+                live::put(spans,juce::Identifier(patch),block);
+                live::array(track,"patchOrder").add(patch);
+            }
+        };
+        assign(itemA,patchA,0.);
+        assign(itemA,alias,2.);
+        assign(itemA,patchB,4.,subB);
+        assign(itemB,patchB,0.,subB);
+        assign(itemB,missing,2.);
+        assign(browserOnly,unused,0.);
+        live::insertEntry(state,itemA);
+        live::insertEntry(state,itemB);
+        live::insertEntry(state,itemA);
+    });
+    const auto connect=[&](std::uint32_t block) {
+        host.app.connect(std::make_unique<LivePlaybackTestDevice>(),{0,48000,block,{}, {0,1},1});
+    };
+    connect(128);
+    const auto counts=std::pair{LivePlaybackTestDevice::starts,LivePlaybackTestDevice::stops};
+    const auto saved=live::canonical(host.liveDocument->interfaceState);
+    const auto model=host.app.services().projects->state().project;
+    const auto warm=[&] {
+        for(int tick=0;tick<5;++tick)host.syncLiveInstrumentPool();
+    };
+    const auto graph=[&](const juce::String& patch,const juce::String& sub={}) {
+        return host.liveInstrumentPool.at({channel,patch,sub})->graph;
+    };
+    warm();
+    const auto a=graph(patchA),b=graph(patchB,subB);
+    liveCheck(a&&b&&a==graph(alias)&&a!=b&&a->config().instrument,
+              "Instrument pool shares identical sounds and keeps distinct vendor states apart");
+    const auto value=[&](const auto& graph) {
+        const auto parameters=graph->parameter_infos(instrument.id);
+        const auto gain=std::find_if(parameters.begin(),parameters.end(),
+                                    [](const auto& parameter){return parameter.id==100;});
+        liveCheck(gain!=parameters.end(),"Prepared instrument exposes the fixture parameter");
+        return gain->initial;
+    };
+    liveCheck(value(a)==.25f&&value(b)==.75f,"Each prepared VSTi restored its own vendor state");
+    liveCheck(host.liveInstrumentPool.size()==4&&!graph(missing)&&
+              host.liveInstrumentPool.at({channel,missing,{}})->error.isNotEmpty(),
+              "Pool prepares only setlist references and retains missing-plugin failures");
+    liveCheck(host.project()->tracks.empty()&&host.app.services().projects->state().project==model&&
+              live::canonical(host.liveDocument->interfaceState)==saved&&
+              counts==std::pair{LivePlaybackTestDevice::starts,LivePlaybackTestDevice::stops},
+              "Pool warmup leaves Core tracks, transport device and show untouched");
+
+    // Selection/transport do not own the warmed state. An edit does invalidate
+    // the changed sound, while unrelated aliases retain their graph identity.
+    live::put(host.liveDocument->interfaceState,"currentItem",itemB);
+    ++host.liveUiRevision;
+    host.app.play();
+    std::array<float,256> output{};
+    host.app.engine()->process(nullptr,output.data(),128);
+    warm();
+    host.app.stop();
+    host.app.engine()->process(nullptr,output.data(),128);
+    warm();
+    liveCheck(graph(patchA)==a&&graph(patchB,subB)==b,
+              "Prepared instruments survive Play, Stop and Item selection");
+    host.editLiveInterface("Change prepared state",[&](auto& state) {
+        auto& patch=live::require(live::require(state,"channels",channel),"patches",patchB);
+        live::put(patch,"inserts",live::encodeLivePatchInserts(state,{withSound(.8f)}));
+    });
+    warm();
+    const auto edited=graph(patchB,subB);
+    liveCheck(graph(patchA)==a&&edited&&edited!=b&&value(edited)==.8f,
+              "Updating opaque state replaces only the changed sound");
+    host.undoLiveInterface(false);
+    warm();
+    const auto restored=graph(patchB,subB);
+    liveCheck(graph(patchA)==a&&restored&&restored!=edited&&value(restored)==.75f,
+              "Undo reconciles retained instruments with the restored state");
+    connect(256);
+    warm();
+    liveCheck(graph(patchA)&&graph(patchA)!=a&&graph(patchA)->config().max_block==256,
+              "Audio reconnect invalidates prepared instruments");
+
+    const auto pooledA=graph(patchA),pooledB=graph(patchB,subB);
+    mrs::Track track{mrs::Id{"live-input-"+channel.toStdString()},"Pool synth",mrs::TrackKind::instrument,{}};
+    track.input=-2; // Core instruments have no physical audio input.
+    track.inserts={withSound(.5f)};
+    track.mix.gain=.5f;
+    const auto trackId=track.id;
+    host.app.update_live_channels({}, {track});
+    host.liveChannelTracks.emplace(channel,trackId);
+    auto& showState=host.liveDocument->interfaceState;
+    auto& channelRow=live::require(showState,"channels",channel);
+    live::put(channelRow,"liveInput",live::liveInputProfile(track,"","Live PCM test",track.inserts));
+    const auto select=[&](const juce::String& item) {
+        live::put(showState,"currentItem",item);
+        host.livePlaybackItem=item;
+        ++host.liveUiRevision;
+        warm();
+    };
+    const auto handoffDevice=std::pair{LivePlaybackTestDevice::starts,LivePlaybackTestDevice::stops};
+    const auto engine=host.app.engine();
+    std::array<float,512> audio{};
+    const auto block=[&] {engine->process(nullptr,audio.data(),256);};
+    const auto tick=[&] {host.app.poll();host.syncLivePatchSchedule();block();host.app.poll();};
+    const auto activeIdentity=[&] {return host.app.insert_runtime_identity(trackId);};
+    const auto note=[&](mrs::processing::MidiKind kind,std::uint8_t key,std::uint8_t value) {
+        liveCheck(engine->enqueue_live_midi({engine->midi_generation(),0,{0,kind,0,key,value}}),
+                  "Queue hosted fixture MIDI");
+    };
+    select(itemB);
+    host.applyLiveItemDefaultPatches();
+    tick();
+    liveCheck(activeIdentity()==pooledB->instance_identity(),"Item default adopts the exact pooled Sub-patch in Stop");
+    host.loadStoppedLiveTimelinePatches(itemB,2.);
+    tick();
+    liveCheck(activeIdentity()==pooledB->instance_identity()&&host.livePreloadError.startsWith("Patch: "),
+              "Missing VSTi leaves the previous instrument active");
+
+    select(itemA);
+    host.applyLiveItemDefaultPatches();
+    tick();
+    liveCheck(activeIdentity()==pooledA->instance_identity()&&host.project()->tracks.front().inserts==std::vector{withSound(.25f)},
+              "Stop handoff publishes the corresponding Core insert state");
+    const auto level=[&] {return (std::max)(std::abs(audio[510]),std::abs(audio[511]));};
+    host.app.play();
+    block();
+    note(mrs::processing::MidiKind::note_on,61,127);
+    block();
+    const auto oneNote=level();
+    note(mrs::processing::MidiKind::cc,64,127);
+    block(); // Let the instrument observe pedal-down before releasing the key.
+    note(mrs::processing::MidiKind::note_off,61,0);
+    block();
+    const auto sustained=level();
+    note(mrs::processing::MidiKind::note_on,60,127);
+    block();
+    const auto twoNotes=level();
+    std::cout<<"#498 outgoing VSTi levels: one="<<oneNote<<" sustained="<<sustained
+             <<" held+sustained="<<twoNotes<<" transport="<<static_cast<int>(engine->state().playback)
+             <<" droppedMidi="<<engine->midi_dropped()<<" fault="<<engine->metrics().processing_fault<<'\n';
+    liveCheck(oneNote>.03f&&std::abs(sustained-oneNote)<.01f&&std::abs(twoNotes-2.f*oneNote)<.01f,
+              "A audibly holds the first note via sustain and a second via the key before handoff");
+
+    // Advance the actual transport across the B Sub-patch boundary. A seek or
+    // Stop here would panic A and would mask a missing handoff release.
+    for(int count=0;count<1700&&activeIdentity()!=pooledB->instance_identity();++count)tick();
+    liveCheck(activeIdentity()==pooledB->instance_identity()&&engine->state().playback==mrs::PlaybackState::playing,
+              "Play crossed into B on the retained graph with continuous transport");
+    std::array<float,512> retiredOutput{};
+    pooledA->process(retiredOutput.data(),256);
+    liveCheck(retiredOutput.back()==0.f,"Detached A has already released held notes and sustain");
+    note(mrs::processing::MidiKind::note_on,62,127);
+    block();
+    liveCheck(std::abs(level()-3.f*oneNote)<.02f,"Only B responds, with the original channel fader");
+    host.app.stop();
+    block();
+    host.loadStoppedLiveTimelinePatches(itemA,0.);
+    tick();
+    liveCheck(activeIdentity()==pooledA->instance_identity()&&audio.back()==0.f&&
+              handoffDevice==std::pair{LivePlaybackTestDevice::starts,LivePlaybackTestDevice::stops}&&
+              host.project()->tracks.front().mix.gain==.5f&&
+              live::decodeLiveInputProfile(channelRow["liveInput"]).inserts==track.inserts,
+              "A returns silent and unchanged, with the same device, fader and authored profile");
+
+    const live::InstrumentPatchReference rackA{channel,patchA,{}},rackB{channel,patchB,subB};
+    host.syncLivePatchSchedule(); // publish the acknowledged A selection
+    host.setLiveInstrumentOutput(rackA,{.5f,false});
+    host.setLiveInstrumentOutput(rackB,{.25f,true});
+    note(mrs::processing::MidiKind::note_on,63,127);
+    block();block();
+    liveCheck(std::abs(level()-.5f*oneNote)<.01f,"Rack gain scales only the instrument output");
+    note(mrs::processing::MidiKind::cc,64,127);
+    block();
+    note(mrs::processing::MidiKind::note_off,63,0);
+    block();
+    liveCheck(level()>.01f,"Rack fixture holds a note under sustain before Bypass");
+    host.setLiveInstrumentOutput(rackA,{.5f,true});
+    block();block();
+    liveCheck(level()==0.f&&host.project()->tracks.front().mix.gain==.5f,
+              "Instrument Bypass silences its output independently of the fader");
+    note(mrs::processing::MidiKind::cc,64,127);
+    note(mrs::processing::MidiKind::note_on,65,127);
+    block();
+    host.undoLiveInterface(false);
+    block();block();
+    liveCheck(level()==0.f,"Rack Bypass releases held notes and blocks new input until re-enabled");
+    note(mrs::processing::MidiKind::note_on,66,127);
+    block();
+    liveCheck(std::abs(level()-.5f*oneNote)<.01f,"Rack Undo restores MIDI and instrument output");
+
+    warm();
+    LiveMixer rack(host);
+    const juce::Rectangle<int> originalStripBounds{320,220,780,400};
+    constexpr int trackHeaderWidth=152;
+    rack.setDockBounds(originalStripBounds,trackHeaderWidth);
+    // A prepared alternate is bypassed in the Rack even when its saved
+    // output settings enable it for a later Patch/Sub-patch transition.
+    host.setLiveInstrumentOutput(rackB,{.25f,false});
+    rack.sync();
+    const auto* rackViewport=liveComponent(rack,"live-instrument-rack");
+    const auto* stripViewport=liveComponent(rack,"live-mixer-strips");
+    const auto activeKey=channel+"|"+patchA+"|";
+    const auto inactiveKey=channel+"|"+patchB+"|"+subB;
+    const auto* activeStatus=dynamic_cast<juce::Label*>(liveComponent(rack,"live-instrument-rack-status:"+activeKey));
+    const auto* inactiveStatus=dynamic_cast<juce::Label*>(liveComponent(rack,"live-instrument-rack-status:"+inactiveKey));
+    auto* open=dynamic_cast<juce::TextButton*>(liveComponent(rack,"live-instrument-rack-editor:"+inactiveKey));
+    liveCheck(rackViewport&&rackViewport->isVisible()&&rackViewport->getRight()<=trackHeaderWidth&&
+              stripViewport&&stripViewport->getBounds()+rack.getPosition()==originalStripBounds,
+              "The Rack fits under track headers without shifting the Mixer strip viewport");
+    liveCheck(activeStatus&&activeStatus->getText().startsWith("Active")&&
+              inactiveStatus&&inactiveStatus->getText().startsWith("Bypass")&&
+              inactiveStatus->getText().endsWith("Ready")&&open&&open->isEnabled(),
+              "Loaded inactive VSTi reads Bypass and Ready even with saved output enabled");
+    open->onClick();
+    liveCheck(host.message.isEmpty()&&activeIdentity()==pooledA->instance_identity()&&
+              !host.windows.empty()&&host.windows.back()->isVisible(),
+              "Opening an inactive VSTi editor leaves A active");
+    host.closeEditors();
+    warm();
+    const auto alternate=graph(patchB,subB);
+    auto* power=dynamic_cast<juce::TextButton*>(liveComponent(rack,"live-instrument-rack-bypass:"+inactiveKey));
+    liveCheck(power&&power->isEnabled()&&alternate,"Ready inactive instrument has a Power action");
+    host.app.play();
+    block();
+    power->onClick();
+    tick();tick();
+    liveCheck(host.message.isEmpty()&&activeIdentity()==alternate->instance_identity()&&
+              engine->state().playback==mrs::PlaybackState::playing,
+              "Power activates the prepared alternate and keeps it selected within the current Timeline sound");
+    host.app.stop();
+    block();
+    host.loadStoppedLiveTimelinePatches(itemA,0.);
+    tick(); // The audio thread adopts A and Application acknowledges the graph.
+    tick(); // Live publishes the acknowledged Patch identity before enabling authoring.
+    liveCheck(activeIdentity()==pooledA->instance_identity()&&host.canAuthorLiveInstrument(),
+              "Explicit Stop seek restores A and enables authoring after Live acknowledges the switch");
+    host.setLiveInstrumentOutput(rackB,{.25f,true});
+
+    const auto currentItemBeforeEditor=host.liveDocument->interfaceState["currentItem"].toString();
+    const auto itemsBeforeEditor=host.liveDocument->interfaceState["items"].clone();
+    warm();
+    host.openLiveInsertEditor(channel,instrument.id);
+    auto& editWindow=*host.windows.back();
+    auto* patchMenu=dynamic_cast<juce::ComboBox*>(liveComponent(editWindow,"live-rack-editor-patch"));
+    auto* subMenu=dynamic_cast<juce::ComboBox*>(liveComponent(editWindow,"live-rack-editor-sub-patch"));
+    auto* updateButton=dynamic_cast<juce::TextButton*>(liveComponent(editWindow,"live-rack-editor-update"));
+    liveCheck(patchMenu&&subMenu&&updateButton&&patchMenu->getText()=="A"&&
+              subMenu->getText()=="Default (Patch)","Rack editor exposes its Patch and dependent base choice");
+    for(int i=0;i<patchMenu->getNumItems();++i)
+        if(patchMenu->getItemText(i)=="B") {
+            patchMenu->setSelectedItemIndex(i,juce::sendNotificationSync);
+            break;
+        }
+    liveCheck(patchMenu->getText()=="B"&&subMenu->getNumItems()==2,
+              "Selecting another Patch refreshes the dependent Sub-patch list");
+    subMenu->setSelectedItemIndex(1,juce::sendNotificationSync);
+    const auto nativeParent=static_cast<HWND>(editWindow.getPeer()->getNativeHandle());
+    const auto nativeHost=FindWindowExW(nativeParent,nullptr,L"STATIC",L"MR Live instrument");
+    const auto nativeEditor=FindWindowExW(nativeHost,nullptr,L"MRSVstFixtureEditor",nullptr);
+    liveCheck(nativeHost&&nativeEditor&&subMenu->getSelectedItemIndex()==1,
+              "Sub-patch selection reattaches the original vendor editor");
+    SendMessageW(nativeEditor,WM_COMMAND,MAKEWPARAM(2,BN_CLICKED),0);
+    updateButton->onClick();
+    liveCheck(host.message.isEmpty()&&host.liveInstrumentEditorInserts(rackB).front()==withSound(.625f)&&
+              activeIdentity()==pooledA->instance_identity()&&
+              handoffDevice==std::pair{LivePlaybackTestDevice::starts,LivePlaybackTestDevice::stops},
+              "Update captures the inactive Sub-patch by ID without changing the routed VSTi or device");
+    SendMessageW(nativeEditor,WM_COMMAND,MAKEWPARAM(2,BN_CLICKED),0);
+    const auto savedMutation=host.liveEdits.mutation;
+    updateButton->onClick();
+    liveCheck(host.message.isEmpty()&&host.liveEdits.mutation==savedMutation,
+              "Update succeeds without an Undo step when the vendor reports the same sound");
+    SendMessageW(nativeEditor,WM_COMMAND,MAKEWPARAM(2,BN_CLICKED),0);
+    editWindow.closeButtonPressed();
+    liveCheck(!editWindow.isVisible()&&host.liveEdits.mutation==savedMutation,
+              "A vendor edit notification without a state change does not prevent closing");
+    host.closeEditors();
+    host.undoLiveInterface(false);
+    liveCheck(host.liveInstrumentEditorInserts(rackB).front()==withSound(.75f),"Rack Update is undoable");
+    host.undoLiveInterface(true);
+    liveCheck(host.liveInstrumentEditorInserts(rackB).front()==withSound(.625f),"Rack Redo restores the updated Sub-patch");
+    warm();
+
+    liveCheck(host.canAuthorLiveInstrument(),"Library Undo/Redo leaves the Rack editor available in Stop");
+    auto author=host.prepareLiveInstrumentEditor(rackB);
+    host.saveLiveInstrumentEditor(author,Desktop::LiveInstrumentEditorSave::newSubPatch,"Rack variation");
+    const auto clonedSub=author.ref;
+    liveCheck(clonedSub.patchId==patchB&&clonedSub.subPatchId!=subB&&
+              host.liveInstrumentEditorInserts(clonedSub).front()==withSound(.625f),
+              "New Sub-patch captures the selected sound under another ID");
+    host.saveLiveInstrumentEditor(author,Desktop::LiveInstrumentEditorSave::newPatch,"Rack copy");
+    const auto clonedPatch=author.ref;
+    liveCheck(clonedPatch.patchId!=patchB&&clonedPatch.subPatchId.isEmpty()&&
+              host.liveInstrumentEditorInserts(clonedPatch).front()==withSound(.625f)&&
+              live::sameShowValue(itemsBeforeEditor,host.liveDocument->interfaceState["items"])&&
+              host.liveDocument->interfaceState["currentItem"].toString()==currentItemBeforeEditor,
+              "New Patch captures unchanged references and leaves Item timelines intact");
+
+    const auto libraryChannel=live::find(host.liveDocument->interfaceState,"channels",channel);
+    const auto libraryPatch=live::find(libraryChannel,"patches",clonedPatch.patchId);
+    const auto defaultSub=libraryPatch["subPatches"][0]["id"].toString();
+    const live::InstrumentPatchReference opaqueEdit{channel,clonedPatch.patchId,defaultSub};
+    host.openLiveRackEditor(opaqueEdit);
+    auto& opaqueWindow=*host.windows.back();
+    auto* opaqueUpdate=dynamic_cast<juce::TextButton*>(liveComponent(opaqueWindow,"live-rack-editor-update"));
+    const auto opaqueParent=static_cast<HWND>(opaqueWindow.getPeer()->getNativeHandle());
+    const auto opaqueHost=FindWindowExW(opaqueParent,nullptr,L"STATIC",L"MR Live instrument");
+    const auto opaqueView=FindWindowExW(opaqueHost,nullptr,L"MRSVstFixtureEditor",nullptr);
+    liveCheck(opaqueHost&&opaqueView&&opaqueUpdate,"Open a Parameters Sub-patch in the Rack editor");
+    SendMessageW(opaqueView,WM_COMMAND,MAKEWPARAM(3,BN_CLICKED),0);
+    opaqueUpdate->onClick();
+    liveCheck(host.message.isEmpty()&&host.liveInstrumentEditorInserts(opaqueEdit).front()==withSound(.875f),
+              "Update saves an opaque vendor preset change even when exposed parameters match");
+    host.closeEditors();
+
+    const auto save=folder.getChildFile("instrument-rack.mrlive");
+    host.liveDocument->write(save);
+    const auto reopened=LiveDocument::read(save);
+    const auto reopenedChannel=live::find(reopened.interfaceState,"channels",channel);
+    const auto reopenedA=live::find(reopenedChannel,"patches",patchA);
+    const auto reopenedB=live::find(reopenedChannel,"patches",patchB);
+    const auto outputA=live::instrumentOutput(reopenedA);
+    const auto outputB=live::instrumentOutput(reopenedB,live::find(reopenedB,"subPatches",subB));
+    liveCheck(outputA.gain==.5f&&!outputA.bypass&&outputB.gain==.25f&&outputB.bypass,
+              "Patch and Sub-patch preserve independent Rack controls through Save/Open");
+    liveCheck(live::find(reopenedB,"subPatches",clonedSub.subPatchId).isObject()&&
+              live::find(reopenedChannel,"patches",clonedPatch.patchId).isObject()&&
+              live::sameShowValue(itemsBeforeEditor,reopened.interfaceState["items"]),
+              "Rack editor saves new library IDs without rewriting Item assignments");
+}
+#endif
+
 void liveInterfaceSmoke(const juce::File &fixture) {
     liveEmptyStemChannelsSmoke(fixture);
     live::test::playbackViews();
@@ -3096,6 +3468,7 @@ void liveInterfaceSmoke(const juce::File &fixture) {
     }
 #ifdef MRS_HAS_VST3
     if(juce::SystemStats::getEnvironmentVariable("MRS_LIVE_TEST_VST3",{}).isNotEmpty()) {
+        liveInstrumentPoolSmoke(folder);
         Desktop runtimePilot(true,false,true);runtimePilot.importLiveShow(fixture);
         const auto runtimeChannel=runtimePilot.liveDocument->interfaceState["channels"][1]["id"].toString();
         juce::String runtimeOther;
@@ -3678,8 +4051,12 @@ void liveInterfaceSmoke(const juce::File &fixture) {
     auto *mixer = liveComponent(desktop, "live-mixer");
     liveCheck(mixer && mixer->isVisible(), "Mixer drawer opens independently of item Browser");
     const auto grid = layout.bounds("song.timeline", desktop.getWidth(), desktop.getHeight());
-    liveCheck(mixer->getX() == grid.getX() && mixer->getWidth() == grid.getWidth(),
-              "Mixer dock starts at the timeline grid and spans its width");
+    const auto headers = layout.bounds("track.channels", desktop.getWidth(), desktop.getHeight());
+    const auto* stripViewport = liveComponent(*mixer, "live-mixer-strips");
+    liveCheck(mixer->getX() == headers.getX() && mixer->getRight() == grid.getRight() &&
+                  stripViewport && mixer->getX() + stripViewport->getX() == grid.getX() &&
+                  stripViewport->getWidth() == grid.getWidth(),
+              "Mixer dock covers track headers, while channel strips start at the timeline grid");
     livePreview(desktop, "mixer");
     mixerToggle->onClick(); livePump();
     liveCheck(!mixer->isVisible(), "Repeated Mixer toggle closes drawer");

@@ -43,7 +43,7 @@ class EditorWindow final : public juce::DocumentWindow {
 public:
     EditorWindow(juce::String,juce::Component*,bool show=true);
     void closeButtonPressed() override;
-    void fitNativeEditor(int,int);
+    void fitNativeEditor(int width,int height,int minimumContentWidth=1,int toolbarHeight=0);
     void setOwner(juce::Component&);
     std::function<void()> onClose;
 };
@@ -290,17 +290,69 @@ public:
         juce::String itemId,channelId,patchId,subPatchId;
         bool snapshot{};
     };
+    struct PreparedLiveInstrument;
     struct LivePendingGraphChange {
         LiveScheduledPatch choice;
         std::shared_ptr<mrs::processing::PreparedGraph> graph;
+        std::shared_ptr<PreparedLiveInstrument> instrument{};
     };
+    bool stageLivePatchChanges();
+    double livePatchTimelineBar(mrs::Sample) const;
+    bool usesLiveInstrumentPool(const juce::String& item,const juce::String& channel) const;
+    void queueLiveInstrumentPatch(const LiveScheduledPatch&);
+    void retireEditedLiveInstrument(const juce::String& channel);
+    live::InstrumentOutput liveInstrumentOutput(const live::InstrumentPatchReference&) const;
+    bool liveInstrumentRefActive(const live::InstrumentPatchReference&) const;
+    void previewLiveInstrumentOutput(const live::InstrumentPatchReference&,live::InstrumentOutput);
+    void setLiveInstrumentOutput(const live::InstrumentPatchReference&,live::InstrumentOutput);
+    void syncLiveInstrumentOutputs();
+    void toggleLiveRackPower(const live::InstrumentPatchReference&);
+    void openLiveRackEditor(const live::InstrumentPatchReference&);
+    struct LiveInstrumentEditorSettings {
+        std::vector<mrs::NativeInsert> inserts,exposed;
+        bool operator==(const LiveInstrumentEditorSettings&) const=default;
+    };
+    struct LiveInstrumentEditorSound {
+        live::InstrumentPatchReference ref;
+        std::vector<mrs::NativeInsert> inserts;
+        std::shared_ptr<mrs::processing::PreparedGraph> graph;
+        std::uint64_t showGeneration{};
+        std::optional<LiveInstrumentEditorSettings> saved;
+    };
+    enum class LiveInstrumentEditorSave { update, newPatch, newSubPatch };
+    bool canAuthorLiveInstrument() const;
+    std::vector<mrs::NativeInsert> liveInstrumentEditorInserts(const live::InstrumentPatchReference&) const;
+    LiveInstrumentEditorSound prepareLiveInstrumentEditor(const live::InstrumentPatchReference&);
+    LiveInstrumentEditorSettings captureLiveInstrumentEditor(const LiveInstrumentEditorSound&) const;
+    void saveLiveInstrumentEditor(LiveInstrumentEditorSound&,LiveInstrumentEditorSave,const juce::String& name={});
+
+    const std::vector<mrs::NativeInsert>* liveRuntimeInserts(const juce::String&,const mrs::Project&) const;
+    struct LiveStoppedInstrumentTarget {juce::String itemId;double bar{};};
+    std::map<juce::String,LiveStoppedInstrumentTarget> liveStoppedInstrumentTargets;
     std::map<juce::String,LiveScheduledPatch> liveScheduledPatches;
+    std::map<juce::String,LiveScheduledPatch> liveRackTimelineAnchors;
+    std::set<juce::String> liveRackLibraryRefresh;
     std::vector<LivePendingGraphChange> livePendingGraphChanges;
     struct LivePreparedPatchGraph {juce::String key;std::shared_ptr<mrs::processing::PreparedGraph> graph;};
     std::map<juce::String,LivePreparedPatchGraph> livePreparedPatchGraphs;
     std::map<juce::String,LivePreparedPatchGraph> liveLookaheadPatchGraphs;
     std::map<juce::String,juce::String> livePatchPrepareErrors;
     juce::String livePatchScheduleItem;
+    // Own inactive instrument graphs for the open show's active setlist.
+    // Preparation and retirement run on the control thread, outside handoff.
+    void syncLiveInstrumentPool();
+    struct PreparedLiveInstrument {
+        std::vector<mrs::NativeInsert> inserts;
+        bool explicitParameters{};
+        std::shared_ptr<mrs::processing::PreparedGraph> graph;
+        juce::String error;
+    };
+    std::map<live::InstrumentPatchReference,std::shared_ptr<PreparedLiveInstrument>> liveInstrumentPool;
+    std::vector<std::shared_ptr<PreparedLiveInstrument>> liveInstrumentWarmup;
+    std::optional<std::pair<std::uint64_t,std::uint64_t>> liveInstrumentPoolRevision;
+    std::optional<mrs::processing::ProcessConfig> liveInstrumentPoolConfig;
+    std::uint64_t liveInstrumentDeviceGeneration{};
+    bool liveInstrumentPreparing{};
     bool livePlaybackReady() const;
     bool liveTransportReady() const;
     juce::String livePlaybackItem, livePlaybackFile, livePlaybackMixKey, livePlaybackRegionsKey, livePlaybackError, liveMusicalKey;
@@ -409,7 +461,7 @@ public:
     ViewSettings view;
     bool knifeMode{}; // transient editing tool, never persisted
     void setKnifeMode(bool enabled);
-    void closeEditors(bool keepMidi=false);
+    void closeEditors(bool keepMidi=false,bool keepRack=false);
     void refreshInsertEditors();
     void closeUnpinnedEditors();
     void audioSettings();

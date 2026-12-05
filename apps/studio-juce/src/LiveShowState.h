@@ -5,6 +5,7 @@
 #include <juce_core/juce_core.h>
 #include <map>
 #include <set>
+#include <tuple>
 #include <stdexcept>
 
 // Show authoring data only. No transport, audio, plugin or device implementation.
@@ -1014,6 +1015,22 @@ inline void validatePatchStates(const juce::var &state) {
         }
     }
 }
+struct InstrumentOutput {
+    float gain{1.f};
+    bool bypass{};
+};
+inline InstrumentOutput instrumentOutput(const juce::var& patch,const juce::var& sub={}) {
+    const auto settings=sub["instrumentOutput"].isObject()?sub["instrumentOutput"]:patch["instrumentOutput"];
+    if(!settings.isObject())return {};
+    return {static_cast<float>(static_cast<double>(settings["gain"])),static_cast<bool>(settings["bypass"])};
+}
+inline void validateInstrumentOutput(const juce::var& settings) {
+    if(settings.isVoid())return;
+    if(!settings.isObject()||!number(settings["gain"])||!settings["bypass"].isBool())
+        throw std::runtime_error("Invalid instrument output");
+    const auto gain=static_cast<double>(settings["gain"]);
+    if(!std::isfinite(gain)||gain<0.||gain>16.)throw std::runtime_error("Invalid instrument output gain");
+}
 inline void validatePatchInserts(const juce::var &state, const juce::var &patch) {
     const auto *inserts = patch["inserts"].getArray();
     if (!inserts || inserts->size() > maximumPatchInserts)
@@ -1093,6 +1110,7 @@ inline void validateSubPatches(const juce::var &state, const juce::var &patch) {
             throw std::runtime_error("Invalid channel sub-patch");
         if(!sub["color"].isVoid() && !patchColour(sub["color"].toString()))
             throw std::runtime_error("Invalid channel sub-patch colour");
+        validateInstrumentOutput(sub["instrumentOutput"]);
         const auto type=sub["type"].toString();
         if(!sub["type"].isVoid() && type!="parameters" && type!="snapshot")
             throw std::runtime_error("Invalid Sub-patch capture mode");
@@ -1434,6 +1452,7 @@ inline void validate(const juce::var &state) {
                     throw std::runtime_error("Invalid channel patch colour");
                 if (!patch["version"].isInt() || static_cast<int>(patch["version"]) != 1)
                     throw std::runtime_error("Unsupported channel patch version");
+                validateInstrumentOutput(patch["instrumentOutput"]);
                 validatePatchInserts(state, patch);
                 validateSubPatches(state, patch);
             }
@@ -1723,6 +1742,57 @@ inline bool moveBrowserRow(juce::var& state,const juce::String& source,bool sour
 }
 inline juce::var activeSetlist(const juce::var &state) {
     return find(state, "setlists", state["activeSetlist"].toString());
+}
+// A library entry can be referenced by several Item/Scissors blocks. Pool
+// ownership follows the channel and saved sound, independently of Item IDs.
+struct InstrumentPatchReference {
+    juce::String channelId,patchId,subPatchId;
+    bool operator==(const InstrumentPatchReference&) const=default;
+    bool operator<(const InstrumentPatchReference& other) const {
+        return std::tie(channelId,patchId,subPatchId)<std::tie(other.channelId,other.patchId,other.subPatchId);
+    }
+};
+inline std::vector<InstrumentPatchReference> setlistInstrumentPatches(const juce::var& state) {
+    std::vector<InstrumentPatchReference> result;
+    std::set<InstrumentPatchReference> seen;
+    std::set<juce::String> items;
+    std::set<juce::String> instruments;
+    if(const auto channels=state["channels"];const auto* rows=channels.getArray())
+        for(const auto& row:*rows)
+            if(row["type"].toString()=="Instrument")
+                instruments.insert(row["id"].toString());
+    const auto list=activeSetlist(state);
+    const auto entries=list["entries"];
+    if(instruments.empty()||!entries.isArray())return result;
+    for(const auto& entry:*entries.getArray()) {
+        const auto itemId=entry["itemId"].toString();
+        if(itemId.isEmpty()||!items.insert(itemId).second)continue;
+        const auto item=find(state,"items",itemId);
+        const auto tracks=item["tracks"];
+        if(!tracks.isArray())continue;
+        for(const auto& track:*tracks.getArray()) {
+            const auto channelId=track["channelId"].toString();
+            if(!instruments.contains(channelId))continue;
+            const auto add=[&](const juce::String& patchId,const juce::String& subPatchId) {
+                InstrumentPatchReference ref{channelId,patchId,subPatchId};
+                if(seen.insert(ref).second)result.push_back(std::move(ref));
+            };
+            for(const auto& [blockId,block]:orderedSpans(track["spans"])) {
+                const auto patchId=patchLibraryId(blockId,block);
+                const auto length=blockLength(block);
+                double coveredUntil=0.;
+                for(const auto& [subId,sub]:orderedSpans(block["subs"])) {
+                    const auto start=blockStart(sub);
+                    if(start>=length)break;
+                    if(start>coveredUntil)add(patchId,{});
+                    add(patchId,subPatchLibraryId(subId,sub));
+                    coveredUntil=(std::max)(coveredUntil,start+blockLength(sub));
+                }
+                if(coveredUntil<length)add(patchId,{});
+            }
+        }
+    }
+    return result;
 }
 inline juce::var &activeEntries(juce::var &state) {
     return property(require(state, "setlists", state["activeSetlist"].toString()), "entries");

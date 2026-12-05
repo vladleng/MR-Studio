@@ -36,6 +36,7 @@ public:
                 return; // Existing Live FX edit contract: graph changes while stopped.
             auto saved=live::decodeLiveInputProfile(profile());
             auto chain=saved.inserts;
+            if(const auto* active=owner.liveRuntimeInserts(id,*owner.project()))chain=*active;
             const auto at=std::find_if(chain.begin(),chain.end(),
                 [&](const auto& effect){return effect.id==slot;});
             if(at==chain.end() || (saved.instrument && at==chain.begin()))return;
@@ -228,7 +229,8 @@ private:
         if(!profile().isObject())throw std::runtime_error("Choose the channel input first");
         const auto row=live::find(owner.liveDocument->interfaceState,"channels",id);
         const auto kind=row["type"].toString();
-        const auto saved=live::decodeLiveInputProfile(profile());
+        auto saved=live::decodeLiveInputProfile(profile());
+        if(const auto* active=owner.liveRuntimeInserts(id,*owner.project()))saved.inserts=*active;
         if(kind=="Instrument"&&!saved.instrument)
             throw std::runtime_error("Legacy audio profile: convert this channel to Player explicitly");
         if((kind!="Instrument"&&saved.instrument)||kind=="Playback")
@@ -288,9 +290,11 @@ private:
         }
         if(slotFilter && menu.getNumItems()==0)throw std::runtime_error("Channel FX slot changed; reopen insert menu");
         const auto signature=profile().clone();const auto generation=owner.liveDocumentGeneration;
+        const auto runtime=owner.app.insert_runtime_identity(owner.liveInputTrack(id));
         juce::Component::SafePointer<LiveChannelControls> safe(this);
-        menu.showMenuAsync(liveMenuOptions(anchor?*anchor:effects),[safe,saved,signature,choices,generation,instrumentPicker,stopped](int action){if(!safe||!action)return;safe->owner.run([&]{
-            if(safe->owner.liveDocumentGeneration!=generation || !live::sameShowValue(safe->profile(),signature))
+        menu.showMenuAsync(liveMenuOptions(anchor?*anchor:effects),[safe,saved,signature,choices,generation,runtime,instrumentPicker,stopped](int action){if(!safe||!action)return;safe->owner.run([&]{
+            if(safe->owner.liveDocumentGeneration!=generation || !live::sameShowValue(safe->profile(),signature) ||
+               safe->owner.app.insert_runtime_identity(safe->owner.liveInputTrack(safe->id))!=runtime)
                 throw std::runtime_error("Channel changed; reopen effect menu");
             auto chain=saved.inserts;
             if(action>=10000) {

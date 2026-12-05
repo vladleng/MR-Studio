@@ -354,6 +354,9 @@ public:
     struct InsertGraphChange {
         std::size_t track{};
         std::shared_ptr<processing::PreparedGraph> graph;
+        bool release_instrument{};
+        float instrument_gain{1.f};
+        bool instrument_bypass{};
     };
     std::shared_ptr<PreparedInsertSwitch> prepare_insert_switch(std::vector<InsertGraphChange> changes);
     bool stage_insert_switch(const std::shared_ptr<PreparedInsertSwitch>&);

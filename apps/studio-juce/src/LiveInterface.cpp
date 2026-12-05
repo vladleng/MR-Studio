@@ -468,6 +468,13 @@ bool Desktop::applyLiveValuePatches(const std::vector<live::ValuePatch>& patches
     // edit and its Undo/Redo. No Core or plugin graph rebuild is needed.
     if(live::affects(impact,live::EditImpact::channelOrder))++liveUiRevision;
     if(cached||delta>0)liveEditBudget.remember(liveEditStamp(),bytes+delta);
+    if(live::affects(impact,live::EditImpact::instrumentLibrary))
+        for(const auto& patch:patches)
+            if(patch.path.size()==3&&patch.path.front().key=="channels")
+                liveRackLibraryRefresh.insert(patch.path[1].key);
+    if(std::any_of(patches.begin(),patches.end(),[](const auto& patch) {
+        return !patch.path.empty()&&patch.path.back().key=="instrumentOutput";
+    }))syncLiveInstrumentOutputs();
     ++liveLocalPatchApplications;
     return true;
 }
@@ -922,6 +929,10 @@ void Desktop::prepareLiveInterface(bool saved) {
     liveBrowserItem.clear();
     liveChannelTracks.clear(); // Previous Core project replaced.
     liveLoadedPatches.clear(); // Authoring sound identity is not a saved Patch.
+    resetLivePatchSchedule();
+    liveInstrumentWarmup.clear();
+    liveInstrumentPool.clear();
+    liveInstrumentPoolRevision.reset();
     liveAutoMonitorError.clear();
     app.stop_library_preview();
     livePlaybackStore.reset();
@@ -1512,7 +1523,11 @@ void validateLiveHardware(Desktop& owner,const live::LiveInputLoaded& profile) {
 }
 }
 void Desktop::captureLiveInputs(juce::var& state) {
-    if(!liveChannelTracks.empty())app.poll();
+    if(!liveChannelTracks.empty()) {
+        app.poll();
+        if(app.live_insert_switch_state()==mrs::desktop::Application::LiveInsertSwitchState::pending)
+            throw std::runtime_error("Finish the instrument switch before capturing the channel");
+    }
     const auto snapshot=project();
     for(const auto& [channel,id]:liveChannelTracks) {
         const auto at=std::find_if(snapshot->tracks.begin(),snapshot->tracks.end(),[&](const auto& t){return t.id==id;});
@@ -1722,7 +1737,8 @@ void Desktop::configureLiveMidi(const juce::String& requested,const juce::String
 }
 void Desktop::setLiveInputEffects(const juce::String& requested,std::vector<mrs::NativeInsert> effects) {
     const auto channel=inputChannel(*this,requested);
-    const auto original=live::decodeLiveInputProfile(live::find(liveDocument->interfaceState,"channels",channel)["liveInput"]);
+    auto original=live::decodeLiveInputProfile(live::find(liveDocument->interfaceState,"channels",channel)["liveInput"]);
+    if(const auto* chain=liveRuntimeInserts(channel,*project()))original.inserts=*chain;
     auto draft=liveDocument->interfaceState.clone();captureLiveInputs(draft);
     auto row=live::find(draft,"channels",channel);
     const auto saved=live::decodeLiveInputProfile(row["liveInput"]);
@@ -1832,12 +1848,32 @@ void Desktop::applyLiveChannelPatch(const juce::String& requested,const juce::St
         if(!draftChannel["liveInput"][key].isVoid())
             live::put(updated,key,draftChannel["liveInput"][key].clone());
     const auto itemId=liveDocument->interfaceState["currentItem"].toString();
+    // The authored profile can already equal this patch while performance
+    // has projected a different chain. An explicit editor load must reset
+    // the running channel even when the show edit itself is a no-op.
+    if(!assignItemDefault&&live::sameShowValue(row["liveInput"],updated)) {
+        const auto snapshot=project();
+        if(const auto* active=liveRuntimeInserts(channel,*snapshot);active&&*active!=inserts) {
+            const auto owners=liveInputTracks();
+            std::vector<mrs::Track> channels;
+            for(const auto& owned:snapshot->tracks)
+                if(std::find(owners.begin(),owners.end(),owned.id)!=owners.end()) {
+                    auto configured=owned;
+                    if(owned.id==*liveInputTrack(channel))configured.inserts=inserts;
+                    channels.push_back(std::move(configured));
+                }
+            closeEditors();
+            app.update_live_channels(owners,std::move(channels),subPatch["overrides"].isArray());
+        }
+    }
+    liveStoppedInstrumentTargets.erase(channel);
     editLiveInterface(assignItemDefault?"Apply channel patch":"Load Patch for editing",
         [&](auto& state){
             live::commitLoadedPatchToShow(state,channel,updated,itemId,patchId,
                                           subPatchId,assignItemDefault);
         },false,true,subPatch["overrides"].isArray());
     liveLoadedPatches[channel]={itemId,patchId,subPatchId,app.insert_runtime_identity(liveInputTrack(channel)),live::opaqueSubPatch(subPatch)};
+    syncLiveInstrumentOutputs();
     syncAutomaticLiveMonitoring();
 }
 void Desktop::loadLiveChannelPatch(const juce::String& requested,const juce::String& patchId,
@@ -1860,9 +1896,14 @@ void Desktop::loadStoppedLiveTimelinePatch(const juce::String& channel,
        app.recording() ||
        app.engine()->state().playback!=mrs::PlaybackState::stopped)
         return;
+    liveRackTimelineAnchors.erase(channel);
     const auto selected=live::timelinePatchAtBar(
         liveDocument->interfaceState,itemId,channel,atBar);
-    if(selected.patchId.isEmpty())return;
+    if(selected.patchId.isEmpty()){liveStoppedInstrumentTargets.erase(channel);return;}
+    if(usesLiveInstrumentPool(itemId,channel)) {
+        liveStoppedInstrumentTargets[channel]={itemId,atBar};
+        return;
+    }
     const auto loaded=liveLoadedPatches.find(channel);
     if(loaded!=liveLoadedPatches.end()&&loaded->second.itemId==itemId&&
        loaded->second.patchId==selected.patchId&&
@@ -2003,8 +2044,10 @@ void Desktop::commitLiveSubPatchParameters(const juce::String& channel,const Loa
     for(const auto& edit:patches)updated=edit.apply(updated,forward);
     // Only a bounded parameter batch. No capture/setState, device lifecycle,
     // full-show validation/clone or generic channel reconciliation on this path.
+    retireEditedLiveInstrument(channel);
     app.apply_insert_parameters(track,values);
     liveDocument->interfaceState=std::move(updated);active->second=loaded;
+    syncLiveInstrumentOutputs();
     if(!patches.empty()) {
         liveShowEditing=true;liveDirty=true;liveMixCleanBaseRevision.reset();
         liveEdits.publish(live::EditImpact::timeline|live::EditImpact::paint);++liveLocalPatchApplications;
@@ -2030,10 +2073,12 @@ void Desktop::commitLiveSubPatchState(const juce::String& channel,const LoadedLi
     live::validate(state);live::validatePlayback(state);
     validateMusicalEdit(*this,state);validatePlaybackEdit(*this,state);
     auto committed=state.clone(); // History must not alias mutable current-Item UI state.
+    retireEditedLiveInstrument(channel);
     app.apply_insert_settings(track,chain);
     // All fallible work precedes publication of the chosen sound and segment.
     liveDocument->interfaceState=std::move(committed);
     active->second=loaded;
+    syncLiveInstrumentOutputs();
     liveShowEditing=true;updateLiveDirty();++liveUiRevision;
 }
 void Desktop::applyLiveChannelSubPatch(const juce::String& requested,const juce::String& patchId,
@@ -2736,6 +2781,10 @@ void Desktop::applyLiveItemDefaultPatches() {
         const auto subPatchId=live::timelinePatchAtBar(
             liveDocument->interfaceState,itemId,channel,0.).subPatchId;
         const auto subPatch=subPatchId.isEmpty()?juce::var{}:live::find(patch,"subPatches",subPatchId);
+        if(usesLiveInstrumentPool(itemId,channel)) {
+            liveStoppedInstrumentTargets[channel]={itemId,0.};
+            continue;
+        }
         bool differs=false;
         try {
             differs=live::decodeLiveInputProfile(row["liveInput"]).inserts!=
@@ -2881,17 +2930,38 @@ void Desktop::openLiveInsertEditor(const juce::String& requested,const mrs::Id& 
     const auto row=live::find(liveDocument->interfaceState,"channels",channel);
     const auto profile=live::decodeLiveInputProfile(row["liveInput"]);
     validateLiveRole(row,profile);
-    const auto at=std::find_if(profile.inserts.begin(),profile.inserts.end(),
+    if(app.live_insert_switch_state()==mrs::desktop::Application::LiveInsertSwitchState::pending)
+        throw std::runtime_error("Finish the instrument switch before opening its editor");
+    const auto snapshot=project();
+    const auto* active=liveRuntimeInserts(channel,*snapshot);
+    const auto& inserts=active?*active:profile.inserts;
+    auto at=std::find_if(inserts.begin(),inserts.end(),
         [&](const auto& fx){return fx.id==slot;});
-    if(at==profile.inserts.end())throw std::runtime_error("Channel plugin changed; reopen the FX menu");
+    // The Timeline editor glyph addresses the channel's configured instrument
+    // slot. The loaded Patch can supply a different VSTi and insert ID.
+    if(profile.instrument&&active&&!active->empty()&&!profile.inserts.empty()&&
+       slot==profile.inserts.front().id)
+        at=inserts.begin();
+    if(at==inserts.end())throw std::runtime_error("Channel plugin changed; reopen the FX menu");
     if(at->kind!=mrs::InsertKind::vst3)throw std::runtime_error("Choose a VST3 plugin editor");
+    if(profile.instrument&&at==inserts.begin()&&canAuthorLiveInstrument()) {
+        const auto loaded=liveLoadedPatches.find(channel);
+        if(loaded!=liveLoadedPatches.end()) {
+            const live::InstrumentPatchReference ref{channel,loaded->second.patchId,loaded->second.subPatchId};
+            if(liveInstrumentRefActive(ref)) {
+                openLiveRackEditor(ref);
+                return;
+            }
+        }
+    }
 
     // An explicit editor request may prepare a channel when a saved VST3 is
     // available. Monitor follows valid Audio/MIDI input routing; transport stays stopped.
     if(!liveInputTrack(channel))activateLiveChannel(channel);
     const auto track=liveInputTrack(channel);
     if(!track)throw std::runtime_error("Cannot activate the channel plugin editor");
-    openInsert(*track,slot);
+    retireEditedLiveInstrument(channel);
+    openInsert(*track,at->id);
 }
 void Desktop::syncAutomaticLiveMonitoring() {
     if (!liveDocument || !liveDocument->projects.empty() ||
@@ -3312,11 +3382,13 @@ void Desktop::syncLivePlayback() {
                 return; // Existing Core graph/device continues until the entire batch is ready.
             if (!status.message.empty())
                 throw std::runtime_error(status.message);
+            app.poll_live_insert_switch();
+            if(app.live_insert_switch_state()==mrs::desktop::Application::LiveInsertSwitchState::pending)return;
             livePhaseEvent("media_ready", id, livePhaseMs(liveSwitchStartMs));
             auto layout=performanceLayout(liveDocument->interfaceState,id,project()->sample_rate,++liveTokenSerial);
             layout.live_tracks=liveInputTracks();
             const auto installStart = juce::Time::getMillisecondCounter();
-            closeEditors();cancelPreview();app.activate_playback(media,layout);
+            closeEditors(false,true);cancelPreview();app.activate_playback(media,layout);
             livePhaseEvent("install", id, livePhaseMs(installStart));
             liveRuntimeToken=layout.token;livePerformanceKey=live::performanceKey(liveDocument->interfaceState,id);
             visualTransport.reset();lastVisualSample=0;lastDisplayState={};
@@ -3482,9 +3554,396 @@ void Desktop::syncLivePlayback() {
     syncLivePatchSchedule();
     syncLivePreload();
 }
+void Desktop::syncLiveInstrumentPool() {
+    // Hosted processors are created/retired on the same thread as the other
+    // Live insert graphs. A vendor may pump window messages during loading.
+    if(liveInstrumentPreparing)return;
+    const juce::ScopedValueSetter<bool> preparing(liveInstrumentPreparing,true);
+    const auto config=liveDocument&&liveDocument->projects.empty()
+        ? app.live_instrument_graph_config() : std::nullopt;
+    const auto device=app.audio_device_generation();
+    if(config!=liveInstrumentPoolConfig||device!=liveInstrumentDeviceGeneration) {
+        liveInstrumentWarmup.clear();
+        liveInstrumentPool.clear();
+        liveInstrumentPoolRevision.reset();
+        liveInstrumentPoolConfig=config;
+        liveInstrumentDeviceGeneration=device;
+    }
+    if(!config||app.recording()||livePlaybackLoading||livePendingItem.isNotEmpty())return;
+    mrs::audio::RealtimeState head;
+    if(!app.engine()->try_state(head)||!app.audio_running())return;
+
+    const auto poolRevision=std::pair{liveUiRevision,liveEdits.mutation};
+    if(liveInstrumentPoolRevision!=poolRevision) {
+        const auto& state=liveDocument->interfaceState;
+        decltype(liveInstrumentPool) reconciledPool;
+        std::map<juce::String,std::vector<std::shared_ptr<PreparedLiveInstrument>>> sounds;
+        for(const auto& [ref,sound]:liveInstrumentPool)
+            if(!sound->inserts.empty())
+                sounds[ref.channelId].push_back(sound);
+        std::vector<std::shared_ptr<PreparedLiveInstrument>> warmup;
+        std::set<PreparedLiveInstrument*> queued;
+        for(const auto& ref:live::setlistInstrumentPatches(state)) {
+            auto sound=std::make_shared<PreparedLiveInstrument>();
+            const auto patch=live::find(live::find(state,"channels",ref.channelId),"patches",ref.patchId);
+            const auto sub=ref.subPatchId.isEmpty()?juce::var{}:live::find(patch,"subPatches",ref.subPatchId);
+            try {
+                if(ref.subPatchId.isNotEmpty()&&!sub.isObject())
+                    throw std::runtime_error("Timeline references a missing Sub-patch");
+                auto inserts=live::completeLiveSubPatchInserts(state,patch,sub);
+                if(inserts.empty()||inserts.front().kind!=mrs::InsertKind::vst3)
+                    throw std::runtime_error("The first Live instrument slot requires a VST3 instrument");
+                const bool explicitParameters=sub["overrides"].isArray()&&sub["overrides"].size()>0;
+                auto& known=sounds[ref.channelId];
+                const auto equivalent=std::find_if(known.begin(),known.end(),[&](const auto& saved) {
+                    return saved->explicitParameters==explicitParameters&&saved->inserts==inserts;
+                });
+                if(equivalent!=known.end())sound=*equivalent;
+                else {
+                    sound->inserts=std::move(inserts);
+                    sound->explicitParameters=explicitParameters;
+                    known.push_back(sound);
+                }
+                if(!sound->graph&&sound->error.isEmpty()&&queued.insert(sound.get()).second)
+                    warmup.push_back(sound);
+            } catch(const std::exception& error) {
+                sound->error=juce::String::fromUTF8(error.what());
+            }
+            reconciledPool.emplace(ref,std::move(sound));
+        }
+        // Retiring one reference must leave a shared sound alive if another
+        // block still needs it. Preparation order follows the setlist.
+        liveInstrumentPool.swap(reconciledPool);
+        std::reverse(warmup.begin(),warmup.end());
+        liveInstrumentWarmup.swap(warmup);
+        liveInstrumentPoolRevision=poolRevision;
+    }
+    if(head.playback!=mrs::PlaybackState::stopped||liveInstrumentWarmup.empty())return;
+    auto sound=std::move(liveInstrumentWarmup.back());
+    liveInstrumentWarmup.pop_back();
+    try {
+        auto graph=app.prepare_live_instrument_graph(sound->inserts,sound->explicitParameters);
+        // Hosted VST3 graphs report live_safe=false. That report is not a
+        // preparation failure; routing and handoff eligibility are separate.
+        if(!graph)throw std::runtime_error("The prepared instrument is unavailable");
+        sound->graph=std::move(graph);
+    } catch(const std::exception& error) {
+        sound->error=juce::String::fromUTF8(error.what());
+    }
+}
+const std::vector<mrs::NativeInsert>* Desktop::liveRuntimeInserts(
+    const juce::String& channel,const mrs::Project& snapshot) const {
+    const auto id=liveInputTrack(channel);
+    if(!id)return nullptr;
+    const auto track=std::find_if(snapshot.tracks.begin(),snapshot.tracks.end(),
+                                  [&](const auto& row){return row.id==*id;});
+    return track==snapshot.tracks.end()?nullptr:&track->inserts;
+}
+bool Desktop::usesLiveInstrumentPool(const juce::String& item,const juce::String& channel) const {
+    const auto& state=liveDocument->interfaceState;
+    const auto row=live::find(state,"channels",channel);
+    return row["type"].toString()=="Instrument"&&static_cast<int>(row["liveInput"]["version"])==2&&
+           live::entryIndex(state,item,liveCurrentEntry)>=0;
+}
+void Desktop::retireEditedLiveInstrument(const juce::String& channel) {
+    const auto identity=app.insert_runtime_identity(liveInputTrack(channel));
+    const auto dropped=std::erase_if(liveInstrumentPool,[&](const auto& entry) {
+        const auto& graph=entry.second->graph;
+        return entry.first.channelId==channel&&graph&&graph->instance_identity()==identity;
+    });
+    if(dropped)liveInstrumentPoolRevision.reset();
+}
+live::InstrumentOutput Desktop::liveInstrumentOutput(const live::InstrumentPatchReference& ref) const {
+    if(!liveDocument)return {};
+    const auto row=live::find(liveDocument->interfaceState,"channels",ref.channelId);
+    const auto patch=live::find(row,"patches",ref.patchId);
+    const auto sub=ref.subPatchId.isEmpty()?juce::var{}:live::find(patch,"subPatches",ref.subPatchId);
+    return live::instrumentOutput(patch,sub);
+}
+bool Desktop::liveInstrumentRefActive(const live::InstrumentPatchReference& ref) const {
+    const auto active=liveLoadedPatches.find(ref.channelId);
+    const auto track=liveInputTrack(ref.channelId);
+    return track&&active!=liveLoadedPatches.end()&&active->second.runtimeIdentity!=0&&
+           active->second.runtimeIdentity==app.insert_runtime_identity(track)&&
+           active->second.patchId==ref.patchId&&active->second.subPatchId==ref.subPatchId;
+}
+void Desktop::previewLiveInstrumentOutput(const live::InstrumentPatchReference& ref,live::InstrumentOutput output) {
+    if(liveInstrumentRefActive(ref))
+        if(const auto track=liveInputTrack(ref.channelId))
+            app.set_live_instrument_output(*track,output.gain,output.bypass);
+}
+void Desktop::syncLiveInstrumentOutputs() {
+    for(const auto& [channel,loaded]:liveLoadedPatches) {
+        const live::InstrumentPatchReference ref{channel,loaded.patchId,loaded.subPatchId};
+        previewLiveInstrumentOutput(ref,liveInstrumentOutput(ref));
+    }
+}
+void Desktop::setLiveInstrumentOutput(const live::InstrumentPatchReference& ref,live::InstrumentOutput output) {
+    if(app.recording())throw std::runtime_error("Stop recording before editing instrument output");
+    auto settings=live::object();
+    live::put(settings,"gain",static_cast<double>(output.gain));
+    live::put(settings,"bypass",output.bypass);
+    live::validateInstrumentOutput(settings);
+    live::EditPath path{"channels",live::EditStep::id(ref.channelId),"patches",live::EditStep::id(ref.patchId)};
+    if(ref.subPatchId.isNotEmpty()) {
+        path.emplace_back("subPatches");
+        path.push_back(live::EditStep::id(ref.subPatchId));
+    }
+    path.emplace_back("instrumentOutput");
+    performLiveValuePatch("Instrument output",std::move(path),settings,live::EditImpact::editor);
+}
+double Desktop::livePatchTimelineBar(mrs::Sample sample) const {
+    const auto snapshot=project();
+    const auto& meter=snapshot->time.meters.front();
+    const double ticksPerBar=4.*mrs::ppq*meter.numerator/meter.denominator;
+    return static_cast<double>(mrs::Timeline(snapshot->time,snapshot->sample_rate).to_ticks(sample))/ticksPerBar;
+}
+void Desktop::toggleLiveRackPower(const live::InstrumentPatchReference& ref) {
+    if(!liveDocument||app.recording()||livePlaybackLoading||livePendingItem.isNotEmpty()||
+       !livePendingGraphChanges.empty())return;
+    auto output=liveInstrumentOutput(ref);
+    if(liveInstrumentRefActive(ref)) {
+        output.bypass=!output.bypass;
+        setLiveInstrumentOutput(ref,output);
+        return;
+    }
+    const auto& state=liveDocument->interfaceState;
+    const auto item=state["currentItem"].toString();
+    if(item.isEmpty()||item!=livePlaybackItem||!usesLiveInstrumentPool(item,ref.channelId))return;
+    mrs::audio::RealtimeState head;
+    if(!app.engine()->try_state(head)||head.count_remaining)return;
+    const auto timeline=live::timelinePatchAtBar(state,item,ref.channelId,livePatchTimelineBar(head.sample));
+    const auto patch=live::find(live::find(state,"channels",ref.channelId),"patches",ref.patchId);
+    const auto sub=live::find(patch,"subPatches",ref.subPatchId);
+    queueLiveInstrumentPatch({item,ref.channelId,ref.patchId,ref.subPatchId,live::opaqueSubPatch(sub)});
+    if(livePendingGraphChanges.empty()&&!liveInstrumentRefActive(ref))return;
+    if(output.bypass) {
+        output.bypass=false;
+        try { setLiveInstrumentOutput(ref,output); }
+        catch(...) { livePendingGraphChanges.clear(); throw; }
+    }
+    if(!livePendingGraphChanges.empty()&&!stageLivePatchChanges())return;
+    liveRackTimelineAnchors[ref.channelId]={item,ref.channelId,timeline.patchId,timeline.subPatchId};
+}
+bool Desktop::canAuthorLiveInstrument() const {
+    mrs::audio::RealtimeState transport;
+    return liveDocument&&liveDocument->projects.empty()&&!app.recording()&&
+           app.engine()->try_state(transport)&&transport.playback==mrs::PlaybackState::stopped&&
+           !livePlaybackLoading&&livePendingItem.isEmpty()&&livePendingGraphChanges.empty()&&
+           app.live_insert_switch_state()!=mrs::desktop::Application::LiveInsertSwitchState::pending;
+}
+std::vector<mrs::NativeInsert> Desktop::liveInstrumentEditorInserts(
+    const live::InstrumentPatchReference& ref) const {
+    if(!liveDocument)throw std::runtime_error("Open an MR Live show first");
+    const auto& state=liveDocument->interfaceState;
+    const auto channel=live::find(state,"channels",ref.channelId);
+    const auto patch=live::find(channel,"patches",ref.patchId);
+    const auto sub=ref.subPatchId.isEmpty()?juce::var{}:live::find(patch,"subPatches",ref.subPatchId);
+    if(channel["type"].toString()!="Instrument"||!patch.isObject()||live::legacyPatch(patch)||
+       (ref.subPatchId.isNotEmpty()&&!sub.isObject()))
+        throw std::runtime_error("The instrument sound no longer exists");
+    auto inserts=live::completeLiveSubPatchInserts(state,patch,sub);
+    if(inserts.empty()||inserts.front().kind!=mrs::InsertKind::vst3)
+        throw std::runtime_error("The selected sound has no VST3 instrument");
+    return inserts;
+}
+Desktop::LiveInstrumentEditorSound Desktop::prepareLiveInstrumentEditor(
+    const live::InstrumentPatchReference& ref) {
+    if(!canAuthorLiveInstrument())
+        throw std::runtime_error("Stop Live transport before opening or selecting an instrument sound");
+    auto inserts=liveInstrumentEditorInserts(ref);
+    const auto& state=liveDocument->interfaceState;
+    const auto patch=live::find(live::find(state,"channels",ref.channelId),"patches",ref.patchId);
+    const auto sub=live::find(patch,"subPatches",ref.subPatchId);
+    const bool explicitParameters=sub["overrides"].isArray()&&sub["overrides"].size()>0;
+    const auto pooled=liveInstrumentPool.find(ref);
+    const auto track=liveInputTrack(ref.channelId);
+    const auto routed=track?app.live_instrument_graph(*track):nullptr;
+    std::shared_ptr<mrs::processing::PreparedGraph> graph;
+    if(pooled!=liveInstrumentPool.end()&&pooled->second->inserts==inserts&&
+       pooled->second->explicitParameters==explicitParameters)
+        graph=pooled->second->graph;
+    // The edit view owns a graph that cannot be adopted by the audio scheduler.
+    // VST3 state capture flushes parameters off-thread and requires this isolation.
+    if(graph&&graph!=routed&&!graph->failed()) {
+        std::erase_if(liveInstrumentPool,[&](const auto& entry){return entry.second->graph==graph;});
+        liveInstrumentPoolRevision.reset();
+    } else {
+        graph=app.prepare_live_instrument_graph(inserts,explicitParameters);
+    }
+    return {ref,std::move(inserts),std::move(graph),liveDocumentGeneration,{}};
+}
+Desktop::LiveInstrumentEditorSettings Desktop::captureLiveInstrumentEditor(
+    const LiveInstrumentEditorSound& sound) const {
+    // Rack editor graphs are detached from the audio scheduler.
+    (void)sound.graph->consume_edits();
+    const auto capturedGraph=sound.graph->capture();
+    auto captured=sound.inserts;
+    auto exposed=captured;
+    for(std::size_t i=0;i<captured.size();++i) {
+        auto& fx=captured[i];
+        if(fx.kind!=mrs::InsertKind::vst3)continue;
+        const auto& node=capturedGraph.nodes.at(i);
+        if(node.id!=fx.id||node.processor_id!=fx.plugin_path||node.plugin.class_id!=fx.class_id)
+            throw std::runtime_error("The editor no longer matches the instrument slot");
+        fx.component_state=node.plugin.component;
+        fx.controller_state=node.plugin.controller;
+        fx.parameters.clear();
+        exposed[i]=fx;
+        for(const auto& info:sound.graph->parameter_infos(fx.id))
+            if(info.automatable&&!info.hidden&&std::isfinite(info.initial)&&info.initial>=0.f&&info.initial<=1.f)
+                exposed[i].parameters.push_back({info.id,info.initial});
+    }
+    return {std::move(captured),std::move(exposed)};
+}
+void Desktop::saveLiveInstrumentEditor(LiveInstrumentEditorSound& sound,LiveInstrumentEditorSave operation,
+                                      const juce::String& name) {
+    if(!canAuthorLiveInstrument())
+        throw std::runtime_error("Stop Live transport before saving an instrument sound");
+    if(sound.showGeneration!=liveDocumentGeneration||!sound.graph||
+       sound.inserts!=liveInstrumentEditorInserts(sound.ref))
+        throw std::runtime_error("This sound changed in the library. Reload it before saving");
+    auto settings=captureLiveInstrumentEditor(sound);
+    if(operation==LiveInstrumentEditorSave::update&&sound.saved==settings)return;
+
+    const auto& state=liveDocument->interfaceState;
+    auto draft=state.clone();
+    const auto& ref=sound.ref;
+    auto nextRef=ref;
+    auto& channel=live::require(draft,"channels",ref.channelId);
+    auto& patch=live::require(channel,"patches",ref.patchId);
+    const auto colour=patch["color"].toString();
+    const auto parameterBaseline=live::encodeLivePatchParameterBaseline(settings.exposed);
+    juce::String action;
+    if(operation==LiveInstrumentEditorSave::newPatch) {
+        nextRef.patchId=live::addChannelPatch(draft,channel,settings.inserts,name,colour);
+        nextRef.subPatchId.clear();
+        auto& added=live::require(channel,"patches",nextRef.patchId);
+        live::put(added,"parameterBaseline",parameterBaseline);
+        live::createDefaultSubPatch(added,colour);
+        action="New instrument Patch";
+    } else if(operation==LiveInstrumentEditorSave::newSubPatch) {
+        const auto trimmed=name.trim();
+        if(!live::named(trimmed))throw std::runtime_error("Invalid sub-patch name");
+        auto& subs=live::array(patch,"subPatches");
+        if(subs.size()>=live::maximumSubPatches)throw std::runtime_error("Sub-patch limit reached (32)");
+        for(const auto& existing:subs)
+            if(existing["name"].toString().compareIgnoreCase(trimmed)==0)
+                throw std::runtime_error("A sub-patch with this name already exists");
+        juce::var variant;
+        try {
+            variant=live::captureSubPatchFromBase(draft,patch,settings.exposed,live::SubPatchCaptureMode::snapshot);
+        } catch(const std::runtime_error& error) {
+            const auto reason=juce::String::fromUTF8(error.what());
+            if(!reason.startsWith("No exposed VST3 parameter changes")&&
+               !reason.startsWith("No VST3 state changes detected"))throw;
+            variant=live::object();
+            live::put(variant,"formatVersion",2);
+            live::put(variant,"type","parameters");
+            live::put(variant,"overrides",juce::var(juce::Array<juce::var>{}));
+        }
+        nextRef.subPatchId=live::freshId();
+        live::put(variant,"id",nextRef.subPatchId);
+        live::put(variant,"name",trimmed);
+        live::put(variant,"color",colour);
+        live::put(variant,"parameterMonitor",parameterBaseline);
+        subs.add(variant);
+        action="New instrument Sub-patch";
+    } else if(ref.subPatchId.isEmpty()) {
+        live::replaceCapturedPatch(draft,ref.channelId,ref.patchId,settings.inserts,parameterBaseline,true);
+        action="Update instrument Patch";
+    } else {
+        const auto sub=live::find(patch,"subPatches",ref.subPatchId);
+        auto mode=live::SubPatchCaptureMode::automatic;
+        // Vendor preset changes may live exclusively in opaque VST3 state.
+        const bool opaqueOnly=sound.saved&&settings.inserts!=sound.saved->inserts&&
+            live::sameShowValue(parameterBaseline,live::encodeLivePatchParameterBaseline(sound.saved->exposed));
+        if(live::opaqueSubPatch(sub)||opaqueOnly)mode=live::SubPatchCaptureMode::snapshot;
+        else if(sub["type"].toString()=="parameters"&&patch["parameterBaseline"].isArray())
+            mode=live::SubPatchCaptureMode::parameters;
+        auto variant=settings.exposed;
+        if(mode==live::SubPatchCaptureMode::parameters) {
+            const auto base=live::decodeLivePatchInserts(draft,patch);
+            for(std::size_t i=0;i<base.size();++i) {
+                variant[i].component_state=base[i].component_state;
+                variant[i].controller_state=base[i].controller_state;
+            }
+        }
+        live::replaceCapturedSubPatch(draft,ref.channelId,ref.patchId,ref.subPatchId,variant,mode,true);
+        action="Update instrument Sub-patch";
+    }
+    live::validate(draft);
+    const live::EditPath statesPath{"patchStates"};
+    performLiveValuePatches(action,{
+        live::valuePatch(state,{"channels",live::EditStep::id(ref.channelId),"patches"},channel["patches"]),
+        {statesPath,live::editValue(state,statesPath),live::editValue(draft,statesPath)}},
+        live::EditImpact::editor|live::EditImpact::timeline|live::EditImpact::cards|live::EditImpact::instrumentLibrary);
+    sound.ref=nextRef;
+    sound.inserts=liveInstrumentEditorInserts(nextRef);
+    sound.saved=std::move(settings);
+}
+void Desktop::queueLiveInstrumentPatch(const LiveScheduledPatch& target) {
+    const auto track=liveInputTrack(target.channelId);
+    if(!track)return;
+    const auto report=[&](const juce::String& reason) {
+        if(livePreloadError.isEmpty()||livePreloadError.startsWith("Patch: "))livePreloadError="Patch: "+reason;
+    };
+    if(liveInstrumentPoolRevision!=std::pair{liveUiRevision,liveEdits.mutation}||
+       liveInstrumentDeviceGeneration!=app.audio_device_generation()||
+       liveInstrumentPoolConfig!=app.live_instrument_graph_config()) {
+        report("preparing instrument for this setlist");
+        return;
+    }
+    const auto found=liveInstrumentPool.find({target.channelId,target.patchId,target.subPatchId});
+    if(found==liveInstrumentPool.end()) {report("instrument state is not in this setlist");return;}
+    const auto& sound=found->second;
+    if(!sound->graph||sound->graph->failed()) {
+        report(sound->error.isNotEmpty()?sound->error:sound->graph?"instrument processing failed":"preparing instrument");
+        if(sound->error.isNotEmpty()||sound->graph)liveStoppedInstrumentTargets.erase(target.channelId);
+        return;
+    }
+    if(app.insert_runtime_identity(track)==sound->graph->instance_identity()) {
+        liveLoadedPatches[target.channelId]={target.itemId,target.patchId,target.subPatchId,
+                                             sound->graph->instance_identity(),target.snapshot};
+        const auto output=liveInstrumentOutput({target.channelId,target.patchId,target.subPatchId});
+        sound->graph->set_instrument_output(output.gain,output.bypass);
+        const auto stopped=liveStoppedInstrumentTargets.find(target.channelId);
+        if(stopped!=liveStoppedInstrumentTargets.end())liveStoppedInstrumentTargets.erase(stopped);
+        return;
+    }
+    livePendingGraphChanges.push_back({target,sound->graph,sound});
+}
+bool Desktop::stageLivePatchChanges() {
+    if(livePendingGraphChanges.empty())return false;
+    std::vector<mrs::desktop::Application::LiveInsertGraphRequest> requests;
+    for(const auto& change:livePendingGraphChanges) {
+        const auto track=liveInputTrack(change.choice.channelId);
+        if(track) {
+            const auto& choice=change.choice;
+            const auto output=change.instrument
+                ? liveInstrumentOutput({choice.channelId,choice.patchId,choice.subPatchId}):live::InstrumentOutput{};
+            requests.push_back({track,change.graph,change.instrument?&change.instrument->inserts:nullptr,
+                                output.gain,output.bypass});
+        }
+    }
+    if(requests.empty()){livePendingGraphChanges.clear();return false;}
+    closeEditors(false,true);
+    try {
+        if(!app.stage_insert_graphs_live(requests))livePendingGraphChanges.clear();
+    } catch(const std::exception& error) {
+        for(const auto& change:livePendingGraphChanges)
+            liveStoppedInstrumentTargets.erase(change.choice.channelId);
+        livePendingGraphChanges.clear();
+        livePreloadError="Patch: "+juce::String::fromUTF8(error.what());
+    }
+    return !livePendingGraphChanges.empty();
+}
 void Desktop::resetLivePatchSchedule() {
+    liveRackTimelineAnchors.clear();
+    liveRackLibraryRefresh.clear();
     liveScheduledPatches.clear();
     livePendingGraphChanges.clear();
+    liveStoppedInstrumentTargets.clear();
     livePreparedPatchGraphs.clear();
     liveLookaheadPatchGraphs.clear();
     livePatchPrepareErrors.clear();
@@ -3492,87 +3951,88 @@ void Desktop::resetLivePatchSchedule() {
     app.cancel_live_insert_switch();
 }
 void Desktop::syncLivePatchSchedule() {
-    if(!liveDocument || !liveDocument->projects.empty()) {
-        if(!livePatchScheduleItem.isEmpty() || !livePreparedPatchGraphs.empty())
-            resetLivePatchSchedule();
-        return;
-    }
+    if(!liveDocument || !liveDocument->projects.empty())return;
     mrs::audio::RealtimeState head;
     if(!app.engine()->try_state(head))return;
-    if(head.playback!=mrs::PlaybackState::playing || app.recording() ||
-       livePlaybackLoading || livePendingItem.isNotEmpty()) {
-        if(app.live_insert_switch_state()==mrs::desktop::Application::LiveInsertSwitchState::pending)
-            app.cancel_live_insert_switch();
-        livePendingGraphChanges.clear();
-        // A stopped/paused transport may have had its sound changed manually;
-        // re-seed from the loaded runtime on the next Play instead of trusting
-        // a stale scheduled choice or a graph prepared before a Show edit.
-        liveScheduledPatches.clear();
-        livePreparedPatchGraphs.clear();
-        liveLookaheadPatchGraphs.clear();
-        livePatchPrepareErrors.clear();
-        return;
-    }
+    if(livePlaybackLoading||livePendingItem.isNotEmpty()||app.recording())return;
     const auto& state=liveDocument->interfaceState;
     const auto itemId=state["currentItem"].toString();
     if(itemId.isEmpty()||itemId!=livePlaybackItem)return;
-    if(itemId!=livePatchScheduleItem) {
-        liveScheduledPatches.clear();
-        livePendingGraphChanges.clear();
-        livePreparedPatchGraphs.clear();
-        liveLookaheadPatchGraphs.clear();
-        livePatchPrepareErrors.clear();
-        livePatchScheduleItem=itemId;
-    }
     const auto switchState=app.live_insert_switch_state();
     if(switchState==mrs::desktop::Application::LiveInsertSwitchState::applied &&
        !livePendingGraphChanges.empty()) {
         for(const auto& pending:livePendingGraphChanges) {
             const auto track=liveInputTrack(pending.choice.channelId);
             if(!track)continue;
+            liveRackLibraryRefresh.erase(pending.choice.channelId);
             liveScheduledPatches[pending.choice.channelId]=pending.choice;
             liveLoadedPatches[pending.choice.channelId]={pending.choice.itemId,pending.choice.patchId,
                 pending.choice.subPatchId,app.insert_runtime_identity(track),pending.choice.snapshot};
+
         }
         livePendingGraphChanges.clear();
+        syncLiveInstrumentOutputs();
         if(livePreloadError.startsWith("Patch: "))livePreloadError.clear();
     } else if(switchState==mrs::desktop::Application::LiveInsertSwitchState::failed) {
         if(!livePendingGraphChanges.empty() &&
            (livePreloadError.isEmpty()||livePreloadError.startsWith("Patch: ")))
             livePreloadError="Patch: prepared chain was rejected; kept the previous sound";
+        for(const auto& pending:livePendingGraphChanges)liveRackTimelineAnchors.erase(pending.choice.channelId);
         livePendingGraphChanges.clear();
     } else if(switchState==mrs::desktop::Application::LiveInsertSwitchState::pending) {
         return;
     }
-    const auto clock=mrs::Timeline(project()->time,project()->sample_rate);
-    const auto& meter=project()->time.meters.front();
-    const double ticksPerBar=4.*mrs::ppq*meter.numerator/meter.denominator;
-    if(ticksPerBar<=0.)return;
-    const double bar=static_cast<double>(clock.to_ticks(head.sample))/ticksPerBar;
+    livePendingGraphChanges.clear();
+    if(head.playback!=mrs::PlaybackState::playing||itemId!=livePatchScheduleItem) {
+        liveScheduledPatches.clear();
+        livePreparedPatchGraphs.clear();
+        liveLookaheadPatchGraphs.clear();
+        livePatchPrepareErrors.clear();
+        livePatchScheduleItem=itemId;
+    }
+    if(head.playback==mrs::PlaybackState::stopped) {
+        std::erase_if(liveStoppedInstrumentTargets,[&](const auto& entry){return entry.second.itemId!=itemId;});
+        for(auto it=liveStoppedInstrumentTargets.begin();it!=liveStoppedInstrumentTargets.end();) {
+            if(livePendingGraphChanges.size()==8)break;
+            const auto channel=it->first;
+            const auto bar=(it++)->second.bar;
+            const auto choice=live::timelinePatchAtBar(state,itemId,channel,bar);
+            if(choice.patchId.isEmpty()||!liveInputTrack(channel)||!usesLiveInstrumentPool(itemId,channel)) {
+                liveStoppedInstrumentTargets.erase(channel);
+                continue;
+            }
+            const auto patch=live::find(live::find(state,"channels",channel),"patches",choice.patchId);
+            const auto sub=live::find(patch,"subPatches",choice.subPatchId);
+            queueLiveInstrumentPatch({itemId,channel,choice.patchId,choice.subPatchId,live::opaqueSubPatch(sub)});
+        }
+        std::erase_if(liveRackLibraryRefresh,[&](const auto& channel) {
+            if(liveStoppedInstrumentTargets.contains(channel)||livePendingGraphChanges.size()==8)return false;
+            const auto loaded=liveLoadedPatches.find(channel);
+            if(loaded==liveLoadedPatches.end()||loaded->second.itemId!=itemId||
+               !usesLiveInstrumentPool(itemId,channel))return true;
+            const auto& choice=loaded->second;
+            const auto found=liveInstrumentPool.find({channel,choice.patchId,choice.subPatchId});
+            if(found==liveInstrumentPool.end())return true;
+            if(!found->second->graph)return found->second->error.isNotEmpty();
+            const auto track=liveInputTrack(channel);
+            if(!track||app.insert_runtime_identity(track)==found->second->graph->instance_identity())return true;
+            const auto running=project();
+            if(const auto* inserts=liveRuntimeInserts(channel,*running);
+               inserts&&*inserts==found->second->inserts)return true;
+            queueLiveInstrumentPatch({itemId,channel,choice.patchId,choice.subPatchId,choice.opaqueState});
+            return false;
+        });
+        stageLivePatchChanges();
+        return;
+    }
+    if(head.playback!=mrs::PlaybackState::playing)return;
+    liveStoppedInstrumentTargets.clear();
+    const double bar=livePatchTimelineBar(head.sample);
     const double secondsPerBar=live::playbackSecondsPerBar(state,itemId);
     const double lookaheadBars=secondsPerBar>0.?juce::jmax(.5,2./secondsPerBar):.5;
     auto choiceKey=[](const LiveScheduledPatch& choice) {
         return choice.itemId+"|"+choice.channelId+"|"+choice.patchId+"|"+choice.subPatchId;
     };
-    auto stagePending=[&] {
-        if(livePendingGraphChanges.empty())return;
-        std::vector<std::pair<std::optional<mrs::Id>,std::shared_ptr<mrs::processing::PreparedGraph>>> requests;
-        for(const auto& change:livePendingGraphChanges) {
-            const auto track=liveInputTrack(change.choice.channelId);
-            if(track)requests.emplace_back(track,change.graph);
-        }
-        if(requests.empty()) {livePendingGraphChanges.clear();return;}
-        closeEditors(); // Patch/Snapshot replaces the VST3 instances; Parameters keeps them.
-        try {
-            if(!app.stage_insert_graphs_live(requests) &&
-               (livePreloadError.isEmpty()||livePreloadError.startsWith("Patch: ")))
-                livePreloadError="Patch: the next channel graph is still being adopted";
-        } catch(const std::exception& error) {
-            livePendingGraphChanges.clear();
-            livePreloadError="Patch: "+juce::String::fromUTF8(error.what());
-        }
-    };
-    if(!livePendingGraphChanges.empty()) {stagePending();return;}
     for(const auto& entry:liveChannelTracks) {
         const auto& channel=entry.first;
         const auto track=liveInputTrack(channel);
@@ -3584,6 +4044,12 @@ void Desktop::syncLivePatchSchedule() {
                 livePreloadError="Patch: "+juce::String::fromUTF8(error.what());
             continue;
         }
+        if(const auto manual=liveRackTimelineAnchors.find(channel);manual!=liveRackTimelineAnchors.end()) {
+            const auto& anchor=manual->second;
+            if(anchor.itemId==itemId&&anchor.patchId==choice.patchId&&anchor.subPatchId==choice.subPatchId)
+                continue;
+            liveRackTimelineAnchors.erase(manual);
+        }
         if(choice.patchId.isEmpty())continue;
         const auto patch=live::find(live::find(state,"channels",channel),"patches",choice.patchId);
         if(!patch.isObject())continue;
@@ -3591,6 +4057,14 @@ void Desktop::syncLivePatchSchedule() {
         if(choice.subPatchId.isNotEmpty()&&!sub.isObject())continue;
         LiveScheduledPatch target{itemId,channel,choice.patchId,choice.subPatchId,
                                   choice.subPatchId.isNotEmpty()&&live::opaqueSubPatch(sub)};
+        if(usesLiveInstrumentPool(itemId,channel)) {
+            const auto loaded=liveLoadedPatches.find(channel);
+            if(loaded!=liveLoadedPatches.end()&&loaded->second.itemId==itemId&&
+               loaded->second.patchId==target.patchId&&loaded->second.subPatchId==target.subPatchId&&
+               loaded->second.runtimeIdentity==app.insert_runtime_identity(track))continue;
+            if(livePendingGraphChanges.size()<8)queueLiveInstrumentPatch(target);
+            continue;
+        }
         // Warm the next Patch/Snapshot while the current block still plays.
         // Preparation is the expensive part; adoption stays at a block boundary.
         live::TimelinePatchChoice ahead;
@@ -3693,8 +4167,8 @@ void Desktop::syncLivePatchSchedule() {
                 }
             }
         }
-        livePendingGraphChanges.push_back({target,prepared->second.graph});
+        if(livePendingGraphChanges.size()<8)livePendingGraphChanges.push_back({target,prepared->second.graph});
     }
-    stagePending();
+    stageLivePatchChanges();
 }
 } // namespace ui

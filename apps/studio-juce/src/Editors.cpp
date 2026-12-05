@@ -7,6 +7,7 @@
 #include "ToneBrowser.h"
 #include "RigPanel.h"
 #include "GraphiteWindow.h"
+#include "LiveTheme.h"
 #if defined(MRS_TRANSCRIPTION_UI)
 #include "TranscriptionView.h"
 #endif
@@ -367,14 +368,317 @@ void pluginChromeSmoke(Desktop& owner,std::optional<mrs::Id> target,mrs::Id slot
     if(!stream||!juce::PNGImageFormat().writeImageToStream(content.createComponentSnapshot(content.getLocalBounds()),*stream))throw std::runtime_error("P3 toolbar screenshot");
 }
 void reconnectPluginWindow(EditorWindow& window){if(auto* content=dynamic_cast<PluginPanel*>(window.getContentComponent()))content->reconnect(window);}
-void retirePluginWindow(EditorWindow& window){if(auto* content=dynamic_cast<PluginPanel*>(window.getContentComponent()))content->retire();if(auto* content=dynamic_cast<FxPanel*>(window.getContentComponent()))content->retireSpace();}
+// A Rack editor owns a prepared graph outside the audio scheduler.
+class RackPluginPanel final:public juce::Component,private juce::Timer {
+public:
+    using Sound=Desktop::LiveInstrumentEditorSound;
+    using Save=Desktop::LiveInstrumentEditorSave;
+    RackPluginPanel(Desktop& desktop,Sound initial):owner(desktop),sound(std::move(initial)) {
+        for(auto* child:std::array<juce::Component*,8>{&patchLabel,&subLabel,&patchSelect,&subSelect,
+                                                       &update,&create,&pathLabel,&status})
+            addAndMakeVisible(*child);
+        patchSelect.setComponentID("live-rack-editor-patch");
+        subSelect.setComponentID("live-rack-editor-sub-patch");
+        update.setComponentID("live-rack-editor-update");
+        create.setComponentID("live-rack-editor-new");
+        status.setComponentID("live-rack-editor-status");
+        patchSelect.setTitle("Patch");
+        subSelect.setTitle("Sub-patch");
+        patchLabel.setText("Patch",juce::dontSendNotification);
+        subLabel.setText("Sub-patch",juce::dontSendNotification);
+        pathLabel.setMinimumHorizontalScale(1.f);
+        pathLabel.setInterceptsMouseClicks(false,false);
+        status.setJustificationType(juce::Justification::centredRight);
+        patchSelect.onChange=[this] {
+            const auto index=patchSelect.getSelectedItemIndex();
+            if(juce::isPositiveAndBelow(index,patchIds.size()))
+                requestSound({sound.ref.channelId,patchIds[index],{}});
+        };
+        subSelect.onChange=[this] {
+            const auto index=subSelect.getSelectedItemIndex();
+            if(juce::isPositiveAndBelow(index,subIds.size()))
+                requestSound({sound.ref.channelId,sound.ref.patchId,subIds[index]});
+        };
+        update.onClick=[this] { owner.run([this] { save(Save::update); }); };
+        create.onClick=[this] { openNewMenu(); };
+        setSize(640,480+toolbar);
+    }
+    ~RackPluginPanel() override {retire();}
+    void retire() {
+        stopTimer();
+        spaceBridge.reset();
+        closeView();
+        sound.graph.reset();
+    }
+    const juce::String& channelId() const { return sound.ref.channelId; }
+    void requestSound(const live::InstrumentPatchReference& ref) {
+        syncChoices();
+        if(ref==sound.ref&&!stale)return;
+        confirmLeave([this,ref]{replaceSound(owner.prepareLiveInstrumentEditor(ref));});
+    }
+    void requestClose() {
+        confirmLeave([this] {
+            retire();
+            window->setVisible(false);
+            window->removeFromDesktop();
+        });
+    }
+    void attach(EditorWindow& editor) {
+        window=&editor;
+        replaceSound(sound);
+        juce::Component::SafePointer<RackPluginPanel> safe(this);
+        spaceBridge=std::make_unique<NativeEditorSpace>(editor,[safe] {
+            juce::MessageManager::callAsync([safe] {
+                if(safe&&safe->host&&safe->window->isVisible()) {
+                    safe->owner.spaceKey(false);safe->owner.spaceKey(true);safe->owner.spaceKey(false);
+                }
+            });
+        });
+        startTimerHz(10);
+    }
+    void resized() override {
+        auto body=getLocalBounds().removeFromTop(toolbar).reduced(8,3);
+        auto labels=body.removeFromTop(17);
+        auto controls=body.removeFromTop(24);
+        create.setBounds(controls.removeFromRight(56));
+        controls.removeFromRight(6);
+        update.setBounds(controls.removeFromRight(66));
+        controls.removeFromRight(8);
+        const auto half=(controls.getWidth()-6)/2;
+        patchLabel.setBounds(labels.removeFromLeft(half));
+        labels.removeFromLeft(6);
+        subLabel.setBounds(labels.removeFromLeft(half));
+        patchSelect.setBounds(controls.removeFromLeft(half));
+        controls.removeFromLeft(6);
+        subSelect.setBounds(controls);
+        body.removeFromTop(2);
+        status.setBounds(body.removeFromRight(104));
+        pathLabel.setBounds(body);
+    }
+    void paint(juce::Graphics& g) override {
+        const auto tokens=liveReferenceTokens();
+        g.setColour(tokens.colour(ColourRole::panel));
+        g.fillRect(getLocalBounds().removeFromTop(toolbar));
+    }
+private:
+    static constexpr int toolbar=68;
+    void closeView() {
+        if(!host)return;
+        sound.graph->close_editor(sound.inserts.front().id);
+        if(IsWindow(host))DestroyWindow(host);
+        host=nullptr;
+    }
+    void replaceSound(Sound prepared) {
+        if(!prepared.graph||prepared.graph->failed())
+            throw std::runtime_error("This instrument is not ready");
+        auto nextHost=CreateWindowExW(0,L"STATIC",L"MR Live instrument",WS_CHILD|WS_CLIPCHILDREN,
+                            0,0,640,480,static_cast<HWND>(window->getPeer()->getNativeHandle()),nullptr,GetModuleHandleW(nullptr),nullptr);
+        int width{},height{};
+        try {
+            if(!nextHost||!prepared.graph->open_editor(prepared.inserts.front().id,nextHost,width,height)||
+               width<1||height<1||width>4096||height>4096)
+                throw std::runtime_error("This VST3 instrument has no available native editor");
+        } catch(...) {
+            prepared.graph->close_editor(prepared.inserts.front().id);
+            if(nextHost&&IsWindow(nextHost))DestroyWindow(nextHost);
+            throw;
+        }
+        closeView();
+        sound=std::move(prepared);
+        host=nextHost;
+        lastWidth=width;lastHeight=height;
+        resizeWindow();
+        ShowWindow(host,SW_SHOWNA);
+        try {sound.saved=owner.captureLiveInstrumentEditor(sound);}
+        catch(const std::exception&) {
+            // Some plug-ins reject state capture even though their UI can open.
+            sound.saved.reset();
+        }
+        (void)sound.graph->consume_edits();
+        dirty=false;
+        stale=false;
+        syncChoices();
+    }
+    void resizeWindow() {
+        lastScale=window->getPeer()->getPlatformScaleFactor();
+        const auto headerPixels=juce::roundToInt(toolbar*lastScale);
+        window->fitNativeEditor(lastWidth,lastHeight,440,toolbar);
+        SetWindowPos(host,nullptr,0,headerPixels,lastWidth,lastHeight,SWP_NOZORDER|SWP_NOACTIVATE);
+    }
+    void observeEdits() {
+        if(sound.graph)dirty=sound.graph->consume_edits()||dirty;
+    }
+    void syncChoices() {
+        if(!owner.liveDocument||sound.showGeneration!=owner.liveDocumentGeneration)return;
+        const auto& state=owner.liveDocument->interfaceState;
+        const auto channel=live::find(state,"channels",sound.ref.channelId);
+        const auto patch=live::find(channel,"patches",sound.ref.patchId);
+        patchSelect.clear(juce::dontSendNotification);
+        patchIds.clear();
+        if(const auto* bank=channel["patches"].getArray())
+            for(const auto& row:*bank) {
+                const auto* inserts=row["inserts"].getArray();
+                if(live::legacyPatch(row)||!inserts||inserts->isEmpty()||(*inserts)[0]["kind"].toString()!="vst3")
+                    continue;
+                patchIds.add(row["id"].toString());
+                patchSelect.addItem(row["name"].toString(),patchIds.size());
+            }
+        patchSelect.setSelectedId(patchIds.indexOf(sound.ref.patchId)+1,juce::dontSendNotification);
+        subSelect.clear(juce::dontSendNotification);
+        subIds.clear();
+        if(patch.isObject()) {
+            subIds.add(juce::String());
+            subSelect.addItem("Default (Patch)",1);
+        }
+        const auto sub=live::find(patch,"subPatches",sound.ref.subPatchId);
+        if(const auto* subs=patch["subPatches"].getArray())
+            for(const auto& row:*subs) {
+                subIds.add(row["id"].toString());
+                subSelect.addItem(row["name"].toString(),subIds.size());
+            }
+        subSelect.setSelectedId(subIds.indexOf(sound.ref.subPatchId)+1,juce::dontSendNotification);
+        const auto location=channel["name"].toString()+" / "+patch["name"].toString()+" / "+
+            (sub.isObject()?sub["name"].toString():juce::String("Default"));
+        pathLabel.setText(location,juce::dontSendNotification);
+        pathLabel.setTooltip(location);
+        window->setName(label(sound.inserts.front().plugin_name)+" — Instrument Editor");
+        editRevision={owner.liveUiRevision,owner.liveEdits.mutation};
+        syncActions();
+    }
+    void syncActions() {
+        const bool available=!dialogOpen&&owner.canAuthorLiveInstrument();
+        patchSelect.setEnabled(available&&!patchIds.isEmpty());
+        subSelect.setEnabled(available&&!subIds.isEmpty());
+        update.setEnabled(available&&!stale);
+        create.setEnabled(available&&!stale);
+        status.setText(stale?"Reload required":dirty?"Unsaved":"Saved",juce::dontSendNotification);
+        status.setColour(juce::Label::textColourId,liveReferenceTokens().colour(
+            dirty||stale?ColourRole::warning:ColourRole::muted));
+    }
+    void save(Save operation,const juce::String& name={}) {
+        observeEdits();
+        owner.saveLiveInstrumentEditor(sound,operation,name);
+        (void)sound.graph->consume_edits();
+        dirty=false;
+        syncChoices();
+    }
+    void confirmLeave(std::function<void()> continuation) {
+        if(dialogOpen)return;
+        observeEdits();
+        if(dirty&&sound.saved) {
+            try {dirty=owner.captureLiveInstrumentEditor(sound)!=*sound.saved;}
+            catch(const std::exception&) { /* Keep the unsaved-changes guard on capture failure. */ }
+        }
+        if(!dirty) {
+            owner.run(std::move(continuation));
+            return;
+        }
+        auto* alert=new juce::AlertWindow("Unsaved instrument changes","Save the selected sound before leaving?",
+                                          juce::AlertWindow::QuestionIcon,window);
+        alert->setLookAndFeel(&owner.theme);
+        alert->addButton("Update",1,juce::KeyPress(juce::KeyPress::returnKey));
+        alert->addButton("Discard",2);
+        alert->addButton("Cancel",0,juce::KeyPress(juce::KeyPress::escapeKey));
+        if(auto* saveButton=alert->getButton("Update"))
+            saveButton->setEnabled(owner.canAuthorLiveInstrument()&&!stale);
+        dialogOpen=true;
+        juce::Component::SafePointer<RackPluginPanel> safe(this);
+        alert->enterModalState(true,juce::ModalCallbackFunction::create([safe,continuation=std::move(continuation)](int answer) {
+            if(!safe||!safe->sound.graph)return;
+            safe->dialogOpen=false;
+            if(answer==0)return;
+            safe->owner.run([&]{
+                if(answer==1)safe->save(Save::update);
+                continuation();
+            });
+        }),true);
+    }
+    void openNewMenu() {
+        juce::PopupMenu menu;
+        menu.addItem(1,"New Patch…");
+        menu.addItem(2,"New Sub-patch…");
+        juce::Component::SafePointer<RackPluginPanel> safe(this);
+        menu.showMenuAsync(studioPopupOptions(&create),[safe](int choice) {
+            if(!safe||!safe->sound.graph||!choice)return;
+            const auto operation=choice==1?Save::newPatch:Save::newSubPatch;
+            auto* alert=new juce::AlertWindow(choice==1?"New Patch":"New Sub-patch","Name",
+                                              juce::AlertWindow::NoIcon,safe->window);
+            alert->setLookAndFeel(&safe->owner.theme);
+            alert->addTextEditor("name",{});
+            alert->addButton("Create",1,juce::KeyPress(juce::KeyPress::returnKey));
+            alert->addButton("Cancel",0,juce::KeyPress(juce::KeyPress::escapeKey));
+            safe->dialogOpen=true;
+            alert->enterModalState(true,juce::ModalCallbackFunction::create([safe,alert,operation](int answer) {
+                if(!safe||!safe->sound.graph)return;
+                safe->dialogOpen=false;
+                if(answer==1)safe->owner.run([&]{safe->save(operation,alert->getTextEditorContents("name"));});
+            }),true);
+        });
+    }
+    void timerCallback() override {
+        observeEdits();
+        if(!owner.liveDocument||sound.showGeneration!=owner.liveDocumentGeneration) {
+            retire();
+            window->setVisible(false);
+            return;
+        }
+        if(editRevision!=std::pair{owner.liveUiRevision,owner.liveEdits.mutation}) {
+            try {stale=sound.inserts!=owner.liveInstrumentEditorInserts(sound.ref);}
+            catch(const std::exception&) {stale=true;}
+            syncChoices();
+        }
+        syncActions();
+        RECT bounds{};
+        if(host&&window->isVisible()&&GetClientRect(host,&bounds)&&bounds.right>0&&bounds.bottom>0&&
+           (bounds.right!=lastWidth||bounds.bottom!=lastHeight||window->getPeer()->getPlatformScaleFactor()!=lastScale)) {
+            lastWidth=bounds.right;lastHeight=bounds.bottom;
+            resizeWindow();
+        }
+    }
+    Desktop& owner;
+    Sound sound;
+    HWND host{};
+    EditorWindow* window{};
+    int lastWidth{},lastHeight{};
+    double lastScale{};
+    bool dirty{},stale{},dialogOpen{};
+    std::pair<std::uint64_t,std::uint64_t> editRevision{};
+    std::unique_ptr<NativeEditorSpace> spaceBridge;
+    juce::StringArray patchIds,subIds;
+    juce::ComboBox patchSelect,subSelect;
+    juce::TextButton update{"Update"},create{"New"};
+    juce::Label patchLabel,subLabel,pathLabel,status;
+};
+void Desktop::openLiveRackEditor(const live::InstrumentPatchReference& ref) {
+    for(const auto& editor:windows)
+        if(editor->isVisible())
+            if(auto* rack=dynamic_cast<RackPluginPanel*>(editor->getContentComponent());rack&&rack->channelId()==ref.channelId) {
+                editor->toFront(true);
+                rack->requestSound(ref);
+                return;
+            }
+    auto* content=new RackPluginPanel(*this,prepareLiveInstrumentEditor(ref));
+    auto editor=std::make_unique<EditorWindow>("Instrument Editor",content,false);
+    editor->setLookAndFeel(&theme);
+    editor->setOwner(*this);
+    editor->getProperties().set("mrs-rack-editor",true);
+    editor->getProperties().set("mrs-native-editor",true);
+    editor->getProperties().set("mrs-hide-on-close",false);
+    editor->onClose=[content]{content->requestClose();};
+    content->attach(*editor);
+    editor->setVisible(true);
+    windows.push_back(std::move(editor));
+    editorGeneration=app.insert_generation();
+}
+void retirePluginWindow(EditorWindow& window){if(auto* rack=dynamic_cast<RackPluginPanel*>(window.getContentComponent()))rack->retire();if(auto* content=dynamic_cast<PluginPanel*>(window.getContentComponent()))content->retire();if(auto* content=dynamic_cast<FxPanel*>(window.getContentComponent()))content->retireSpace();}
 void Desktop::refreshInsertEditors(){
     app.engine()->set_profiling(false);app.close_plugin_editors();
     for(auto& window:windows){if(static_cast<bool>(window->getProperties()["mrs-midi-clip"]))continue;
         // ARA sessions own their processors independently of the insert host.
         // Rebuilding ordinary inserts must not retire their editor/Space bridge.
         // Project replacement and explicit close still use closeEditors().
-        if(window->getProperties().contains("mrs-ara-source"))continue;
+        if(window->getProperties().contains("mrs-ara-source")||
+           window->getProperties().contains("mrs-rack-editor"))continue;
         if(auto* content=dynamic_cast<FxPanel*>(window->getContentComponent());window->isVisible()&&content&&content->compatible()){content->cancel();content->sync();continue;}
         retirePluginWindow(*window);window->setVisible(false);if(static_cast<bool>(window->getProperties()["mrs-native-editor"]))window->removeFromDesktop();
     }

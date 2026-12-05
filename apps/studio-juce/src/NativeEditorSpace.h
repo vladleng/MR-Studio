@@ -46,7 +46,9 @@ private:
         if(juce::Component::getCurrentlyModalComponent()||GetKeyState(VK_CONTROL)<0||GetKeyState(VK_SHIFT)<0||GetKeyState(VK_MENU)<0||GetKeyState(VK_LWIN)<0||GetKeyState(VK_RWIN)<0)return false;
         const auto focus=GetFocus();if(focus!=root&&!IsChild(root,focus)&&!(scope&&ownFocus&&focus==peerRoot))return false;
         if(auto* c=focused;c&&(c==&window||window.isParentOf(c)))
-            for(;c;c=c->getParentComponent())if(dynamic_cast<juce::TextEditor*>(c)||dynamic_cast<juce::ComboBox*>(c))return false;
+            for(;c;c=c->getParentComponent())
+                if(dynamic_cast<juce::TextEditor*>(c)||dynamic_cast<juce::ComboBox*>(c)||
+                   dynamic_cast<juce::Button*>(c))return false;
         if(textFocus(focus))return false;
         toggle();held=true;return true;
     }

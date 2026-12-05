@@ -416,13 +416,28 @@ public:
     // it to the device callback at the next block boundary.
     std::shared_ptr<processing::PreparedGraph> prepare_insert_graph(
         std::optional<Id>,const std::vector<NativeInsert>&,bool explicitParameters=false);
-    bool stage_insert_graphs_live(
-        const std::vector<std::pair<std::optional<Id>,std::shared_ptr<processing::PreparedGraph>>>&);
+    // Live can prepare a saved instrument before its mixer track exists.
+    std::shared_ptr<processing::PreparedGraph> prepare_live_instrument_graph(
+        const std::vector<NativeInsert>&,bool explicitParameters);
+    std::optional<processing::ProcessConfig> live_instrument_graph_config() const;
+    std::uint64_t audio_device_generation() const { return audio_device_generation_; }
+    struct LiveInsertGraphRequest {
+        std::optional<Id> track;
+        std::shared_ptr<processing::PreparedGraph> graph;
+        // A pooled instrument needs a matching runtime model for capture and
+        // subsequent Playback installs. Legacy insert handoffs stay transient.
+        const std::vector<NativeInsert>* instrument_inserts{};
+        float instrument_gain{1.f};
+        bool instrument_bypass{};
+    };
+    bool stage_insert_graphs_live(const std::vector<LiveInsertGraphRequest>&);
     enum class LiveInsertSwitchState {none,pending,applied,failed};
     LiveInsertSwitchState live_insert_switch_state() const;
     void poll_live_insert_switch();
     void cancel_live_insert_switch();
     std::uint64_t insert_runtime_identity(std::optional<Id>) const;
+    void set_live_instrument_output(const Id&,float,bool bypass);
+    std::shared_ptr<processing::PreparedGraph> live_instrument_graph(const Id&) const;
     std::uint64_t insert_generation() const {return insert_generation_;}
     std::uint64_t plugin_edit_revision() const {return plugin_edit_revision_;}
     std::uint64_t processing_recovery_count() const {return processing_recovery_count_;}
@@ -539,9 +554,11 @@ private:
     // #375: one prepared channel-graph handoff in flight; audio adopts it at a block boundary.
     struct PendingLiveInsertSwitch {
         std::map<std::string,std::shared_ptr<processing::PreparedGraph>> graphs;
+        std::map<std::string,std::vector<NativeInsert>> instrument_inserts;
         std::shared_ptr<audio::AudioEngine::PreparedInsertSwitch> transition;
     };
     PendingLiveInsertSwitch pending_live_insert_switch_;
+    bool acknowledge_live_insert_switch();
     bool live_insert_switch_failed_{};
     bool live_insert_switch_applied_{};
     void publish_inserts();
@@ -650,6 +667,7 @@ private:
     // Runtime source aliases preserve ProjectStore Undo while archives use Media/... paths.
     std::map<std::string,std::filesystem::path> owned_media_;
     std::optional<audio::DeviceConfig> device_config_;
+    std::uint64_t audio_device_generation_{};
     std::vector<int> default_inputs_;
     std::optional<audio::DeviceInfo> device_info_;
     void validate_hardware(const Project&, const audio::DeviceConfig&) const;

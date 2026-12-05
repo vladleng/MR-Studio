@@ -48,6 +48,10 @@ struct PreparedGraph::Impl {
     std::array<TimingCounter,max_nodes> timings;
     std::map<std::string,std::vector<ParameterValue>> last_parameters;
     ProcessConfig config;
+    // A negative value represents bypass, distinct from an enabled instrument at zero gain.
+    std::atomic<float> instrument_output{1.f};
+    float previous_instrument_gain{1.f};
+    bool previous_instrument_bypass{};
     LatencyReport report;
     std::vector<Node> nodes;
     std::vector<std::size_t> order, outputs;
@@ -337,6 +341,31 @@ std::uint64_t PreparedGraph::reverb_tail_frames(const Id& id) const{
     return reverb->tail_frames();
 }
 void PreparedGraph::panic() noexcept { impl_->panic_requested = true; }
+void PreparedGraph::set_instrument_output(float gain,bool bypass) noexcept {
+    static_assert(std::atomic<float>::is_always_lock_free);
+    impl_->instrument_output.store(bypass?-1.f:gain,std::memory_order_relaxed);
+}
+void PreparedGraph::adopt_instrument_output(float gain,bool bypass) noexcept {
+    set_instrument_output(gain,bypass);
+    impl_->previous_instrument_gain=bypass?0.f:gain;
+}
+void PreparedGraph::release_instrument_notes() noexcept {
+    auto& graph=*impl_;
+    if(!graph.config.instrument||graph.nodes.empty())return;
+    auto& instrument=graph.nodes.front();
+    instrument.processor->reset();
+    MidiBuffer release;
+    for(std::uint8_t channel=0;channel<16;++channel) {
+        (void)release.push({0,MidiKind::cc,channel,64,0});
+        (void)release.push({0,MidiKind::cc,channel,66,0});
+        (void)release.push({0,MidiKind::cc,channel,123,0});
+    }
+    MidiBuffer discarded;
+    std::fill_n(instrument.audio.data(),graph.config.channels,0.f);
+    instrument.processor->process({{instrument.audio.data(),graph.config.channels},1,
+        graph.config.channels,release.view(),{},discarded});
+}
+
 void PreparedGraph::reset_anticipation() noexcept {
     for(auto& node:impl_->nodes){node.processor->reset_anticipation();node.bypass_delay.reset();for(auto& edge:node.inputs)edge.delay.reset();}
     for(auto& delay:impl_->output_delays)delay.reset();
@@ -345,6 +374,10 @@ void PreparedGraph::process(float* audio, std::uint32_t frames,Sample position,b
     auto& p = *impl_;
     const bool profiling=p.profiling.load(std::memory_order_relaxed);
     if (!audio || !frames || frames > p.config.max_block) { ++p.invalid; return; }
+    const auto instrumentOutput=p.instrument_output.load(std::memory_order_relaxed);
+    const bool instrumentBypassed=p.config.instrument&&instrumentOutput<0.f;
+    if(instrumentBypassed&&!p.previous_instrument_bypass)release_instrument_notes();
+    p.previous_instrument_bypass=instrumentBypassed;
     for (auto& node : p.nodes) { node.midi.clear(); node.output.clear(); node.parameter_count = 0; }
     bool incoming_valid=live_midi.size()<=event_capacity;
     for(const auto& event:live_midi.first(std::min(live_midi.size(),event_capacity)))if(event.offset>=frames||event.channel>15||event.data1>127||event.data2>127||static_cast<int>(event.kind)<0||event.kind>MidiKind::poly_pressure)incoming_valid=false;
@@ -353,6 +386,7 @@ void PreparedGraph::process(float* audio, std::uint32_t frames,Sample position,b
     // Bound the drain even if producer keeps writing.
     for (int i = 0; i < 1023 && p.midi_queue.pop(midi); ++i) {
         if (midi.event.offset >= frames) { ++p.invalid; p.panic_requested = true; continue; }
+        if(instrumentBypassed&&midi.node==0)continue;
         if (!p.nodes[midi.node].midi.push(midi.event)) { ++p.dropped_midi; p.panic_requested = true; }
     }
     if (p.panic_requested.exchange(false)) {
@@ -369,7 +403,7 @@ void PreparedGraph::process(float* audio, std::uint32_t frames,Sample position,b
     }
     // New timeline/chased notes belong AFTER a pending Seek/Stop reset.
     // Queued old graph MIDI is still cleared by panic above.
-    if(incoming_valid&&p.config.instrument&&!p.nodes.empty())for(const auto& event:live_midi)if(!p.nodes.front().midi.push(event)){++p.dropped_midi;p.panic_requested=true;p.nodes.front().midi.clear();break;}
+    if(incoming_valid&&p.config.instrument&&!instrumentBypassed&&!p.nodes.empty())for(const auto& event:live_midi)if(!p.nodes.front().midi.push(event)){++p.dropped_midi;p.panic_requested=true;p.nodes.front().midi.clear();break;}
     ParamCommand param;
     for (int i = 0; i < 1023 && p.parameter_queue.pop(param); ++i) {
         auto& node = p.nodes[param.node];
@@ -405,6 +439,18 @@ void PreparedGraph::process(float* audio, std::uint32_t frames,Sample position,b
             node.processor->process({{node.audio.data(),count},frames,p.config.channels,
                 node.midi.view(),{node.parameters.data(),node.parameter_count},node.output,position,playing,tempo,quarter,meter});
             if(profiling)p.timings[index].record(elapsed_ns(start),frames);
+        }
+        if(p.config.instrument&&index==0) {
+            const auto target=instrumentBypassed?0.f:instrumentOutput;
+            const auto previous=p.previous_instrument_gain;
+            if(target!=1.f||previous!=1.f) {
+                for(std::uint32_t frame=0;frame<frames;++frame) {
+                    const auto gain=previous+(target-previous)*static_cast<float>(frame+1)/static_cast<float>(frames);
+                    for(std::uint32_t channel=0;channel<p.config.channels;++channel)
+                        node.audio[static_cast<std::size_t>(frame)*p.config.channels+channel]*=gain;
+                }
+            }
+            p.previous_instrument_gain=target;
         }
         // Sanitize each node before its output feeds other nodes.
         for (std::size_t i = 0; i < count; ++i) if (!std::isfinite(node.audio[i])) node.audio[i] = 0;

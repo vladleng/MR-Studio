@@ -1104,6 +1104,15 @@ std::uint64_t Application::insert_runtime_identity(std::optional<Id> track) cons
     const auto at=insert_runtime_.find(track?track->value:std::string{});
     return at==insert_runtime_.end()||!at->second.graph?0:at->second.graph->instance_identity();
 }
+std::shared_ptr<processing::PreparedGraph> Application::live_instrument_graph(const Id& track) const {
+    const auto at=insert_runtime_.find(track.value);
+    if(at!=insert_runtime_.end()&&at->second.graph&&at->second.graph->config().instrument)return at->second.graph;
+    return {};
+}
+void Application::set_live_instrument_output(const Id& track,float gain,bool bypass) {
+    require(std::isfinite(gain)&&gain>=0.f&&gain<=16.f,"Invalid Live instrument output gain");
+    if(const auto graph=live_instrument_graph(track))graph->set_instrument_output(gain,bypass);
+}
 std::vector<NativeInsert> Application::insert_parameter_settings(std::optional<Id> track) const {
     const auto project=services_.projects->state().project;
     std::vector<NativeInsert> settings;
@@ -1182,6 +1191,28 @@ bool Application::apply_insert_parameters_live(std::optional<Id> track,const std
                 "Prepared Sub-patch slot/order/class differs from its model");
     return runtime->second.graph->enqueue_parameters(desired,true);
 }
+namespace {
+std::shared_ptr<processing::PreparedGraph> prepare_insert_chain(
+    const std::vector<NativeInsert>& inserts,processing::ProcessConfig config,bool explicitParameters,
+    bool requireInstrument=false) {
+    if(inserts.empty())return {};
+    auto saved=std::make_shared<const processing::GraphState>(processing::insert_graph(inserts));
+#ifdef MRS_HAS_VST3
+    processing::ProcessorFactory factory=processing::hosted_factory;
+    if(requireInstrument) {
+        const auto first=saved->nodes.front().id;
+        factory=[first](const processing::NodeState& node) {
+            return node.id==first ? processing::vst3_instrument_factory(node) : processing::hosted_factory(node);
+        };
+    }
+#else
+    require(!requireInstrument,"VST3 hosting is unavailable");
+    processing::ProcessorFactory factory=processing::native_factory;
+#endif
+    return std::make_shared<processing::PreparedGraph>(
+        processing::GraphSnapshot{saved,0,false,false},config,std::move(factory),explicitParameters);
+}
+}
 std::shared_ptr<processing::PreparedGraph> Application::prepare_insert_graph(
     std::optional<Id> track,const std::vector<NativeInsert>& inserts,bool explicitParameters) {
     require(device_&&device_config_,"Connect audio before preparing a Live Patch");
@@ -1190,36 +1221,50 @@ std::shared_ptr<processing::PreparedGraph> Application::prepare_insert_graph(
     const auto block=device_config_->buffer_frames;
     const bool instrument=track&&std::any_of(project->tracks.begin(),project->tracks.end(),
         [&](const auto& row){return row.id==*track&&row.kind==TrackKind::instrument;});
-    if(inserts.empty())return {};
-    auto saved=std::make_shared<const processing::GraphState>(processing::insert_graph(inserts));
-    return std::make_shared<processing::PreparedGraph>(
-        processing::GraphSnapshot{saved,0,false,false},
-        processing::ProcessConfig{project->sample_rate,channels,block,block,instrument}
-#ifdef MRS_HAS_VST3
-        ,processing::hosted_factory
-#else
-        ,processing::native_factory
-#endif
-        ,explicitParameters
-    );
+    return prepare_insert_chain(inserts,{project->sample_rate,channels,block,block,instrument},explicitParameters);
+}
+std::optional<processing::ProcessConfig> Application::live_instrument_graph_config() const {
+    if(!device_config_||audio_name_=="Offline clock (no sound)")return {};
+    const auto& config=*device_config_;
+    return processing::ProcessConfig{config.sample_rate,
+        static_cast<std::uint32_t>(config.outputs.size()),config.buffer_frames,config.buffer_frames,true};
+}
+std::shared_ptr<processing::PreparedGraph> Application::prepare_live_instrument_graph(
+    const std::vector<NativeInsert>& inserts,bool explicitParameters) {
+    const auto config=live_instrument_graph_config();
+    require(config.has_value(),"Connect audio before preparing a Live instrument");
+    require(!inserts.empty()&&inserts.front().kind==InsertKind::vst3,
+            "The first Live instrument slot requires a VST3 instrument");
+    return prepare_insert_chain(inserts,*config,explicitParameters,true);
 }
 bool Application::stage_insert_graphs_live(
-    const std::vector<std::pair<std::optional<Id>,std::shared_ptr<processing::PreparedGraph>>>& requests) {
+    const std::vector<LiveInsertGraphRequest>& requests) {
     require(!recording(),"Stop recording before changing a Live channel chain");
     audio::RealtimeState head;
-    if(!engine_->try_state(head)||head.playback!=PlaybackState::playing)return false;
+    if(!engine_->try_state(head)||head.count_remaining||!audio_running())return false;
     require(requests.size()<=8,"Too many channel graphs in one Live switch");
     if(pending_live_insert_switch_.transition)return false;
     live_insert_switch_failed_=false;
     live_insert_switch_applied_=false;
     PendingLiveInsertSwitch pending;
     std::vector<audio::AudioEngine::InsertGraphChange> changes;
-    for(const auto& [track,graph]:requests) {
+    for(const auto& [track,graph,inserts,gain,bypass]:requests) {
         require(track.has_value(),"Live channel graph switch requires a channel");
         const auto mixer=std::find(mixer_tracks_.begin(),mixer_tracks_.end(),*track);
         require(mixer!=mixer_tracks_.end(),"Live channel is not prepared in the mixer");
         require(pending.graphs.emplace(track->value,graph).second,"Duplicate Live channel in one switch");
-        changes.push_back({static_cast<std::size_t>(mixer-mixer_tracks_.begin()),graph});
+        if(inserts) {
+            require(workspace_==Workspace::live&&path_.empty()&&graph&&graph->config().instrument,
+                    "Pooled insert switch requires a Live instrument");
+            const auto project=services_.projects->state().project;
+            const auto target=std::find_if(project->tracks.begin(),project->tracks.end(),
+                                          [&](const auto& row){return row.id==*track;});
+            require(target!=project->tracks.end()&&target->kind==TrackKind::instrument,
+                    "Pooled insert switch requires an active instrument channel");
+            require(std::isfinite(gain)&&gain>=0.f&&gain<=16.f,"Invalid Live instrument output gain");
+            pending.instrument_inserts.emplace(track->value,*inserts);
+        } else if(head.playback!=PlaybackState::playing)return false;
+        changes.push_back({static_cast<std::size_t>(mixer-mixer_tracks_.begin()),graph,inserts!=nullptr,gain,bypass});
     }
     auto transition=engine_->prepare_insert_switch(std::move(changes));
     if(!engine_->stage_insert_switch(transition))return false;
@@ -1239,26 +1284,43 @@ Application::LiveInsertSwitchState Application::live_insert_switch_state() const
     if(live_insert_switch_applied_)return LiveInsertSwitchState::applied;
     return LiveInsertSwitchState::none;
 }
+bool Application::acknowledge_live_insert_switch() {
+    auto& pending=pending_live_insert_switch_;
+    if(!engine_->acknowledge_insert_switch(pending.transition))return false;
+    for(auto& [key,graph]:pending.graphs)
+        if(auto runtime=insert_runtime_.find(key);runtime!=insert_runtime_.end()) {
+            runtime->second.graph=std::move(graph);
+            runtime->second.pending.reset();
+            runtime->second.settings_failed=false;
+        }
+    ++insert_generation_;
+    if(!pending.instrument_inserts.empty()) {
+        class InstrumentProjection final:public ICommand {
+            const std::map<std::string,std::vector<NativeInsert>>& inserts_;
+        public:
+            explicit InstrumentProjection(const std::map<std::string,std::vector<NativeInsert>>& inserts):inserts_(inserts){}
+            std::string_view name()const override{return "Project Live instrument sound";}
+            void apply(Project& project)const override {
+                for(auto& track:project.tracks)
+                    if(auto at=inserts_.find(track.id.value);at!=inserts_.end())track.inserts=at->second;
+            }
+        } command{pending.instrument_inserts};
+        if(auto transaction=services_.projects->prepare_projection(&command)) {
+            transaction->commit();
+            transaction->finish();
+        }
+    }
+    return true;
+}
 void Application::cancel_live_insert_switch() {
     if(pending_live_insert_switch_.transition) {
         const auto phase=engine_->insert_switch_phase(pending_live_insert_switch_.transition);
         if(phase==audio::AudioEngine::TransitionPhase::adopted) {
-            // The callback already swapped the chain; publish its metadata
-            // instead of leaving the control view on the previous graph.
-            if(engine_->acknowledge_insert_switch(pending_live_insert_switch_.transition)) {
-                for(auto& [key,graph]:pending_live_insert_switch_.graphs)
-                    if(auto runtime=insert_runtime_.find(key);runtime!=insert_runtime_.end()) {
-                        runtime->second.graph=std::move(graph);
-                        runtime->second.pending.reset();
-                        runtime->second.settings_failed=false;
-                    }
-                ++insert_generation_;
-            }
+            // The device has already made the change. Publish the exact sound
+            // before a stopped Playback install borrows its model and graph.
+            (void)acknowledge_live_insert_switch();
         } else if(!engine_->cancel_insert_switch(pending_live_insert_switch_.transition)) {
-            // The callback acquired the transition; keep ownership until the
-            // next poll observes adopted/cancelled. Releasing here would free
-            // memory the audio thread is still reading.
-            return;
+            return; // callback acquired it; ownership remains until poll
         }
     }
     pending_live_insert_switch_={};
@@ -1268,28 +1330,11 @@ void Application::cancel_live_insert_switch() {
 void Application::poll_live_insert_switch() {
     if(!pending_live_insert_switch_.transition)return;
     const auto phase=engine_->insert_switch_phase(pending_live_insert_switch_.transition);
-    if(phase==audio::AudioEngine::TransitionPhase::cancelled) {
-        pending_live_insert_switch_={};
-        live_insert_switch_failed_=true;
-        return;
-    }
-    if(phase!=audio::AudioEngine::TransitionPhase::adopted)return;
-    if(!engine_->acknowledge_insert_switch(pending_live_insert_switch_.transition)) {
-        pending_live_insert_switch_={};
-        live_insert_switch_failed_=true;
-        return;
-    }
-    for(auto& [key,graph]:pending_live_insert_switch_.graphs) {
-        if(auto runtime=insert_runtime_.find(key);runtime!=insert_runtime_.end()) {
-            runtime->second.graph=std::move(graph);
-            runtime->second.pending.reset();
-            runtime->second.settings_failed=false;
-        }
-    }
-    ++insert_generation_;
+    if(phase!=audio::AudioEngine::TransitionPhase::cancelled&&phase!=audio::AudioEngine::TransitionPhase::adopted)return;
+    const bool applied=phase==audio::AudioEngine::TransitionPhase::adopted&&acknowledge_live_insert_switch();
     pending_live_insert_switch_={};
-    live_insert_switch_failed_=false;
-    live_insert_switch_applied_=true;
+    live_insert_switch_failed_=!applied;
+    live_insert_switch_applied_=applied;
 }
 void Application::apply_insert_settings(std::optional<Id> track,const std::vector<NativeInsert>& effects) {
     require_not_recording();
@@ -1402,6 +1447,7 @@ void Application::install_playback(Project candidate,
     require(workspace_==Workspace::live&&path_.empty(),"Playback handoff requires a Live runtime");
     require_not_recording();
     cancel_live_insert_switch();
+    require(!pending_live_insert_switch_.transition,"Finish the pending instrument switch first");
     if(!live_tracks.empty())
         require(device_ && device_config_ && audio_name_!="Offline clock (no sound)" &&
                 audio_name_!="Disconnected" && audio_running(),
@@ -1843,6 +1889,8 @@ void Application::update_live_channels(const std::vector<Id>& owned,std::vector<
     require(device_ && device_config_ && audio_running() && audio_name_!="Offline clock (no sound)",
             "Connect the intended audio device before activating a Live channel");
     require(cancel_staged_playback(),"Finish the pending Playback transition first");
+    cancel_live_insert_switch();
+    require(!pending_live_insert_switch_.transition,"Finish the pending instrument switch first");
     require(channels.size()<=64,"Live supports at most 64 input channels");
     const auto before=services_.projects->state().project;
     auto candidate=*before;
@@ -3678,6 +3726,7 @@ void Application::connect(std::unique_ptr<audio::IAudioDevice> device, audio::De
 }
 void Application::disconnect() {
     require_not_recording();
+    ++audio_device_generation_;
     midi_inputs_.reset();midi_route_revision_=~std::uint64_t{};instrument_errors_.clear();
     if (device_) { device_->close(); device_.reset(); }
     external_midi_->panic();if(midi_outputs_)midi_outputs_->routes({});
