@@ -4026,7 +4026,7 @@ void exportAudioSmoke(){
         const auto other=live::addChannel(state,"Playback","Second Playback");
         live::put(live::require(state,"channels",other),"playbackIndependent",true);
         const auto otherBass=live::addPlaybackStemChannel(state,other,"Bass");
-        live::addItem(state,"Planned Item");
+        const auto plannedItem=live::addItem(state,"Planned Item");
         const auto show=live::writeManagedShowCopy(assignmentShow,temp.root.getChildFile("Assignment.mrlive"));
         const auto digest=mrs::sha256_file(live::mediaFsPath(show));
         // Older Show stems can inherit the primary group without an explicit
@@ -4058,9 +4058,10 @@ void exportAudioSmoke(){
         stems->checkAssignments.onClick();
         check(stems->assignmentStatus.getText().contains("Assign every stem"),"#508 missing assignment explained");
         stems->stemRows.front().destination->setSelectedId(stems->channelIds.indexOf(bass)+1,juce::sendNotificationSync);
+        stems->name.setText("Assigned Item",false);stems->updateRange();
         stems->checkAssignments.onClick();
         check(stems->selectedAssignments().front().channel==bass&&stems->assignmentStatus.getText().contains("no conflicts")&&
-              !stems->start.isEnabled(),"#508 valid assignment is keyed by channel ID; publication stays gated");
+              stems->start.isEnabled(),"#508 a valid assignment by channel ID enables export");
         const std::vector<live::StudioStemAssignment> conflict{{twoIds[0],bass},{twoIds[1],bass}};
         rejected=false;
         try{live::validateStudioAssignments(state,first,twoIds,conflict);}catch(const std::exception&){rejected=true;}
@@ -4103,9 +4104,104 @@ void exportAudioSmoke(){
               "#508 Portable Item has no Show assignment UI");
         check(mrs::sha256_file(live::mediaFsPath(show))==renamedDigest,
               "#508 selection does not write Show");
+        const auto renderAssigned=[&]{
+            check(stems->start.isEnabled(),"#508 assigned export enabled");
+            stems->start.onClick();
+            if(!stems->busy)throw std::runtime_error("#508 assigned worker did not start: "+stems->detail.getText().toStdString());
+            const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(15);
+            while(stems->busy&&std::chrono::steady_clock::now()<deadline) {
+                stems->timerCallback();
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            if(stems->busy||!stems->finished||d.app.export_active())
+                throw std::runtime_error("#508 assigned export failed: "+stems->detail.getText().toStdString());
+        };
+        const auto chooseChannel=[&](const juce::String& group,const juce::String& channel){
+            stems->playbackGroup.setSelectedId(stems->playbackIds.indexOf(group)+1,juce::sendNotificationSync);
+            stems->stemRows.front().destination->setSelectedId(stems->channelIds.indexOf(channel)+1,juce::sendNotificationSync);
+        };
+        stems->liveDestination.setSelectedId(1,juce::sendNotificationSync);
+        chooseChannel(other,otherBass);
+        renderAssigned();
+        const auto afterNew=LiveDocument::read(show);
+        const auto newId=afterNew.interfaceState["items"][1]["id"].toString();
+        const auto newRows=live::playbackRows(afterNew.interfaceState,newId);
+        check(newRows.size()==1&&live::playbackChannelId(afterNew.interfaceState,newRows.front())==otherBass&&
+              live::sameShowValue(afterNew.interfaceState["channels"],unsaved.interfaceState["channels"])&&
+              live::sameShowValue(afterNew.interfaceState["items"][0],unsaved.interfaceState["items"][0]),
+              "#508 New Item uses assigned channel and keeps other Item and Show channels");
+        stems->liveDestination.setSelectedId(3,juce::sendNotificationSync);
+        stems->updateItem.setSelectedId(stems->updateIds.indexOf(plannedItem)+1,juce::sendNotificationSync);
+        check(stems->transferTiming.getToggleState(),"#508 first assigned fill defaults Timing / Length on");
+        chooseChannel(first,bass);
+        renderAssigned();
+        auto afterFill=LiveDocument::read(show);
+        auto& filled=afterFill.interfaceState;
+        const auto fill=live::playbackRows(filled,plannedItem);
+        check(fill.size()==1&&live::playbackChannelId(filled,fill.front())==bass&&
+              live::sameShowValue(filled["setlists"],afterNew.interfaceState["setlists"]),
+              "#508 assigned first fill keeps Item identity and Setlist");
+        live::put(live::map(live::require(filled,"items",plannedItem),"playbackGroupGains"),first,-4.);
+        auto oldExport=fill.front();
+        live::put(oldExport,"gain",-7.);
+        const auto manual=fill.front()["file"].toString();
+        const auto manualSlot=live::addPlaybackStemChannel(filled,first,"Manual mix");
+        live::bindPlaybackSource(filled,plannedItem,manualSlot,manual,false);
+        // Keep the manual binding and move the old marked export to a third lane.
+        const auto movedSlot=live::addPlaybackStemChannel(filled,first,"Moved stem");
+        live::movePlaybackLane(filled,plannedItem,{},movedSlot);
+        auto emptyBass=live::channelItemTrack(filled,plannedItem,bass);
+        live::put(emptyBass,"playbackGain",-9.);
+        afterFill.write(show);
+        const auto beforeReplacement=mrs::sha256_file(live::mediaFsPath(show));
+        const live::StudioPlaybackAssignment collision{first,{{twoIds[0],manualSlot}}};
+        const live::StudioPlaybackAssignment missing{first,{{twoIds[0],bass},{twoIds[1],drums}}};
+        const auto incomplete=temp.root.getChildFile("incomplete-assigned");
+        const std::vector<float> silence(2*96000,0.f);
+        check(mrs::audio::export_stem_wavs24(live::mediaFsPath(incomplete),48000,96000,1,
+            [&](const mrs::audio::OfflineStemRenderCallbacks& sink){
+                sink.write_stem(0,silence);
+                return mrs::audio::OfflineRenderResult{true,96000,0.f};
+            }).completed,"#508 create distinct WAV for rollback");
+        const auto mediaDirectory=show.getParentDirectory().getChildFile("Media");
+        const auto mediaBefore=mediaDirectory.findChildFiles(juce::File::findFiles,true,"*.wav");
+        {
+            live::StudioShowExportTarget destination(show);
+            rejected=false;
+            try{(void)destination.publishUpdate(twoTracks,0,96000,plannedItem,stems->selectedTracks(),
+                stemFile.getParentDirectory(),{},false,false,false,&collision);}
+            catch(const std::exception&){rejected=true;}
+            check(rejected,"#508 manual WAV destination is protected");
+            rejected=false;
+            try{(void)destination.publishUpdate(twoTracks,0,96000,plannedItem,twoIds,incomplete,
+                {},false,false,false,&missing);}
+            catch(const std::exception&){rejected=true;}
+            const auto mediaAfter=mediaDirectory.findChildFiles(juce::File::findFiles,true,"*.wav");
+            check(rejected&&mrs::sha256_file(live::mediaFsPath(show))==beforeReplacement&&mediaBefore==mediaAfter,
+                  "#508 failed assigned replacement leaves previous Show and Media intact");
+        }
+        auto renamed=*d.project();
+        renamed.tracks.front().id=mrs::Id{"recreated-studio-source"};
+        renamed.tracks.front().name="Recreated Studio source";
+        const std::vector<mrs::Id> renamedIds{renamed.tracks.front().id};
+        const live::StudioPlaybackAssignment backToBass{first,{{renamedIds.front(),bass}}};
+        {
+            live::StudioShowExportTarget destination(show);
+            check(destination.publishUpdate(renamed,0,96000,plannedItem,renamedIds,stemFile.getParentDirectory(),
+                {},false,false,false,&backToBass).has_value(),"#508 replacement after Studio track recreation");
+        }
+        const auto replaced=LiveDocument::read(show);
+        const auto& saved=replaced.interfaceState;
+        const auto replacementRows=live::playbackRows(saved,plannedItem);
+        const auto bassRow=live::playbackStem(saved,plannedItem,live::playbackStemForChannel(saved,plannedItem,bass));
+        check(replacementRows.size()==2&&!live::playbackChannelHasSource(saved,plannedItem,movedSlot)&&
+              bassRow["gain"]==juce::var(-9.)&&bassRow["exportedStemId"].toString()=="recreated-studio-source"&&
+              live::channelItemTrack(saved,plannedItem,movedSlot)["playbackGain"]==juce::var(-7.)&&
+              live::itemPlaybackGain(saved,plannedItem,first)==-4.&&juce::File(manual).existsAsFile(),
+              "#508 replacement removes the moved export and retains manual audio and channel levels after reopening");
     }
-    // Checkpoint 2 intentionally gates the old name-based Multitrack UI.
-    // Keep its publisher regression fixtures below for the later integration.
+    // Keep regression fixtures for the pre-assignment publisher. The dialog
+    // requires an explicit destination and cannot enter that legacy path.
     stems->liveDestination.setSelectedId(1,juce::sendNotificationSync);
     stems->showFile=rollbackShow.getFullPathName();
     stems->folder.setText(stems->showFile,false);
@@ -4251,7 +4347,7 @@ void exportAudioSmoke(){
         const auto index=stems->updateIds.indexOf(id);
         check(index>=0,"#508 planned target available");
         stems->updateItem.setSelectedId(index+1,juce::sendNotificationSync);
-        check(stems->selectedUpdateId()==id&&stems->start.isEnabled()==stems->stereoMixMode(),"#508 explicit target selection; Multitrack remains gated at checkpoint 2");
+        check(stems->selectedUpdateId()==id&&stems->start.isEnabled()==stems->stereoMixMode(),"#508 explicit target selection; Multitrack requires a channel map");
     };
     choosePlanned(plannedStems);
     check(stems->transferTiming.getToggleState()&&!stems->transferSections.getToggleState()&&
