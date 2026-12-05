@@ -33,7 +33,7 @@ struct PreparedGraph::Impl {
     const std::uint64_t identity{nextInstanceIdentity.fetch_add(1)};
     struct Edge { std::optional<std::size_t> from; float gain; CompensationDelay delay; };
     struct Node {
-        std::unique_ptr<IProcessor> processor;
+        std::shared_ptr<IProcessor> processor;
         std::vector<ParameterInfo> infos;
         std::vector<float> audio;
         std::vector<Edge> inputs;
@@ -48,6 +48,11 @@ struct PreparedGraph::Impl {
     std::array<TimingCounter,max_nodes> timings;
     std::map<std::string,std::vector<ParameterValue>> last_parameters;
     ProcessConfig config;
+    std::shared_ptr<PreparedGraph> instrument_source;
+    std::atomic<bool> instrument_lent{}, borrowed_render_used{};
+    ~Impl() {
+        if(instrument_source)instrument_source->impl_->instrument_lent.store(false);
+    }
     // A negative value represents bypass, distinct from an enabled instrument at zero gain.
     std::atomic<float> instrument_output{1.f};
     float previous_instrument_gain{1.f};
@@ -69,10 +74,12 @@ struct PreparedGraph::Impl {
 #ifdef _MSC_VER
 #pragma warning(pop)
 #endif
-PreparedGraph::PreparedGraph(GraphSnapshot snapshot, ProcessConfig config, ProcessorFactory factory,bool explicit_parameters)
+PreparedGraph::PreparedGraph(GraphSnapshot snapshot, ProcessConfig config, ProcessorFactory factory,bool explicit_parameters,
+                             std::shared_ptr<PreparedGraph> instrument_source)
     : impl_(std::make_unique<Impl>()) {
     if (!snapshot.graph || !factory || config.sample_rate < 8000 || config.sample_rate > 768000 ||
-        !config.channels || config.channels > 64 || !config.max_block || config.max_block > 65536)
+        !config.channels || config.channels > 64 || !config.max_block || config.max_block > 65536 ||
+        (config.freeze_instrument&&!instrument_source))
         throw std::invalid_argument("invalid processor preparation");
     snapshot.graph->validate();
     const auto& state = *snapshot.graph;
@@ -80,18 +87,38 @@ PreparedGraph::PreparedGraph(GraphSnapshot snapshot, ProcessConfig config, Proce
     if (samples * sizeof(float) * state.nodes.size() > 128 * 1024 * 1024)
         throw std::invalid_argument("processor graph scratch budget exceeded");
     auto& p = *impl_; p.snapshot = std::move(snapshot); p.config = config;
+    if(instrument_source) {
+        const auto& source=*instrument_source->impl_;
+        const auto& from=source.snapshot.graph->nodes;
+        if(!config.offline||!config.instrument||explicit_parameters||!source.config.instrument||source.config.offline||
+           config.sample_rate!=source.config.sample_rate||config.channels!=2||source.config.channels<2||
+           from.empty()||state.nodes.empty()||source.order.empty()||source.order.front()!=0||
+           from.front().format!=ProcessorFormat::vst3||state.nodes.front().format!=ProcessorFormat::vst3||
+           from.front().id!=state.nodes.front().id||from.front().processor_id!=state.nodes.front().processor_id||
+           from.front().plugin.class_id!=state.nodes.front().plugin.class_id||
+           !source.nodes.front().processor->can_borrow_instrument(config.freeze_instrument))
+            throw std::invalid_argument("The loaded VST3 instrument cannot be rendered with its current audio layout");
+        if(instrument_source->impl_->instrument_lent.exchange(true))
+            throw std::logic_error("The VST3 instrument is already reserved for rendering");
+        p.instrument_source=std::move(instrument_source);
+        p.config.max_block=std::min(config.max_block,source.config.max_block);
+    }
     p.nodes.resize(state.nodes.size());
     for (std::size_t i = 0; i < state.nodes.size(); ++i) p.index.emplace(state.nodes[i].id.value,i);
     for (std::size_t i = 0; i < state.nodes.size(); ++i) {
         auto& node = p.nodes[i]; const auto& saved = state.nodes[i];
         node.bypass = saved.bypass;
         p.last_parameters[saved.id.value]=saved.parameters;
+        if(i==0&&p.instrument_source) {
+            node.processor=p.instrument_source->impl_->nodes.front().processor;
+            node.infos=node.processor->parameters();
+            node.audio.resize(samples);
+            continue;
+        }
         node.processor = factory(saved);
         if (!node.processor) throw std::invalid_argument("processor factory returned null");
-        // Source-only bus negotiation belongs to the instrument; effects keep the
-        // normal stereo layout of the rendered chain.
         auto node_config=config;node_config.instrument=config.instrument&&i==0;
-        node_config.freeze_instrument=config.freeze_instrument&&i==0;
+        node_config.freeze_instrument=false;
         node.processor->prepare(node_config);
         node.processor->restore(saved.plugin);
         node.infos = node.processor->parameters();
@@ -341,6 +368,17 @@ std::uint64_t PreparedGraph::reverb_tail_frames(const Id& id) const{
     return reverb->tail_frames();
 }
 void PreparedGraph::panic() noexcept { impl_->panic_requested = true; }
+bool PreparedGraph::borrows_instrument() const noexcept { return static_cast<bool>(impl_->instrument_source); }
+void PreparedGraph::begin_borrowed_instrument_render() {
+    if(!borrows_instrument()||impl_->borrowed_render_used.exchange(true))
+        throw std::logic_error("The borrowed instrument render is single-use");
+    impl_->nodes.front().processor->begin_instrument_render();
+    panic();
+}
+void PreparedGraph::end_borrowed_instrument_render() noexcept {
+    release_instrument_notes();
+    impl_->nodes.front().processor->end_instrument_render();
+}
 void PreparedGraph::set_instrument_output(float gain,bool bypass) noexcept {
     static_assert(std::atomic<float>::is_always_lock_free);
     impl_->instrument_output.store(bypass?-1.f:gain,std::memory_order_relaxed);
@@ -358,6 +396,7 @@ void PreparedGraph::release_instrument_notes() noexcept {
     for(std::uint8_t channel=0;channel<16;++channel) {
         (void)release.push({0,MidiKind::cc,channel,64,0});
         (void)release.push({0,MidiKind::cc,channel,66,0});
+        if(graph.instrument_source)(void)release.push({0,MidiKind::cc,channel,120,0});
         (void)release.push({0,MidiKind::cc,channel,123,0});
     }
     MidiBuffer discarded;
