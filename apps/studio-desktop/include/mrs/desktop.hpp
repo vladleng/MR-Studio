@@ -152,7 +152,6 @@ public:
     };
     // Prepare/finish on the control owner; join render before calling finish.
     std::shared_ptr<PreparedInstrumentFreeze> prepare_instrument_freeze(const Id&,FreezeMode=FreezeMode::instrument_only);
-    std::shared_ptr<PreparedInstrumentFreeze> make_instrument_freeze_plan(const Id&,FreezeMode);
     void finish_instrument_freeze(const std::shared_ptr<PreparedInstrumentFreeze>&,bool publish);
     // Grouping Freeze across the current track selection: every track is
     // prepared and rendered first; publish commits all of them as ONE edit.
@@ -684,6 +683,10 @@ private:
     std::vector<audio::Voice> prepare_clip_voices(const Project&,std::span<const Id>,std::uint32_t outputs,bool strict);
     void poll_clip_updates();
     std::vector<std::shared_ptr<audio::AudioEngine::PreparedTransition>> clip_updates_;
+    std::shared_ptr<processing::PreparedGraph> prepare_offline_insert_chain(
+        const std::vector<NativeInsert>& effects,const Id& track,std::uint32_t rate,
+        std::uint32_t block,bool instrument,bool freeze=false);
+    std::shared_ptr<PreparedInstrumentFreeze> make_instrument_freeze_plan(const Id&,FreezeMode);
     std::shared_ptr<PreparedMasterExport> prepare_audio_export(Sample begin,Sample end,std::span<const Id> stem_tracks);
     std::shared_ptr<PreparedMasterExport> active_export_;
     std::shared_ptr<PreparedFreezeBatch> active_freeze_batch_;

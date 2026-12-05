@@ -2821,9 +2821,8 @@ audio::StemWavExportResult Application::PreparedMasterExport::export_stem_wavs(
 void Application::finish_master_export(const std::shared_ptr<PreparedMasterExport>& plan){
     require_ai_owner();
     require(plan&&active_export_==plan,"Export plan is not active");
-    // The caller has joined the offline worker. Destroy its independently
-    // prepared plugin instances on this owner BEFORE restarting live DSP,
-    // even if an external reference to the consumed plan remains.
+    // The caller has joined the offline worker. Release instrument reservations
+    // and destroy the offline chains on this owner before restarting live DSP.
     plan->used_.store(true);
     plan->graph_=audio::RenderGraph{};
     active_export_.reset();
@@ -2952,24 +2951,7 @@ std::shared_ptr<Application::PreparedInstrumentFreeze> Application::make_instrum
         graph.monitoring=false;graph.live_midi.assign(1,false);graph.midi_monitor.assign(1,false);
         graph.master_outputs={0,1};
         if(!instrument)graph.voices=prepare_clip_voices(isolated,ids,2,true);
-        std::shared_ptr<processing::PreparedGraph> synth;
-        if(!chain.empty())synth=std::make_shared<processing::PreparedGraph>(
-            processing::GraphSnapshot{std::make_shared<const processing::GraphState>(processing::insert_graph(chain)),0,false,false},
-            processing::ProcessConfig{isolated.sample_rate,2,block,block,instrument,true,instrument}
-#ifdef MRS_HAS_VST3
-            ,processing::hosted_factory
-#endif
-        );
-        // Native reverb/cab inserts load their IR asynchronously in the live
-        // graph; the offline freeze render has to restore it the same way.
-        for(const auto& fx:chain)if(!fx.bypass&&(fx.kind==InsertKind::reverb||wav_core(fx.kind))&&!fx.reverb.first.digest.empty()){
-            try{
-                audio::restore_reverb_quiescent(*synth,fx.id,fx.reverb,
-                    wav_core(fx.kind)?cab_root_:reverb_library_->snapshot()->root);
-            }catch(const std::exception& error){
-                throw std::runtime_error("Freeze IR "+fx.reverb.name+": "+error.what());
-            }
-        }
+        auto synth=prepare_offline_insert_chain(chain,id,isolated.sample_rate,block,instrument,true);
         // Some instruments report zero or unknown while release envelopes still
         // ring out; a baked chain also adds the tails of its effects. Keep one
         // bounded release window and report residual signal without blocking Freeze.
@@ -3403,12 +3385,42 @@ void Application::commit_freeze_change(const Project& requested,const ICommand* 
         std::rethrow_exception(error);
     }
 }
+std::shared_ptr<processing::PreparedGraph> Application::prepare_offline_insert_chain(
+        const std::vector<NativeInsert>& effects,const Id& track,std::uint32_t rate,
+        std::uint32_t block,bool instrument,bool freeze) {
+    if(effects.empty())return {};
+    std::shared_ptr<processing::PreparedGraph> source;
+    if(instrument&&effects.front().kind==InsertKind::vst3) {
+        source=live_instrument_graph(track);
+        require(static_cast<bool>(source),"Load the VST3 instrument on an active audio device or Offline clock before rendering");
+    }
+    auto saved=std::make_shared<const processing::GraphState>(processing::insert_graph(effects));
+    auto prepared=std::make_shared<processing::PreparedGraph>(processing::GraphSnapshot{saved,0,false,false},
+        processing::ProcessConfig{rate,2,block,block,instrument,true,freeze&&instrument},
+#ifdef MRS_HAS_VST3
+        processing::hosted_factory,
+#else
+        processing::native_factory,
+#endif
+        false,std::move(source));
+    for(const auto& fx:effects)if(!fx.bypass&&(fx.kind==InsertKind::reverb||wav_core(fx.kind))&&!fx.reverb.first.digest.empty()){
+        try{
+            audio::restore_reverb_quiescent(*prepared,fx.id,fx.reverb,
+                wav_core(fx.kind)?cab_root_:reverb_library_->snapshot()->root);
+        }catch(const std::exception& error){
+            throw std::runtime_error("Offline IR "+fx.reverb.name+": "+error.what());
+        }
+    }
+    return prepared;
+}
 std::shared_ptr<Application::PreparedMasterExport> Application::prepare_audio_export(Sample begin,Sample end,std::span<const Id> stem_tracks) {
     require_ai_owner();
     require_not_playing();
     require(workspace_!=Workspace::live&&!performance_plan_,"Audio export is Studio-only");
     require(begin>=0&&end>begin&&end<=max_sample,"Invalid export range");
     require(!preparing_project_&&!pending_live_insert_switch_.transition&&!staged_insert_target_&&staged_insert_graphs_.empty()&&retained_insert_keys_.empty(),"Wait for pending graph changes before export");
+    poll_clip_updates();
+    require(clip_updates_.empty(),"Wait for pending clip edits before export");
     require(stretch_ready(true),"Wait for current time / pitch preparation before export");
     std::vector<std::size_t> stem_indices;
     if(!stem_tracks.empty()) {
@@ -3429,12 +3441,12 @@ std::shared_ptr<Application::PreparedMasterExport> Application::prepare_audio_ex
     require(phase!=audio::DevicePhase::error,"Recover audio device before export");
     const bool restart=phase==audio::DevicePhase::running;
     if(restart)device_->stop();
-    if(device_)engine_->quiesce();
-    // Existing device and live DSP instances are retained; no graph swap, seek,
-    // persistent model update, undo entry or device reconfiguration is needed.
+    // Keep the live graph and its device configuration in place.
     try {
+        if(device_)engine_->quiesce();
         auto project=*services_.projects->state().project;
         require(engine_->state().playback!=PlaybackState::playing,"Stop playback before export");
+        require(!engine_->state().count_remaining,"End count-in before export");
         // Retain original channel indices, routing and mute/solo state.
         // Prune only the private render snapshot, before plugin state capture,
         // WAV/ARA loading or offline processor instantiation.
@@ -3509,31 +3521,14 @@ std::shared_ptr<Application::PreparedMasterExport> Application::prepare_audio_ex
         require(std::none_of(project.ara_bindings.begin(),project.ara_bindings.end(),[](const auto& b){return !b.bypass;}),"This build cannot export active ARA processing");
 #endif
         constexpr std::uint32_t block=512;
-        const auto chain=[&](const std::vector<NativeInsert>& effects,bool instrument){
-            if(effects.empty())return std::shared_ptr<processing::PreparedGraph>{};
-            auto saved=std::make_shared<const processing::GraphState>(processing::insert_graph(effects));
-            auto prepared=std::make_shared<processing::PreparedGraph>(processing::GraphSnapshot{saved,0,false,false},
-                processing::ProcessConfig{project.sample_rate,2,block,block,instrument,true}
-#ifdef MRS_HAS_VST3
-                ,processing::hosted_factory
-#endif
-            );
-            for(const auto& fx:effects)if(!fx.bypass&&(fx.kind==InsertKind::reverb||wav_core(fx.kind))&&!fx.reverb.first.digest.empty()){
-                try{
-                    audio::restore_reverb_quiescent(*prepared,fx.id,fx.reverb,
-                        wav_core(fx.kind)?cab_root_:reverb_library_->snapshot()->root);
-                }catch(const std::exception& error){
-                    throw std::runtime_error("Offline IR "+fx.reverb.name+": "+error.what());
-                }
-            }
-            return prepared;
-        };
         for(const auto& t:project.tracks)if(t.kind!=TrackKind::midi){
-            try{graph.inserts.push_back(chain(t.inserts,t.kind==TrackKind::instrument&&!project.freeze_for(t.id)));}
-            catch(const std::exception& error){throw std::runtime_error("Offline preparation: "+t.name+": "+error.what());}
+            try{
+                graph.inserts.push_back(prepare_offline_insert_chain(t.inserts,t.id,project.sample_rate,block,
+                    t.kind==TrackKind::instrument&&!project.freeze_for(t.id)));
+            }catch(const std::exception& error){throw std::runtime_error("Offline preparation: "+t.name+": "+error.what());}
         }
         if(stem_tracks.empty()) {
-            graph.master_inserts=chain(project.master_inserts,false);
+            graph.master_inserts=prepare_offline_insert_chain(project.master_inserts,{},project.sample_rate,block,false);
             graph.processors=std::make_shared<processing::PreparedGraph>(
                 processing::GraphSnapshot{std::make_shared<const processing::GraphState>(std::move(graph_state)),0,false,false},
                 processing::ProcessConfig{project.sample_rate,2,block,block,false,true});

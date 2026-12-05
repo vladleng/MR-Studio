@@ -83,7 +83,7 @@ class Plugin final : public IProcessor, public IComponentHandler, public IPlugFr
     bool observe_output_{};
     std::array<std::array<ParamID,131>,16> midi_mapping_{};
     std::array<std::array<bool,128>,16> held_{};
-    bool reset_midi_{},has_events_{},freeze_silent_inputs_{};
+    bool reset_midi_{},has_events_{},borrowed_render_{};
     void midi_event(const MidiEvent& m) noexcept {
         const auto parameter=[&](int cc,float value){const auto id=midi_mapping_[m.channel][cc];if(id!=kNoParamId&&!input_.add(id,value,static_cast<int32>(m.offset)))reset_midi_=true;};
         if(m.kind==MidiKind::cc){
@@ -129,39 +129,15 @@ public:
     void prepare(ProcessConfig c) override{
         config_=c;const SpeakerArrangement arrangement=c.channels==1?SpeakerArr::kMono:SpeakerArr::kStereo;
         if(component_->getBusCount(kAudio,kOutput)<1||(!c.instrument&&component_->getBusCount(kAudio,kInput)<1))throw std::runtime_error("VST3 requires an audio output; generators belong on instrument tracks");
-        if(c.freeze_instrument&&(!c.instrument||!c.offline||c.channels!=2||
-           component_->getBusCount(kAudio,kOutput)<1||component_->getBusCount(kEvent,kInput)!=1))
-            throw std::runtime_error("Instrument Freeze requires a stereo VST3 instrument with one MIDI input");
         has_events_=component_->getBusCount(kEvent,kInput)>0;
         if(c.instrument&&!has_events_)throw std::runtime_error("Choose a VST3 instrument with a MIDI event input");
         // Negotiate every declared bus, including inactive sidechain/auxiliary buses.
         std::vector<SpeakerArrangement> inputs(component_->getBusCount(kAudio,kInput)),outputs(component_->getBusCount(kAudio,kOutput));
         for(auto dir:{kInput,kOutput}){auto& buses=dir==kInput?inputs:outputs;for(int32 i=0;i<static_cast<int32>(buses.size());++i){ok(processor_->getBusArrangement(dir,i,buses[i]),"cannot query audio bus layout");if(i==0)buses[i]=arrangement;}}
-        freeze_silent_inputs_=false;
-        if(c.freeze_instrument){
-            // Freeze renders the instrument alone: no other track may feed it and
-            // extra outputs are never captured. Ask for a single stereo output and
-            // no audio inputs first; a multi-out sampler owns its bus layout and
-            // refuses that, so keep the layout it already accepted live and silence
-            // every input bus instead of failing the whole render.
-            const auto live_inputs=inputs,live_outputs=outputs;
-            std::fill(inputs.begin(),inputs.end(),SpeakerArr::kEmpty);
-            for(std::size_t i=1;i<outputs.size();++i)outputs[i]=SpeakerArr::kEmpty;
-            if(processor_->setBusArrangements(inputs.data(),static_cast<int32>(inputs.size()),outputs.data(),static_cast<int32>(outputs.size()))!=kResultOk){
-                inputs=live_inputs;outputs=live_outputs;freeze_silent_inputs_=true;
-                ok(processor_->setBusArrangements(inputs.data(),static_cast<int32>(inputs.size()),outputs.data(),static_cast<int32>(outputs.size())),
-                   "Instrument Freeze: the VST3 refuses both the source-only and the live bus layout");
-            }
-        }else
-            ok(processor_->setBusArrangements(inputs.data(),static_cast<int32>(inputs.size()),outputs.data(),static_cast<int32>(outputs.size())),"effect must support selected mono/stereo layout");
-        for(auto dir:{kInput,kOutput}){for(int32 i=0;i<component_->getBusCount(kAudio,dir);++i){
-                // A frozen instrument must never receive project audio (sidechain/aux
-                // input). The source-only layout keeps them empty; the live-layout
-                // fallback repeats the live activation exactly and feeds silence into
-                // every input bus. Only the first stereo output is captured.
-                // Normal hosting and the live-layout fallback activate only the main bus.
-                const auto active=i==0&&(!c.freeze_instrument||freeze_silent_inputs_||dir==kOutput);
-                ok(component_->activateBus(kAudio,dir,i,active),"audio bus activation failed");}
+        ok(processor_->setBusArrangements(inputs.data(),static_cast<int32>(inputs.size()),outputs.data(),static_cast<int32>(outputs.size())),"effect must support selected mono/stereo layout");
+        for(auto dir:{kInput,kOutput}){
+            for(int32 i=0;i<component_->getBusCount(kAudio,dir);++i)
+                ok(component_->activateBus(kAudio,dir,i,i==0),"audio bus activation failed");
             for(int32 i=0;i<component_->getBusCount(kEvent,dir);++i){if(c.instrument&&dir==kOutput&&i==0) observe_output_=component_->activateBus(kEvent,dir,i,true)==kResultOk; else ok(component_->activateBus(kEvent,dir,i,c.instrument&&dir==kInput&&i==0),"event bus activation failed");}}
         for(auto& ch:midi_mapping_)ch.fill(kNoParamId);
         FUnknownPtr<IMidiMapping> mapping(controller_);
@@ -169,11 +145,8 @@ public:
         const auto mode=c.offline?kOffline:kRealtime;
         ProcessSetup setup{mode,kSample32,static_cast<int32>(c.max_block),static_cast<double>(c.sample_rate)};ok(processor_->canProcessSampleSize(kSample32),"32-bit processing unsupported");ok(processor_->setupProcessing(setup),"setup processing failed");
         if(!data_.prepare(*component_,static_cast<int32>(c.max_block),kSample32))throw std::runtime_error("VST3 audio buffer preparation failed");
-        const int32 channels=c.channels==1?1:2;const bool live_inputs=!c.freeze_instrument||freeze_silent_inputs_;
-        // Extra outputs stay active in the fallback (live parity) but their buffers
-        // are never read, and every input bus carries silence instead of project audio.
-        if((live_inputs&&data_.numInputs&&data_.inputs[0].numChannels!=channels)||data_.outputs[0].numChannels!=channels)throw std::runtime_error("VST3 bus layout mismatch");
-        if(c.freeze_instrument&&!live_inputs)for(int32 b=0;b<data_.numInputs;++b)if(data_.inputs[b].numChannels)throw std::runtime_error("Instrument Freeze: the VST3 kept an audio input active");
+        const int32 channels=c.channels==1?1:2;
+        if((data_.numInputs&&data_.inputs[0].numChannels!=channels)||data_.outputs[0].numChannels!=channels)throw std::runtime_error("VST3 bus layout mismatch");
         data_.inputEvents=&events_in_;data_.outputEvents=&events_out_;
         context_.sampleRate=c.sample_rate;data_.processContext=&context_;data_.processMode=mode;data_.inputParameterChanges=&input_;data_.outputParameterChanges=&output_;
         // Restore into an activated component, as desktop hosts do. TH-U resets
@@ -230,6 +203,18 @@ public:
     void sync_controller(std::uint32_t id,float value) override{controller_->setParamNormalized(id,value);if(auto i=index(id))values_[*i]=value;}
     int take_output_note() noexcept override { return output_note_.exchange(-1, std::memory_order_relaxed); }
     bool failed() const noexcept override{return fault_.load();}
+    bool can_borrow_instrument(bool freeze) const noexcept override {
+        return config_.instrument&&!config_.offline&&active_&&processing_&&!fault_&&
+            (!freeze||component_->getBusCount(kEvent,kInput)==1);
+    }
+    void begin_instrument_render() noexcept override { borrowed_render_=true; }
+    void end_instrument_render() noexcept override {
+        // The next live block retries DSP through the ordinary fault handling.
+        // Release notes there as well if a failed render could not flush them.
+        fault_=false;
+        reset();
+        borrowed_render_=false;
+    }
     bool open_editor(void* parent,int& width,int& height) override{
         close_editor();view_=owned(controller_->createView(ViewType::kEditor));if(!view_ || view_->isPlatformTypeSupported(kPlatformTypeHWND)!=kResultOk){view_=nullptr;return false;}
         parent_=static_cast<HWND>(parent);view_->setFrame(this);ViewRect rect{};ok(view_->getSize(&rect),"editor size unavailable");width=rect.getWidth();height=rect.getHeight();ok(view_->attached(parent,kPlatformTypeHWND),"editor attachment failed");return true;
@@ -255,16 +240,14 @@ public:
         // this processing boundary (e.g. reselect a saved Sub-patch after editing).
         ParameterChange change;for(int i=0;i<256&&editor_changes_.pop(change);++i)input_.add(change.id,change.value,0);
         for(const auto& p:block.parameters){if(!p.controller_synced)if(auto i=index(p.id))values_[*i]=p.value;input_.add(p.id,p.value,static_cast<int32>(p.offset));}
-        // A Freeze fallback keeps the instrument's own input buses; they must carry
-        // explicit silence so no project signal can leak into the rendered take.
-        for(int32 b=0;b<data_.numInputs;++b){data_.inputs[b].silenceFlags=0;for(int32 c=0;c<data_.inputs[b].numChannels;++c){auto* out=data_.inputs[b].channelBuffers32[c];for(std::uint32_t f=0;f<block.frames;++f)out[f]=b==0&&!freeze_silent_inputs_?block.audio[static_cast<std::size_t>(f)*block.channels+c]:0;}}
+        for(int32 b=0;b<data_.numInputs;++b){data_.inputs[b].silenceFlags=0;for(int32 c=0;c<data_.inputs[b].numChannels;++c){auto* out=data_.inputs[b].channelBuffers32[c];for(std::uint32_t f=0;f<block.frames;++f)out[f]=b==0?block.audio[static_cast<std::size_t>(f)*block.channels+c]:0;}}
         for(int32 b=0;b<data_.numOutputs;++b){data_.outputs[b].silenceFlags=0;for(int32 c=0;c<data_.outputs[b].numChannels;++c)std::fill_n(data_.outputs[b].channelBuffers32[c],block.frames,0.f);}
         data_.numSamples=static_cast<int32>(block.frames);
         context_.projectTimeSamples=block.position;context_.tempo=block.tempo;context_.projectTimeMusic=block.quarter;
         context_.state=(block.playing?Vst::ProcessContext::kPlaying:0)|Vst::ProcessContext::kTempoValid|Vst::ProcessContext::kProjectTimeMusicValid;
         if(block.meter.valid){context_.timeSigNumerator=block.meter.numerator;context_.timeSigDenominator=block.meter.denominator;context_.barPositionMusic=block.meter.bar_quarter;context_.state|=Vst::ProcessContext::kTimeSigValid|Vst::ProcessContext::kBarPositionValid;}
         if(!safe_process(processor_,&data_)){fault_=true;return;}
-        if (observe_output_) for (int32 i = events_out_.getEventCount(); i > 0; --i) {
+        if (observe_output_&&!borrowed_render_) for (int32 i = events_out_.getEventCount(); i > 0; --i) {
             Event e{};
             if (events_out_.getEvent(i - 1, e) == kResultOk && e.busIndex == 0 && e.type == Event::kNoteOnEvent &&
                 e.noteOn.velocity > 0 && e.noteOn.channel >= 0 && e.noteOn.channel < 16 && e.noteOn.pitch >= 0 && e.noteOn.pitch < 128) {
