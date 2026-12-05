@@ -489,11 +489,16 @@ class LiveTimeline final : public juce::Component, public juce::DragAndDropTarge
         juce::PopupMenu menu;
         menu.setLookAndFeel(&getLookAndFeel());
         const juce::StringArray types{"Instrument", "Player", "Playback", "Audio"};
+        const auto currentItem=state["currentItem"].toString();
         if (id.isEmpty()) for (int i = 0; i < types.size(); ++i) menu.addItem(i + 1, types[i]);
         else {
             menu.addItem(12, "Add Stem Channel...", live::isPlaybackGroup(state,id));
             if(live::hasPlaybackGroupWav(state,id))
                 menu.addItem(13, "Move group WAVs to first stem...", !owner.app.recording() &&
+                    owner.app.engine()->state().playback!=mrs::PlaybackState::playing);
+            if(live::explicitPlaybackStemGroup(state,id).isNotEmpty())
+                menu.addItem(14,"Load WAV onto this stem...",currentItem.isNotEmpty() &&
+                    live::playbackSlotFree(state,currentItem,id) && !owner.app.recording() &&
                     owner.app.engine()->state().playback!=mrs::PlaybackState::playing);
             menu.addItem(10, "Rename channel...");
             // Removing a source-bearing channel requires explicit media management; keep its audio intact.
@@ -501,8 +506,16 @@ class LiveTimeline final : public juce::Component, public juce::DragAndDropTarge
         }
         const auto generation=owner.liveDocumentGeneration;
         juce::Component::SafePointer<Desktop> safe(&owner);
-        menu.showMenuAsync(liveMenuOptions(*this),[safe,id,types,generation](int result){
+        menu.showMenuAsync(liveMenuOptions(*this),[safe,id,types,generation,currentItem](int result){
             if(!safe || !result || !safe->liveDocument || safe->liveDocumentGeneration!=generation)return;
+            if(result==14) {
+                safe->choose(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles,
+                    [safe,id,generation,currentItem](const auto& file){
+                        if(safe&&safe->liveDocumentGeneration==generation)
+                            safe->run([&]{safe->importLivePlaybackStem(currentItem,id,file);});
+                    },"*.wav");
+                return;
+            }
             if(result==13) {
                 safe->textDialog("Move group WAVs in all Items to a new first stem", "Full Mix", [safe,id,generation](auto name) {
                     if(!safe||!safe->liveDocument||safe->liveDocumentGeneration!=generation||name.trim().isEmpty())return;
@@ -2135,6 +2148,10 @@ class LiveTimeline final : public juce::Component, public juce::DragAndDropTarge
         bool scissors{},clipEditing{};
         juce::String clipItem,clipStem,clipSelection,clipDropChannel;
         double clipSourceBars{};int clipEdge{},guideY{-1},clipOriginLaneY{-1},clipDropY{-1};float guideX{};
+        bool clipOnExplicitStem() const {
+            const auto source=live::playbackStem(originalState,clipItem,clipStem);
+            return live::explicitPlaybackStemGroup(originalState,live::playbackChannelId(originalState,source)).isNotEmpty();
+        }
         bool beginEdit(const juce::MouseEvent &event) {
             for (const auto &item : parent.items) {
                 if(!item.bounds.contains(event.getPosition()) || (item.collapsed && event.y>=headerHeight))continue;
@@ -2202,7 +2219,6 @@ class LiveTimeline final : public juce::Component, public juce::DragAndDropTarge
                 parent.layout();parent.playhead.update();repaint();
                 return;
             }
-            // Vertical drag moves the entire WAV binding without a time shift.
             if(clipEditing&&!clipEdge){
                 const int y=event.y>=lanesTop?lanesTop+((event.y-lanesTop)/rowHeight)*rowHeight:-1;
                 if(y!=clipOriginLaneY){
@@ -2210,9 +2226,13 @@ class LiveTimeline final : public juce::Component, public juce::DragAndDropTarge
                     const auto* lane=parent.laneAt(event.y);
                     if(lane&&!lane->container&&editingItem.bounds.contains(event.getPosition())){
                         try{
-                            live::validatePlaybackLaneMove(originalState,clipItem,clipStem,lane->channel);
+                            const bool separateClip=clipOnExplicitStem();
+                            if(separateClip)
+                                live::validatePlaybackClipMove(originalState,clipItem,clipStem,lane->channel,editRows.size());
+                            else
+                                live::validatePlaybackLaneMove(originalState,clipItem,clipStem,lane->channel);
                             clipDropChannel=lane->channel;invalid=false;
-                            setTooltip("Move stem and all its regions to this lane");
+                            setTooltip(separateClip?"Move the selected clip to this lane":"Move legacy WAV and its regions to this lane");
                         }catch(const std::exception& error){setTooltip(juce::String::fromUTF8(error.what()));}
                     }
                     parent.state=originalState;
@@ -2294,7 +2314,11 @@ class LiveTimeline final : public juce::Component, public juce::DragAndDropTarge
             parent.owner.run([&]{
                 if(clipEditing){
                     if(clipDropChannel.isNotEmpty()){
-                        parent.owner.moveLivePlaybackLane(clipItem,clipStem,clipDropChannel);
+                        if(clipOnExplicitStem())
+                            clipSelection=parent.owner.moveLivePlaybackClip(clipItem,clipStem,clipDropChannel,clipSelection,
+                                (dragPosition-dragStart)/editingItem.scale,clipSourceBars);
+                        else
+                            parent.owner.moveLivePlaybackLane(clipItem,clipStem,clipDropChannel);
                         clipStem=live::playbackStemForChannel(parent.owner.liveDocument->interfaceState,clipItem,clipDropChannel);
                     }else parent.owner.setLivePlaybackRegions(clipItem,clipStem,
                         live::playbackRegions(next,clipItem,live::playbackStem(next,clipItem,clipStem)),"Edit Playback region");

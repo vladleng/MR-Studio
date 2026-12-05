@@ -2301,6 +2301,69 @@ void liveSeparateFirstStemSmoke(const juce::File& wave) {
               mrs::sha256_file(live::mediaFsPath(copiedWave))==waveDigest,
               "#508 Save/Reopen preserves the conversion and the original Show and WAV are unchanged");
 }
+void liveEquivalentStemChannelsSmoke(const juce::File& wave) {
+    Desktop host(true,false,true);
+    host.createLive(wave.getSiblingFile("equivalent-stems.mrlive"));
+    const auto show=host.documentFile();
+    juce::String group,first,second,item,otherItem;
+    host.editLiveInterface("Plan two stems",[&](auto& model){
+        group=live::addChannel(model,"Playback","Backing");
+        first=live::addPlaybackStemChannel(model,group,"First stem");
+        second=live::addPlaybackStemChannel(model,group,"Second stem");
+        item=live::addItem(model,"Move clips");
+        otherItem=live::addItem(model,"Import directly");
+        auto secondTrack=live::channelItemTrack(model,item,second);
+        live::put(secondTrack,"playbackGain",-11.);
+    });
+    host.selectLiveItem(item);
+    host.importLivePlaybackStem(item,first,wave);
+    host.editLiveInterface("Split imported clip",[&](auto& model){
+        auto binding=live::playback(model,item);
+        live::put(binding,"gain",-5.);
+        const auto whole=live::defaultPlaybackRegions(binding,.5,2.);
+        live::setPlaybackRegions(model,item,{},live::splitPlaybackRegion(whole,"source",.25));
+    });
+    const auto before=host.liveDocument->interfaceState.clone();
+    const auto originalClips=live::playbackRegions(before,item,live::playback(before,item));
+    const auto selectedClip=originalClips[1]["id"].toString();
+    const auto moved=host.moveLivePlaybackClip(item,{},second,selectedClip,.25,.5);
+    const auto after=host.liveDocument->interfaceState.clone();
+    const auto firstBinding=live::playback(after,item);
+    const auto secondBinding=live::playbackStem(after,item,second);
+    const auto firstClips=live::playbackRegions(after,item,firstBinding);
+    const auto secondClips=live::playbackRegions(after,item,secondBinding);
+    liveCheck(firstClips.size()==1&&secondClips.size()==1&&secondClips[0]["id"].toString()==moved&&
+              secondClips[0]["start"]==juce::var(.5)&&firstBinding["file"]==secondBinding["file"]&&
+              firstBinding["gain"]==juce::var(-5.)&&secondBinding["gain"]==juce::var(-11.)&&
+              live::sameShowValue(before["channels"],after["channels"]),
+              "#508 move only the selected clip sideways and in time without moving levels or copying media");
+    bool rejected=false;
+    try{(void)host.moveLivePlaybackClip(item,second,group,moved,0.,.5);}catch(const std::exception&){rejected=true;}
+    liveCheck(rejected&&live::sameShowValue(host.liveDocument->interfaceState,after),"#508 Playback header rejects clip drops");
+    host.undoLiveInterface();
+    liveCheck(live::sameShowValue(host.liveDocument->interfaceState,before),"#508 one Undo restores both lanes");
+    host.undoLiveInterface(true);
+    const auto returned=host.moveLivePlaybackClip(item,second,first,moved,-.25,.5);
+    const auto& roundTrip=host.liveDocument->interfaceState;
+    const auto restored=live::playbackRegions(roundTrip,item,live::playback(roundTrip,item));
+    liveCheck(returned==selectedClip&&live::sameShowValue(restored,originalClips)&&
+              live::playbackRegions(roundTrip,item,live::playbackStem(roundTrip,item,second)).size()==0,
+              "#508 the first stem also accepts a clip and the second no longer plays it");
+    host.selectLiveItem(otherItem);
+    host.importLivePlaybackStem(otherItem,second,wave);
+    const auto beforeConflict=host.liveDocument->interfaceState.clone();
+    const auto direct=live::playback(beforeConflict,otherItem);
+    rejected=false;
+    try{host.importLivePlaybackStem(otherItem,second,wave);}catch(const std::exception&){rejected=true;}
+    liveCheck(rejected&&live::sameShowValue(host.liveDocument->interfaceState,beforeConflict)&&
+              live::playbackChannelId(beforeConflict,direct)==second&&direct["exportedStemId"].isVoid()&&
+              !live::playbackChannelHasSource(beforeConflict,otherItem,first),
+              "#508 direct import targets the chosen second stem, stays manual and rejects overwrite");
+    host.saveFile(show);
+    host.openFile(show);
+    liveCheck(live::sameShowValue(host.liveDocument->interfaceState,beforeConflict),
+              "#508 first-stem moves and direct second-stem import survive Save/Reopen");
+}
 } // namespace
 #ifdef MRS_HAS_VST3
 static void liveInstrumentPoolSmoke(const juce::File& folder) {
@@ -4234,6 +4297,7 @@ void liveInterfaceSmoke(const juce::File &fixture) {
         }
         liveManagedMediaSmoke(waveFile);
         liveSeparateFirstStemSmoke(waveFile);
+        liveEquivalentStemChannelsSmoke(waveFile);
         liveDisplayPollingSmoke(fixture,waveFile);
         liveItemEditorCommitSmoke(fixture);
     liveOrganizerCommitSmoke(fixture);

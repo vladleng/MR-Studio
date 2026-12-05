@@ -375,6 +375,13 @@ inline bool isPlaybackGroup(const juce::var& state,const juce::String& id) {
     return id.isNotEmpty() && find(state,"channels",id)["type"].toString()=="Playback" &&
         playbackGroupForChannel(state,{},id)==id;
 }
+inline juce::String explicitPlaybackStemGroup(const juce::var& state,const juce::String& id) {
+    const auto channel=find(state,"channels",id);
+    const auto group=channel["playbackParent"].toString();
+    if(channel["type"].toString()=="Playback" && !static_cast<bool>(channel["playbackIndependent"]) &&
+       isPlaybackGroup(state,group))return group;
+    return {};
+}
 inline juce::String addPlaybackStemChannel(juce::var& state,const juce::String& group,
                                          const juce::String& name) {
     if(!isPlaybackGroup(state,group)||!named(juce::var(name)))
@@ -541,6 +548,13 @@ inline bool hasPlaybackGroupWav(const juce::var& state,const juce::String& group
         if(playbackChannelHasSource(state,item["id"].toString(),group))return true;
     return false;
 }
+inline bool playbackGroupHasExplicitChildren(const juce::var& state,const juce::String& group) {
+    if(group.isNotEmpty())if(const auto* channels=state["channels"].getArray())
+        for(const auto& channel:*channels)
+            if(channel["type"].toString()=="Playback" && channel["playbackParent"].toString()==group &&
+               !static_cast<bool>(channel["playbackIndependent"]))return true;
+    return false;
+}
 // Run only as an explicit Show edit. Keep the existing group and move its
 // source rows in place so their WAV, trims, routing and export identity survive.
 inline juce::String separateFirstPlaybackStem(juce::var& state,const juce::String& group,
@@ -604,6 +618,89 @@ inline juce::var editPlaybackRegion(const juce::var &rows,const juce::String &id
     }
     if(!found)throw std::runtime_error("Playback region was removed");
     validatePlaybackRegions(result);return result;
+}
+inline bool playbackSourceHasLaneSettings(const juce::var& row) {
+    return static_cast<bool>(row["mute"]) || static_cast<bool>(row["solo"]) ||
+           static_cast<bool>(row["cue"]) || row["outputs"].size()>0;
+}
+inline void validatePlaybackClipMove(const juce::var& state,const juce::String& item,
+                                    const juce::String& stem,const juce::String& target,int sourceClipCount) {
+    const auto source=playbackStem(state,item,stem);
+    const auto sourceChannel=playbackChannelId(state,source);
+    const auto group=explicitPlaybackStemGroup(state,sourceChannel);
+    if(!source.isObject() || group.isEmpty() || sourceChannel==target ||
+       explicitPlaybackStemGroup(state,target)!=group)
+        throw std::runtime_error("Choose another stem lane in the same Playback group");
+    if(playbackChannelHasSource(state,item,target)) {
+        const auto destination=playbackStem(state,item,playbackStemForChannel(state,item,target));
+        if(destination["file"]!=source["file"])
+            throw std::runtime_error("Destination already uses a different WAV. Choose a free stem lane.");
+        if(named(source["exportedStemId"])!=named(destination["exportedStemId"]))
+            throw std::runtime_error("Choose a free lane when moving between manual and exported audio.");
+        return;
+    }
+    if(!playbackSlotFree(state,item,target))throw std::runtime_error("Destination stem lane is occupied");
+    if((sourceClipCount>1 || playbackSourceHasLaneSettings(source)) && playbackRows(state,item).size()>=32)
+        throw std::runtime_error("Playback supports up to 32 sources");
+}
+
+inline juce::String movePlaybackClip(juce::var& state,const juce::String& item,const juce::String& stem,
+                                    const juce::String& target,const juce::String& regionId,
+                                    double delta,double sourceBars) {
+    const auto source=playbackStem(state,item,stem);
+    if(!source.isObject())throw std::runtime_error("Playback source was removed");
+    const auto secondsPerBar=playbackSecondsPerBar(state,item);
+    auto remaining=playbackRegions(state,item,source).clone();
+    if(remaining.isVoid())remaining=defaultPlaybackRegions(source,sourceBars,secondsPerBar);
+    validatePlaybackClipMove(state,item,stem,target,remaining.size());
+    if(delta!=0.)remaining=editPlaybackRegion(remaining,regionId,delta,0,sourceBars);
+    juce::var moved;
+    for(int i=0;i<remaining.size();++i)
+        if(remaining[i]["id"].toString()==regionId) {
+            moved=remaining.getArray()->removeAndReturn(i);
+            break;
+        }
+    if(!moved.isObject())throw std::runtime_error("Playback region was removed");
+
+    const auto targetExists=playbackChannelHasSource(state,item,target);
+    if(!targetExists && remaining.size()==0 && !playbackSourceHasLaneSettings(source)) {
+        // Move the existing binding when there are no other clips or lane
+        // settings to retain on the source. Keep levels on their own tracks.
+        auto sourceTrack=channelItemTrack(state,item,playbackChannelId(state,source));
+        const auto targetGain=channelItemTrack(state,item,target)["playbackGain"];
+        if(sourceTrack.isObject())put(sourceTrack,"playbackGain",source["gain"]);
+        movePlaybackLane(state,item,stem,target);
+        const auto targetStem=playbackStemForChannel(state,item,target);
+        auto row=playbackStem(state,item,targetStem);
+        put(row,"gain",number(targetGain)?targetGain:juce::var(0.));
+        setPlaybackRegions(state,item,targetStem,juce::Array<juce::var>{moved});
+        return regionId;
+    }
+
+    // Both lanes reference the existing media. Keeping an explicitly empty
+    // region list on the source preserves its fader, mute, solo and outputs.
+    setPlaybackRegions(state,item,stem,remaining);
+    if(!targetExists) {
+        bindPlaybackSource(state,item,target,source["file"].toString(),false);
+        auto row=playbackStem(state,item,playbackStemForChannel(state,item,target));
+        const auto exported=source["exportedStemId"].toString();
+        if(exported.isNotEmpty()) {
+            const auto prefix=exported.startsWith("mrstudio-master-mix:")?"mrstudio-master-mix:":"";
+            put(row,"exportedStemId",juce::String(prefix)+freshId());
+        }
+    }
+    const auto targetStem=playbackStemForChannel(state,item,target);
+    const auto destination=playbackStem(state,item,targetStem);
+    auto targetRegions=targetExists?playbackRegions(state,item,destination).clone():juce::var(juce::Array<juce::var>());
+    if(targetRegions.isVoid())targetRegions=defaultPlaybackRegions(destination,sourceBars,secondsPerBar);
+    for(const auto& row:*targetRegions.getArray())
+        if(row["id"].toString()==regionId) {
+            put(moved,"id",freshId());
+            break;
+        }
+    targetRegions.getArray()->add(moved);
+    setPlaybackRegions(state,item,targetStem,targetRegions);
+    return moved["id"].toString();
 }
 inline juce::var splitPlaybackRegion(const juce::var &rows,const juce::String &id,double at) {
     auto result=rows.clone();bool found=false;

@@ -255,6 +255,10 @@ class LivePlaybackPanel final : public juce::Component {
             c->setVisible(c==&stemsViewport || c==&chooseFile && !preview || detailsVisible && c!=&chooseFile);
         const auto fileTarget=detailsVisible && !preview && row.isObject()
             ? live::playbackChannelId(state,row) : target;
+        const bool groupHeader=live::playbackGroupHasExplicitChildren(state,fileTarget)&&
+            !live::playbackChannelHasSource(state,id,fileTarget);
+        chooseFile.setEnabled(id.isNotEmpty()&&!groupHeader);
+        chooseFile.setTooltip(groupHeader?"Right-click a stem channel in the Timeline to load a WAV.":juce::String());
         chooseFile.setButtonText(live::playbackChannelHasSource(state,id,fileTarget)
             ? "Replace WAV..." : "Choose WAV...");
         addStem.setEnabled(id.isNotEmpty() && !preview && allRows.size() < 32 && !owner.app.recording());
