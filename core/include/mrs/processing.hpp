@@ -134,8 +134,8 @@ private:
 struct ProcessConfig {
     std::uint32_t sample_rate{48000}, channels{2}, max_block{8192}, live_latency_budget{128};
     bool instrument{}; // first node receives device-owned live MIDI
-    bool offline{}; // independently prepared offline instance; never change an active live processor
-    bool freeze_instrument{}; // source-only layout, live-layout fallback with silent inputs
+    bool offline{}; // prepare new processors for offline processing
+    bool freeze_instrument{}; // isolated instrument render, with no audio input
     bool operator==(const ProcessConfig&) const = default;
 };
 struct MeterContext {int numerator{4},denominator{4};double bar_quarter{};bool valid{};};
@@ -176,6 +176,10 @@ public:
     virtual int take_output_note() noexcept { return -1; } // channel * 128 + pitch, control thread
     virtual bool edited() noexcept { return false; }
     virtual bool failed() const noexcept { return false; }
+    // A render can borrow a compatible, active instrument without reconfiguring it.
+    virtual bool can_borrow_instrument(bool) const noexcept { return false; }
+    virtual void begin_instrument_render() noexcept {}
+    virtual void end_instrument_render() noexcept {}
     virtual void sync_controller(std::uint32_t,float) {}
 };
 using ProcessorFactory = std::function<std::unique_ptr<IProcessor>(const NodeState&)>;
@@ -203,7 +207,10 @@ struct ReverbImpulse;
 class ReverbKernel;
 class PreparedGraph {
 public:
-    PreparedGraph(GraphSnapshot, ProcessConfig, ProcessorFactory = native_factory, bool explicit_parameters=false);
+    // instrument_source requires a stopped device and quiesced DSP owners until
+    // this graph is destroyed. Only the matching first instrument is borrowed.
+    PreparedGraph(GraphSnapshot, ProcessConfig, ProcessorFactory = native_factory, bool explicit_parameters=false,
+                  std::shared_ptr<PreparedGraph> instrument_source={});
     ~PreparedGraph();
     PreparedGraph(const PreparedGraph&) = delete;
     PreparedGraph& operator=(const PreparedGraph&) = delete;
@@ -222,6 +229,9 @@ public:
     void panic() noexcept;
     // Device-owned instrument only. Flush release events into discarded audio.
     void release_instrument_notes() noexcept;
+    bool borrows_instrument() const noexcept;
+    void begin_borrowed_instrument_render(); // exclusive, single-use, offline worker
+    void end_borrowed_instrument_render() noexcept;
     void set_instrument_output(float gain,bool bypass) noexcept;
     void adopt_instrument_output(float gain,bool bypass) noexcept;
     void reset_anticipation() noexcept; // single quiescent DSP owner, retain parameter targets

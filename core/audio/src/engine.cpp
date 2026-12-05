@@ -13,6 +13,7 @@
 #include <chrono>
 #include <limits>
 #include <stdexcept>
+#include <thread>
 
 namespace mrs::audio {
 namespace {
@@ -1449,18 +1450,33 @@ static OfflineRenderResult render_range(RenderConfig config, RenderGraph graph, 
             return voice.renderer || (voice.stream && (!voice.asset || !voice.asset->file));
         }))
         throw std::invalid_argument("offline graph contains an unsupported capture, renderer or external route");
-    // Hosted VST3 chains must have been prepared in the requested mode.
-    // Never reconfigure or silently borrow a running device's processors.
+    // VST3 chains must be prepared for this renderer. An offline graph may
+    // explicitly borrow its instrument while the live DSP owner is stopped.
     const auto require_offline=[](const std::shared_ptr<processing::PreparedGraph>& chain){
         if(chain&&!chain->config().offline&&std::any_of(chain->snapshot().graph->nodes.begin(),
             chain->snapshot().graph->nodes.end(),[](const auto& node){return node.format==processing::ProcessorFormat::vst3;}))
-            throw std::invalid_argument("offline render requires independently prepared offline VST3 processors");
+            throw std::invalid_argument("offline render requires an offline VST3 graph");
     };
     require_offline(graph.processors);require_offline(graph.master_inserts);
     for(const auto& chain:graph.inserts)require_offline(chain);
     // Keep references for non-RT fault inspection before publishing a block.
     auto chains=graph.inserts;
     chains.push_back(graph.processors);chains.push_back(graph.master_inserts);
+    std::vector<Sample> realtime_boundaries;
+    const bool paced=std::any_of(chains.begin(),chains.end(),[](const auto& chain){
+        return chain&&chain->borrows_instrument();
+    });
+    if(paced) {
+        // Keep calls to the still-active kRealtime instrument at the audio
+        // rate. Match the engine's chunk limits and tempo/meter splits.
+        if(config.processing_block)config.max_block=std::min(config.max_block,config.processing_block);
+        for(const auto& chain:graph.inserts)if(chain)
+            config.max_block=std::min(config.max_block,chain->config().max_block);
+        for(const auto& point:graph.tempos)realtime_boundaries.push_back(point.sample);
+        for(const auto& point:prepare_meters(graph.click_time,config.sample_rate))
+            realtime_boundaries.push_back(point.sample);
+        std::sort(realtime_boundaries.begin(),realtime_boundaries.end());
+    }
     // No ReadAhead worker or full-file preload for disk-backed voices. Reuse
     // immutable WAV metadata, but never reuse the live stream cursor.
     std::vector<std::shared_ptr<OfflineWavVoice>> disk_voices;
@@ -1510,8 +1526,32 @@ static OfflineRenderResult render_range(RenderConfig config, RenderGraph graph, 
         captures[i].track=selected[i];
     }
     if (!engine->enqueue({ControlKind::play})) throw std::runtime_error("offline transport start failed");
+    struct BorrowedInstruments {
+        std::vector<processing::PreparedGraph*> started;
+        ~BorrowedInstruments(){for(auto* chain:started)chain->end_borrowed_instrument_render();}
+    } borrowed;
+    if(paced) {
+        borrowed.started.reserve(chains.size());
+        for(const auto& chain:chains)if(chain&&chain->borrows_instrument()){
+            chain->begin_borrowed_instrument_render();
+            borrowed.started.push_back(chain.get());
+        }
+    }
+    using Clock=std::chrono::steady_clock;
+    auto deadline=Clock::now();
     while (progress.processed<last) {
-        const auto count=static_cast<std::size_t>(std::min<Sample>(config.max_block,last-progress.processed));
+        auto count=static_cast<std::size_t>(std::min<Sample>(config.max_block,last-progress.processed));
+        if(paced) {
+            const auto boundary=std::upper_bound(realtime_boundaries.begin(),realtime_boundaries.end(),progress.processed);
+            if(boundary!=realtime_boundaries.end())
+                count=static_cast<std::size_t>(std::min<Sample>(count,*boundary-progress.processed));
+            const auto period=std::chrono::duration_cast<Clock::duration>(
+                std::chrono::duration<double>(static_cast<double>(count)/config.sample_rate));
+            std::this_thread::sleep_until(deadline);
+            const auto now=Clock::now();
+            if(now>deadline+period*4)deadline=now;
+            deadline+=period;
+        }
         // A read failure propagates before any DSP or sink write for this block.
         for(const auto& reader:disk_voices)reader->prime(progress.processed,static_cast<Sample>(count));
         auto output=std::span<float>(stereo).first(count*2);
