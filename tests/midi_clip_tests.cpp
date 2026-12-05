@@ -182,10 +182,20 @@ void render_loaded_instrument(const std::filesystem::path& fixture) {
     const auto pump=[&]{app.engine()->process(nullptr,live.data(),128);app.poll();};
     // The fixture uses VST3's normalized, quantized MIDI pitch-bend value.
     const auto near=[](float actual,float expected){return std::abs(actual-expected)<5e-5f;};
+    const auto check_level=[&](std::string_view render,std::span<const float> pcm,std::size_t frame,float expected){
+        if(frame>=pcm.size()/2)throw std::runtime_error(std::string(render)+": missing frame "+std::to_string(frame));
+        if(!near(pcm[2*frame],expected)||!near(pcm[2*frame+1],expected))
+            throw std::runtime_error(std::string(render)+": frame "+std::to_string(frame)+
+                " expected "+std::to_string(expected)+", got "+std::to_string(pcm[2*frame])+
+                " / "+std::to_string(pcm[2*frame+1]));
+    };
     for(int i=0;i<3;++i)pump();
     app.play();pump();
     const auto reference=live;
-    CHECK(near(reference[0],.25f)&&near(reference[2*25],.0625f)&&reference[2*50]==0.f);
+    // The foundation graph applies 0.5 gain before the 0.25 Master fader.
+    check_level("Live master",reference,0,.125f);
+    check_level("Live master",reference,25,.03125f);
+    check_level("Live master",reference,50,0.f);
     app.stop();pump();
     const auto before=app.services().projects->state().project;
     const auto identity=app.insert_runtime_identity(first);
@@ -200,10 +210,14 @@ void render_loaded_instrument(const std::filesystem::path& fixture) {
     const auto mix=dir.path/"mix.wav";
     CHECK(app.export_wav(mix,0,128).completed);
     const auto mixed=open_wav(mix);
-    CHECK(mixed.frames()==128&&std::equal(reference.begin(),reference.end(),mixed.samples.begin(),near));
+    CHECK(mixed.frames()==128);
+    for(std::size_t frame=0;frame<reference.size()/2;++frame)
+        check_level("Exported master",mixed.samples,frame,reference[2*frame]);
     const auto stem=app.prepare_stem_export(0,128,std::array{first});
     CHECK(stem->render_stems({[&](std::size_t track,std::span<const float> pcm){
-        CHECK(track==0&&pcm.size()==256&&near(pcm.front(),.5f)&&near(pcm[2*25],.25f));
+        CHECK(track==0&&pcm.size()==256);
+        check_level("Stem",pcm,0,.5f);
+        check_level("Stem",pcm,25,.25f);
     }}).completed);
     app.finish_master_export(stem);
     CHECK(app.services().projects->state().project==before&&app.audio_running());
@@ -225,7 +239,8 @@ void render_loaded_instrument(const std::filesystem::path& fixture) {
     CHECK(single->render().completed);
     app.finish_instrument_freeze(single,true);
     const auto dry=frozen_audio(first);
-    CHECK(near(dry.samples.front(),1.f)&&near(dry.samples[2*25],.5f));
+    check_level("Freeze without inserts",dry.samples,0,1.f);
+    check_level("Freeze without inserts",dry.samples,25,.5f);
     app.unfreeze_instrument(first);
     CHECK(!app.services().projects->state().project->freeze_for(first));
     for(int i=0;i<3;++i)pump();
@@ -233,7 +248,8 @@ void render_loaded_instrument(const std::filesystem::path& fixture) {
     const auto batch=app.prepare_freeze_batch({first,second},FreezeMode::with_inserts);
     CHECK(batch->render(0).completed&&batch->render(1).completed);
     app.finish_freeze_batch(batch,true);
-    CHECK(near(frozen_audio(first).samples.front(),.5f)&&near(frozen_audio(second).samples.front(),.5f));
+    check_level("Group Freeze with inserts",frozen_audio(first).samples,0,.5f);
+    check_level("Second track in group Freeze",frozen_audio(second).samples,0,.5f);
     app.unfreeze_instrument(first);pump();
     app.unfreeze_instrument(second);
     CHECK(app.audio_running()&&app.services().projects->state().project->clips.size()==2);
