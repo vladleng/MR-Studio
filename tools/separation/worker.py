@@ -206,10 +206,78 @@ class ChunkProgress:
         return tracked
 
 
-def inference_passes(profile):
-    """Demucs bags execute every pinned expert, even for one kept output."""
+def required_native_stems(profile, selection):
+    """Native sources required for requested public outputs, in catalogue order."""
+    wanted = set(selection)
+    if profile["id"] == DEFAULT_MODEL and "Instrumental" in wanted:
+        wanted.remove("Instrumental")
+        wanted.update(("Bass", "Drums", "Other"))
+    if profile["id"] == "mel-roformer-kim-2-v1" and "Instrumental" in wanted:
+        wanted.remove("Instrumental")
+        wanted.add("Other")
+    if not wanted or not wanted.issubset(profile["native_stems"]):
+        raise Failure("invalid_stems")
+    return [role for role in profile["native_stems"] if role in wanted]
+
+
+def plan_demucs_experts(profile, config, selection):
+    """Prune the pinned weighted FT bag; unsupported contracts keep full inference.
+
+    Source order is the model's native order, not the separator's swapped output
+    array. Unrequested columns get a harmless finite denominator because the
+    upstream BagOfModels reducer normalizes every column, even discarded ones.
+    """
+    if profile["id"] != "official-htdemucs-ft-4-v1":
+        return None
+    roles = profile["native_stems"]
+    if roles != ["Drums", "Bass", "Other", "Vocals"] or not isinstance(config, dict):
+        return None
+    if config.get("segment") is not None:
+        return None
+    signatures = config.get("models")
+    weights = config.get("weights")
+    pinned = [f["name"].split("-", 1)[0] for f in profile["files"] if f["name"].endswith(".th")]
+    if (not isinstance(signatures, list) or signatures != pinned or len(pinned) != 4
+            or not isinstance(weights, list) or len(weights) != len(pinned)):
+        return None
+    if any(not isinstance(row, list) or len(row) != len(roles)
+           or any(type(v) not in (int, float) or not math.isfinite(v) or v < 0 for v in row)
+           for row in weights):
+        return None
+    columns = [roles.index(role) for role in required_native_stems(profile, selection)]
+    if any(sum(row[c] for row in weights) <= 0 for c in columns):
+        return None
+    keep = [i for i, row in enumerate(weights) if any(row[c] > 0 for c in columns)]
+    if not keep or len(keep) == len(pinned):
+        return None
+    result = []
+    for j, i in enumerate(keep):
+        # For selected sources, retain the original weight and ordering exactly.
+        row = [weights[i][c] if c in columns else (1.0 if j == 0 else 0.0)
+               for c in range(len(roles))]
+        result.append((signatures[i], row))
+    return result
+
+
+def load_demucs_experts(plan, repo, bag_type, roles, check):
+    models = []
+    weights = []
+    for signature, row in plan:
+        check()
+        model = repo.get_model(signature)
+        if list(model.sources) != [role.lower() for role in roles]:
+            raise Failure("unsupported_model")
+        models.append(model)
+        weights.append(row)
+    check()
+    return bag_type(models, weights).eval()
+
+
+def inference_passes(profile, bag_plan=None):
+    """Report the actual planned backend iterations, not the saved output count."""
     if profile["architecture"] == "Demucs":
-        passes = sum(artifact["name"].endswith(".th") for artifact in profile["files"])
+        passes = len(bag_plan) if bag_plan is not None else sum(
+            artifact["name"].endswith(".th") for artifact in profile["files"])
         if not 1 <= passes <= 8:
             raise Failure("unsupported_model")
         return passes
@@ -271,6 +339,13 @@ def infer_profile(snapshot, output_dir, model_dir, requested_device, threads, em
         if requested_device == "cuda" and effective != "cuda":
             raise Failure("unsupported_device")
     selection = selection or profile.get("default_stems", profile["stems"])
+    native_roles = required_native_stems(profile, selection)
+    native_names = {role.lower() for role in native_roles}
+    bag_plan = None
+    if profile["id"] == "official-htdemucs-ft-4-v1":
+        import yaml
+        config = yaml.safe_load((model_dir / profile["model_file"]).read_text(encoding="utf-8"))
+        bag_plan = plan_demucs_experts(profile, config, selection)
     check()
     info = cpu_runtime_info(torch)
     print(json.dumps(info, sort_keys=True), file=sys.stderr)
@@ -315,6 +390,8 @@ def infer_profile(snapshot, output_dir, model_dir, requested_device, threads, em
             return dict(profile["model_data"])
 
     def write_float(self, stem_path, stem_source):
+        if Path(stem_path).stem.lower() not in native_names:
+            return
         data = np.asarray(stem_source, dtype=np.float32)
         if data.ndim != 2 or data.shape[1] != 2 or not np.isfinite(data).all():
             raise Failure("invalid_output")
@@ -341,9 +418,24 @@ def infer_profile(snapshot, output_dir, model_dir, requested_device, threads, em
     else:
         module = importlib.import_module("audio_separator.separator.architectures." + ("mdx_separator" if profile["architecture"] == "MDX" else "mdxc_separator"))
     original = module.tqdm
-    reporter = ChunkProgress(emit, check, inference_passes(profile))
+    reporter = ChunkProgress(emit, check, inference_passes(profile, bag_plan))
     module.tqdm = types.SimpleNamespace(tqdm=reporter.wrap(original.tqdm)) if profile["architecture"] == "Demucs" else reporter.wrap(original)
+    demucs_arch = None
+    original_loader = None
     try:
+        if bag_plan is not None:
+            demucs_arch = importlib.import_module("audio_separator.separator.architectures.demucs_separator")
+            from audio_separator.separator.uvr_lib_v5.demucs.repo import LocalRepo
+            original_loader = demucs_arch.get_demucs_model
+
+            def load_selected(name, repo=None):
+                if (name != Path(profile["model_file"]).stem or repo is None
+                        or Path(repo).resolve() != model_dir.resolve()):
+                    raise Failure("unsupported_model")
+                return load_demucs_experts(bag_plan, LocalRepo(repo), module.BagOfModels,
+                                           profile["native_stems"], check)
+
+            demucs_arch.get_demucs_model = load_selected
         if profile.get("independent_heads"):
             instance = separator.model_instance
             indices = [profile["native_stems"].index(role) for role in selection]
@@ -369,6 +461,8 @@ def infer_profile(snapshot, output_dir, model_dir, requested_device, threads, em
         else:
             separator.separate(str(snapshot), {stem: stem.lower() for stem in profile["native_stems"]})
     finally:
+        if original_loader is not None:
+            demucs_arch.get_demucs_model = original_loader
         module.tqdm = original
     return effective
 
@@ -435,7 +529,7 @@ def execute(req, work, emit, check, engine=None):
     check()
     emit("verifying", device=effective)
     stems = {}
-    native_roles = selection if profile.get("independent_heads") or profile["architecture"] == "SCNet" else profile["native_stems"]
+    native_roles = required_native_stems(profile, selection)
     for name in (stem.lower() for stem in native_roles):
         path = native / (name + ".wav")
         if path.is_symlink():
@@ -444,9 +538,9 @@ def execute(req, work, emit, check, engine=None):
         if rate != 44100 or audio.shape != (model_frames, 2) or not np.isfinite(audio).all():
             raise Failure("invalid_output")
         stems[name] = audio
-    if profile["id"] == DEFAULT_MODEL:
+    if profile["id"] == DEFAULT_MODEL and "Instrumental" in selection:
         stems["instrumental"] = stems["bass"] + stems["drums"] + stems["other"]
-    if profile["id"] == "mel-roformer-kim-2-v1":
+    if profile["id"] == "mel-roformer-kim-2-v1" and "Instrumental" in selection:
         stems["instrumental"] = stems.pop("other")
     outputs = []
     pending = work / "result.part"
