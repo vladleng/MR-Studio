@@ -149,20 +149,122 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(events[-1][1]["current_pass"], "2")
         self.assertEqual(events[-1][1]["completed"], "1")
 
-    def test_ft_progress_covers_all_four_experts_for_one_kept_stem(self):
+    def ft_config(self):
         profile = worker.PROFILES["official-htdemucs-ft-4-v1"]
-        self.assertEqual(worker.inference_passes(profile), 4)
-        events = []
-        reporter = worker.ChunkProgress(lambda phase, **kw: events.append(kw), lambda: None,
-                                        worker.inference_passes(profile))
-        for _ in range(4):
-            self.assertEqual(list(reporter.wrap(lambda values: values)([1, 2])), [1, 2])
-        self.assertEqual(events[-1], {"completed": "2", "total": "2", "current_pass": "4", "passes": "4"})
-        with self.assertRaises(worker.Failure):
-            list(reporter.wrap(lambda values: values)([1]))
+        return profile, {"models": [f["name"].split("-", 1)[0] for f in profile["files"] if f["name"].endswith(".th")],
+                         "weights": [[float(i == j) for j in range(4)] for i in range(4)]}
+
+    def test_ft_pruned_experts_and_progress_for_all_subsets(self):
+        from itertools import combinations
+        profile, config = self.ft_config()
+        roles = profile["native_stems"]
+        for count in range(1, 5):
+            for selection in combinations(roles, count):
+                with self.subTest(selection=selection):
+                    plan = worker.plan_demucs_experts(profile, config, selection)
+                    self.assertEqual(worker.inference_passes(profile, plan), count)
+                    if count == 4:
+                        self.assertIsNone(plan)
+                    else:
+                        self.assertEqual([sig for sig, _ in plan],
+                                         [config["models"][roles.index(s)] for s in selection])
+                        # All four columns remain finite; selected weights are unchanged.
+                        for j in range(4):
+                            self.assertGreater(sum(row[j] for _, row in plan), 0)
+                            if roles[j] in selection:
+                                for sig, row in plan:
+                                    self.assertEqual(row[j], config["weights"][config["models"].index(sig)][j])
+                        repo = Mock()
+                        repo.get_model.side_effect = lambda _: Mock(sources=[s.lower() for s in roles])
+                        bag = Mock()
+                        worker.load_demucs_experts(plan, repo, bag, roles, lambda: None)
+                        self.assertEqual([call.args[0] for call in repo.get_model.call_args_list],
+                                         [sig for sig, _ in plan])
+                        self.assertEqual(bag.call_args.args[1], [row for _, row in plan])
+                    events = []
+                    reporter = worker.ChunkProgress(lambda phase, **kw: events.append(kw), lambda: None,
+                                                    worker.inference_passes(profile, plan))
+                    for _ in range(count):
+                        self.assertEqual(list(reporter.wrap(lambda values: values)([1, 2])), [1, 2])
+                    self.assertEqual(events[-1], {"completed": "2", "total": "2",
+                                                  "current_pass": str(count), "passes": str(count)})
+                    with self.assertRaises(worker.Failure):
+                        list(reporter.wrap(lambda values: values)([1]))
         for model in ("official-htdemucs-4-v1", "htdemucs-6s"):
             self.assertEqual(worker.inference_passes(worker.PROFILES[model]), 1)
         self.assertNotIn("mvsep-mega-53-v1", worker.PROFILES)
+
+    def test_ft_weighted_reduction_preserves_selected_outputs(self):
+        profile, config = self.ft_config()
+        config["weights"][0][1] = 0.25
+        plan = worker.plan_demucs_experts(profile, config, ["Bass"])
+        self.assertEqual(len(plan), 2)
+        rng = np.random.default_rng(42)
+        audio = rng.normal(size=(4, 4, 2, 128)).astype(np.float32)
+        full_weights = np.asarray(config["weights"], dtype=np.float32)
+        partial_weights = np.asarray([row for _, row in plan], dtype=np.float32)
+        indices = [config["models"].index(sig) for sig, _ in plan]
+        full = (audio * full_weights[:, :, None, None]).sum(0) / full_weights.sum(0)[:, None, None]
+        partial = (audio[indices] * partial_weights[:, :, None, None]).sum(0) / partial_weights.sum(0)[:, None, None]
+        np.testing.assert_array_equal(partial[1], full[1])
+        self.assertTrue(np.isfinite(partial).all())
+
+    def test_ft_unsupported_bag_falls_back_to_full_inference(self):
+        profile, config = self.ft_config()
+        for bad in (dict(config, segment=5), dict(config, models=list(reversed(config["models"]))),
+                    dict(config, weights=None), dict(config, weights=[[1.0]*4]*4),
+                    dict(config, weights=[[0.0]*4]*4)):
+            self.assertIsNone(worker.plan_demucs_experts(profile, bad, ["Bass"]))
+        self.assertEqual(worker.inference_passes(profile), 4)
+
+    def test_mdx_match_mix_skip_is_limited_to_non_spectral_pinned_profile(self):
+        profile = worker.PROFILES["mdx-kara2-2-v1"]
+        instance = Mock(invert_using_spec=False)
+        self.assertTrue(worker.can_skip_mdx_match_mix(profile, instance))
+        self.assertEqual(worker.inference_passes(profile, skip_mdx_match_mix=True), 1)
+        self.assertEqual(worker.inference_passes(profile), 2)
+        for setting in (True, None, 0):
+            instance.invert_using_spec = setting
+            self.assertFalse(worker.can_skip_mdx_match_mix(profile, instance))
+        self.assertFalse(worker.can_skip_mdx_match_mix(worker.PROFILES[worker.DEFAULT_MODEL], instance))
+
+    def test_mdx_match_mix_policy_skips_only_unused_reconstruction_and_restores(self):
+        instance = Mock(invert_using_spec=False)
+        original = instance.demix
+        with worker.mdx_match_mix_policy(instance, True):
+            self.assertIsNone(instance.demix("mix", is_match_mix=True))
+            original.assert_not_called()
+            self.assertIs(instance.demix("mix"), original.return_value)
+            original.assert_called_once_with("mix", is_match_mix=False)
+        self.assertIs(instance.demix, original)
+        with self.assertRaises(RuntimeError):
+            with worker.mdx_match_mix_policy(instance, True):
+                raise RuntimeError("cancelled")
+        self.assertIs(instance.demix, original)
+        with worker.mdx_match_mix_policy(instance, False):
+            self.assertIs(instance.demix, original)
+
+    def test_native_dependencies_for_each_model_and_public_stem(self):
+        for profile in worker.PROFILES.values():
+            for selected in profile["stems"]:
+                with self.subTest(model=profile["id"], selected=selected):
+                    if profile["id"] == worker.DEFAULT_MODEL and selected == "Instrumental":
+                        expected = ["Drums", "Bass", "Other"]
+                    elif profile["id"] == "mel-roformer-kim-2-v1" and selected == "Instrumental":
+                        expected = ["Other"]
+                    else:
+                        expected = [selected]
+                    self.assertEqual(worker.required_native_stems(profile, [selected]), expected)
+                    self.assertTrue(set(expected).issubset(profile["native_stems"]))
+
+    def test_ft_worker_accepts_only_the_requested_native_file(self):
+        self.req.update(model="official-htdemucs-ft-4-v1", stems=["Bass"])
+        def bass_only(snapshot, out, *_args):
+            data, rate = sf.read(str(snapshot), dtype="float32", always_2d=True)
+            sf.write(str(out / "bass.wav"), data, rate, subtype="FLOAT")
+            return "cpu"
+        result = self.run_job(bass_only)
+        self.assertEqual([o["stem"] for o in result["outputs"]], ["bass"])
 
     def test_ft_bass_selection_publishes_only_bass(self):
         self.req.update(model="official-htdemucs-ft-4-v1", stems=["Bass"])
