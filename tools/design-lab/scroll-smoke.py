@@ -155,7 +155,7 @@ try:
         for role, value, types, rgb in (
             ('folder','#456789',('folder','folder-bus'),'rgb(69, 103, 137)'),
             ('fx','#56789A',('fx',),'rgb(86, 120, 154)'),
-            ('busSend','#6789AB',('bus',),'rgb(103, 137, 171)')):
+            ('bus','#6789AB',('bus',),'rgb(103, 137, 171)')):
             page.locator('#channel-bg-'+role).fill(value)
             page.locator('#channel-bg-'+role).press('Tab')
             for channel_type in types:
@@ -188,7 +188,7 @@ try:
             page.locator('#colors-export').click()
         color_payload=json.loads(Path(downloaded.value.path()).read_bytes())
         assert color_payload['theme']['channel']=='#123456'
-        assert color_payload['channelBackgrounds']=={'folder':'#456789','fx':'#56789A','busSend':'#6789AB'}
+        assert color_payload['channelBackgrounds']=={'folder':'#456789','fx':'#56789A','bus':'#6789AB'}
         page.locator('#track-type').select_option('folder-bus')
         assert page.locator('#track-stage').evaluate("(e)=>getComputedStyle(e).backgroundColor")=='rgb(69, 103, 137)'
         page.locator('#channel-bg-folder').locator('..').get_by_role('button').click()

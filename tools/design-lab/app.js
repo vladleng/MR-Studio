@@ -667,7 +667,7 @@ function hexField(parent,label,value,change,id,reset=null){
   parent.append(row);
 }
 function refreshColors(){themeVars();persistColors();renderStage();renderObjectPreview();paintChannelBackgroundSamples();syncChannelFields();}
-const channelFields=[['ordinary','audio','Audio / Instrument'],['folder','folder','Folder / Folder + Bus'],['fx','fx','FX Return'],['busSend','bus','Bus / Send']];
+const channelFields=[['ordinary','audio','Audio / Instrument'],['folder','folder','Folder / Folder + Bus'],['fx','fx','FX Return'],['bus','bus','Bus']];
 function syncChannelFields(){
   for(const [role,type] of channelFields){
     const row=$('channel-bg-'+role)?.parentElement;if(!row)continue;

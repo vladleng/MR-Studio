@@ -169,13 +169,12 @@ export const HEX=/^#[0-9a-f]{6}$/i;
 export const STATES=['normal','hover','active','disabled'];
 export const FIELDS=['background','foreground','border','rail','fill','thumb','scale','meterOff','meterLow','meterMid','meterHigh','meterPeak'];
 export const defaults=()=>({schemaVersion:1,theme:{...DEFAULT_THEME},palette:DEFAULT_PALETTE.map(s=>({...s})),overrides:{},channelBackgrounds:{}});
- // Shared visual category for the two views. A Send is a routing relationship,
- // not an additional native TrackHeaderLayout type. FX destinations remain FX.
-export const CHANNEL_BACKGROUND_ROLES=Object.freeze(['folder','fx','busSend']);
+// Shared visual category for Track Header and Mixer; FX and Bus are independent.
+export const CHANNEL_BACKGROUND_ROLES=Object.freeze(['folder','fx','bus']);
 export function channelBackgroundRole(type){
   if(type==='folder'||type==='folder-bus')return 'folder';
   if(type==='fx')return 'fx';
-  if(type==='bus'||type==='send')return 'busSend';
+  if(type==='bus')return 'bus';
   if(type==='audio'||type==='instrument')return 'ordinary';
   throw Error('Неизвестный тип канала: '+type);
 }

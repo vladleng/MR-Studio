@@ -151,8 +151,8 @@ import {channelBackground,channelBackgroundRole} from './color-model.mjs';
 test('channel backgrounds preserve old v1 draft and resolve both views from one role',()=>{
   const old=defaults();delete old.channelBackgrounds;old.theme.channel='#234567';
   const d=normalizeColors(old);
-  for(const type of ['audio','instrument','folder','folder-bus','fx','bus','send'])assert.equal(channelBackground(d,type),'#234567');
-  d.channelBackgrounds={folder:'#456789',fx:'#56789A',busSend:'#6789AB'};
+  for(const type of ['audio','instrument','folder','folder-bus','fx','bus'])assert.equal(channelBackground(d,type),'#234567');
+  d.channelBackgrounds={folder:'#456789',fx:'#56789A',bus:'#6789AB'};
   assert.deepEqual(normalizeColors(d),d);
   assert.equal(channelBackground(d,'audio'),'#234567');
   assert.equal(channelBackground(d,'instrument'),'#234567');
@@ -160,7 +160,7 @@ test('channel backgrounds preserve old v1 draft and resolve both views from one 
   assert.equal(channelBackground(d,'folder-bus'),'#456789');
   assert.equal(channelBackground(d,'fx'),'#56789A');
   assert.equal(channelBackground(d,'bus'),'#6789AB');
-  assert.equal(channelBackground(d,'send'),'#6789AB');
+  assert.throws(()=>channelBackground(d,'send'));
   assert.equal(channelBackgroundRole('fx'),'fx');
   delete d.channelBackgrounds.folder;assert.equal(channelBackground(d,'folder'),'#234567');
   assert.throws(()=>normalizeColors({...d,channelBackgrounds:{mixer:'#123456'}}));
