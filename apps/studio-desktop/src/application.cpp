@@ -2774,23 +2774,23 @@ void Application::prepare_midi_clips(audio::RenderGraph& result) {
     project_midi(project,result,mixer_tracks_,click_settings_);
 }
 audio::WavExportResult Application::export_wav(const std::filesystem::path& destination,Sample begin,Sample end,
-                                               const audio::WavExportCallbacks& callbacks) {
+                                               const audio::WavExportCallbacks& callbacks,OfflineRenderSpeed speed) {
     require_not_playing();
     require(workspace_!=Workspace::live&&!performance_plan_,"Audio export is Studio-only");
     require(begin>=0&&end>begin&&end<=max_sample,"Invalid export range");
     const auto rate=services_.projects->state().project->sample_rate;
     return audio::export_wav24(destination,rate,end-begin,[&](const auto& sink){
-        return export_master(begin,end,sink);
+        return export_master(begin,end,sink,speed);
     },callbacks);
 }
 audio::Mp3ExportResult Application::export_mp3(const std::filesystem::path& destination,Sample begin,Sample end,
-                                               const audio::WavExportCallbacks& callbacks) {
+                                               const audio::WavExportCallbacks& callbacks,OfflineRenderSpeed speed) {
     require_not_playing();
     require(workspace_!=Workspace::live&&!performance_plan_,"Audio export is Studio-only");
     require(begin>=0&&end>begin&&end<=max_sample,"Invalid export range");
     const auto rate=services_.projects->state().project->sample_rate;
     return audio::export_mp3(destination,rate,end-begin,[&](const auto& sink){
-        return export_master(begin,end,sink);
+        return export_master(begin,end,sink,speed);
     },callbacks);
 }
 audio::OfflineRenderResult Application::PreparedMasterExport::render(const audio::OfflineRenderCallbacks& callbacks){
@@ -2798,7 +2798,7 @@ audio::OfflineRenderResult Application::PreparedMasterExport::render(const audio
     if(used_.exchange(true))throw std::logic_error("Export plan already rendered");
     // A copy retains all processors on the control owner while the temporary
     // engine and its workers are destroyed here.
-    return audio::render_master_range(config_,graph_,begin_,end_,callbacks);
+    return audio::render_master_range(config_,graph_,begin_,end_,callbacks,speed_);
 }
 audio::OfflineRenderResult Application::PreparedMasterExport::render_stems(const audio::OfflineStemRenderCallbacks& callbacks){
     if(stem_ids_.empty())throw std::logic_error("Not a stem export plan");
@@ -2810,7 +2810,7 @@ audio::OfflineRenderResult Application::PreparedMasterExport::render_stems(const
             if(index==stem_indices_.end())throw std::logic_error("Unexpected stem mixer index");
             callbacks.write_stem(static_cast<std::size_t>(index-stem_indices_.begin()),data);
         },callbacks.continue_render
-    });
+    },speed_);
 }
 audio::StemWavExportResult Application::PreparedMasterExport::export_stem_wavs(
         const std::filesystem::path& destination,const audio::WavExportCallbacks& callbacks){
@@ -2829,20 +2829,20 @@ void Application::finish_master_export(const std::shared_ptr<PreparedMasterExpor
     const bool restart=std::exchange(export_restart_device_,false);
     if(restart)device_->start();
 }
-audio::OfflineRenderResult Application::export_master(Sample begin,Sample end,const audio::OfflineRenderCallbacks& callbacks) {
+audio::OfflineRenderResult Application::export_master(Sample begin,Sample end,const audio::OfflineRenderCallbacks& callbacks,OfflineRenderSpeed speed) {
     require(static_cast<bool>(callbacks.write_stereo),"Invalid export sink");
-    auto plan=prepare_master_export(begin,end);
+    auto plan=prepare_master_export(begin,end,speed);
     audio::OfflineRenderResult rendered;
     try{rendered=plan->render(callbacks);}
     catch(...){const auto error=std::current_exception();finish_master_export(plan);std::rethrow_exception(error);}
     finish_master_export(plan);return rendered;
 }
-std::shared_ptr<Application::PreparedMasterExport> Application::prepare_master_export(Sample begin,Sample end) {
-    return prepare_audio_export(begin,end,{});
+std::shared_ptr<Application::PreparedMasterExport> Application::prepare_master_export(Sample begin,Sample end,OfflineRenderSpeed speed) {
+    return prepare_audio_export(begin,end,{},speed);
 }
-std::shared_ptr<Application::PreparedMasterExport> Application::prepare_stem_export(Sample begin,Sample end,std::span<const Id> tracks) {
+std::shared_ptr<Application::PreparedMasterExport> Application::prepare_stem_export(Sample begin,Sample end,std::span<const Id> tracks,OfflineRenderSpeed speed) {
     require(!tracks.empty(),"Select at least one stem track");
-    return prepare_audio_export(begin,end,tracks);
+    return prepare_audio_export(begin,end,tracks,speed);
 }
 Application::PreparedInstrumentFreeze::~PreparedInstrumentFreeze(){
     if(!keep_file_&&!directory_.empty()){
@@ -2873,7 +2873,7 @@ audio::WavExportResult Application::PreparedInstrumentFreeze::render(const audio
     tail_not_silent_=completed_&&check_tail_&&final_peak>0.0001f;
     return result;
 }
-std::shared_ptr<Application::PreparedInstrumentFreeze> Application::prepare_instrument_freeze(const Id& id,FreezeMode mode){
+std::shared_ptr<Application::PreparedInstrumentFreeze> Application::prepare_instrument_freeze(const Id& id,FreezeMode mode,OfflineRenderSpeed speed){
     require_ai_owner();require_not_playing();
     require(workspace_!=Workspace::live&&!performance_plan_,"Instrument Freeze is Studio-only");
     require(!preparing_project_&&!pending_live_insert_switch_.transition&&!staged_insert_target_&&
@@ -2887,13 +2887,13 @@ std::shared_ptr<Application::PreparedInstrumentFreeze> Application::prepare_inst
     try{
         if(device_)engine_->quiesce();
         require(!engine_->state().count_remaining,"End count-in before Freeze");
-        auto plan=make_instrument_freeze_plan(id,mode);
+        auto plan=make_instrument_freeze_plan(id,mode,speed);
         export_restart_device_=restart;
         active_export_=plan->offline_;
         return plan;
     }catch(...){if(restart)device_->start();throw;}
 }
-std::shared_ptr<Application::PreparedInstrumentFreeze> Application::make_instrument_freeze_plan(const Id& id,FreezeMode mode){
+std::shared_ptr<Application::PreparedInstrumentFreeze> Application::make_instrument_freeze_plan(const Id& id,FreezeMode mode,OfflineRenderSpeed speed){
     require(workspace_!=Workspace::live&&!performance_plan_,"Instrument Freeze is Studio-only");
     require(!preparing_project_&&!pending_live_insert_switch_.transition&&!staged_insert_target_&&
             staged_insert_graphs_.empty()&&retained_insert_keys_.empty(),"Wait for pending graph changes before Freeze");
@@ -2951,7 +2951,7 @@ std::shared_ptr<Application::PreparedInstrumentFreeze> Application::make_instrum
         graph.monitoring=false;graph.live_midi.assign(1,false);graph.midi_monitor.assign(1,false);
         graph.master_outputs={0,1};
         if(!instrument)graph.voices=prepare_clip_voices(isolated,ids,2,true);
-        auto synth=prepare_offline_insert_chain(chain,id,isolated.sample_rate,block,instrument,true);
+        auto synth=prepare_offline_insert_chain(chain,id,isolated.sample_rate,block,instrument,speed,true);
         // Some instruments report zero or unknown while release envelopes still
         // ring out; a baked chain also adds the tails of its effects. Keep one
         // bounded release window and report residual signal without blocking Freeze.
@@ -2969,7 +2969,7 @@ std::shared_ptr<Application::PreparedInstrumentFreeze> Application::make_instrum
         auto prepared=std::make_shared<PreparedInstrumentFreeze>();
         auto offline=std::make_shared<PreparedMasterExport>();
         offline->config_={isolated.sample_rate,0,2,block};offline->graph_=std::move(graph);
-        offline->begin_=begin;offline->end_=end;
+        offline->begin_=begin;offline->end_=end;offline->speed_=speed;
         prepared->offline_=offline;prepared->track_=id;prepared->inserts_=chain;prepared->mode_=mode;prepared->project_=original;
         prepared->graph_revision_=graphs_->state().revision;prepared->start_=begin;prepared->length_=end-begin;prepared->check_tail_=tail>0;
         const auto root=asset_root_.empty()?std::filesystem::temp_directory_path():asset_root_/"Media";
@@ -3028,7 +3028,7 @@ bool Application::PreparedFreezeBatch::completed() const noexcept {
 bool Application::PreparedFreezeBatch::tail_not_silent() const noexcept {
     return std::any_of(plans_.begin(),plans_.end(),[](const auto& plan){return plan->tail_not_silent();});
 }
-std::shared_ptr<Application::PreparedFreezeBatch> Application::prepare_freeze_batch(const std::vector<Id>& tracks,FreezeMode mode){
+std::shared_ptr<Application::PreparedFreezeBatch> Application::prepare_freeze_batch(const std::vector<Id>& tracks,FreezeMode mode,OfflineRenderSpeed speed){
     require_ai_owner();require_not_playing();
     require(workspace_!=Workspace::live&&!performance_plan_,"Instrument Freeze is Studio-only");
     require(!tracks.empty(),"Select at least one track to freeze");
@@ -3051,7 +3051,7 @@ std::shared_ptr<Application::PreparedFreezeBatch> Application::prepare_freeze_ba
         std::set<std::string> seen;
         for(const auto& id:tracks){
             require(seen.insert(id.value).second,"Duplicate Freeze track");
-            batch->plans_.push_back(make_instrument_freeze_plan(id,mode));
+            batch->plans_.push_back(make_instrument_freeze_plan(id,mode,speed));
         }
         export_restart_device_=restart;
         active_freeze_batch_=batch;
@@ -3387,7 +3387,7 @@ void Application::commit_freeze_change(const Project& requested,const ICommand* 
 }
 std::shared_ptr<processing::PreparedGraph> Application::prepare_offline_insert_chain(
         const std::vector<NativeInsert>& effects,const Id& track,std::uint32_t rate,
-        std::uint32_t block,bool instrument,bool freeze) {
+        std::uint32_t block,bool instrument,OfflineRenderSpeed speed,bool freeze) {
     if(effects.empty())return {};
     std::shared_ptr<processing::PreparedGraph> source;
     if(instrument&&effects.front().kind==InsertKind::vst3) {
@@ -3402,7 +3402,7 @@ std::shared_ptr<processing::PreparedGraph> Application::prepare_offline_insert_c
 #else
         processing::native_factory,
 #endif
-        false,std::move(source));
+        false,std::move(source),speed);
     for(const auto& fx:effects)if(!fx.bypass&&(fx.kind==InsertKind::reverb||wav_core(fx.kind))&&!fx.reverb.first.digest.empty()){
         try{
             audio::restore_reverb_quiescent(*prepared,fx.id,fx.reverb,
@@ -3413,7 +3413,8 @@ std::shared_ptr<processing::PreparedGraph> Application::prepare_offline_insert_c
     }
     return prepared;
 }
-std::shared_ptr<Application::PreparedMasterExport> Application::prepare_audio_export(Sample begin,Sample end,std::span<const Id> stem_tracks) {
+std::shared_ptr<Application::PreparedMasterExport> Application::prepare_audio_export(Sample begin,Sample end,
+        std::span<const Id> stem_tracks,OfflineRenderSpeed speed) {
     require_ai_owner();
     require_not_playing();
     require(workspace_!=Workspace::live&&!performance_plan_,"Audio export is Studio-only");
@@ -3524,11 +3525,11 @@ std::shared_ptr<Application::PreparedMasterExport> Application::prepare_audio_ex
         for(const auto& t:project.tracks)if(t.kind!=TrackKind::midi){
             try{
                 graph.inserts.push_back(prepare_offline_insert_chain(t.inserts,t.id,project.sample_rate,block,
-                    t.kind==TrackKind::instrument&&!project.freeze_for(t.id)));
+                    t.kind==TrackKind::instrument&&!project.freeze_for(t.id),speed));
             }catch(const std::exception& error){throw std::runtime_error("Offline preparation: "+t.name+": "+error.what());}
         }
         if(stem_tracks.empty()) {
-            graph.master_inserts=prepare_offline_insert_chain(project.master_inserts,{},project.sample_rate,block,false);
+            graph.master_inserts=prepare_offline_insert_chain(project.master_inserts,{},project.sample_rate,block,false,speed);
             graph.processors=std::make_shared<processing::PreparedGraph>(
                 processing::GraphSnapshot{std::make_shared<const processing::GraphState>(std::move(graph_state)),0,false,false},
                 processing::ProcessConfig{project.sample_rate,2,block,block,false,true});
@@ -3536,7 +3537,7 @@ std::shared_ptr<Application::PreparedMasterExport> Application::prepare_audio_ex
         audio::RenderConfig config{project.sample_rate,0,2,block};
         // Independent serial offline policy: never inherit real-time workers.
         auto plan=std::make_shared<PreparedMasterExport>();
-        plan->config_=config;plan->graph_=std::move(graph);plan->begin_=begin;plan->end_=end;
+        plan->config_=config;plan->graph_=std::move(graph);plan->begin_=begin;plan->end_=end;plan->speed_=speed;
         plan->stem_ids_.assign(stem_tracks.begin(),stem_tracks.end());
         plan->stem_indices_=std::move(stem_indices);
         export_restart_device_=restart;active_export_=plan;return plan;

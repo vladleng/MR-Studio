@@ -863,32 +863,44 @@ void Desktop::freezeTrack(std::optional<mrs::Id> target,bool unfreeze,juce::Comp
         repaint();return;
     }
     if(unfreeze&&!project()->freeze_for(at->id)){message="Track is not frozen";repaint();return;}
-    juce::Component::SafePointer<Desktop> safe(this);
     if(unfreeze){
         run([&]{if(store!=app.services().projects||store->state().revision!=expected)throw std::runtime_error("Project changed; retry Unfreeze");
             app.unfreeze_instrument(*target);message="Track unfrozen";refresh(true);});
         return;
     }
-    if(at->inserts.size()>(at->kind==mrs::TrackKind::instrument?1u:0u)){
-        juce::PopupMenu modes;
-        modes.addItem(1,"Freeze without inserts");
-        modes.addItem(2,"Freeze with inserts");
-        modes.addSeparator();
-        modes.addItem(3,"Cancel");
-        if(!standaloneLive)modes.setLookAndFeel(&theme);
-        modes.showMenuAsync(standaloneLive?juce::PopupMenu::Options().withMousePosition():studioPopupOptions(anchor),[safe,store,target](int choice){
-            if(!safe||(choice!=1&&choice!=2))return;
-            if(store!=safe->app.services().projects)return;
-            safe->startFreeze(*target,choice==2?mrs::FreezeMode::with_inserts:mrs::FreezeMode::instrument_only);
-        });
-        return;
-    }
-    startFreeze(*target,mrs::FreezeMode::instrument_only);
+    const bool hasInserts=at->inserts.size()>(at->kind==mrs::TrackKind::instrument?1u:0u);
+    chooseFreezeMode({*target},hasInserts,anchor);
 }
-void Desktop::startFreeze(mrs::Id target,mrs::FreezeMode mode){
+void Desktop::chooseFreezeMode(std::vector<mrs::Id> targets,bool hasInserts,juce::Component* anchor){
+    const auto speeds=[](int first){
+        juce::PopupMenu menu;
+        menu.addItem(first,"Fast Offline");
+        menu.addItem(first+1,"Real Time (1×)");
+        return menu;
+    };
+    juce::PopupMenu modes;
+    if(hasInserts){
+        modes.addSubMenu("Freeze without inserts",speeds(1));
+        modes.addSubMenu("Freeze with inserts",speeds(3));
+    }else modes=speeds(1);
+    modes.addSeparator();
+    modes.addItem(5,"Cancel");
+    if(!standaloneLive)modes.setLookAndFeel(&theme);
+    juce::Component::SafePointer<Desktop> safe(this);
+    const auto store=app.services().projects;
+    modes.showMenuAsync(studioPopupOptions(anchor).withInitiallySelectedItem(1),
+        [safe,store,targets=std::move(targets)](int choice) mutable {
+            if(!safe||choice<1||choice>4||store!=safe->app.services().projects)return;
+            const auto mode=choice>=3?mrs::FreezeMode::with_inserts:mrs::FreezeMode::instrument_only;
+            const auto speed=choice%2?mrs::OfflineRenderSpeed::fast:mrs::OfflineRenderSpeed::realtime;
+            if(targets.size()==1)safe->startFreeze(targets.front(),mode,speed);
+            else safe->startFreezeBatch(std::move(targets),mode,speed);
+        });
+}
+void Desktop::startFreeze(mrs::Id target,mrs::FreezeMode mode,mrs::OfflineRenderSpeed speed){
     if(app.export_active())return;
     std::shared_ptr<mrs::desktop::Application::PreparedInstrumentFreeze> plan;
-    try{plan=app.prepare_instrument_freeze(target,mode);}
+    try{plan=app.prepare_instrument_freeze(target,mode,speed);}
     catch(const std::exception& e){message=label(e.what());repaint();return;}
     // The worker renders the immutable plan; finish runs on this control thread
     // in threadComplete, exactly once, also after cancellation or failure.
@@ -949,27 +961,12 @@ void Desktop::freezeSelection(){
         message="Choose audio tracks with clips and monitoring off, or active VST3 instruments without external MIDI output";
         repaint();return;
     }
-    const bool group=targets.size()>1;
-    if(!chain){group?startFreezeBatch(std::move(targets),mrs::FreezeMode::instrument_only):
-        startFreeze(targets.front(),mrs::FreezeMode::instrument_only);return;}
-    juce::PopupMenu modes;
-    modes.addItem(1,group?"Freeze selected tracks without inserts":"Freeze without inserts");
-    modes.addItem(2,group?"Freeze selected tracks with inserts":"Freeze with inserts");
-    modes.addSeparator();
-    modes.addItem(3,"Cancel");
-    juce::Component::SafePointer<Desktop> safe(this);
-    if(!standaloneLive)modes.setLookAndFeel(&theme);
-    modes.showMenuAsync(studioPopupOptions(),[safe,modeTargets=std::move(targets)](int choice){
-        if(!safe||(choice!=1&&choice!=2))return;
-        const auto mode=choice==2?mrs::FreezeMode::with_inserts:mrs::FreezeMode::instrument_only;
-        if(modeTargets.size()==1)safe->startFreeze(modeTargets.front(),mode);
-        else safe->startFreezeBatch(modeTargets,mode);
-    });
+    chooseFreezeMode(std::move(targets),chain);
 }
-void Desktop::startFreezeBatch(std::vector<mrs::Id> targets,mrs::FreezeMode mode){
+void Desktop::startFreezeBatch(std::vector<mrs::Id> targets,mrs::FreezeMode mode,mrs::OfflineRenderSpeed speed){
     if(app.export_active())return;
     std::shared_ptr<mrs::desktop::Application::PreparedFreezeBatch> batch;
-    try{batch=app.prepare_freeze_batch(targets,mode);}
+    try{batch=app.prepare_freeze_batch(targets,mode,speed);}
     catch(const std::exception& e){message=label(e.what());repaint();return;}
     // One worker renders every staged track in order; finish publishes the
     // whole batch as one Undo entry, or discards it when cancelled.
@@ -3663,9 +3660,10 @@ void exportAudioSmoke(){
     auto* exportPanel=dynamic_cast<ExportAudioPanel*>(d.exportWindow->getContentComponent());
     check(exportPanel&&exportPanel->selectedRange()==mrs::LoopRange{0,96000},"export range reflects source");
     check(exportPanel->start.isEnabled(),"valid export ready");
+    check(exportPanel->renderSpeed.getSelectedId()==1&&exportPanel->renderSpeed.getNumItems()==2,"Master Out defaults to Fast Offline");
     exportPanel->mp3.onClick();check(exportPanel->format==2&&exportPanel->mp3.getToggleState(),"MP3 selection");
     exportPanel->wav.onClick();check(exportPanel->format==1&&exportPanel->wav.getToggleState(),"WAV selection");
-    for(auto* component:std::array<juce::Component*,8>{&exportPanel->wav,&exportPanel->mp3,&exportPanel->name,&exportPanel->range,&exportPanel->folder,&exportPanel->bar,&exportPanel->detail,&exportPanel->start})
+    for(auto* component:std::array<juce::Component*,9>{&exportPanel->wav,&exportPanel->mp3,&exportPanel->name,&exportPanel->range,&exportPanel->renderSpeed,&exportPanel->folder,&exportPanel->bar,&exportPanel->detail,&exportPanel->start})
         check(!component->getBounds().isEmpty()&&exportPanel->getLocalBounds().contains(component->getBounds()),"export control bounds");
     const auto before=d.app.services().projects->state();
     exportPanel->folder.setText(temp.root.getFullPathName(),false);
@@ -3690,6 +3688,7 @@ void exportAudioSmoke(){
     check(d.exportWindow&&d.exportWindow->isVisible(),"File menu opens stem export window");
     auto* stems=dynamic_cast<ExportAudioPanel*>(d.exportWindow->getContentComponent());
     check(stems&&stems->liveExport&&stems->stemRows.size()==1&&stems->directMode(),"stem mode defaults to existing Show");
+    check(stems->renderSpeed.getSelectedId()==1&&!stems->renderSpeed.getBounds().isEmpty(),"Export to MR Live defaults to Fast Offline");
     auto uncoloured=d.project()->tracks.front();uncoloured.color.reset();
     check(ExportAudioPanel::stemTrackColour(uncoloured)==juce::Colour(0xff000000|ObjectPalette::defaultClip),
           "#439 Uncoloured source uses the existing track palette default");

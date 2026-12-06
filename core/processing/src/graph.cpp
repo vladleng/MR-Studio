@@ -49,6 +49,7 @@ struct PreparedGraph::Impl {
     std::map<std::string,std::vector<ParameterValue>> last_parameters;
     ProcessConfig config;
     std::shared_ptr<PreparedGraph> instrument_source;
+    OfflineRenderSpeed instrument_speed{OfflineRenderSpeed::fast};
     std::atomic<bool> instrument_lent{}, borrowed_render_used{};
     ~Impl() {
         if(instrument_source)instrument_source->impl_->instrument_lent.store(false);
@@ -75,7 +76,7 @@ struct PreparedGraph::Impl {
 #pragma warning(pop)
 #endif
 PreparedGraph::PreparedGraph(GraphSnapshot snapshot, ProcessConfig config, ProcessorFactory factory,bool explicit_parameters,
-                             std::shared_ptr<PreparedGraph> instrument_source)
+                             std::shared_ptr<PreparedGraph> instrument_source,OfflineRenderSpeed speed)
     : impl_(std::make_unique<Impl>()) {
     if (!snapshot.graph || !factory || config.sample_rate < 8000 || config.sample_rate > 768000 ||
         !config.channels || config.channels > 64 || !config.max_block || config.max_block > 65536 ||
@@ -101,6 +102,13 @@ PreparedGraph::PreparedGraph(GraphSnapshot snapshot, ProcessConfig config, Proce
         if(instrument_source->impl_->instrument_lent.exchange(true))
             throw std::logic_error("The VST3 instrument is already reserved for rendering");
         p.instrument_source=std::move(instrument_source);
+        p.instrument_speed=speed;
+        if(speed==OfflineRenderSpeed::fast&&!state.nodes.front().bypass&&
+           !source.nodes.front().processor->can_prefetch_instrument()) {
+            const auto name=source.nodes.front().processor->instrument_name();
+            throw std::runtime_error(std::string(name.empty()?std::string_view{from.front().processor_id}:name)+
+                " cannot use Fast Offline with the loaded instrument. Select Real Time (1×).");
+        }
         p.config.max_block=std::min(config.max_block,source.config.max_block);
     }
     p.nodes.resize(state.nodes.size());
@@ -369,15 +377,26 @@ std::uint64_t PreparedGraph::reverb_tail_frames(const Id& id) const{
 }
 void PreparedGraph::panic() noexcept { impl_->panic_requested = true; }
 bool PreparedGraph::borrows_instrument() const noexcept { return static_cast<bool>(impl_->instrument_source); }
-void PreparedGraph::begin_borrowed_instrument_render() {
+std::string_view PreparedGraph::failed_borrowed_instrument() const noexcept {
+    if(!borrows_instrument()||!impl_->nodes.front().processor->failed())return {};
+    const auto name=impl_->nodes.front().processor->instrument_name();
+    return name.empty()?std::string_view{impl_->snapshot.graph->nodes.front().processor_id}:name;
+}
+void PreparedGraph::begin_borrowed_instrument_render(OfflineRenderSpeed speed) {
+    if(speed!=impl_->instrument_speed)
+        throw std::logic_error("VST3 instrument was reserved for a different render speed");
     if(!borrows_instrument()||impl_->borrowed_render_used.exchange(true))
         throw std::logic_error("The borrowed instrument render is single-use");
-    impl_->nodes.front().processor->begin_instrument_render();
-    panic();
+    if(!impl_->nodes.front().bypass){
+        impl_->nodes.front().processor->begin_instrument_render(speed);
+        panic();
+    }
 }
 void PreparedGraph::end_borrowed_instrument_render() noexcept {
-    release_instrument_notes();
-    impl_->nodes.front().processor->end_instrument_render();
+    if(!impl_->nodes.front().bypass){
+        release_instrument_notes();
+        impl_->nodes.front().processor->end_instrument_render();
+    }
 }
 void PreparedGraph::set_instrument_output(float gain,bool bypass) noexcept {
     static_assert(std::atomic<float>::is_always_lock_free);

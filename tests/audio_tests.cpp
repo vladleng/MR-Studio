@@ -756,6 +756,8 @@ void offline_loaded_instrument() {
     using namespace mrs::processing;
     struct Sampler final : IProcessor {
         bool ready{};
+        bool supports_fast{true};
+        std::optional<OfflineRenderSpeed> speed;
         std::vector<ParameterInfo> parameters() const override { return {}; }
         void prepare(ProcessConfig) override { ready=false; }
         void restore(const PluginState&) override { ready=false; }
@@ -767,6 +769,9 @@ void offline_loaded_instrument() {
         void warm() override {}
         void reset() noexcept override {}
         bool can_borrow_instrument(bool) const noexcept override { return true; }
+        bool can_prefetch_instrument() noexcept override { return supports_fast; }
+        void begin_instrument_render(OfflineRenderSpeed selected) noexcept override { speed=selected; }
+        void end_instrument_render() noexcept override { speed.reset(); }
         void process(ProcessBlock block) noexcept override {
             if(!block.playing)ready=true;
             if(ready)for(const auto& hit:block.midi)if(hit.kind==MidiKind::note_on)
@@ -779,12 +784,17 @@ void offline_loaded_instrument() {
     const auto state=std::make_shared<const GraphState>(insert_graph(std::array{instrument}));
     const GraphSnapshot snapshot{state,0,false,false};
     unsigned creations{};
-    const ProcessorFactory factory=[&](const NodeState&){++creations;return std::make_unique<Sampler>();};
+    Sampler* sampler{};
+    const ProcessorFactory factory=[&](const NodeState&){
+        auto created=std::make_unique<Sampler>();
+        if(++creations==1)sampler=created.get();
+        return created;
+    };
     const auto live=std::make_shared<PreparedGraph>(snapshot,ProcessConfig{48000,2,64,64,true},factory);
     std::array<float,128> live_pcm{};
     live->process(live_pcm.data(),64);
-    const auto borrow=[&]{
-        return std::make_shared<PreparedGraph>(snapshot,ProcessConfig{48000,2,512,512,true,true},factory,false,live);
+    const auto borrow=[&](OfflineRenderSpeed speed=OfflineRenderSpeed::fast){
+        return std::make_shared<PreparedGraph>(snapshot,ProcessConfig{48000,2,512,512,true,true},factory,false,live,speed);
     };
     RenderGraph graph;
     graph.mixer.resize(1);
@@ -796,9 +806,12 @@ void offline_loaded_instrument() {
     rejects([&]{(void)borrow();});
     std::vector<float> output;
     CHECK(render_master_range({48000,0,2,512},graph,0,128,{
-        [&](std::span<const float> pcm){output.insert(output.end(),pcm.begin(),pcm.end());}
+        [&](std::span<const float> pcm){
+            CHECK(sampler->speed==OfflineRenderSpeed::fast);
+            output.insert(output.end(),pcm.begin(),pcm.end());
+        }
     }).completed);
-    CHECK(creations==2&&output.size()==256&&output.front()==.375f&&output[2]==0.f);
+    CHECK(creations==2&&!sampler->speed&&output.size()==256&&output.front()==.375f&&output[2]==0.f);
     rejects([&]{render_master_range({48000,0,2,512},graph,0,128,{[](std::span<const float>){}});});
     graph.inserts.clear();
     graph.inserts={borrow()};
@@ -811,7 +824,17 @@ void offline_loaded_instrument() {
         [](std::size_t track,std::span<const float> pcm){CHECK(track==0&&pcm.front()==.375f);},
         [](const OfflineRenderProgress& progress){return progress.written==0;}
     });
-    CHECK(!cancelled.completed&&cancelled.frames_written==64&&creations==2);
+    CHECK(!cancelled.completed&&cancelled.frames_written==64&&creations==2&&!sampler->speed);
+    graph.inserts.clear();
+    sampler->supports_fast=false;
+    rejects([&]{(void)borrow();});
+    graph.inserts={borrow(OfflineRenderSpeed::realtime)};
+    const auto started=std::chrono::steady_clock::now();
+    const auto real_time=render_master_range({48000,0,2,512},graph,0,4800,{
+        [&](std::span<const float> pcm){CHECK(!pcm.empty()&&sampler->speed==OfflineRenderSpeed::realtime);}
+    },OfflineRenderSpeed::realtime);
+    CHECK(real_time.completed&&real_time.peak==.375f&&creations==2&&!sampler->speed);
+    CHECK(std::chrono::steady_clock::now()-started>=std::chrono::milliseconds(80));
 }
 void offline_stems() {
     using namespace mrs::processing;

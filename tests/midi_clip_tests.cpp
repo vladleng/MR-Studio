@@ -207,12 +207,14 @@ void render_loaded_instrument(const std::filesystem::path& fixture) {
     };
     rejects([&]{app.export_wav(failed,0,128,fail);});
     CHECK(!std::filesystem::exists(failed)&&app.audio_running()&&app.insert_runtime_identity(first)==identity);
-    const auto mix=dir.path/"mix.wav";
-    CHECK(app.export_wav(mix,0,128).completed);
-    const auto mixed=open_wav(mix);
-    CHECK(mixed.frames()==128);
-    for(std::size_t frame=0;frame<reference.size()/2;++frame)
-        check_level("Exported master",mixed.samples,frame,reference[2*frame]);
+    for(const auto speed:{OfflineRenderSpeed::fast,OfflineRenderSpeed::realtime}){
+        const auto mix=dir.path/(speed==OfflineRenderSpeed::fast?"fast-mix.wav":"realtime-mix.wav");
+        CHECK(app.export_wav(mix,0,128,{},speed).completed);
+        const auto mixed=open_wav(mix);
+        CHECK(mixed.frames()==128);
+        for(std::size_t frame=0;frame<reference.size()/2;++frame)
+            check_level("Exported master",mixed.samples,frame,reference[2*frame]);
+    }
     const auto stem=app.prepare_stem_export(0,128,std::array{first});
     CHECK(stem->render_stems({[&](std::size_t track,std::span<const float> pcm){
         CHECK(track==0&&pcm.size()==256);
@@ -235,7 +237,7 @@ void render_loaded_instrument(const std::filesystem::path& fixture) {
         CHECK(clip!=project->clips.end()&&clip->start==0&&project->freeze_for(id));
         return open_wav(std::filesystem::path(std::u8string(clip->source.begin(),clip->source.end())));
     };
-    const auto single=app.prepare_instrument_freeze(first);
+    const auto single=app.prepare_instrument_freeze(first,FreezeMode::instrument_only,OfflineRenderSpeed::realtime);
     CHECK(single->render().completed);
     app.finish_instrument_freeze(single,true);
     const auto dry=frozen_audio(first);
@@ -253,6 +255,24 @@ void render_loaded_instrument(const std::filesystem::path& fixture) {
     app.unfreeze_instrument(first);pump();
     app.unfreeze_instrument(second);
     CHECK(app.audio_running()&&app.services().projects->state().project->clips.size()==2);
+
+    const auto realtimeOnly=dir.path/"realtime-only-loading-instrument.vst3";
+    std::filesystem::copy_file(fixture,realtimeOnly);
+    const auto realtimePath=realtimeOnly.u8string();
+    instrument.plugin_path=std::string(realtimePath.begin(),realtimePath.end());
+    app.set_inserts(second,{instrument});
+    for(int i=0;i<3;++i)pump();
+    const auto realtimeIdentity=app.insert_runtime_identity(second);
+    std::string rejection;
+    const auto unsupported=dir.path/"unsupported.wav";
+    try { (void)app.export_wav(unsupported,0,128); }
+    catch(const std::runtime_error& error){rejection=error.what();}
+    CHECK(rejection.find(info.name)!=std::string::npos&&rejection.find("Select Real Time")!=std::string::npos);
+    CHECK(!std::filesystem::exists(unsupported)&&app.audio_running()&&!app.export_active());
+    const auto realtime=dir.path/"explicit-realtime.wav";
+    CHECK(app.export_wav(realtime,0,128,{},OfflineRenderSpeed::realtime).completed);
+    check_level("Explicit real-time fallback",open_wav(realtime).samples,0,.125f);
+    CHECK(app.audio_running()&&app.insert_runtime_identity(second)==realtimeIdentity);
 }
 void application(const std::filesystem::path& fixture,bool velocityOnly=false){Directory dir;const auto plugin=dir.path/"instrument.vst3";std::filesystem::copy_file(fixture,plugin);auto u=plugin.u8string();auto info=probe_vst3(std::string(u.begin(),u.end())).front();NativeInsert fx;fx.id=new_id();fx.kind=InsertKind::vst3;fx.plugin_path=info.path;fx.class_id=info.class_id;fx.plugin_name=info.name;
     if(velocityOnly){

@@ -275,7 +275,7 @@ struct OfflineRenderResult {
     float peak{};
 };
 OfflineRenderResult render_master_range(RenderConfig, RenderGraph, Sample begin, Sample end,
-                                        const OfflineRenderCallbacks&);
+                                        const OfflineRenderCallbacks&, OfflineRenderSpeed=OfflineRenderSpeed::fast);
 // First stem slice: explicitly selected channels routed directly to Master,
 // including terminal buses. Preserve the prepared mix and PDC up to Master
 // input; never bake Master processors/fader into individual files. Nonterminal
@@ -291,7 +291,7 @@ struct OfflineStemRenderCallbacks {
 std::vector<bool> stem_render_dependencies(const RenderGraph&,std::span<const std::size_t>);
 OfflineRenderResult render_stem_range(RenderConfig, RenderGraph, Sample begin, Sample end,
                                       std::span<const std::size_t> tracks,
-                                      const OfflineStemRenderCallbacks&);
+                                      const OfflineStemRenderCallbacks&, OfflineRenderSpeed=OfflineRenderSpeed::fast);
 struct StemBlockCapture {
     std::size_t track{};
     std::span<float> stereo;

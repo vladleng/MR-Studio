@@ -178,7 +178,9 @@ public:
     virtual bool failed() const noexcept { return false; }
     // A render can borrow a compatible, active instrument without reconfiguring it.
     virtual bool can_borrow_instrument(bool) const noexcept { return false; }
-    virtual void begin_instrument_render() noexcept {}
+    virtual bool can_prefetch_instrument() noexcept { return false; }
+    virtual std::string_view instrument_name() const noexcept { return {}; }
+    virtual void begin_instrument_render(OfflineRenderSpeed) noexcept {}
     virtual void end_instrument_render() noexcept {}
     virtual void sync_controller(std::uint32_t,float) {}
 };
@@ -210,7 +212,7 @@ public:
     // instrument_source requires a stopped device and quiesced DSP owners until
     // this graph is destroyed. Only the matching first instrument is borrowed.
     PreparedGraph(GraphSnapshot, ProcessConfig, ProcessorFactory = native_factory, bool explicit_parameters=false,
-                  std::shared_ptr<PreparedGraph> instrument_source={});
+                  std::shared_ptr<PreparedGraph> instrument_source={}, OfflineRenderSpeed speed=OfflineRenderSpeed::fast);
     ~PreparedGraph();
     PreparedGraph(const PreparedGraph&) = delete;
     PreparedGraph& operator=(const PreparedGraph&) = delete;
@@ -230,8 +232,9 @@ public:
     // Device-owned instrument only. Flush release events into discarded audio.
     void release_instrument_notes() noexcept;
     bool borrows_instrument() const noexcept;
-    void begin_borrowed_instrument_render(); // exclusive, single-use, offline worker
+    void begin_borrowed_instrument_render(OfflineRenderSpeed); // exclusive, single-use, offline worker
     void end_borrowed_instrument_render() noexcept;
+    std::string_view failed_borrowed_instrument() const noexcept;
     void set_instrument_output(float gain,bool bypass) noexcept;
     void adopt_instrument_output(float gain,bool bypass) noexcept;
     void reset_anticipation() noexcept; // single quiescent DSP owner, retain parameter targets

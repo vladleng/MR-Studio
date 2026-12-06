@@ -52,10 +52,10 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
     std::vector<StemRow> stemRows;
     juce::Label trackHeading;
     juce::TextButton selectAll{"All"},selectNone{"None"};
-    juce::Label heading,subheading,formatLabel,nameLabel,folderLabel,rangeLabel,durationLabel,operation,metrics,detail;
+    juce::Label heading,subheading,formatLabel,nameLabel,folderLabel,rangeLabel,speedLabel,durationLabel,operation,metrics,detail;
     juce::TextButton wav{"WAV   |   48 kHz / 24 bit"},mp3{"MP3   |   320 kbps CBR"},browse{"Browse..."},start{"Export"},cancel{"Cancel"},reveal{"Open folder"};
     juce::TextEditor name,folder;
-    juce::ComboBox range,liveDestination,updateItem,liveRenderMode;
+    juce::ComboBox range,renderSpeed,liveDestination,updateItem,liveRenderMode;
     juce::ComboBox playbackGroup;
     juce::Label playbackLabel,assignmentStatus;
     juce::TextButton reloadShow{"Reload Show"},checkAssignments{"Check assignments"};
@@ -218,7 +218,7 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
         const auto r=selectedRange();
         const auto seconds=r?static_cast<double>(r->end-r->start)/owner.project()->sample_rate:0.;
         const auto selected=liveExport?selectedTracks().size():0;
-        const auto mode=stereoMixMode()?juce::String("Stereo Mix / Master FX"):liveExport?juce::String(static_cast<int>(selected))+" stems / before Master FX":juce::String("Master Out / Offline");
+        const auto mode=stereoMixMode()?juce::String("Stereo Mix / Master FX"):liveExport?juce::String(static_cast<int>(selected))+" stems / before Master FX":juce::String("Master Out");
         durationLabel.setText(r?"Duration  "+timeText(seconds)+"    |    "+mode:"Selected range is unavailable",juce::dontSendNotification);
         const bool validItem=updateMode()?selectedUpdateId().isNotEmpty()&&!updateDigest.empty():name.getText().trim().isNotEmpty();
         bool validAssignment=true;
@@ -252,7 +252,7 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
         if(liveExport&&!stereoMixMode()&&selected>32)durationLabel.setText("MR Live supports up to 32 stems",juce::dontSendNotification);
     }
     void enableSettings(bool enabled){
-        for(auto* c:std::array<juce::Component*,6>{&wav,&mp3,&browse,&name,&folder,&range})c->setEnabled(enabled);
+        for(auto* c:std::array<juce::Component*,7>{&wav,&mp3,&browse,&name,&folder,&range,&renderSpeed})c->setEnabled(enabled);
         if(liveExport){
             selectAll.setEnabled(enabled&&!stereoMixMode());selectNone.setEnabled(enabled&&!stereoMixMode());
             liveDestination.setEnabled(enabled);updateItem.setEnabled(enabled);liveRenderMode.setEnabled(enabled);
@@ -312,7 +312,9 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
             // This phase intentionally stays on the control thread (ARA/VST3).
             // No general message-loop pumping while preparing the graph.
             started=Clock::now();
-            plan=liveExport&&!mix?owner.app.prepare_stem_export(r->start,r->end,ids):owner.app.prepare_master_export(r->start,r->end);
+            const auto speed=renderSpeed.getSelectedId()==2?mrs::OfflineRenderSpeed::realtime:mrs::OfflineRenderSpeed::fast;
+            plan=liveExport&&!mix?owner.app.prepare_stem_export(r->start,r->end,ids,speed):
+                owner.app.prepare_master_export(r->start,r->end,speed);
             progress=std::make_shared<Progress>();
             const auto state=progress;const auto job=plan;
             const auto destination=std::filesystem::path(output.getFullPathName().toWideCharPointer());
@@ -470,6 +472,14 @@ public:
         labelText(folderLabel,"DESTINATION");labelText(rangeLabel,"EXPORT RANGE");
         labelText(durationLabel,"");labelText(operation,"Ready to export",false);labelText(metrics,"");labelText(detail,"");
         for(auto* c:std::array<juce::Component*,10>{&wav,&mp3,&browse,&name,&folder,&range,&start,&cancel,&reveal,&bar})addAndMakeVisible(*c);
+        addAndMakeVisible(renderSpeed);
+        renderSpeed.setComponentID("export-render-speed");
+        renderSpeed.setTitle("Render speed");
+        renderSpeed.addItem("Fast Offline",1);
+        renderSpeed.addItem("Real Time (1×)",2);
+        renderSpeed.setSelectedId(1,juce::dontSendNotification);
+        renderSpeed.setTooltip("Choose Fast Offline or render in real time (1×). Both write directly to disk.");
+        if(!liveExport)labelText(speedLabel,"RENDER SPEED");
         wav.setRadioGroupId(721);mp3.setRadioGroupId(721);
         wav.onClick=[this]{selectFormat(1);};mp3.onClick=[this]{selectFormat(2);};
         start.setColour(juce::TextButton::buttonColourId,juce::Colour(0xff496e98));
@@ -634,7 +644,10 @@ public:
             auto header=area.removeFromTop(29);
             formatLabel.setBounds(header.removeFromRight(205));
             heading.setBounds(header);subheading.setBounds(area.removeFromTop(22));area.removeFromTop(8);
-            liveRenderMode.setBounds(area.removeFromTop(28));
+            auto renderOptions=area.removeFromTop(28);
+            liveRenderMode.setBounds(renderOptions.removeFromLeft(renderOptions.getWidth()/2-4));
+            renderOptions.removeFromLeft(8);
+            renderSpeed.setBounds(renderOptions);
             area.removeFromTop(6);
             folderLabel.setBounds(area.removeFromTop(18));auto destination=area.removeFromTop(28);
             browse.setBounds(destination.removeFromRight(84));destination.removeFromRight(6);folder.setBounds(destination);
@@ -690,7 +703,12 @@ public:
         folderLabel.setBounds(area.removeFromTop(18));auto destination=area.removeFromTop(28);
         browse.setBounds(destination.removeFromRight(92));destination.removeFromRight(8);folder.setBounds(destination);area.removeFromTop(8);
         if(updateMode())itemControls();
-        rangeLabel.setBounds(area.removeFromTop(18));range.setBounds(area.removeFromTop(28));durationLabel.setBounds(area.removeFromTop(24));
+        auto renderOptions=area.removeFromTop(46);
+        auto exportRange=renderOptions.removeFromLeft(renderOptions.getWidth()/2-4);
+        renderOptions.removeFromLeft(8);
+        rangeLabel.setBounds(exportRange.removeFromTop(18));range.setBounds(exportRange);
+        speedLabel.setBounds(renderOptions.removeFromTop(18));renderSpeed.setBounds(renderOptions);
+        durationLabel.setBounds(area.removeFromTop(24));
         if(directMode()){
             auto musical=area.removeFromTop(26);
             transferSections.setBounds(musical.removeFromLeft(110));transferChords.setBounds(musical.removeFromLeft(110));

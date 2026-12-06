@@ -103,8 +103,9 @@ public:
     // Freeze every selected track that supports it, asking one mode for the batch.
     void freezeSelection();
     // Renders the instrument alone or through its pre-fader insert chain.
-    void startFreeze(mrs::Id,mrs::FreezeMode);
-    void startFreezeBatch(std::vector<mrs::Id>,mrs::FreezeMode);
+    void chooseFreezeMode(std::vector<mrs::Id>,bool hasInserts,juce::Component* anchor=nullptr);
+    void startFreeze(mrs::Id,mrs::FreezeMode,mrs::OfflineRenderSpeed);
+    void startFreezeBatch(std::vector<mrs::Id>,mrs::FreezeMode,mrs::OfflineRenderSpeed);
     bool freezeAvailable(const mrs::Track&) const;
     void editClipStretch(mrs::Id);
     void renameClips(std::vector<mrs::Id>);
