@@ -1,10 +1,7 @@
 name: Separation CPU contracts
-run-name: MR Studio 0.9.6-Upd1 — Windows separation CPU smoke
+run-name: Separation CPU contracts — Windows smoke
 on:
   workflow_call:
-  push:
-    branches: ['codex/74-separation-contract']
-    paths: ['tools/separation/**', 'tools/separation_check.cpp', 'tools/separation_project_check.cpp', 'apps/studio-juce/src/SeparationProject*', 'core/src/separation.cpp', 'core/src/sha256.cpp', 'core/src/serialization.cpp', 'core/include/mrs/core.hpp', 'apps/studio-desktop/src/separation_assets.cpp', 'tests/*separation*', 'apps/studio-juce/src/SeparationRunner*', 'apps/studio-juce/src/SeparationModels.cpp', 'apps/studio-juce/src/SeparationModels.h', 'cmake/Separation.cmake', '.github/workflows/separation.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -76,7 +73,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: MR-Studio-0.9.6-Upd1-Separation-CPU-${{ github.sha }}
+          name: MR-Studio-Separation-CPU-${{ github.event.pull_request.head.sha || github.sha }}
           path: |
             build/separation-evidence/
             build/separation/Testing/Temporary/LastTest.log
