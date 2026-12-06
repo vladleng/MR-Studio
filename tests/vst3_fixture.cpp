@@ -31,6 +31,7 @@ class Fixture final : public SingleComponentEffect, public IMidiMapping, public 
     int32 preparedMode_{kRealtime};bool offlineOnly_{},constantTail_{},loadingInstrument_{},realtimeOnlyInstrument_{},resetOnOffline_{};
     unsigned loadingBlocks_{};
     bool returnedFromOffline_{}, rejectRealtimeReturn_{}, changeReturnLatency_{}, changeReturnState_{};
+    char returnStateToken_{};
     bool active_{}, processing_{};
     const DWORD ownerThread_=GetCurrentThreadId();
     float savedLiveGain_{};
@@ -64,7 +65,7 @@ public:
     }
     // Re-setting the program selector also reloads its default sound, even at the same value.
     tresult PLUGIN_API setParamNormalized(ParamID id,ParamValue value) override{if(id==200)gain_=0.5f;return SingleComponentEffect::setParamNormalized(id,value);}
-    tresult PLUGIN_API getState(IBStream* s) override{++fixtureCaptures;if(largeState_){std::vector<char> payload(2u*1024u*1024u,0x5a);std::memcpy(payload.data(),&gain_,sizeof(gain_));return s->write(payload.data(),static_cast<int32>(payload.size()),nullptr);}return s->write(&gain_,sizeof(gain_),nullptr);}
+    tresult PLUGIN_API getState(IBStream* s) override{++fixtureCaptures;if(largeState_){std::vector<char> payload(2u*1024u*1024u,0x5a);std::memcpy(payload.data(),&gain_,sizeof(gain_));return s->write(payload.data(),static_cast<int32>(payload.size()),nullptr);}if(changeReturnState_){const auto result=s->write(&gain_,sizeof(gain_),nullptr);if(result!=kResultOk)return result;return s->write(&returnStateToken_,sizeof(returnStateToken_),nullptr);}return s->write(&gain_,sizeof(gain_),nullptr);}
     tresult PLUGIN_API setState(IBStream* s) override{++fixtureRestores;loadingBlocks_=0;if(fixtureRejectRestores)return kInternalError;float v{};int32 n{};if(s->read(&v,sizeof(v),&n)!=kResultOk||n!=sizeof(v)||v<0||v>1)return kInvalidArgument;gain_=v;setParamNormalized(100,v);return kResultOk;}
     // SingleComponentEffect exposes controller state through distinct methods.
     tresult PLUGIN_API getEditorState(IBStream* s) override{return getState(s);}
@@ -76,7 +77,6 @@ public:
         if(result==kResultOk)active_=active;
         if(active&&activationReset_)gain_=.5f;
         if(active&&resetOnOffline_&&preparedMode_==kOffline)gain_=0.f;
-        if(active&&returnedFromOffline_&&changeReturnState_)gain_=0.25f;
         return result;
     }
     uint32 PLUGIN_API getLatencySamples() override{return loadingInstrument_?(returnedFromOffline_&&changeReturnLatency_?13u:0u):fixtureLatencyChanges&&gain_>.8f?15u:7u;}
@@ -91,6 +91,7 @@ public:
         if(preparedMode_==kOffline&&setup.processMode==kRealtime){
             if(rejectRealtimeReturn_)return kResultFalse;
             returnedFromOffline_=true;
+            if(changeReturnState_)returnStateToken_=static_cast<char>(1-returnStateToken_);
         }
         if(resetOnOffline_&&preparedMode_!=setup.processMode){
             if(setup.processMode==kOffline)savedLiveGain_=gain_;

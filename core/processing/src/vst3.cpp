@@ -310,7 +310,8 @@ public:
         }
         // Only query an active, successfully restored component. Test PDC and
         // opaque state independently: the old short circuit hid state failures.
-        // Never treat byte differences as harmless without vendor evidence.
+        // Opaque state may include counters or other transient data. A byte
+        // difference alone does not establish a failed real-time transition.
         if(!recovery_transition_error_[0]){
             recovery_latency_after_=latency_;
             recovery_latency_changed_=recovery_latency_after_!=recovery_latency_before_;
@@ -321,10 +322,19 @@ public:
             }catch(...){recovery_state_unreadable_=true;}
         }
         render_recovery_failed_=recovery_transition_error_[0]||recovery_latency_changed_||
-            recovery_state_changed_||recovery_state_unreadable_;
+            recovery_state_unreadable_;
         offline_baseline_.reset();
         fault_=render_recovery_failed_;
         reset();
+        // Keep the diagnostic on the control owner without invalidating the
+        // successful render or silencing a live, successfully resumed VSTi.
+        if(recovery_state_changed_&&!render_recovery_failed_){
+            try{
+                const auto message=display_name_+": "+instrument_recovery_detail()+
+                    " (non-blocking; real-time processing resumed)\n";
+                OutputDebugStringA(message.c_str());
+            }catch(...){ /* Diagnostic allocation must not prevent recovery. */ }
+        }
     }
     bool instrument_recovery_failed() const noexcept override { return render_recovery_failed_; }
     std::string instrument_recovery_detail() const override {

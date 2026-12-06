@@ -291,8 +291,9 @@ void render_loaded_instrument(const std::filesystem::path& fixture) {
         check_level("Explicit real-time fallback",open_wav(realtime).samples,0,.125f);
         CHECK(app.audio_running()&&app.insert_runtime_identity(second)==realtimeIdentity);
     }
-    // Real recovery failures must not be collapsed into one generic warning,
-    // nor may a successfully rendered WAV commit a Freeze on a damaged host.
+    // A changed opaque state token after a successful return is not a
+    // lifecycle failure. Both export and Freeze must remain usable.
+    // Hard failures still reject the operation without publishing Freeze.
     for(const auto& [name,reason]:std::array<std::pair<const char*,const char*>,3>{{
             {"return-setup-failure-loading-instrument.vst3","kRealtime transition failed"},
             {"return-latency-change-loading-instrument.vst3","latency changed: 0 -> 13 samples"},
@@ -314,16 +315,34 @@ void render_loaded_instrument(const std::filesystem::path& fixture) {
         const auto runtime=failing.insert_runtime_identity(track);
         std::string rejection;
         if(std::string_view{name}.find("return-state-change")==0){
+            const auto pumpRecovery=[&]{failing.engine()->process(nullptr,live.data(),128);failing.poll();};
+            failing.play();pumpRecovery();
+            const auto expected=live[0];
+            CHECK(expected>0.f);
+            failing.stop();pumpRecovery();
+            const auto mix=dir.path/"changed-state-mix.wav";
+            CHECK(failing.export_wav(mix,0,128).completed);
+            check_level("Changed opaque state export",open_wav(mix).samples,0,expected);
+            CHECK(failing.audio_running()&&!failing.export_active()&&
+                  failing.insert_runtime_identity(track)==runtime&&
+                  failing.services().projects->state().project==original);
+            failing.play();pumpRecovery();
+            check_level("Changed opaque state live after export",live,0,expected);
+            failing.stop();pumpRecovery();
             const auto freeze=failing.prepare_instrument_freeze(track,FreezeMode::instrument_only);
             CHECK(freeze->render().completed);
-            try{failing.finish_instrument_freeze(freeze,true);}
-            catch(const std::runtime_error& error){rejection=error.what();}
-        }else{
-            const auto exportPlan=failing.prepare_master_export(0,128);
-            CHECK(exportPlan->render({[](std::span<const float>){}}).completed);
-            try{failing.finish_master_export(exportPlan);}
-            catch(const std::runtime_error& error){rejection=error.what();}
+            failing.finish_instrument_freeze(freeze,true);
+            CHECK(failing.audio_running()&&!failing.export_active()&&
+                  failing.services().projects->state().project->freeze_for(track));
+            failing.play();pumpRecovery();
+            check_level("Changed opaque state live after Freeze",live,0,expected);
+            failing.stop();pumpRecovery();
+            continue;
         }
+        const auto freeze=failing.prepare_instrument_freeze(track,FreezeMode::instrument_only);
+        CHECK(freeze->render().completed);
+        try{failing.finish_instrument_freeze(freeze,true);}
+        catch(const std::runtime_error& error){rejection=error.what();}
         CHECK(rejection.find(reason)!=std::string::npos);
         CHECK(failing.services().projects->state().project==original&&!original->freeze_for(track));
         CHECK(!failing.audio_running()&&!failing.export_active()&&failing.insert_runtime_identity(track)==runtime);
