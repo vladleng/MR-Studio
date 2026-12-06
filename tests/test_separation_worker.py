@@ -192,6 +192,7 @@ class WorkerTests(unittest.TestCase):
                         list(reporter.wrap(lambda values: values)([1]))
         for model in ("official-htdemucs-4-v1", "htdemucs-6s"):
             self.assertEqual(worker.inference_passes(worker.PROFILES[model]), 1)
+        self.assertNotIn("mvsep-mega-53-v1", worker.PROFILES)
 
     def test_ft_weighted_reduction_preserves_selected_outputs(self):
         profile, config = self.ft_config()
