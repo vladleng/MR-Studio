@@ -95,3 +95,25 @@ body.track-header-editor{height:auto;min-height:100vh;overflow-y:auto;overflow-x
 .track-element[data-role="instrument-editor"] img{width:80%;height:80%;object-fit:contain}
 .track-element[data-role="link-bus"]{justify-content:center;color:var(--soft)}
 [data-track-type="instrument"][data-preview-state="frozen"] :is([data-role="record"],[data-role="monitor"],[data-role="instrument-editor"]){opacity:.5}
+
+
+/* Browser-only multi-track preview. No scaled text or modified layout assets. */
+.preview-switch{display:flex;gap:6px;align-items:center}
+.preview-switch [aria-pressed=true],.group-height-presets [aria-pressed=true]{border-color:#6fa9ff;background:#263f53;color:#dcecff}
+#single-preview-panel[hidden],#group-preview-panel[hidden],.mode-switcher[hidden]{display:none!important}
+.workspace>.sidebar[inert]{opacity:.48;pointer-events:none}
+.group-preview{min-height:440px;flex:1}
+.group-zoom-controls,.group-tools,.group-height-presets{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.group-tools{padding:10px 15px;border-bottom:1px solid #30465b;background:#172635}
+.group-tools select{max-width:145px}
+.group-height-presets .button,.group-tools .button{padding:6px 9px;font-size:11px}
+.group-viewport{position:relative;min-height:250px;max-height:520px;flex:1;overflow:auto;overscroll-behavior:contain;background:#101c29;padding:0 12px}
+.group-stack{width:244px;margin:12px auto;position:relative}
+.group-row{width:244px;position:relative;background:#1a2936;border-bottom:2px solid #101c29}
+.group-row[data-depth]:not([data-depth="0"]){background:repeating-linear-gradient(90deg,transparent 0 11px,#5d819c45 11px 12px)}
+.group-track-stage{border:0;border-radius:0;box-shadow:none;outline:1px solid #41576a;outline-offset:-1px;touch-action:auto}
+.group-track-stage::before{display:none}
+.group-track-stage .track-element{cursor:default;touch-action:auto}
+.group-track-stage button.track-element{padding:0;cursor:pointer;font-size:13px}
+.group-row[data-selected=true] .group-track-stage{outline:1px solid #80bdf2;outline-offset:-1px}
+.group-note{padding:9px 15px;color:#90a9bd;font-size:11px;border-top:1px solid #30465b}

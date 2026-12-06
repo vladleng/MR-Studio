@@ -110,6 +110,39 @@ try:
                 assert page.locator('[data-role="input"]').inner_text() == "MIDI: off"
         page.locator('#layer-list .layer-select[title="expanded-instrument-editor"]').click()
         assert page.locator('#prop-asset').is_visible()
+        # Group preview is independent from the exported design and single editor.
+        with page.expect_download() as downloaded:
+            page.locator('#export-btn').click()
+        before_group = json.loads(Path(downloaded.value.path()).read_bytes())
+        page.locator('#preview-group').click()
+        rows = page.locator('#group-stack .group-row')
+        assert rows.count() == 7
+        assert page.locator('[data-track-id="t5"]').get_attribute('data-depth') == '2'
+        page.locator('[data-track-id="t1"] [data-role="folder-toggle"]').click()
+        assert rows.count() == 3
+        page.locator('[data-track-id="t1"] [data-role="folder-toggle"]').click()
+        assert rows.count() == 7
+        page.locator('#group-parent').select_option('t4')
+        page.locator('#group-add-type').select_option('instrument')
+        page.locator('#group-add').click()
+        assert rows.count() == 8
+        assert page.locator('[data-track-id="t8"]').get_attribute('data-depth') == '2'
+        for height, mode in ((64,'COMPACT'),(112,'MEDIUM'),(160,'EXPANDED')):
+            page.locator(f'[data-group-height="{height}"]').click()
+            assert page.locator('#group-profile-label').inner_text() == mode
+            assert rows.first.evaluate('(e)=>e.offsetHeight') == height
+            assert page.locator('[data-track-id="t8"] .group-track-stage').evaluate('(e)=>e.offsetHeight') == height-2
+        page.locator('#group-edit').click()
+        assert page.locator('#track-type').input_value() == 'instrument'
+        assert page.locator('#single-preview-panel').is_visible()
+        page.locator('#preview-group').click()
+        assert rows.count() == 8
+        page.locator('#group-remove').click()
+        assert rows.count() == 7
+        page.locator('#preview-single').click()
+        with page.expect_download() as downloaded:
+            page.locator('#export-btn').click()
+        assert json.loads(Path(downloaded.value.path()).read_bytes()) == before_group, 'group preview must not mutate layout JSON'
         assert not errors, errors
         browser.close()
 finally:

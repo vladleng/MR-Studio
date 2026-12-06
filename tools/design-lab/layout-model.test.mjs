@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {normalizeLayout,baselineKey,previousVariantBaseline,validAssetPath,normalizeFaderVisual} from './layout-model.mjs';
+import {normalizeLayout,baselineKey,previousVariantBaseline,validAssetPath,normalizeFaderVisual,groupMode,groupRows,groupRemove,groupGeometry,exampleTracks} from './layout-model.mjs';
 const root=new URL('../../assets/ui/mr-uds/',import.meta.url);
 const base=JSON.parse(readFileSync(new URL('layouts/mr-track-panel-layout-v1.json',root),'utf8'));
 const manifest=JSON.parse(readFileSync(new URL('manifest.json',root),'utf8'));
@@ -95,4 +95,34 @@ test('approved v5 six variants and every reference profile are preserved',()=>{
  assert.deepEqual(result,base);
  assert.deepEqual(Object.keys(result.trackTypes).sort(),['bus','folder','folder-bus','fx','instrument']);
  for(const profiles of [result.profiles,...Object.values(result.trackTypes)])for(const p of Object.values(profiles))for(const e of p.elements)if(e.assetId)assert.ok(manifest.assets.some(a=>a.id===e.assetId),e.assetId);
+});
+
+
+test('group hierarchy preserves order and collapse does not delete nested children',()=>{
+ const rows=exampleTracks();
+ assert.deepEqual(groupRows(rows).map(r=>r.id),['t1','t2','t3','t4','t5','t6','t7']);
+ assert.equal(groupRows(rows).find(r=>r.id==='t5').depth,2);
+ rows[3].collapsed=true;
+ assert.deepEqual(groupRows(rows).map(r=>r.id),['t1','t2','t3','t4','t6','t7']);
+ rows[0].collapsed=true;
+ assert.deepEqual(groupRows(rows).map(r=>r.id),['t1','t6','t7']);
+ assert.equal(groupRows(rows,true).length,7);
+ assert.deepEqual(groupRemove(rows,'t4').map(r=>r.id),['t1','t2','t3','t6','t7']);
+});
+test('group zoom resolves all profiles without modifying the approved layout',()=>{
+ const layout=normalizeLayout(base),before=JSON.stringify(layout);
+ assert.deepEqual([85,86,125,126].map(groupMode),['compact','medium','medium','expanded']);
+ for(const type of ['audio','instrument','bus','folder','folder-bus','fx']){
+  const profiles=type==='audio'?layout.profiles:layout.trackTypes[type];
+  for(const p of Object.values(profiles)){
+   const g=groupGeometry(layout,type,p.height+2,0);
+   assert.deepEqual(g.elements,p.elements);
+  }
+  for(const height of [40,85,86,125,126,360])for(const depth of [0,1,2,10]){
+   const g=groupGeometry(layout,type,height,depth,12);
+   assert.equal(g.height,height-2);assert.equal(g.width+g.offset,244);
+   for(const e of g.elements){assert.ok(e.x>=0&&e.y>=0&&e.x+e.w<=g.width&&e.y+e.h<=g.height);}
+  }
+ }
+ assert.equal(JSON.stringify(layout),before);
 });

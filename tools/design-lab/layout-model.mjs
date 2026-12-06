@@ -150,3 +150,59 @@ export function baselineKey(layout,{previousEditor=false,previousVariants=false}
   return "mr-design-lab.track-panel.v2."+hash.toString(16);
 }
 export function validAssetPath(path){return typeof path==="string"&&/^svg\/[a-z0-9_/-]+\.svg$/i.test(path)&&!path.includes("..");}
+
+
+// Group preview is a separate fixture, never part of the layout JSON.
+// Row height includes the two-pixel Arrangement separator (Strip height + 2).
+export const groupMode = rowHeight => rowHeight-2 < 84 ? 'compact' : rowHeight-2 < 124 ? 'medium' : 'expanded';
+export const isGroupFolder = type => type==='folder'||type==='folder-bus';
+export function exampleTracks(){
+  return [
+    {id:'t1',type:'folder',name:'BAND',parent:null,collapsed:false},
+    {id:'t2',type:'audio',name:'Guitar',parent:'t1'},
+    {id:'t3',type:'instrument',name:'Keys',parent:'t1'},
+    {id:'t4',type:'folder-bus',name:'Backing',parent:'t1',collapsed:false},
+    {id:'t5',type:'audio',name:'Bass',parent:'t4'},
+    {id:'t6',type:'bus',name:'Mix Bus',parent:null},
+    {id:'t7',type:'fx',name:'Reverb',parent:null}
+  ];
+}
+export function groupRows(tracks,includeCollapsed=false){
+  const result=[],children=new Map(),seen=new Set();
+  for(const track of tracks){const siblings=children.get(track.parent)||[];siblings.push(track);children.set(track.parent,siblings);}
+  function visit(parent,depth){
+    for(const track of children.get(parent)||[]){
+      if(seen.has(track.id))continue;
+      seen.add(track.id);result.push({...track,depth});
+      if(isGroupFolder(track.type)&&(includeCollapsed||!track.collapsed))visit(track.id,depth+1);
+    }
+  }
+  visit(null,0);return result;
+}
+export function groupRemove(tracks,id){
+  const gone=new Set([id]);
+  for(const row of groupRows(tracks,true))if(gone.has(row.parent))gone.add(row.id);
+  return tracks.filter(row=>!gone.has(row.id));
+}
+export function groupGeometry(layout,type,rowHeight,depth=0,indent=12){
+  const height=Math.max(38,Math.min(358,Math.round(rowHeight)-2));
+  const mode=groupMode(height+2),p=(type==='audio'?layout.profiles:layout.trackTypes[type])[mode];
+  const offset=Math.min(72,Math.max(0,depth*indent)),width=layout.width-offset;
+  const difference=width-layout.width;
+  const clamp=(n,lo,hi)=>Math.max(lo,Math.min(hi,n));
+  // Mirror the existing native resolver for responsive controls. Group indentation
+  // is an explicit browser-only experiment, not a change to native geometry.
+  const elements=p.elements.map(el=>{
+    const role=el.id.slice(mode.length+1);let {x,y,w,h}=el;
+    if(['mute','solo','record','monitor','pan','freeze','frozen','folder-menu'].includes(role)||
+       (['color','icon','instrument-editor','gain-value'].includes(role)&&x>=122))x+=difference;
+    else if(['gain','meter','input','output'].includes(role))w+=difference;
+    if(role==='color')h+=height-p.height;
+    else if(y>=25&&p.height>24){const scale=Math.max(1,height-24)/(p.height-24);y=24+Math.round((y-24)*scale);h=Math.max(8,Math.round(h*scale));}
+    const minW=role==='color'?6:8;
+    x=clamp(x,0,Math.max(0,width-minW));y=clamp(y,0,Math.max(0,height-8));
+    w=clamp(w,minW,Math.max(minW,width-x));h=clamp(h,8,Math.max(8,height-y));
+    return {...el,x,y,w,h};
+  });
+  return {mode,height,width,offset,elements};
+}
