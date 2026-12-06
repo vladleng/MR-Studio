@@ -217,6 +217,33 @@ class WorkerTests(unittest.TestCase):
             self.assertIsNone(worker.plan_demucs_experts(profile, bad, ["Bass"]))
         self.assertEqual(worker.inference_passes(profile), 4)
 
+    def test_mdx_match_mix_skip_is_limited_to_non_spectral_pinned_profile(self):
+        profile = worker.PROFILES["mdx-kara2-2-v1"]
+        instance = Mock(invert_using_spec=False)
+        self.assertTrue(worker.can_skip_mdx_match_mix(profile, instance))
+        self.assertEqual(worker.inference_passes(profile, skip_mdx_match_mix=True), 1)
+        self.assertEqual(worker.inference_passes(profile), 2)
+        for setting in (True, None, 0):
+            instance.invert_using_spec = setting
+            self.assertFalse(worker.can_skip_mdx_match_mix(profile, instance))
+        self.assertFalse(worker.can_skip_mdx_match_mix(worker.PROFILES[worker.DEFAULT_MODEL], instance))
+
+    def test_mdx_match_mix_policy_skips_only_unused_reconstruction_and_restores(self):
+        instance = Mock(invert_using_spec=False)
+        original = instance.demix
+        with worker.mdx_match_mix_policy(instance, True):
+            self.assertIsNone(instance.demix("mix", is_match_mix=True))
+            original.assert_not_called()
+            self.assertIs(instance.demix("mix"), original.return_value)
+            original.assert_called_once_with("mix", is_match_mix=False)
+        self.assertIs(instance.demix, original)
+        with self.assertRaises(RuntimeError):
+            with worker.mdx_match_mix_policy(instance, True):
+                raise RuntimeError("cancelled")
+        self.assertIs(instance.demix, original)
+        with worker.mdx_match_mix_policy(instance, False):
+            self.assertIs(instance.demix, original)
+
     def test_native_dependencies_for_each_model_and_public_stem(self):
         for profile in worker.PROFILES.values():
             for selected in profile["stems"]:

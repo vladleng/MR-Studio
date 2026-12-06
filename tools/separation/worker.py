@@ -273,7 +273,36 @@ def load_demucs_experts(plan, repo, bag_type, roles, check):
     return bag_type(models, weights).eval()
 
 
-def inference_passes(profile, bag_plan=None):
+def can_skip_mdx_match_mix(profile, instance):
+    # Pinned audio-separator 0.48.0 MDX always reconstructs raw_mix, but the
+    # non-spectral complement is calculated from the original mix instead.
+    # Do not bypass this reconstruction for an unknown model or spectral inversion.
+    return (profile["id"] == "mdx-kara2-2-v1"
+            and getattr(instance, "invert_using_spec", None) is False)
+
+
+@contextlib.contextmanager
+def mdx_match_mix_policy(instance, skip):
+    if not skip:
+        yield
+        return
+    original = instance.demix
+
+    def demix(mix, is_match_mix=False):
+        if is_match_mix:
+            # The pinned separate() consumes this return only when
+            # invert_using_spec is true (guarded by can_skip_mdx_match_mix).
+            return None
+        return original(mix, is_match_mix=False)
+
+    instance.demix = demix
+    try:
+        yield
+    finally:
+        instance.demix = original
+
+
+def inference_passes(profile, bag_plan=None, skip_mdx_match_mix=False):
     """Report the actual planned backend iterations, not the saved output count."""
     if profile["architecture"] == "Demucs":
         passes = len(bag_plan) if bag_plan is not None else sum(
@@ -281,7 +310,7 @@ def inference_passes(profile, bag_plan=None):
         if not 1 <= passes <= 8:
             raise Failure("unsupported_model")
         return passes
-    return 2 if profile["architecture"] == "MDX" else 1
+    return 2 if profile["architecture"] == "MDX" and not skip_mdx_match_mix else 1
 
 
 @contextlib.contextmanager
@@ -418,7 +447,8 @@ def infer_profile(snapshot, output_dir, model_dir, requested_device, threads, em
     else:
         module = importlib.import_module("audio_separator.separator.architectures." + ("mdx_separator" if profile["architecture"] == "MDX" else "mdxc_separator"))
     original = module.tqdm
-    reporter = ChunkProgress(emit, check, inference_passes(profile, bag_plan))
+    skip_mdx_match_mix = can_skip_mdx_match_mix(profile, separator.model_instance)
+    reporter = ChunkProgress(emit, check, inference_passes(profile, bag_plan, skip_mdx_match_mix))
     module.tqdm = types.SimpleNamespace(tqdm=reporter.wrap(original.tqdm)) if profile["architecture"] == "Demucs" else reporter.wrap(original)
     demucs_arch = None
     original_loader = None
@@ -459,7 +489,8 @@ def infer_profile(snapshot, output_dir, model_dir, requested_device, threads, em
             for name in names:
                 write_float(instance, name + ".wav", sources[name].T)
         else:
-            separator.separate(str(snapshot), {stem: stem.lower() for stem in profile["native_stems"]})
+            with mdx_match_mix_policy(separator.model_instance, skip_mdx_match_mix):
+                separator.separate(str(snapshot), {stem: stem.lower() for stem in profile["native_stems"]})
     finally:
         if original_loader is not None:
             demucs_arch.get_demucs_model = original_loader

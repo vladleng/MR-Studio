@@ -1,7 +1,18 @@
 name: Separation CPU contracts
-run-name: MR Studio 0.9.6-Upd1 — Windows separation CPU smoke
+run-name: MR Studio — Windows separation CPU contracts
 on:
   workflow_call:
+  pull_request:
+    paths:
+      - 'tools/separation/**'
+      - 'tools/separation_check.cpp'
+      - 'tools/separation_project_check.cpp'
+      - 'apps/studio-juce/src/Separation*'
+      - 'apps/studio-desktop/src/separation_assets.cpp'
+      - 'core/src/separation.cpp'
+      - 'tests/*separation*'
+      - 'cmake/Separation.cmake'
+      - '.github/workflows/separation.yml'
   push:
     branches: ['codex/74-separation-contract']
     paths: ['tools/separation/**', 'tools/separation_check.cpp', 'tools/separation_project_check.cpp', 'apps/studio-juce/src/SeparationProject*', 'core/src/separation.cpp', 'core/src/sha256.cpp', 'core/src/serialization.cpp', 'core/include/mrs/core.hpp', 'apps/studio-desktop/src/separation_assets.cpp', 'tests/*separation*', 'apps/studio-juce/src/SeparationRunner*', 'apps/studio-juce/src/SeparationModels.cpp', 'apps/studio-juce/src/SeparationModels.h', 'cmake/Separation.cmake', '.github/workflows/separation.yml']
@@ -72,11 +83,16 @@ jobs:
         run: |
           & build/separation-cache/runtimes/cpu-py3119-audiosep048-v1/python.exe -I -B -m unittest discover -s tests -p test_separation_worker.py -v
           if($LASTEXITCODE){throw 'Worker contracts failed'}
+      - name: Real selected-stem A/B (HTDemucs FT and MDX)
+        shell: pwsh
+        run: |
+          & build/separation-cache/runtimes/cpu-py3119-audiosep048-v1/python.exe -I -B tests/separation_real_ab.py --models-root build/separation-cache/models --evidence build/separation-evidence/selected-stem-ab.json --threads 2
+          if($LASTEXITCODE){throw 'Real selected-stem A/B failed'}
       - name: Upload synthetic evidence, no weights/runtime
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: MR-Studio-0.9.6-Upd1-Separation-CPU-${{ github.sha }}
+          name: MR-Studio-Separation-CPU-${{ github.event.pull_request.head.sha || github.sha }}
           path: |
             build/separation-evidence/
             build/separation/Testing/Temporary/LastTest.log
