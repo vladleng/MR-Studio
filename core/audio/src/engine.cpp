@@ -13,6 +13,13 @@
 #include <chrono>
 #include <limits>
 #include <stdexcept>
+#include <thread>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace mrs::audio {
 namespace {
@@ -1403,10 +1410,49 @@ std::vector<bool> stem_render_dependencies(const RenderGraph& graph,std::span<co
     }while(changed);
     return needed;
 }
+namespace {
+class OfflineRenderClock {
+    using Clock=std::chrono::steady_clock;
+    Clock::time_point deadline_=Clock::now();
+#ifdef _WIN32
+    // The usual Windows sleep tick can exceed several device blocks.
+    HANDLE timer_=CreateWaitableTimerExW(nullptr,nullptr,CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                         TIMER_MODIFY_STATE|SYNCHRONIZE);
+#endif
+public:
+    OfflineRenderClock()=default;
+    OfflineRenderClock(const OfflineRenderClock&)=delete;
+    OfflineRenderClock& operator=(const OfflineRenderClock&)=delete;
+    ~OfflineRenderClock(){
+#ifdef _WIN32
+        if(timer_)CloseHandle(timer_);
+#endif
+    }
+    void start_block(std::size_t frames,std::uint32_t rate){
+        const auto period=std::chrono::duration_cast<Clock::duration>(
+            std::chrono::duration<double>(static_cast<double>(frames)/rate));
+        if(Clock::now()<deadline_){
+#ifdef _WIN32
+            using TimerTicks=std::chrono::duration<LONGLONG,std::ratio<1,10'000'000>>;
+            const auto ticks=std::chrono::ceil<TimerTicks>(deadline_-Clock::now()).count();
+            LARGE_INTEGER due{};
+            due.QuadPart=-std::max<LONGLONG>(1,ticks);
+            if(!timer_||!SetWaitableTimer(timer_,&due,0,nullptr,nullptr,FALSE)||
+               WaitForSingleObject(timer_,INFINITE)!=WAIT_OBJECT_0)
+#endif
+                std::this_thread::sleep_until(deadline_);
+        }
+        const auto now=Clock::now();
+        if(now>deadline_+std::chrono::milliseconds(100))deadline_=now;
+        deadline_+=period;
+    }
+};
+}
 static OfflineRenderResult render_range(RenderConfig config, RenderGraph graph, Sample begin, Sample end,
                                         const OfflineRenderCallbacks& callbacks,
                                         std::span<const std::size_t> selected,
-                                        const OfflineStemRenderCallbacks* stem_callbacks) {
+                                        const OfflineStemRenderCallbacks* stem_callbacks,
+                                        OfflineRenderSpeed speed) {
     if (begin<0 || end<=begin || end>max_sample || config.output_channels<2 ||
         (stem_callbacks ? !stem_callbacks->write_stem : !callbacks.write_stereo))
         throw std::invalid_argument("invalid offline render range or sink");
@@ -1449,18 +1495,36 @@ static OfflineRenderResult render_range(RenderConfig config, RenderGraph graph, 
             return voice.renderer || (voice.stream && (!voice.asset || !voice.asset->file));
         }))
         throw std::invalid_argument("offline graph contains an unsupported capture, renderer or external route");
-    // Hosted VST3 chains must have been prepared in the requested mode.
-    // Never reconfigure or silently borrow a running device's processors.
+    // VST3 chains must be prepared for this renderer. An offline graph may
+    // explicitly borrow its instrument while the live DSP owner is stopped.
     const auto require_offline=[](const std::shared_ptr<processing::PreparedGraph>& chain){
         if(chain&&!chain->config().offline&&std::any_of(chain->snapshot().graph->nodes.begin(),
             chain->snapshot().graph->nodes.end(),[](const auto& node){return node.format==processing::ProcessorFormat::vst3;}))
-            throw std::invalid_argument("offline render requires independently prepared offline VST3 processors");
+            throw std::invalid_argument("offline render requires an offline VST3 graph");
     };
     require_offline(graph.processors);require_offline(graph.master_inserts);
     for(const auto& chain:graph.inserts)require_offline(chain);
     // Keep references for non-RT fault inspection before publishing a block.
     auto chains=graph.inserts;
     chains.push_back(graph.processors);chains.push_back(graph.master_inserts);
+    std::vector<Sample> realtime_boundaries;
+    const bool paced=speed==OfflineRenderSpeed::realtime;
+    const bool borrowed_instruments=std::any_of(chains.begin(),chains.end(),[](const auto& chain){
+        return chain&&chain->borrows_instrument();
+    });
+    // Expose progress and cancellation between blocks of the borrowed VSTi.
+    if(paced||borrowed_instruments) {
+        if(config.processing_block)config.max_block=std::min(config.max_block,config.processing_block);
+        for(const auto& chain:graph.inserts)if(chain)
+            config.max_block=std::min(config.max_block,chain->config().max_block);
+    }
+    if(paced) {
+        // Pace the actual processing chunks, including tempo and meter splits.
+        for(const auto& point:graph.tempos)realtime_boundaries.push_back(point.sample);
+        for(const auto& point:prepare_meters(graph.click_time,config.sample_rate))
+            realtime_boundaries.push_back(point.sample);
+        std::sort(realtime_boundaries.begin(),realtime_boundaries.end());
+    }
     // No ReadAhead worker or full-file preload for disk-backed voices. Reuse
     // immutable WAV metadata, but never reuse the live stream cursor.
     std::vector<std::shared_ptr<OfflineWavVoice>> disk_voices;
@@ -1510,8 +1574,25 @@ static OfflineRenderResult render_range(RenderConfig config, RenderGraph graph, 
         captures[i].track=selected[i];
     }
     if (!engine->enqueue({ControlKind::play})) throw std::runtime_error("offline transport start failed");
+    struct BorrowedInstruments {
+        std::vector<processing::PreparedGraph*> started;
+        ~BorrowedInstruments(){for(auto* chain:started)chain->end_borrowed_instrument_render();}
+    } borrowed;
+    borrowed.started.reserve(chains.size());
+    for(const auto& chain:chains)if(chain&&chain->borrows_instrument()){
+        chain->begin_borrowed_instrument_render(speed);
+        borrowed.started.push_back(chain.get());
+    }
+    std::optional<OfflineRenderClock> clock;
+    if(paced)clock.emplace();
     while (progress.processed<last) {
-        const auto count=static_cast<std::size_t>(std::min<Sample>(config.max_block,last-progress.processed));
+        auto count=static_cast<std::size_t>(std::min<Sample>(config.max_block,last-progress.processed));
+        if(paced) {
+            const auto boundary=std::upper_bound(realtime_boundaries.begin(),realtime_boundaries.end(),progress.processed);
+            if(boundary!=realtime_boundaries.end())
+                count=static_cast<std::size_t>(std::min<Sample>(count,*boundary-progress.processed));
+            clock->start_block(count,config.sample_rate);
+        }
         // A read failure propagates before any DSP or sink write for this block.
         for(const auto& reader:disk_voices)reader->prime(progress.processed,static_cast<Sample>(count));
         auto output=std::span<float>(stereo).first(count*2);
@@ -1521,6 +1602,10 @@ static OfflineRenderResult render_range(RenderConfig config, RenderGraph graph, 
         const auto location=" at sample "+std::to_string(progress.processed)+" ("+
             std::to_string(static_cast<double>(progress.processed)/config.sample_rate)+" s)";
         for(std::size_t i=0;i<chains.size();++i)if(chains[i]&&chains[i]->failed()){
+            const auto instrument=chains[i]->failed_borrowed_instrument();
+            if(speed==OfflineRenderSpeed::fast&&!instrument.empty())
+                throw std::runtime_error(std::string(instrument)+" could not finish Fast Offline"+location+
+                    ". Select Real Time (1×).");
             std::string detail=i+2<chains.size()?"mixer channel "+std::to_string(i+1):"Master";
             for(const auto& node:chains[i]->snapshot().graph->nodes)detail+=" ["+node.processor_id+"]";
             throw std::runtime_error("Offline plugin processing failed: "+detail+location);
@@ -1554,13 +1639,13 @@ static OfflineRenderResult render_range(RenderConfig config, RenderGraph graph, 
     return result;
 }
 OfflineRenderResult render_master_range(RenderConfig config, RenderGraph graph, Sample begin, Sample end,
-                                        const OfflineRenderCallbacks& callbacks) {
-    return render_range(config,std::move(graph),begin,end,callbacks,{},nullptr);
+                                        const OfflineRenderCallbacks& callbacks, OfflineRenderSpeed speed) {
+    return render_range(config,std::move(graph),begin,end,callbacks,{},nullptr,speed);
 }
 OfflineRenderResult render_stem_range(RenderConfig config, RenderGraph graph, Sample begin, Sample end,
                                       std::span<const std::size_t> tracks,
-                                      const OfflineStemRenderCallbacks& callbacks) {
-    return render_range(config,std::move(graph),begin,end,{},tracks,&callbacks);
+                                      const OfflineStemRenderCallbacks& callbacks, OfflineRenderSpeed speed) {
+    return render_range(config,std::move(graph),begin,end,{},tracks,&callbacks,speed);
 }
 bool AudioEngine::render_master_block(std::span<float> device_scratch, std::span<float> stereo,
                                       std::span<const StemBlockCapture> stems) noexcept {

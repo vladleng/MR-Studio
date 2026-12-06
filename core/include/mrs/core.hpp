@@ -387,6 +387,7 @@ struct TranscriptionRecord {
 // instrument_only keeps the track insert chain live and bakes the instrument;
 // with_inserts bakes the whole pre-fader chain and removes it from the live graph.
 enum class FreezeMode { instrument_only = 1, with_inserts = 2 };
+enum class OfflineRenderSpeed { fast, realtime };
 struct InstrumentFreeze {
     Id track, rendered_clip;
     Sample start{}, length{};

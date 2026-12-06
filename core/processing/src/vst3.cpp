@@ -72,7 +72,8 @@ class Plugin final : public IProcessor, public IComponentHandler, public IPlugFr
     IPtr<IEditController> controller_;
     FUnknownPtr<IAudioProcessor> processor_;
     IPtr<IPlugView> view_;
-    std::string uid_;
+    std::string uid_, display_name_;
+    bool realtime_only_{};
     ProcessConfig config_{};
     HostProcessData data_;
     Vst::ProcessContext context_{};
@@ -83,7 +84,7 @@ class Plugin final : public IProcessor, public IComponentHandler, public IPlugFr
     bool observe_output_{};
     std::array<std::array<ParamID,131>,16> midi_mapping_{};
     std::array<std::array<bool,128>,16> held_{};
-    bool reset_midi_{},has_events_{},freeze_silent_inputs_{};
+    bool reset_midi_{},has_events_{},borrowed_render_{};
     void midi_event(const MidiEvent& m) noexcept {
         const auto parameter=[&](int cc,float value){const auto id=midi_mapping_[m.channel][cc];if(id!=kNoParamId&&!input_.add(id,value,static_cast<int32>(m.offset)))reset_midi_=true;};
         if(m.kind==MidiKind::cc){
@@ -106,16 +107,85 @@ class Plugin final : public IProcessor, public IComponentHandler, public IPlugFr
     audio::SpscQueue<ParameterChange,1024> editor_changes_;
     std::array<bool,4096> initial_pending_{};std::size_t initial_count_{};
     std::unordered_map<ParamID,std::size_t> parameter_index_;
-    std::atomic<bool> edited_{},fault_{},refresh_values_{};
+    std::atomic<bool> edited_{},fault_{},refresh_values_{},fast_render_{},offline_invalidated_{};
+    bool render_recovery_failed_{};
+    // Written/read only on the control owner while callbacks are stopped.
+    std::array<char,256> recovery_transition_error_{};
+    bool recovery_latency_changed_{}, recovery_state_changed_{}, recovery_state_unreadable_{};
+    uint32 recovery_latency_before_{}, recovery_latency_after_{};
+    std::size_t recovery_state_before_{}, recovery_state_after_{};
+    struct OfflineBaseline {
+        std::vector<std::byte> component;
+        uint32 latency{};
+    };
+    std::optional<OfflineBaseline> offline_baseline_;
     HWND parent_{};
     uint32 latency_{};bool active_{},processing_{};
     std::optional<std::size_t> index(ParamID id) const noexcept{auto it=parameter_index_.find(id);return it==parameter_index_.end()?std::nullopt:std::optional<std::size_t>{it->second};}
+    static std::vector<std::byte> state_bytes(MemoryStream& stream){
+        const auto size=stream.getSize();
+        if(size<0||static_cast<std::uint64_t>(size)>PluginState::maximum_bytes)
+            throw std::runtime_error("VST3 state exceeds 16 MiB budget");
+        std::vector<std::byte> bytes(static_cast<std::size_t>(size));
+        if(!bytes.empty())std::memcpy(bytes.data(),stream.getData(),bytes.size());
+        return bytes;
+    }
+    std::vector<std::byte> component_state() const {
+        MemoryStream stream;
+        ok(component_->getState(&stream),"capture component state failed");
+        return state_bytes(stream);
+    }
+    void setup_mode(int32 mode){
+        ProcessSetup setup{mode,kSample32,static_cast<int32>(config_.max_block),static_cast<double>(config_.sample_rate)};
+        ok(processor_->setupProcessing(setup),"setup processing failed");
+        data_.processMode=mode;
+    }
+    void check_render_layout() const {
+        for(auto direction:{kInput,kOutput}){
+            const auto count=direction==kInput?data_.numInputs:data_.numOutputs;
+            const auto* buses=direction==kInput?data_.inputs:data_.outputs;
+            if(component_->getBusCount(kAudio,direction)!=count)
+                throw std::runtime_error("VST3 changed its audio bus count");
+            for(int32 i=0;i<count;++i){
+                BusInfo info{};
+                ok(component_->getBusInfo(kAudio,direction,i,info),"cannot verify the audio bus");
+                if(info.channelCount!=buses[i].numChannels)
+                    throw std::runtime_error("VST3 changed its audio channel layout");
+            }
+        }
+        if(component_->getBusCount(kEvent,kInput)<1)
+            throw std::runtime_error("VST3 removed its MIDI input");
+    }
+    void switch_render_mode(int32 mode){
+        // VST3 requires setupProcessing on an inactive component (UI thread).
+        if(processing_){
+            ok(processor_->setProcessing(false),"stop processing failed");
+            processing_=false;
+        }
+        if(active_){
+            ok(component_->setActive(false),"deactivation failed");
+            active_=false;
+        }
+        setup_mode(mode);
+        ok(component_->setActive(true),"activation failed");
+        active_=true;
+        check_render_layout();
+        ok(processor_->setProcessing(true),"start processing failed");
+        processing_=true;
+        latency_=processor_->getLatencySamples();
+    }
 public:
     explicit Plugin(const NodeState& node,bool instrument_only=false):uid_(node.plugin.class_id){
         std::string error;module_=VST3::Hosting::Module::create(node.processor_id,error);if(!module_)throw std::runtime_error("Cannot load VST3: "+error);
         auto factory=module_->getFactory();factory.setHostContext(&host());PluginContextFactory::instance().setPluginContext(&host());
         for(const auto& info:factory.classInfos())if(info.category()==kVstAudioEffectClass && info.ID().toString()==uid_){
             if(instrument_only&&std::find(info.subCategories().begin(),info.subCategories().end(),"Instrument")==info.subCategories().end())throw std::runtime_error("Choose a VST3 instrument; effects can be dropped onto existing channels");
+            display_name_=info.name();
+            const auto has_category=[&](std::string_view category){
+                const auto& categories=info.subCategories();
+                return std::find(categories.begin(),categories.end(),category)!=categories.end();
+            };
+            realtime_only_=has_category(PlugType::kOnlyRealTime)||has_category(PlugType::kNoOfflineProcess);
             provider_=std::make_unique<PlugProvider>(factory,info,true);
         }
         if(!provider_ || !provider_->initialize())throw std::runtime_error("VST3 component/controller initialization failed: "+uid_);
@@ -129,51 +199,25 @@ public:
     void prepare(ProcessConfig c) override{
         config_=c;const SpeakerArrangement arrangement=c.channels==1?SpeakerArr::kMono:SpeakerArr::kStereo;
         if(component_->getBusCount(kAudio,kOutput)<1||(!c.instrument&&component_->getBusCount(kAudio,kInput)<1))throw std::runtime_error("VST3 requires an audio output; generators belong on instrument tracks");
-        if(c.freeze_instrument&&(!c.instrument||!c.offline||c.channels!=2||
-           component_->getBusCount(kAudio,kOutput)<1||component_->getBusCount(kEvent,kInput)!=1))
-            throw std::runtime_error("Instrument Freeze requires a stereo VST3 instrument with one MIDI input");
         has_events_=component_->getBusCount(kEvent,kInput)>0;
         if(c.instrument&&!has_events_)throw std::runtime_error("Choose a VST3 instrument with a MIDI event input");
         // Negotiate every declared bus, including inactive sidechain/auxiliary buses.
         std::vector<SpeakerArrangement> inputs(component_->getBusCount(kAudio,kInput)),outputs(component_->getBusCount(kAudio,kOutput));
         for(auto dir:{kInput,kOutput}){auto& buses=dir==kInput?inputs:outputs;for(int32 i=0;i<static_cast<int32>(buses.size());++i){ok(processor_->getBusArrangement(dir,i,buses[i]),"cannot query audio bus layout");if(i==0)buses[i]=arrangement;}}
-        freeze_silent_inputs_=false;
-        if(c.freeze_instrument){
-            // Freeze renders the instrument alone: no other track may feed it and
-            // extra outputs are never captured. Ask for a single stereo output and
-            // no audio inputs first; a multi-out sampler owns its bus layout and
-            // refuses that, so keep the layout it already accepted live and silence
-            // every input bus instead of failing the whole render.
-            const auto live_inputs=inputs,live_outputs=outputs;
-            std::fill(inputs.begin(),inputs.end(),SpeakerArr::kEmpty);
-            for(std::size_t i=1;i<outputs.size();++i)outputs[i]=SpeakerArr::kEmpty;
-            if(processor_->setBusArrangements(inputs.data(),static_cast<int32>(inputs.size()),outputs.data(),static_cast<int32>(outputs.size()))!=kResultOk){
-                inputs=live_inputs;outputs=live_outputs;freeze_silent_inputs_=true;
-                ok(processor_->setBusArrangements(inputs.data(),static_cast<int32>(inputs.size()),outputs.data(),static_cast<int32>(outputs.size())),
-                   "Instrument Freeze: the VST3 refuses both the source-only and the live bus layout");
-            }
-        }else
-            ok(processor_->setBusArrangements(inputs.data(),static_cast<int32>(inputs.size()),outputs.data(),static_cast<int32>(outputs.size())),"effect must support selected mono/stereo layout");
-        for(auto dir:{kInput,kOutput}){for(int32 i=0;i<component_->getBusCount(kAudio,dir);++i){
-                // A frozen instrument must never receive project audio (sidechain/aux
-                // input). The source-only layout keeps them empty; the live-layout
-                // fallback repeats the live activation exactly and feeds silence into
-                // every input bus. Only the first stereo output is captured.
-                // Normal hosting and the live-layout fallback activate only the main bus.
-                const auto active=i==0&&(!c.freeze_instrument||freeze_silent_inputs_||dir==kOutput);
-                ok(component_->activateBus(kAudio,dir,i,active),"audio bus activation failed");}
+        ok(processor_->setBusArrangements(inputs.data(),static_cast<int32>(inputs.size()),outputs.data(),static_cast<int32>(outputs.size())),"effect must support selected mono/stereo layout");
+        for(auto dir:{kInput,kOutput}){
+            for(int32 i=0;i<component_->getBusCount(kAudio,dir);++i)
+                ok(component_->activateBus(kAudio,dir,i,i==0),"audio bus activation failed");
             for(int32 i=0;i<component_->getBusCount(kEvent,dir);++i){if(c.instrument&&dir==kOutput&&i==0) observe_output_=component_->activateBus(kEvent,dir,i,true)==kResultOk; else ok(component_->activateBus(kEvent,dir,i,c.instrument&&dir==kInput&&i==0),"event bus activation failed");}}
         for(auto& ch:midi_mapping_)ch.fill(kNoParamId);
         FUnknownPtr<IMidiMapping> mapping(controller_);
         if(mapping&&c.instrument)for(int16 ch=0;ch<16;++ch)for(int16 cc=0;cc<131;++cc){ParamID id=kNoParamId;if(mapping->getMidiControllerAssignment(0,ch,cc,id)==kResultOk)midi_mapping_[ch][cc]=id;}
         const auto mode=c.offline?kOffline:kRealtime;
-        ProcessSetup setup{mode,kSample32,static_cast<int32>(c.max_block),static_cast<double>(c.sample_rate)};ok(processor_->canProcessSampleSize(kSample32),"32-bit processing unsupported");ok(processor_->setupProcessing(setup),"setup processing failed");
+        ok(processor_->canProcessSampleSize(kSample32),"32-bit processing unsupported");
+        setup_mode(mode);
         if(!data_.prepare(*component_,static_cast<int32>(c.max_block),kSample32))throw std::runtime_error("VST3 audio buffer preparation failed");
-        const int32 channels=c.channels==1?1:2;const bool live_inputs=!c.freeze_instrument||freeze_silent_inputs_;
-        // Extra outputs stay active in the fallback (live parity) but their buffers
-        // are never read, and every input bus carries silence instead of project audio.
-        if((live_inputs&&data_.numInputs&&data_.inputs[0].numChannels!=channels)||data_.outputs[0].numChannels!=channels)throw std::runtime_error("VST3 bus layout mismatch");
-        if(c.freeze_instrument&&!live_inputs)for(int32 b=0;b<data_.numInputs;++b)if(data_.inputs[b].numChannels)throw std::runtime_error("Instrument Freeze: the VST3 kept an audio input active");
+        const int32 channels=c.channels==1?1:2;
+        if((data_.numInputs&&data_.inputs[0].numChannels!=channels)||data_.outputs[0].numChannels!=channels)throw std::runtime_error("VST3 bus layout mismatch");
         data_.inputEvents=&events_in_;data_.outputEvents=&events_out_;
         context_.sampleRate=c.sample_rate;data_.processContext=&context_;data_.processMode=mode;data_.inputParameterChanges=&input_;data_.outputParameterChanges=&output_;
         // Restore into an activated component, as desktop hosts do. TH-U resets
@@ -203,9 +247,10 @@ public:
             if(!emitted)break;
             self.data_.numSamples=0;if(!safe_process(processor_,&self.data_))throw std::runtime_error("VST3: pending parameter state flush failed");
         }
-        PluginState state;state.class_id=uid_;
-        const auto copy=[](MemoryStream& stream){if(stream.getSize()<0 || static_cast<std::uint64_t>(stream.getSize())>PluginState::maximum_bytes)throw std::runtime_error("VST3 state exceeds 16 MiB budget");std::vector<std::byte> v(static_cast<std::size_t>(stream.getSize()));if(!v.empty())std::memcpy(v.data(),stream.getData(),v.size());return v;};
-        MemoryStream component,controller;ok(component_->getState(&component),"capture component state failed");state.component=copy(component);if(controller_->getState(&controller)==kResultOk)state.controller=copy(controller);return state;
+        PluginState state;state.class_id=uid_;state.component=component_state();
+        MemoryStream controller;
+        if(controller_->getState(&controller)==kResultOk)state.controller=state_bytes(controller);
+        return state;
     }
     // Capture/dirty reads run on the control thread. ParameterInfo.initial
     // is the host's captured normalized value here, not the creation-time
@@ -230,6 +275,89 @@ public:
     void sync_controller(std::uint32_t id,float value) override{controller_->setParamNormalized(id,value);if(auto i=index(id))values_[*i]=value;}
     int take_output_note() noexcept override { return output_note_.exchange(-1, std::memory_order_relaxed); }
     bool failed() const noexcept override{return fault_.load();}
+    bool can_borrow_instrument(bool freeze) const noexcept override {
+        return config_.instrument&&!config_.offline&&active_&&processing_&&!fault_&&
+            (!freeze||component_->getBusCount(kEvent,kInput)==1);
+    }
+    std::string_view instrument_name() const noexcept override { return display_name_; }
+    void prepare_instrument_render(OfflineRenderSpeed speed) override {
+        if(speed!=OfflineRenderSpeed::fast)return;
+        if(realtime_only_)throw std::runtime_error("the plug-in declares real-time processing only");
+        offline_baseline_.emplace(OfflineBaseline{component_state(),latency_});
+        offline_invalidated_=false;
+        fast_render_=true;
+        switch_render_mode(kOffline);
+        if(offline_invalidated_||component_state()!=offline_baseline_->component)
+            throw std::runtime_error("the plug-in changed its configuration or state during activation");
+    }
+    void restore_instrument_render() noexcept override {
+        if(!offline_baseline_)return;
+        fast_render_=false;
+        recovery_transition_error_.fill('\0');
+        recovery_latency_changed_=recovery_state_changed_=recovery_state_unreadable_=false;
+        recovery_latency_before_=offline_baseline_->latency;
+        recovery_state_before_=offline_baseline_->component.size();
+        try{
+            if(data_.processMode!=kRealtime||!active_||!processing_)
+                switch_render_mode(kRealtime);
+        }catch(const std::exception& error){
+            const std::string_view detail{error.what()};
+            std::copy_n(detail.begin(),(std::min)(detail.size(),recovery_transition_error_.size()-1),
+                        recovery_transition_error_.begin());
+        }catch(...){
+            constexpr std::string_view detail{"unknown VST3 lifecycle exception"};
+            std::copy(detail.begin(),detail.end(),recovery_transition_error_.begin());
+        }
+        // Only query an active, successfully restored component. Test PDC and
+        // opaque state independently: the old short circuit hid state failures.
+        // Opaque state may include counters or other transient data. A byte
+        // difference alone does not establish a failed real-time transition.
+        if(!recovery_transition_error_[0]){
+            recovery_latency_after_=latency_;
+            recovery_latency_changed_=recovery_latency_after_!=recovery_latency_before_;
+            try{
+                const auto actual=component_state();
+                recovery_state_after_=actual.size();
+                recovery_state_changed_=actual!=offline_baseline_->component;
+            }catch(...){recovery_state_unreadable_=true;}
+        }
+        render_recovery_failed_=recovery_transition_error_[0]||recovery_latency_changed_||
+            recovery_state_unreadable_;
+        offline_baseline_.reset();
+        fault_=render_recovery_failed_;
+        reset();
+        // Keep the diagnostic on the control owner without invalidating the
+        // successful render or silencing a live, successfully resumed VSTi.
+        if(recovery_state_changed_&&!render_recovery_failed_){
+            try{
+                const auto message=display_name_+": "+instrument_recovery_detail()+
+                    " (non-blocking; real-time processing resumed)\n";
+                OutputDebugStringA(message.c_str());
+            }catch(...){ /* Diagnostic allocation must not prevent recovery. */ }
+        }
+    }
+    bool instrument_recovery_failed() const noexcept override { return render_recovery_failed_; }
+    std::string instrument_recovery_detail() const override {
+        std::string detail;
+        const auto append=[&](std::string reason){if(!detail.empty())detail+="; ";detail+=reason;};
+        if(recovery_transition_error_[0])
+            append(std::string("kRealtime transition failed: ")+recovery_transition_error_.data());
+        if(recovery_latency_changed_)
+            append("latency changed: "+std::to_string(recovery_latency_before_)+" -> "+
+                   std::to_string(recovery_latency_after_)+" samples");
+        if(recovery_state_changed_)
+            append("component state mismatch: "+std::to_string(recovery_state_before_)+" -> "+
+                   std::to_string(recovery_state_after_)+" bytes (content differs)");
+        if(recovery_state_unreadable_)append("component state capture failed after kRealtime");
+        return detail;
+    }
+    void begin_instrument_render(OfflineRenderSpeed) noexcept override { borrowed_render_=true; }
+    void end_instrument_render() noexcept override {
+        // The next live block retries DSP through the ordinary fault handling.
+        fault_=false;
+        reset();
+        borrowed_render_=false;
+    }
     bool open_editor(void* parent,int& width,int& height) override{
         close_editor();view_=owned(controller_->createView(ViewType::kEditor));if(!view_ || view_->isPlatformTypeSupported(kPlatformTypeHWND)!=kResultOk){view_=nullptr;return false;}
         parent_=static_cast<HWND>(parent);view_->setFrame(this);ViewRect rect{};ok(view_->getSize(&rect),"editor size unavailable");width=rect.getWidth();height=rect.getHeight();ok(view_->attached(parent,kPlatformTypeHWND),"editor attachment failed");return true;
@@ -243,10 +371,20 @@ public:
     tresult PLUGIN_API beginEdit(ParamID) override{return kResultOk;}
     tresult PLUGIN_API performEdit(ParamID id,ParamValue value) override{const auto i=index(id);if(!i||!std::isfinite(value)||value<0||value>1)return kInvalidArgument;values_[*i]=static_cast<float>(value);edited_=true;return editor_changes_.push({0,id,static_cast<float>(value)})?kResultOk:kOutOfMemory;}
     tresult PLUGIN_API endEdit(ParamID) override{edited_=true;return kResultOk;}
-    tresult PLUGIN_API restartComponent(int32 flags) override{if(flags&(kIoChanged|kLatencyChanged|kReloadComponent))return kNotImplemented;if(flags&kParamValuesChanged)refresh_values_=true;edited_=true;return kResultOk;}
+    tresult PLUGIN_API restartComponent(int32 flags) override{
+        constexpr auto restart_required=kIoChanged|kLatencyChanged|kReloadComponent;
+        if(flags&restart_required){
+            if(fast_render_)offline_invalidated_=true;
+            return kNotImplemented;
+        }
+        if(flags&kParamValuesChanged)refresh_values_=true;
+        edited_=true;
+        return kResultOk;
+    }
     tresult PLUGIN_API resizeView(IPlugView* view,ViewRect* rect) override{if(!parent_||!rect||rect->getWidth()<1||rect->getHeight()<1||rect->getWidth()>4096||rect->getHeight()>4096)return kInvalidArgument;RECT r{0,0,rect->getWidth(),rect->getHeight()};AdjustWindowRect(&r,static_cast<DWORD>(GetWindowLongPtrW(parent_,GWL_STYLE)),FALSE);SetWindowPos(parent_,nullptr,0,0,r.right-r.left,r.bottom-r.top,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);return view->onSize(rect);}
     void process(ProcessBlock block) noexcept override{
         if(fault_)return;
+        if(borrowed_render_&&data_.processMode==kOffline&&offline_invalidated_){fault_=true;return;}
         input_.clear();output_.clear();if(initial_count_){std::size_t emitted=0;for(std::size_t i=0;i<infos_.size()&&emitted<256;++i)if(initial_pending_[i]){input_.add(infos_[i].id,values_[i].load(),0);initial_pending_[i]=false;--initial_count_;++emitted;}}
         events_in_.clear();events_out_.clear();
         if(reset_midi_){reset_midi_=false;for(std::uint8_t ch=0;ch<16;++ch){midi_event({0,MidiKind::cc,ch,123,0});midi_event({0,MidiKind::pitch_bend,ch,0,64});}}
@@ -255,16 +393,15 @@ public:
         // this processing boundary (e.g. reselect a saved Sub-patch after editing).
         ParameterChange change;for(int i=0;i<256&&editor_changes_.pop(change);++i)input_.add(change.id,change.value,0);
         for(const auto& p:block.parameters){if(!p.controller_synced)if(auto i=index(p.id))values_[*i]=p.value;input_.add(p.id,p.value,static_cast<int32>(p.offset));}
-        // A Freeze fallback keeps the instrument's own input buses; they must carry
-        // explicit silence so no project signal can leak into the rendered take.
-        for(int32 b=0;b<data_.numInputs;++b){data_.inputs[b].silenceFlags=0;for(int32 c=0;c<data_.inputs[b].numChannels;++c){auto* out=data_.inputs[b].channelBuffers32[c];for(std::uint32_t f=0;f<block.frames;++f)out[f]=b==0&&!freeze_silent_inputs_?block.audio[static_cast<std::size_t>(f)*block.channels+c]:0;}}
+        for(int32 b=0;b<data_.numInputs;++b){data_.inputs[b].silenceFlags=0;for(int32 c=0;c<data_.inputs[b].numChannels;++c){auto* out=data_.inputs[b].channelBuffers32[c];for(std::uint32_t f=0;f<block.frames;++f)out[f]=b==0?block.audio[static_cast<std::size_t>(f)*block.channels+c]:0;}}
         for(int32 b=0;b<data_.numOutputs;++b){data_.outputs[b].silenceFlags=0;for(int32 c=0;c<data_.outputs[b].numChannels;++c)std::fill_n(data_.outputs[b].channelBuffers32[c],block.frames,0.f);}
         data_.numSamples=static_cast<int32>(block.frames);
         context_.projectTimeSamples=block.position;context_.tempo=block.tempo;context_.projectTimeMusic=block.quarter;
         context_.state=(block.playing?Vst::ProcessContext::kPlaying:0)|Vst::ProcessContext::kTempoValid|Vst::ProcessContext::kProjectTimeMusicValid;
         if(block.meter.valid){context_.timeSigNumerator=block.meter.numerator;context_.timeSigDenominator=block.meter.denominator;context_.barPositionMusic=block.meter.bar_quarter;context_.state|=Vst::ProcessContext::kTimeSigValid|Vst::ProcessContext::kBarPositionValid;}
-        if(!safe_process(processor_,&data_)){fault_=true;return;}
-        if (observe_output_) for (int32 i = events_out_.getEventCount(); i > 0; --i) {
+        if(!safe_process(processor_,&data_)||
+           (borrowed_render_&&data_.processMode==kOffline&&offline_invalidated_)){fault_=true;return;}
+        if (observe_output_&&!borrowed_render_) for (int32 i = events_out_.getEventCount(); i > 0; --i) {
             Event e{};
             if (events_out_.getEvent(i - 1, e) == kResultOk && e.busIndex == 0 && e.type == Event::kNoteOnEvent &&
                 e.noteOn.velocity > 0 && e.noteOn.channel >= 0 && e.noteOn.channel < 16 && e.noteOn.pitch >= 0 && e.noteOn.pitch < 128) {

@@ -103,8 +103,9 @@ public:
     // Freeze every selected track that supports it, asking one mode for the batch.
     void freezeSelection();
     // Renders the instrument alone or through its pre-fader insert chain.
-    void startFreeze(mrs::Id,mrs::FreezeMode);
-    void startFreezeBatch(std::vector<mrs::Id>,mrs::FreezeMode);
+    void chooseFreezeMode(std::vector<mrs::Id>,bool hasInserts,juce::Component* anchor=nullptr);
+    void startFreeze(mrs::Id,mrs::FreezeMode,mrs::OfflineRenderSpeed);
+    void startFreezeBatch(std::vector<mrs::Id>,mrs::FreezeMode,mrs::OfflineRenderSpeed);
     bool freezeAvailable(const mrs::Track&) const;
     void editClipStretch(mrs::Id);
     void renameClips(std::vector<mrs::Id>);
@@ -128,6 +129,7 @@ public:
     void selectLiveItem(const juce::String&, const juce::String &entry = {});
     void attachLivePlayback(const juce::String&,const juce::File&, const juce::String &stem = {},
                             const juce::String &channel = {});
+    void importLivePlaybackStem(const juce::String& item,const juce::String& channel,const juce::File&);
     void addLivePlaybackStems(const juce::String&, const juce::Array<juce::File>&,
                               const juce::String &channel = {});
     void removeLivePlaybackStem();
@@ -386,6 +388,8 @@ public:
     void setLivePerformanceMode(const juce::String& item,const juce::String& target,mrs::PerformanceMode);
     void setLivePlaybackRegions(const juce::String& item,const juce::String& stem,const juce::var&,const juce::String& label);
     void moveLivePlaybackLane(const juce::String& item,const juce::String& stem,const juce::String& target);
+    juce::String moveLivePlaybackClip(const juce::String& item,const juce::String& stem,const juce::String& target,
+                                     const juce::String& region,double delta,double sourceBars);
     void setLiveItemExtent(const juce::String&,double start,double end);
     void setLiveChannelOutputs(const juce::String&,const std::vector<int>&);
     void performLiveValuePatches(const juce::String&,std::vector<live::ValuePatch>,live::EditImpact);

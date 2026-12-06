@@ -734,6 +734,19 @@ void Desktop::moveLivePlaybackLane(const juce::String& item,const juce::String& 
     livePlaybackSelectedChannel=live::playbackGroupForChannel(liveDocument->interfaceState,item,target);
     syncLivePlayback();
 }
+juce::String Desktop::moveLivePlaybackClip(const juce::String& item,const juce::String& stem,const juce::String& target,
+                                         const juce::String& region,double delta,double sourceBars) {
+    if(app.recording()||app.engine()->state().playback==mrs::PlaybackState::playing)
+        throw std::runtime_error("Stop Playback before moving clips");
+    juce::String moved;
+    editLiveInterface("Move Playback clip",[&](auto& draft){
+        moved=live::movePlaybackClip(draft,item,stem,target,region,delta,sourceBars);
+    });
+    livePlaybackStem=live::playbackStemForChannel(liveDocument->interfaceState,item,target);
+    livePlaybackSelectedChannel=live::explicitPlaybackStemGroup(liveDocument->interfaceState,target);
+    syncLivePlayback();
+    return moved;
+}
 void Desktop::setLiveMusicalName(const juce::String& itemId,const juce::String& eventId,
                                  bool section,const juce::String& proposedName) {
     if(!liveDocument||!live::find(liveDocument->interfaceState,"items",itemId).isObject())
@@ -1237,17 +1250,19 @@ void Desktop::addLivePlaybackStems(const juce::String &id,const juce::Array<juce
         const auto existing=live::playbackRows(state,id);
         if(existing.size()+static_cast<std::size_t>(files.size())>32)
             throw std::runtime_error("Playback supports up to 32 stems");
+        const auto childOnly=live::playbackGroupHasExplicitChildren(state,selected)&&!live::hasPlaybackGroupWav(state,selected);
         std::set<juce::String> used;
         for(const auto &row:existing)used.insert(live::playbackChannelId(state,row));
         for(const auto &file:files) {
             juce::String target;
-            if(!used.contains(selected))target=selected;
+            if(!childOnly&&!used.contains(selected))target=selected;
             if(target.isEmpty())
                 for(const auto &channel:*state["channels"].getArray()) {
                     if(channel["type"].toString()!="Playback" ||
                        used.contains(channel["id"].toString()) ||
                        static_cast<bool>(channel["playbackIndependent"]))continue;
                     const auto parent=channel["playbackParent"].toString();
+                    if(childOnly&&(parent!=selected||!live::playbackSlotFree(state,id,channel["id"].toString())))continue;
                     if(parent.isNotEmpty() && parent!=selected)continue;
                     if(parent.isEmpty() && selected!=primary)continue;
                     target=channel["id"].toString();break;
@@ -1268,6 +1283,18 @@ void Desktop::addLivePlaybackStems(const juce::String &id,const juce::Array<juce
     if(media)media->commit();
     if(selected.isNotEmpty())livePlaybackSelectedChannel=selected;
     syncLivePlayback();
+}
+void Desktop::importLivePlaybackStem(const juce::String& item,const juce::String& channel,const juce::File& file) {
+    if(!liveDocument||item.isEmpty()||liveDocument->interfaceState["currentItem"].toString()!=item)
+        throw std::runtime_error("Select the Item again before loading this WAV");
+    if(app.recording()||app.engine()->state().playback==mrs::PlaybackState::playing)
+        throw std::runtime_error("Stop Playback before loading a stem WAV");
+    const auto& state=liveDocument->interfaceState;
+    if(live::explicitPlaybackStemGroup(state,channel).isEmpty())
+        throw std::runtime_error("Choose a stem channel");
+    if(!live::playbackSlotFree(state,item,channel))
+        throw std::runtime_error("This stem channel already contains audio or edits. Choose an empty stem channel.");
+    attachLivePlayback(item,file,{},channel);
 }
 void Desktop::attachLivePlayback(const juce::String &id,const juce::File &file,
                                  const juce::String &stem,const juce::String &preferredChannel) {

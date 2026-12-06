@@ -96,7 +96,8 @@ public:
     // Synchronous control-owner entry point for an exclusive export session.
     // No event-loop pumping/reentrant Application edits from callbacks. The
     // future GUI owns scheduling/cancellation and stages the output file.
-    audio::OfflineRenderResult export_master(Sample begin,Sample end,const audio::OfflineRenderCallbacks&);
+    audio::OfflineRenderResult export_master(Sample begin,Sample end,const audio::OfflineRenderCallbacks&,
+        OfflineRenderSpeed=OfflineRenderSpeed::fast);
     // Control owner prepares and retains this plan; worker only renders it.
     // Join the worker before finish_master_export (processor destruction and
     // device restart must remain on the control owner).
@@ -118,15 +119,18 @@ public:
         friend class Application;
         audio::RenderConfig config_{};
         audio::RenderGraph graph_;
+        OfflineRenderSpeed speed_{OfflineRenderSpeed::fast};
         Sample begin_{},end_{};
         std::vector<Id> stem_ids_;
         std::vector<std::size_t> stem_indices_;
         std::atomic<bool> used_{};
     };
-    std::shared_ptr<PreparedMasterExport> prepare_master_export(Sample begin,Sample end);
+    std::shared_ptr<PreparedMasterExport> prepare_master_export(Sample begin,Sample end,
+        OfflineRenderSpeed=OfflineRenderSpeed::fast);
     // Same exclusive export session/finish contract. Reject empty or
     // unsupported selections before stopping the device.
-    std::shared_ptr<PreparedMasterExport> prepare_stem_export(Sample begin,Sample end,std::span<const Id> tracks);
+    std::shared_ptr<PreparedMasterExport> prepare_stem_export(Sample begin,Sample end,std::span<const Id> tracks,
+        OfflineRenderSpeed=OfflineRenderSpeed::fast);
     void finish_master_export(const std::shared_ptr<PreparedMasterExport>&);
     bool export_active()const noexcept{return static_cast<bool>(active_export_)||static_cast<bool>(active_freeze_batch_);}
     class PreparedInstrumentFreeze {
@@ -151,8 +155,8 @@ public:
         bool completed_{}, keep_file_{}, check_tail_{}, tail_not_silent_{};
     };
     // Prepare/finish on the control owner; join render before calling finish.
-    std::shared_ptr<PreparedInstrumentFreeze> prepare_instrument_freeze(const Id&,FreezeMode=FreezeMode::instrument_only);
-    std::shared_ptr<PreparedInstrumentFreeze> make_instrument_freeze_plan(const Id&,FreezeMode);
+    std::shared_ptr<PreparedInstrumentFreeze> prepare_instrument_freeze(const Id&,FreezeMode=FreezeMode::instrument_only,
+        OfflineRenderSpeed=OfflineRenderSpeed::fast);
     void finish_instrument_freeze(const std::shared_ptr<PreparedInstrumentFreeze>&,bool publish);
     // Grouping Freeze across the current track selection: every track is
     // prepared and rendered first; publish commits all of them as ONE edit.
@@ -174,13 +178,14 @@ public:
         std::shared_ptr<const Project> project_;
         std::uint64_t graph_revision_{};
     };
-    std::shared_ptr<PreparedFreezeBatch> prepare_freeze_batch(const std::vector<Id>&,FreezeMode=FreezeMode::instrument_only);
+    std::shared_ptr<PreparedFreezeBatch> prepare_freeze_batch(const std::vector<Id>&,FreezeMode=FreezeMode::instrument_only,
+        OfflineRenderSpeed=OfflineRenderSpeed::fast);
     void finish_freeze_batch(const std::shared_ptr<PreparedFreezeBatch>&,bool publish);
     void unfreeze_instrument(const Id&);
     audio::WavExportResult export_wav(const std::filesystem::path&,Sample begin,Sample end,
-                                     const audio::WavExportCallbacks& = {});
+                                     const audio::WavExportCallbacks& = {}, OfflineRenderSpeed=OfflineRenderSpeed::fast);
     audio::Mp3ExportResult export_mp3(const std::filesystem::path&,Sample begin,Sample end,
-                                     const audio::WavExportCallbacks& = {});
+                                     const audio::WavExportCallbacks& = {}, OfflineRenderSpeed=OfflineRenderSpeed::fast);
     Id add_audio_track(std::string name);
     Id add_instrument_track(std::string name);
     Id add_instrument_track(std::string name, NativeInsert instrument);
@@ -684,7 +689,13 @@ private:
     std::vector<audio::Voice> prepare_clip_voices(const Project&,std::span<const Id>,std::uint32_t outputs,bool strict);
     void poll_clip_updates();
     std::vector<std::shared_ptr<audio::AudioEngine::PreparedTransition>> clip_updates_;
-    std::shared_ptr<PreparedMasterExport> prepare_audio_export(Sample begin,Sample end,std::span<const Id> stem_tracks);
+    std::shared_ptr<processing::PreparedGraph> prepare_offline_insert_chain(
+        const std::vector<NativeInsert>& effects,const Id& track,std::uint32_t rate,
+        std::uint32_t block,bool instrument,OfflineRenderSpeed,bool freeze=false);
+    std::shared_ptr<PreparedInstrumentFreeze> make_instrument_freeze_plan(const Id&,FreezeMode,OfflineRenderSpeed);
+    std::shared_ptr<PreparedMasterExport> prepare_audio_export(Sample begin,Sample end,
+        std::span<const Id> stem_tracks,OfflineRenderSpeed);
+    void resume_audio_after_render(bool restart);
     std::shared_ptr<PreparedMasterExport> active_export_;
     std::shared_ptr<PreparedFreezeBatch> active_freeze_batch_;
     // Unsaved projects render into private temp folders; keep them available

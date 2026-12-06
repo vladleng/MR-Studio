@@ -52,10 +52,10 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
     std::vector<StemRow> stemRows;
     juce::Label trackHeading;
     juce::TextButton selectAll{"All"},selectNone{"None"};
-    juce::Label heading,subheading,formatLabel,nameLabel,folderLabel,rangeLabel,durationLabel,operation,metrics,detail;
+    juce::Label heading,subheading,formatLabel,nameLabel,folderLabel,rangeLabel,speedLabel,durationLabel,operation,metrics,detail;
     juce::TextButton wav{"WAV   |   48 kHz / 24 bit"},mp3{"MP3   |   320 kbps CBR"},browse{"Browse..."},start{"Export"},cancel{"Cancel"},reveal{"Open folder"};
     juce::TextEditor name,folder;
-    juce::ComboBox range,liveDestination,updateItem,liveRenderMode;
+    juce::ComboBox range,renderSpeed,liveDestination,updateItem,liveRenderMode;
     juce::ComboBox playbackGroup;
     juce::Label playbackLabel,assignmentStatus;
     juce::TextButton reloadShow{"Reload Show"},checkAssignments{"Check assignments"};
@@ -97,14 +97,35 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
         }
         updateRange();
     }
+    void validateAssignment(const live::StudioPlaybackAssignment& assignment,
+                            std::span<const mrs::Id> selected) const {
+        if(!showPreview||folder.getText()!=showFile)
+            throw std::runtime_error("Choose a saved Show and confirm stem assignments");
+        const auto& state=showPreview->document.interfaceState;
+        assignment.validate(state,selected);
+        if(updateMode()&&selectedUpdateId().isNotEmpty())
+            live::validateStudioUpdateSlots(state,selectedUpdateId(),assignment);
+    }
+    void requireCurrentAssignmentShow() {
+        if(!showPreview)
+            throw std::runtime_error(previewError.isNotEmpty()?previewError.toStdString():"Choose a saved Show");
+        try {
+            showPreview->requireCurrent();
+        }catch(const std::exception& error) {
+            previewError=juce::String::fromUTF8(error.what());
+            showPreview.reset();
+            throw;
+        }
+    }
     void checkAssignmentMap() {
         try {
-            if(!showPreview)throw std::runtime_error("Choose a saved Show first");
-            showPreview->requireCurrent();
-            const auto selected=selectedTracks();const auto assignments=selectedAssignments();
-            live::validateStudioAssignments(showPreview->document.interfaceState,selectedPlaybackId(),selected,assignments);
-            assignmentStatus.setText(juce::String(static_cast<int>(assignments.size()))+" stems assigned; no conflicts.",juce::dontSendNotification);
+            requireCurrentAssignmentShow();
+            const auto selected=selectedTracks();
+            const live::StudioPlaybackAssignment assignment{selectedPlaybackId(),selectedAssignments()};
+            validateAssignment(assignment,selected);
+            assignmentStatus.setText(juce::String(static_cast<int>(assignment.stems.size()))+" stems assigned; no conflicts.",juce::dontSendNotification);
         }catch(const std::exception& error) {
+            start.setEnabled(false);
             assignmentStatus.setText(juce::String::fromUTF8(error.what()),juce::dontSendNotification);
         }
     }
@@ -197,11 +218,10 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
         const auto r=selectedRange();
         const auto seconds=r?static_cast<double>(r->end-r->start)/owner.project()->sample_rate:0.;
         const auto selected=liveExport?selectedTracks().size():0;
-        const auto mode=stereoMixMode()?juce::String("Stereo Mix / Master FX"):liveExport?juce::String(static_cast<int>(selected))+" stems / before Master FX":juce::String("Master Out / Offline");
+        const auto mode=stereoMixMode()?juce::String("Stereo Mix / Master FX"):liveExport?juce::String(static_cast<int>(selected))+" stems / before Master FX":juce::String("Master Out");
         durationLabel.setText(r?"Duration  "+timeText(seconds)+"    |    "+mode:"Selected range is unavailable",juce::dontSendNotification);
         const bool validItem=updateMode()?selectedUpdateId().isNotEmpty()&&!updateDigest.empty():name.getText().trim().isNotEmpty();
-        start.setEnabled(!busy&&r.has_value()&&(!liveExport||stereoMixMode()||(selected>0&&selected<=32))&&validItem&&folder.getText().trim().isNotEmpty()&&
-            (!directMode()||juce::File(folder.getText()).existsAsFile())&&!assignmentMode());
+        bool validAssignment=true;
         for(auto& row:stemRows) {
             row.destination->setVisible(assignmentMode());
             row.destination->setEnabled(!busy&&row.eligible&&row.toggle->getToggleState()&&!channelIds.isEmpty());
@@ -210,17 +230,29 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
         }
         playbackGroup.setTooltip(selectedPlaybackId());
         if(assignmentMode()) {
-            assignmentStatus.setText(previewError.isNotEmpty()?previewError:!showPreview?"Choose a saved Show to read its Playback channels.":
-                playbackIds.isEmpty()?"No Playback groups. Create one in MR Live, save, then Reload Show.":
-                selectedPlaybackId().isEmpty()?"Choose Playback, then assign each selected Studio track.":
-                channelIds.isEmpty()?"No stem channels. Add them in MR Live, save, then Reload Show.":
-                "Choose channels, then Check assignments.",juce::dontSendNotification);
-            detail.setText("Direct Multitrack export is paused until New / Update Item integration.\nStereo Mix and Portable Item export remain available.",juce::dontSendNotification);
+            juce::String message;
+            if(previewError.isNotEmpty())message=previewError;
+            else if(!showPreview)message="Choose a saved Show to read its Playback channels.";
+            else if(playbackIds.isEmpty())message="No Playback groups. Create one in MR Live, save, then Reload Show.";
+            else if(selectedPlaybackId().isEmpty())message="Choose Playback, then assign each selected Studio track.";
+            else if(channelIds.isEmpty())message="No stem channels. Add them in MR Live, save, then Reload Show.";
+            else {
+                try {
+                    const auto ids=selectedTracks();
+                    validateAssignment({selectedPlaybackId(),selectedAssignments()},ids);
+                }catch(const std::exception& error) {
+                    message=juce::String::fromUTF8(error.what());
+                }
+            }
+            validAssignment=message.isEmpty();
+            assignmentStatus.setText(validAssignment?"All selected stems have a destination.":message,juce::dontSendNotification);
         }
+        start.setEnabled(!busy&&r.has_value()&&(!liveExport||stereoMixMode()||(selected>0&&selected<=32))&&validItem&&folder.getText().trim().isNotEmpty()&&
+            (!directMode()||juce::File(folder.getText()).existsAsFile())&&validAssignment);
         if(liveExport&&!stereoMixMode()&&selected>32)durationLabel.setText("MR Live supports up to 32 stems",juce::dontSendNotification);
     }
     void enableSettings(bool enabled){
-        for(auto* c:std::array<juce::Component*,6>{&wav,&mp3,&browse,&name,&folder,&range})c->setEnabled(enabled);
+        for(auto* c:std::array<juce::Component*,7>{&wav,&mp3,&browse,&name,&folder,&range,&renderSpeed})c->setEnabled(enabled);
         if(liveExport){
             selectAll.setEnabled(enabled&&!stereoMixMode());selectNone.setEnabled(enabled&&!stereoMixMode());
             liveDestination.setEnabled(enabled);updateItem.setEnabled(enabled);liveRenderMode.setEnabled(enabled);
@@ -241,18 +273,16 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
         if(mix)ids={live::studioStereoMixId(*owner.project())};
         if(liveExport&&ids.empty())return;
         try{
+            std::optional<live::StudioPlaybackAssignment> assignment;
             if(assignmentMode()) {
-                if(!showPreview||folder.getText()!=showFile)
-                    throw std::runtime_error("Choose a saved Show and confirm stem assignments");
-                showPreview->requireCurrent();
-                const auto assignments=selectedAssignments();
-                live::validateStudioAssignments(showPreview->document.interfaceState,selectedPlaybackId(),ids,assignments);
-                throw std::runtime_error("Direct Multitrack export is paused until New / Update Item integration");
+                requireCurrentAssignmentShow();
+                assignment.emplace(live::StudioPlaybackAssignment{selectedPlaybackId(),selectedAssignments()});
+                validateAssignment(*assignment,ids);
             }
             if(owner.app.recording()||owner.app.engine()->state().playback==mrs::PlaybackState::playing)throw std::runtime_error("Stop playback or recording before export");
             const bool updating=updateMode();
             const auto targetItemId=selectedUpdateId();
-            const auto previewDigest=updateDigest;
+            const auto previewDigest=assignment?showPreview->digest:updateDigest;
             const auto filename=name.getText().trim();
             const bool direct=directMode();
             if(updating&&(targetItemId.isEmpty()||previewDigest.empty()||folder.getText()!=showFile))
@@ -282,13 +312,15 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
             // This phase intentionally stays on the control thread (ARA/VST3).
             // No general message-loop pumping while preparing the graph.
             started=Clock::now();
-            plan=liveExport&&!mix?owner.app.prepare_stem_export(r->start,r->end,ids):owner.app.prepare_master_export(r->start,r->end);
+            const auto speed=renderSpeed.getSelectedId()==2?mrs::OfflineRenderSpeed::realtime:mrs::OfflineRenderSpeed::fast;
+            plan=liveExport&&!mix?owner.app.prepare_stem_export(r->start,r->end,ids,speed):
+                owner.app.prepare_master_export(r->start,r->end,speed);
             progress=std::make_shared<Progress>();
             const auto state=progress;const auto job=plan;
             const auto destination=std::filesystem::path(output.getFullPathName().toWideCharPointer());
             const bool isMp3=format==2;
             const bool stems=liveExport;
-            work=std::async(std::launch::async,[job,state,destination,isMp3,stems,direct,updating,mix,targetItemId,previewDigest,sourceProject,ids,r,filename,sections,chords,timing,livePackage=std::move(livePackage)]()->Result{
+            work=std::async(std::launch::async,[job,state,destination,isMp3,stems,direct,updating,mix,targetItemId,previewDigest,sourceProject,ids,r,filename,sections,chords,timing,assignment=std::move(assignment),livePackage=std::move(livePackage)]()->Result{
                 mrs::audio::WavExportCallbacks callbacks;
                 callbacks.stop=state->stop.get_token();
                 callbacks.continue_render=[state](const auto& p){
@@ -306,7 +338,8 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
                 };
                 if(direct){
                     live::StudioShowExportTarget target(live::mediaJuceFile(destination));
-                    if(updating)target.requirePreviewDigest(previewDigest);
+                    if(updating||assignment)target.requirePreviewDigest(previewDigest);
+                    const auto* map=assignment?&*assignment:nullptr;
                     // The renderer owns its own staging/rename contract. Use
                     // an exclusive private directory, never the target Show.
                     struct Scratch {
@@ -331,9 +364,9 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
                         state->publishing.store(true);
                         aggregate.completed=updating?
                             target.publishUpdate(*sourceProject,r->start,r->end,targetItemId,ids,
-                                live::mediaJuceFile(staged),state->stop.get_token(),sections,chords,timing).has_value():
+                                live::mediaJuceFile(staged),state->stop.get_token(),sections,chords,timing,map).has_value():
                             target.publish(*sourceProject,r->start,r->end,filename,ids,
-                                live::mediaJuceFile(staged),sections,chords,state->stop.get_token()).has_value();
+                                live::mediaJuceFile(staged),sections,chords,state->stop.get_token(),map).has_value();
                     }
                     return aggregate;
                 }
@@ -420,9 +453,9 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
             operation.setText(liveExport&&!stereoMixMode()?"Stem export complete":"Export complete",juce::dontSendNotification);reveal.setVisible(true);
             detail.setText(result.clipped_samples?"Warning: "+juce::String(static_cast<juce::int64>(result.clipped_samples))+" clipped samples; no normalization applied.": updateMode()?"Existing Item updated.":directMode()?"New Item added to Show Browser.":liveExport?"MR Live document and WAV stems saved.":"File saved successfully.",juce::dontSendNotification);
         }else{operation.setText("Export cancelled",juce::dontSendNotification);detail.setText(liveExport?"Incomplete stems removed.":"Incomplete file removed.",juce::dontSendNotification);}
-        // A completed update changes the Show digest; require a fresh,
-        // explicit Item selection before another update. Preserve the result.
-        if(result.completed&&updateMode()){
+        // Publication changes the Show digest. Confirm the Item and
+        // assignments again before publishing against the new Show.
+        if(result.completed&&(updateMode()||assignmentMode())){
             const auto resultDetail=detail.getText();
             refreshUpdateItems();
             detail.setText(resultDetail,juce::dontSendNotification);
@@ -439,6 +472,14 @@ public:
         labelText(folderLabel,"DESTINATION");labelText(rangeLabel,"EXPORT RANGE");
         labelText(durationLabel,"");labelText(operation,"Ready to export",false);labelText(metrics,"");labelText(detail,"");
         for(auto* c:std::array<juce::Component*,10>{&wav,&mp3,&browse,&name,&folder,&range,&start,&cancel,&reveal,&bar})addAndMakeVisible(*c);
+        addAndMakeVisible(renderSpeed);
+        renderSpeed.setComponentID("export-render-speed");
+        renderSpeed.setTitle("Render speed");
+        renderSpeed.addItem("Fast Offline",1);
+        renderSpeed.addItem("Real Time (1×)",2);
+        renderSpeed.setSelectedId(1,juce::dontSendNotification);
+        renderSpeed.setTooltip("Choose Fast Offline or render in real time (1×). Both write directly to disk.");
+        if(!liveExport)labelText(speedLabel,"RENDER SPEED");
         wav.setRadioGroupId(721);mp3.setRadioGroupId(721);
         wav.onClick=[this]{selectFormat(1);};mp3.onClick=[this]{selectFormat(2);};
         start.setColour(juce::TextButton::buttonColourId,juce::Colour(0xff496e98));
@@ -463,7 +504,7 @@ public:
             liveRenderMode.setSelectedId(1,juce::dontSendNotification);
             liveRenderMode.setTooltip("Multitrack: selected Master-routed tracks, before Master FX. Stereo Mix: full Master output including Master FX.");
             addAndMakeVisible(transferTiming);transferTiming.setVisible(false);
-            transferTiming.setTooltip("Update tempo, meter and duration; select all existing exported stems if timing changes");
+            transferTiming.setTooltip("Update tempo, meter and duration. Timing changes that conflict with manual audio require reconciliation.");
             addAndMakeVisible(updateItem);updateItem.setVisible(false);
             liveDestination.addItem("New Item in Show",1);liveDestination.addItem("Portable Item",2);
             liveDestination.addItem("Update Item",3);
@@ -603,7 +644,10 @@ public:
             auto header=area.removeFromTop(29);
             formatLabel.setBounds(header.removeFromRight(205));
             heading.setBounds(header);subheading.setBounds(area.removeFromTop(22));area.removeFromTop(8);
-            liveRenderMode.setBounds(area.removeFromTop(28));
+            auto renderOptions=area.removeFromTop(28);
+            liveRenderMode.setBounds(renderOptions.removeFromLeft(renderOptions.getWidth()/2-4));
+            renderOptions.removeFromLeft(8);
+            renderSpeed.setBounds(renderOptions);
             area.removeFromTop(6);
             folderLabel.setBounds(area.removeFromTop(18));auto destination=area.removeFromTop(28);
             browse.setBounds(destination.removeFromRight(84));destination.removeFromRight(6);folder.setBounds(destination);
@@ -659,7 +703,12 @@ public:
         folderLabel.setBounds(area.removeFromTop(18));auto destination=area.removeFromTop(28);
         browse.setBounds(destination.removeFromRight(92));destination.removeFromRight(8);folder.setBounds(destination);area.removeFromTop(8);
         if(updateMode())itemControls();
-        rangeLabel.setBounds(area.removeFromTop(18));range.setBounds(area.removeFromTop(28));durationLabel.setBounds(area.removeFromTop(24));
+        auto renderOptions=area.removeFromTop(46);
+        auto exportRange=renderOptions.removeFromLeft(renderOptions.getWidth()/2-4);
+        renderOptions.removeFromLeft(8);
+        rangeLabel.setBounds(exportRange.removeFromTop(18));range.setBounds(exportRange);
+        speedLabel.setBounds(renderOptions.removeFromTop(18));renderSpeed.setBounds(renderOptions);
+        durationLabel.setBounds(area.removeFromTop(24));
         if(directMode()){
             auto musical=area.removeFromTop(26);
             transferSections.setBounds(musical.removeFromLeft(110));transferChords.setBounds(musical.removeFromLeft(110));

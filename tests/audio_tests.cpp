@@ -752,6 +752,99 @@ void offline_range() {
     rejects([&]{render_master_range({48000,0,2,4},plain,5,5,{[](std::span<const float>){}});});
     rejects([&]{render_master_range({48000,0,2,4},plain,0,20,{[](std::span<const float>){throw std::runtime_error("sink failure");}});});
 }
+void offline_loaded_instrument() {
+    using namespace mrs::processing;
+    struct Sampler final : IProcessor {
+        bool ready{};
+        bool supports_fast{true};
+        std::optional<OfflineRenderSpeed> prepared_speed;
+        std::optional<OfflineRenderSpeed> speed;
+        std::vector<ParameterInfo> parameters() const override { return {}; }
+        void prepare(ProcessConfig) override { ready=false; }
+        void restore(const PluginState&) override { ready=false; }
+        PluginState capture() const override { return {}; }
+        bool set_parameter(std::uint32_t,float) noexcept override { return false; }
+        std::optional<float> parameter_value(std::uint32_t) const noexcept override { return {}; }
+        std::uint32_t latency() const noexcept override { return 0; }
+        bool live_safe() const noexcept override { return false; }
+        void warm() override {}
+        void reset() noexcept override {}
+        bool can_borrow_instrument(bool) const noexcept override { return true; }
+        void prepare_instrument_render(OfflineRenderSpeed selected) override {
+            if(selected==OfflineRenderSpeed::fast&&!supports_fast)
+                throw std::runtime_error("Offline setup refused");
+            prepared_speed=selected;
+        }
+        void restore_instrument_render() noexcept override { prepared_speed.reset(); }
+        void begin_instrument_render(OfflineRenderSpeed selected) noexcept override { speed=selected; }
+        void end_instrument_render() noexcept override { speed.reset(); }
+        void process(ProcessBlock block) noexcept override {
+            if(!block.playing)ready=true;
+            if(ready)for(const auto& hit:block.midi)if(hit.kind==MidiKind::note_on)
+                block.audio[hit.offset*2]+=hit.data1==36?.25f:.125f;
+        }
+    };
+    NativeInsert instrument;
+    instrument.id={"sampler"};instrument.kind=InsertKind::vst3;
+    instrument.plugin_path="sampler.vst3";instrument.class_id="00000000000000000000000000000001";
+    const auto state=std::make_shared<const GraphState>(insert_graph(std::array{instrument}));
+    const GraphSnapshot snapshot{state,0,false,false};
+    unsigned creations{};
+    Sampler* sampler{};
+    const ProcessorFactory factory=[&](const NodeState&){
+        auto created=std::make_unique<Sampler>();
+        if(++creations==1)sampler=created.get();
+        return created;
+    };
+    const auto live=std::make_shared<PreparedGraph>(snapshot,ProcessConfig{48000,2,64,64,true},factory);
+    std::array<float,128> live_pcm{};
+    live->process(live_pcm.data(),64);
+    const auto borrow=[&](OfflineRenderSpeed speed=OfflineRenderSpeed::fast){
+        return std::make_shared<PreparedGraph>(snapshot,ProcessConfig{48000,2,512,512,true,true},factory,false,live,speed);
+    };
+    RenderGraph graph;
+    graph.mixer.resize(1);
+    graph.midi_notes={{{0,25,36,127,9},{0,25,38,127,9}}};
+    graph.inserts={std::make_shared<PreparedGraph>(snapshot,ProcessConfig{48000,2,512,512,true,true},factory)};
+    const auto cold=render_master_range({48000,0,2,512},graph,0,128,{[](std::span<const float>){}});
+    CHECK(cold.completed&&cold.peak==0.f);
+    graph.inserts={borrow()};
+    rejects([&]{(void)borrow();});
+    std::vector<float> output;
+    CHECK(render_master_range({48000,0,2,512},graph,0,128,{
+        [&](std::span<const float> pcm){
+            CHECK(sampler->speed==OfflineRenderSpeed::fast&&sampler->prepared_speed==sampler->speed);
+            output.insert(output.end(),pcm.begin(),pcm.end());
+        }
+    }).completed);
+    CHECK(creations==2&&!sampler->speed&&output.size()==256&&output.front()==.375f&&output[2]==0.f);
+    rejects([&]{render_master_range({48000,0,2,512},graph,0,128,{[](std::span<const float>){}});});
+    graph.inserts.clear();
+    graph.inserts={borrow()};
+    rejects([&]{render_master_range({48000,0,2,512},graph,0,128,{
+        [](std::span<const float>){throw std::runtime_error("sink failed");}
+    });});
+    graph.inserts.clear();
+    graph.inserts={borrow()};
+    const auto cancelled=render_stem_range({48000,0,2,512},graph,0,128,std::array<std::size_t,1>{0},{
+        [](std::size_t track,std::span<const float> pcm){CHECK(track==0&&pcm.front()==.375f);},
+        [](const OfflineRenderProgress& progress){return progress.written==0;}
+    });
+    CHECK(!cancelled.completed&&cancelled.frames_written==64&&creations==2&&!sampler->speed);
+    graph.inserts.clear();
+    CHECK(!sampler->prepared_speed);
+    sampler->supports_fast=false;
+    rejects([&]{(void)borrow();});
+    graph.inserts={borrow(OfflineRenderSpeed::realtime)};
+    const auto started=std::chrono::steady_clock::now();
+    const auto real_time=render_master_range({48000,0,2,512},graph,0,4800,{
+        [&](std::span<const float> pcm){CHECK(!pcm.empty()&&sampler->speed==OfflineRenderSpeed::realtime);}
+    },OfflineRenderSpeed::realtime);
+    CHECK(real_time.completed&&real_time.peak==.375f&&creations==2&&!sampler->speed);
+    CHECK(std::chrono::steady_clock::now()-started>=std::chrono::milliseconds(80));
+    graph.inserts.clear();
+    CHECK(!sampler->prepared_speed);
+}
 void offline_stems() {
     using namespace mrs::processing;
     auto asset=std::make_shared<AudioData>();asset->channels=2;
@@ -1294,7 +1387,7 @@ int main(int argc, char** argv) {
         if (argc != 2) throw std::invalid_argument("expected suite");
         const std::string suite = argv[1];
         if(suite=="state_snapshot"){state_snapshot();std::cout<<"PASS state_snapshot: "<<assertions<<" checks\n";return 0;}
-        if(suite=="performance")performance();else if(suite=="metronome")metronome();else if(suite=="callback_blocks")callback_blocks();else if (suite=="pdc") pdc(); else if (suite=="inserts") inserts(); else if(suite=="insert_switch")insert_switch(); else if (suite=="multi_input") multi_input(); else if (suite=="stop_anchor") stop_anchor(); else if (suite=="hardware") hardware(); else if (suite=="master_export") { master_export(); offline_range(); offline_stems(); offline_streaming(); } else if (suite=="sends") sends(); else if (suite=="buses") buses(); else if (suite=="mixer") mixer(); else if (suite=="render") render(); else if (suite=="transport") transport();
+        if(suite=="performance")performance();else if(suite=="metronome")metronome();else if(suite=="callback_blocks")callback_blocks();else if (suite=="pdc") pdc(); else if (suite=="inserts") inserts(); else if(suite=="insert_switch")insert_switch(); else if (suite=="multi_input") multi_input(); else if (suite=="stop_anchor") stop_anchor(); else if (suite=="hardware") hardware(); else if (suite=="master_export") { master_export(); offline_range(); offline_loaded_instrument(); offline_stems(); offline_streaming(); } else if (suite=="sends") sends(); else if (suite=="buses") buses(); else if (suite=="mixer") mixer(); else if (suite=="render") render(); else if (suite=="transport") transport();
         else if (suite=="queue") queue(); else if (suite=="wav") wav();
         else if (suite=="device") device(); else if (suite=="metrics") metrics();
         else if (suite=="streaming") streaming(); else if (suite=="recording") recording();
