@@ -221,6 +221,8 @@ void render_loaded_instrument(const std::filesystem::path& fixture) {
         CHECK(mixed.frames()==128);
         for(std::size_t frame=0;frame<reference.size()/2;++frame)
             check_level("Exported master",mixed.samples,frame,reference[2*frame]);
+        CHECK(app.audio_running()&&app.insert_runtime_identity(first)==identity);
+        verify_playback();
     }
     const auto stem=app.prepare_stem_export(0,128,std::array{first});
     CHECK(stem->render_stems({[&](std::size_t track,std::span<const float> pcm){
@@ -246,15 +248,19 @@ void render_loaded_instrument(const std::filesystem::path& fixture) {
         CHECK(clip!=project->clips.end()&&clip->start==0&&project->freeze_for(id));
         return open_wav(std::filesystem::path(std::u8string(clip->source.begin(),clip->source.end())));
     };
-    const auto single=app.prepare_instrument_freeze(first,FreezeMode::instrument_only,OfflineRenderSpeed::realtime);
-    CHECK(single->render().completed);
-    app.finish_instrument_freeze(single,true);
-    const auto dry=frozen_audio(first);
-    check_level("Freeze without inserts",dry.samples,0,1.f);
-    check_level("Freeze without inserts",dry.samples,25,.5f);
-    app.unfreeze_instrument(first);
-    CHECK(!app.services().projects->state().project->freeze_for(first));
-    for(int i=0;i<3;++i)pump();
+    for(const auto speed:{OfflineRenderSpeed::fast,OfflineRenderSpeed::realtime}){
+        const auto single=app.prepare_instrument_freeze(first,FreezeMode::instrument_only,speed);
+        CHECK(single->render().completed);
+        app.finish_instrument_freeze(single,true);
+        const auto dry=frozen_audio(first);
+        check_level("Freeze without inserts",dry.samples,0,1.f);
+        check_level("Freeze without inserts",dry.samples,25,.5f);
+        CHECK(app.audio_running()&&!app.export_active());
+        verify_playback();
+        app.unfreeze_instrument(first);
+        CHECK(!app.services().projects->state().project->freeze_for(first));
+        for(int i=0;i<3;++i)pump();
+    }
 
     const auto batch=app.prepare_freeze_batch({first,second},FreezeMode::with_inserts);
     CHECK(batch->render(0).completed&&batch->render(1).completed);
@@ -284,6 +290,43 @@ void render_loaded_instrument(const std::filesystem::path& fixture) {
         CHECK(app.export_wav(realtime,0,128,{},OfflineRenderSpeed::realtime).completed);
         check_level("Explicit real-time fallback",open_wav(realtime).samples,0,.125f);
         CHECK(app.audio_running()&&app.insert_runtime_identity(second)==realtimeIdentity);
+    }
+    // Real recovery failures must not be collapsed into one generic warning,
+    // nor may a successfully rendered WAV commit a Freeze on a damaged host.
+    for(const auto& [name,reason]:std::array<std::pair<const char*,const char*>,3>{{
+            {"return-setup-failure-loading-instrument.vst3","kRealtime transition failed"},
+            {"return-latency-change-loading-instrument.vst3","latency changed: 0 -> 13 samples"},
+            {"return-state-change-loading-instrument.vst3","component state mismatch"}}}){
+        const auto restricted=dir.path/name;
+        std::filesystem::copy_file(fixture,restricted);
+        const auto encoded=restricted.u8string();
+        Application failing;
+        failing.new_project();
+        const auto track=failing.add_instrument_track("Recovery fixture");
+        instrument.id=new_id();
+        instrument.plugin_path=std::string(encoded.begin(),encoded.end());
+        failing.set_inserts(track,{instrument});
+        const auto clip=failing.create_midi_clip(track,0,4);
+        failing.set_midi_notes(clip,{{new_id(),0,1,36,127,9}});
+        failing.connect(std::make_unique<ManualDevice>(),{0,48000,128,{}, {0,1}});
+        for(int i=0;i<3;++i){failing.engine()->process(nullptr,live.data(),128);failing.poll();}
+        const auto original=failing.services().projects->state().project;
+        const auto runtime=failing.insert_runtime_identity(track);
+        std::string rejection;
+        if(std::string_view{name}.find("return-state-change")==0){
+            const auto freeze=failing.prepare_instrument_freeze(track,FreezeMode::instrument_only);
+            CHECK(freeze->render().completed);
+            try{failing.finish_instrument_freeze(freeze,true);}
+            catch(const std::runtime_error& error){rejection=error.what();}
+        }else{
+            const auto exportPlan=failing.prepare_master_export(0,128);
+            CHECK(exportPlan->render({[](std::span<const float>){}}).completed);
+            try{failing.finish_master_export(exportPlan);}
+            catch(const std::runtime_error& error){rejection=error.what();}
+        }
+        CHECK(rejection.find(reason)!=std::string::npos);
+        CHECK(failing.services().projects->state().project==original&&!original->freeze_for(track));
+        CHECK(!failing.audio_running()&&!failing.export_active()&&failing.insert_runtime_identity(track)==runtime);
     }
 }
 void application(const std::filesystem::path& fixture,bool velocityOnly=false){Directory dir;const auto plugin=dir.path/"instrument.vst3";std::filesystem::copy_file(fixture,plugin);auto u=plugin.u8string();auto info=probe_vst3(std::string(u.begin(),u.end())).front();NativeInsert fx;fx.id=new_id();fx.kind=InsertKind::vst3;fx.plugin_path=info.path;fx.class_id=info.class_id;fx.plugin_name=info.name;

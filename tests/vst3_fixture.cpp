@@ -30,6 +30,7 @@ class Fixture final : public SingleComponentEffect, public IMidiMapping, public 
     EventBus* previewMidi_{};
     int32 preparedMode_{kRealtime};bool offlineOnly_{},constantTail_{},loadingInstrument_{},realtimeOnlyInstrument_{},resetOnOffline_{};
     unsigned loadingBlocks_{};
+    bool returnedFromOffline_{}, rejectRealtimeReturn_{}, changeReturnLatency_{}, changeReturnState_{};
     bool active_{}, processing_{};
     const DWORD ownerThread_=GetCurrentThreadId();
     float savedLiveGain_{};
@@ -53,7 +54,7 @@ public:
     uint32 PLUGIN_API release() override{return SingleComponentEffect::release();}
     tresult PLUGIN_API getMidiControllerAssignment(int32 bus,int16,int16 cc,ParamID& id) override{if(!instrument_||bus!=0)return kResultFalse;if(cc==64)id=300;else if(cc==129)id=301;else if(cc==128)id=302;else return kResultFalse;return kResultOk;}
     static FUnknown* create(void*){++fixtureCreations;return static_cast<IComponent*>(new Fixture);}
-    tresult PLUGIN_API initialize(FUnknown* context) override{auto result=SingleComponentEffect::initialize(context);if(result!=kResultOk)return result;wchar_t kindPath[32768]{};GetModuleFileNameW(static_cast<HMODULE>(moduleHandle),kindPath,32768);offlineOnly_=wcsstr(kindPath,L"offline-only.vst3")!=nullptr;largeState_=wcsstr(kindPath,L"large-state.vst3")!=nullptr;tempoContext_=wcsstr(kindPath,L"tempo-context")!=nullptr;meterContext_=wcsstr(kindPath,L"meter-context")!=nullptr;instrument_=wcsstr(kindPath,L"instrument.vst3")!=nullptr;loadingInstrument_=wcsstr(kindPath,L"loading-instrument.vst3")!=nullptr;realtimeOnlyInstrument_=wcsstr(kindPath,L"realtime-only-loading-instrument.vst3")!=nullptr;resetOnOffline_=wcsstr(kindPath,L"reset-on-offline-loading-instrument.vst3")!=nullptr;if(!instrument_)addAudioInput(STR16("Input"),SpeakerArr::kStereo);addAudioOutput(STR16("Output"),SpeakerArr::kStereo);if(!instrument_)addAudioInput(STR16("Sidechain"),SpeakerArr::kStereo,kAux,0);else {addEventInput(STR16("MIDI"),16);previewMidi_=addEventOutput(STR16("Preview MIDI"),16);parameters.addParameter(STR16("Sustain"),nullptr,0,0,ParameterInfo::kCanAutomate,300);parameters.addParameter(STR16("Bend"),nullptr,0,0.5,ParameterInfo::kCanAutomate,301);parameters.addParameter(STR16("Pressure"),nullptr,0,0,ParameterInfo::kCanAutomate,302);}parameters.addParameter(STR16("Gain"),nullptr,0,0.5,ParameterInfo::kCanAutomate,100);parameters.addParameter(STR16("Program"),nullptr,0,0,ParameterInfo::kIsProgramChange,200);wchar_t modulePath[32768]{};GetModuleFileNameW(static_cast<HMODULE>(moduleHandle),modulePath,32768);activationReset_=wcsstr(modulePath,L"activation-state.vst3")!=nullptr;if(wcsstr(modulePath,L"legacy-state.vst3"))for(ParamID id=1000;id<1300;++id)parameters.addParameter(STR16("Legacy control"),nullptr,0,0,ParameterInfo::kCanAutomate,id);return kResultOk;}
+    tresult PLUGIN_API initialize(FUnknown* context) override{auto result=SingleComponentEffect::initialize(context);if(result!=kResultOk)return result;wchar_t kindPath[32768]{};GetModuleFileNameW(static_cast<HMODULE>(moduleHandle),kindPath,32768);offlineOnly_=wcsstr(kindPath,L"offline-only.vst3")!=nullptr;largeState_=wcsstr(kindPath,L"large-state.vst3")!=nullptr;tempoContext_=wcsstr(kindPath,L"tempo-context")!=nullptr;meterContext_=wcsstr(kindPath,L"meter-context")!=nullptr;instrument_=wcsstr(kindPath,L"instrument.vst3")!=nullptr;loadingInstrument_=wcsstr(kindPath,L"loading-instrument.vst3")!=nullptr;realtimeOnlyInstrument_=wcsstr(kindPath,L"realtime-only-loading-instrument.vst3")!=nullptr;resetOnOffline_=wcsstr(kindPath,L"reset-on-offline-loading-instrument.vst3")!=nullptr;rejectRealtimeReturn_=wcsstr(kindPath,L"return-setup-failure-loading-instrument.vst3")!=nullptr;changeReturnLatency_=wcsstr(kindPath,L"return-latency-change-loading-instrument.vst3")!=nullptr;changeReturnState_=wcsstr(kindPath,L"return-state-change-loading-instrument.vst3")!=nullptr;if(!instrument_)addAudioInput(STR16("Input"),SpeakerArr::kStereo);addAudioOutput(STR16("Output"),SpeakerArr::kStereo);if(!instrument_)addAudioInput(STR16("Sidechain"),SpeakerArr::kStereo,kAux,0);else {addEventInput(STR16("MIDI"),16);previewMidi_=addEventOutput(STR16("Preview MIDI"),16);parameters.addParameter(STR16("Sustain"),nullptr,0,0,ParameterInfo::kCanAutomate,300);parameters.addParameter(STR16("Bend"),nullptr,0,0.5,ParameterInfo::kCanAutomate,301);parameters.addParameter(STR16("Pressure"),nullptr,0,0,ParameterInfo::kCanAutomate,302);}parameters.addParameter(STR16("Gain"),nullptr,0,0.5,ParameterInfo::kCanAutomate,100);parameters.addParameter(STR16("Program"),nullptr,0,0,ParameterInfo::kIsProgramChange,200);wchar_t modulePath[32768]{};GetModuleFileNameW(static_cast<HMODULE>(moduleHandle),modulePath,32768);activationReset_=wcsstr(modulePath,L"activation-state.vst3")!=nullptr;if(wcsstr(modulePath,L"legacy-state.vst3"))for(ParamID id=1000;id<1300;++id)parameters.addParameter(STR16("Legacy control"),nullptr,0,0,ParameterInfo::kCanAutomate,id);return kResultOk;}
     tresult PLUGIN_API setBusArrangements(SpeakerArrangement* ins,int32 ni,SpeakerArrangement* outs,int32 no) override{if(ni!=(instrument_?0:2)||no!=1)return kResultFalse;return SingleComponentEffect::setBusArrangements(ins,ni,outs,no);}
     // The effect declares an auxiliary input but this fixture supports only the
     // main bus. Regression #484: ordinary hosting must not activate sidechains.
@@ -75,9 +76,10 @@ public:
         if(result==kResultOk)active_=active;
         if(active&&activationReset_)gain_=.5f;
         if(active&&resetOnOffline_&&preparedMode_==kOffline)gain_=0.f;
+        if(active&&returnedFromOffline_&&changeReturnState_)gain_=0.25f;
         return result;
     }
-    uint32 PLUGIN_API getLatencySamples() override{return loadingInstrument_?0u:fixtureLatencyChanges&&gain_>.8f?15u:7u;}
+    uint32 PLUGIN_API getLatencySamples() override{return loadingInstrument_?(returnedFromOffline_&&changeReturnLatency_?13u:0u):fixtureLatencyChanges&&gain_>.8f?15u:7u;}
     tresult PLUGIN_API setupProcessing(ProcessSetup& setup) override{
         wchar_t path[32768]{};
         GetModuleFileNameW(static_cast<HMODULE>(moduleHandle),path,32768);
@@ -86,6 +88,10 @@ public:
         if(loadingInstrument_&&(GetCurrentThreadId()!=ownerThread_||active_||processing_||
                                setup.processMode==kPrefetch))return kResultFalse;
         if(realtimeOnlyInstrument_&&setup.processMode==kOffline)return kResultFalse;
+        if(preparedMode_==kOffline&&setup.processMode==kRealtime){
+            if(rejectRealtimeReturn_)return kResultFalse;
+            returnedFromOffline_=true;
+        }
         if(resetOnOffline_&&preparedMode_!=setup.processMode){
             if(setup.processMode==kOffline)savedLiveGain_=gain_;
             if(setup.processMode==kRealtime)gain_=savedLiveGain_;

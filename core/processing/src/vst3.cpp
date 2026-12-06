@@ -109,6 +109,11 @@ class Plugin final : public IProcessor, public IComponentHandler, public IPlugFr
     std::unordered_map<ParamID,std::size_t> parameter_index_;
     std::atomic<bool> edited_{},fault_{},refresh_values_{},fast_render_{},offline_invalidated_{};
     bool render_recovery_failed_{};
+    // Written/read only on the control owner while callbacks are stopped.
+    std::array<char,256> recovery_transition_error_{};
+    bool recovery_latency_changed_{}, recovery_state_changed_{}, recovery_state_unreadable_{};
+    uint32 recovery_latency_before_{}, recovery_latency_after_{};
+    std::size_t recovery_state_before_{}, recovery_state_after_{};
     struct OfflineBaseline {
         std::vector<std::byte> component;
         uint32 latency{};
@@ -288,19 +293,54 @@ public:
     void restore_instrument_render() noexcept override {
         if(!offline_baseline_)return;
         fast_render_=false;
+        recovery_transition_error_.fill('\0');
+        recovery_latency_changed_=recovery_state_changed_=recovery_state_unreadable_=false;
+        recovery_latency_before_=offline_baseline_->latency;
+        recovery_state_before_=offline_baseline_->component.size();
         try{
             if(data_.processMode!=kRealtime||!active_||!processing_)
                 switch_render_mode(kRealtime);
-            // Retain the original live graph only if its PDC and the saved
-            // component state still apply. Never use setState as recovery here.
-            render_recovery_failed_=latency_!=offline_baseline_->latency||
-                component_state()!=offline_baseline_->component;
-        }catch(...){render_recovery_failed_=true;}
+        }catch(const std::exception& error){
+            const std::string_view detail{error.what()};
+            std::copy_n(detail.begin(),std::min(detail.size(),recovery_transition_error_.size()-1),
+                        recovery_transition_error_.begin());
+        }catch(...){
+            constexpr std::string_view detail{"unknown VST3 lifecycle exception"};
+            std::copy(detail.begin(),detail.end(),recovery_transition_error_.begin());
+        }
+        // Only query an active, successfully restored component. Test PDC and
+        // opaque state independently: the old short circuit hid state failures.
+        // Never treat byte differences as harmless without vendor evidence.
+        if(!recovery_transition_error_[0]){
+            recovery_latency_after_=latency_;
+            recovery_latency_changed_=recovery_latency_after_!=recovery_latency_before_;
+            try{
+                const auto actual=component_state();
+                recovery_state_after_=actual.size();
+                recovery_state_changed_=actual!=offline_baseline_->component;
+            }catch(...){recovery_state_unreadable_=true;}
+        }
+        render_recovery_failed_=recovery_transition_error_[0]||recovery_latency_changed_||
+            recovery_state_changed_||recovery_state_unreadable_;
         offline_baseline_.reset();
         fault_=render_recovery_failed_;
         reset();
     }
     bool instrument_recovery_failed() const noexcept override { return render_recovery_failed_; }
+    std::string instrument_recovery_detail() const override {
+        std::string detail;
+        const auto append=[&](std::string reason){if(!detail.empty())detail+="; ";detail+=reason;};
+        if(recovery_transition_error_[0])
+            append(std::string("kRealtime transition failed: ")+recovery_transition_error_.data());
+        if(recovery_latency_changed_)
+            append("latency changed: "+std::to_string(recovery_latency_before_)+" -> "+
+                   std::to_string(recovery_latency_after_)+" samples");
+        if(recovery_state_changed_)
+            append("component state mismatch: "+std::to_string(recovery_state_before_)+" -> "+
+                   std::to_string(recovery_state_after_)+" bytes (content differs)");
+        if(recovery_state_unreadable_)append("component state capture failed after kRealtime");
+        return detail;
+    }
     void begin_instrument_render(OfflineRenderSpeed) noexcept override { borrowed_render_=true; }
     void end_instrument_render() noexcept override {
         // The next live block retries DSP through the ordinary fault handling.

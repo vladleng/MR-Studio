@@ -2832,10 +2832,13 @@ void Application::finish_master_export(const std::shared_ptr<PreparedMasterExpor
 void Application::resume_audio_after_render(bool restart){
     for(const auto& [key,runtime]:insert_runtime_)if(runtime.graph){
         const auto failed=runtime.graph->unrecovered_instrument();
-        if(!failed.empty())
+        if(!failed.empty()){
+            const auto detail=runtime.graph->unrecovered_instrument_detail();
             throw std::runtime_error(std::string(failed)+
-                " could not return safely to real-time playback. Audio remains stopped. "
-                "Reconnect audio, then select Real Time (1×).");
+                " could not return safely to real-time playback. "+
+                (detail.empty()?"":detail+". ")+
+                "Audio remains stopped. Reconnect audio, then select Real Time (1×).");
+        }
     }
     if(restart)device_->start();
 }
@@ -2994,8 +2997,9 @@ void Application::finish_instrument_freeze(const std::shared_ptr<PreparedInstrum
     require_ai_owner();
     require(plan&&plan->offline_&&active_export_==plan->offline_,"Freeze plan is not active");
     // Finish on this owner after joining the worker, even on cancellation.
-    finish_master_export(plan->offline_);
-    plan->offline_.reset();
+    // Clear the plan's render ownership even when real-time recovery fails.
+    auto offline=std::move(plan->offline_);
+    finish_master_export(offline);
     if(!publish)return;
     require(plan->completed_,"Freeze render was not completed");
     const auto current=services_.projects->state().project;

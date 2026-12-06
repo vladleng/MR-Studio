@@ -186,6 +186,7 @@ public:
     }
     virtual void restore_instrument_render() noexcept {}
     virtual bool instrument_recovery_failed() const noexcept { return false; }
+    virtual std::string instrument_recovery_detail() const { return {}; } // control owner only
     virtual void begin_instrument_render(OfflineRenderSpeed) noexcept {}
     virtual void end_instrument_render() noexcept {}
     virtual void sync_controller(std::uint32_t,float) {}
@@ -242,6 +243,7 @@ public:
     void end_borrowed_instrument_render() noexcept;
     std::string_view failed_borrowed_instrument() const noexcept;
     std::string_view unrecovered_instrument() const noexcept;
+    std::string unrecovered_instrument_detail() const; // control owner only
     void set_instrument_output(float gain,bool bypass) noexcept;
     void adopt_instrument_output(float gain,bool bypass) noexcept;
     void reset_anticipation() noexcept; // single quiescent DSP owner, retain parameter targets

@@ -398,6 +398,10 @@ std::string_view PreparedGraph::unrecovered_instrument() const noexcept {
     const auto name=impl_->nodes.front().processor->instrument_name();
     return name.empty()?std::string_view{impl_->snapshot.graph->nodes.front().processor_id}:name;
 }
+std::string PreparedGraph::unrecovered_instrument_detail() const {
+    if(unrecovered_instrument().empty())return {};
+    return impl_->nodes.front().processor->instrument_recovery_detail();
+}
 void PreparedGraph::begin_borrowed_instrument_render(OfflineRenderSpeed speed) {
     if(speed!=impl_->instrument_speed)
         throw std::logic_error("VST3 instrument was reserved for a different render speed");
