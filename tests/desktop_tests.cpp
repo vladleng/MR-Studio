@@ -1,4 +1,5 @@
 #include <mrs/desktop.hpp>
+#include <mrs/clip_render_plan.hpp>
 #include <mrs/offline_device.hpp>
 #include <mrs/ahead_renderer.hpp>
 #include <mrs/wav_resample.hpp>
@@ -26,6 +27,55 @@ template<class F> void eventually(F f) {
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
     throw std::runtime_error("timed out");
+}
+void clip_render_plan() {
+    Project project;
+    project.id=new_id();project.title="Clip render";
+    const auto track=new_id(),other=new_id(),first=new_id(),second=new_id(),neighbor=new_id();
+    project.tracks.push_back(Track{track,"Audio"});
+    project.tracks.push_back(Track{other,"Other"});
+    Clip a{first,track,"A",100,80,7,"a.wav"};
+    a.fade_in=8;a.fade_out=12;a.fade_curves={-20,30};a.color=0x1166AAu;
+    Clip b{second,track,"B",200,60,3,"b.wav"};
+    Clip c{neighbor,track,"Neighbor",260,40,0,"c.wav"};
+    Clip d{new_id(),other,"Other",120,50,0,"other.wav"};
+    project.clips={a,b,c,d};
+    project.validate();
+    const auto selection=plan_clip_render(project,{second,first});
+    CHECK(selection.track==track&&selection.begin==100&&selection.end==260);
+    CHECK(selection.clips==std::vector<Clip>({a,b}));
+    CHECK(plan_clip_render(project,{first}).end==180);
+    rejects([&]{plan_clip_render(project,{});});
+    rejects([&]{plan_clip_render(project,{first,first});});
+    rejects([&]{plan_clip_render(project,{new_id()});});
+    rejects([&]{plan_clip_render(project,{first,d.id});});
+    auto overlapping=project;
+    overlapping.clips[2].start=190;
+    rejects([&]{plan_clip_render(overlapping,{first,second});});
+    auto ara=project;
+    AraBinding binding;binding.source=a.source;ara.ara_bindings.push_back(binding);
+    rejects([&]{plan_clip_render(ara,{first});});
+    const auto rendered=new_id();
+    const CommitClipRender command{selection,rendered,"rendered.wav"};
+    ProjectStore store(project);
+    store.execute(command);
+    const auto result=*store.state().project;
+    CHECK(result.tracks==project.tracks&&result.clips.size()==3);
+    CHECK(result.clips[0]==c&&result.clips[1]==d);
+    const auto& clip=result.clips.back();
+    CHECK(clip.id==rendered&&clip.track==track&&clip.start==100&&clip.length==160);
+    CHECK(clip.source=="rendered.wav"&&clip.source_offset==0&&clip.color==a.color);
+    CHECK(clip.fade_in==0&&clip.fade_out==0&&clip.fade_curves==FadeCurves{}&&!clip.stretch&&!clip.muted);
+    CHECK(store.undo()&&*store.state().project==project);
+    CHECK(store.redo()&&*store.state().project==result);
+    auto stale=project;stale.clips[0].fade_in=9;
+    ProjectStore changed(stale);
+    const auto revision=changed.state().revision;
+    rejects([&]{changed.execute(command);});
+    CHECK(changed.state().revision==revision&&*changed.state().project==stale);
+    ProjectStore invalid(project);
+    rejects([&]{invalid.execute(CommitClipRender{selection,rendered,a.source});});
+    CHECK(*invalid.state().project==project);
 }
 void drum_maps() {
     Application app;
@@ -1935,7 +1985,7 @@ int main(int argc, char** argv) {
         if(name=="markers"){markers();std::cout<<"PASS desktop markers\n";return 0;}
         if(name=="cab_combo")cab_combo();else if(name=="cab_collection")cab_collection();else if(name=="reverb")reverb();else if(name=="cab_ir")cab_ir();else if (name == "inserts") inserts(); else if (name == "multi_input") multi_input(); else if (name == "hardware") hardware(); else if (name == "offline_export") {offline_export();offline_external_ir();offline_wav_file();offline_worker_export();offline_stem_plan();offline_stem_wavs();} else if (name == "profiles") profiles(); else if (name == "sends") sends(); else if (name == "buses") buses(); else if (name == "mixer") mixer(); else if (name == "workspaces") workspaces(); else if (name == "transport") transport();
         else if (name == "files") files(); else if (name == "freeze_recovery") freeze_recovery(); else if(name=="audio_freeze") audio_freeze(); else if(name=="freeze_batch") freeze_batch(); else if (name == "assets") assets();
-        else if (name == "mono_route") mono_route(); else if (name == "audio") audio_settings(); else if (name == "config") config(); else if (name == "arrangement") arrangement(); else if (name == "waveform") waveform(); else if (name == "nonplaying_edits") nonplaying_edits(); else if (name == "streaming") streaming(); else if (name == "clip_edits") clip_edits(); else if (name == "recording") recording(); else if (name == "project_folders") project_folders(); else throw std::runtime_error("unknown suite");
+        else if (name == "mono_route") mono_route(); else if (name == "audio") audio_settings(); else if (name == "config") config(); else if (name == "arrangement") arrangement(); else if (name == "waveform") waveform(); else if (name == "nonplaying_edits") nonplaying_edits(); else if (name == "streaming") streaming(); else if (name == "clip_edits") {clip_edits();clip_render_plan();} else if (name == "recording") recording(); else if (name == "project_folders") project_folders(); else throw std::runtime_error("unknown suite");
         std::cout << "PASS desktop " << name << '\n'; return 0;
     } catch (const std::exception& e) { std::cerr << "FAIL: " << e.what() << '\n'; return 1; }
 }
