@@ -757,6 +757,7 @@ void offline_loaded_instrument() {
     struct Sampler final : IProcessor {
         bool ready{};
         bool supports_fast{true};
+        std::optional<OfflineRenderSpeed> prepared_speed;
         std::optional<OfflineRenderSpeed> speed;
         std::vector<ParameterInfo> parameters() const override { return {}; }
         void prepare(ProcessConfig) override { ready=false; }
@@ -769,7 +770,12 @@ void offline_loaded_instrument() {
         void warm() override {}
         void reset() noexcept override {}
         bool can_borrow_instrument(bool) const noexcept override { return true; }
-        bool can_prefetch_instrument() noexcept override { return supports_fast; }
+        void prepare_instrument_render(OfflineRenderSpeed selected) override {
+            if(selected==OfflineRenderSpeed::fast&&!supports_fast)
+                throw std::runtime_error("Offline setup refused");
+            prepared_speed=selected;
+        }
+        void restore_instrument_render() noexcept override { prepared_speed.reset(); }
         void begin_instrument_render(OfflineRenderSpeed selected) noexcept override { speed=selected; }
         void end_instrument_render() noexcept override { speed.reset(); }
         void process(ProcessBlock block) noexcept override {
@@ -807,7 +813,7 @@ void offline_loaded_instrument() {
     std::vector<float> output;
     CHECK(render_master_range({48000,0,2,512},graph,0,128,{
         [&](std::span<const float> pcm){
-            CHECK(sampler->speed==OfflineRenderSpeed::fast);
+            CHECK(sampler->speed==OfflineRenderSpeed::fast&&sampler->prepared_speed==sampler->speed);
             output.insert(output.end(),pcm.begin(),pcm.end());
         }
     }).completed);
@@ -826,6 +832,7 @@ void offline_loaded_instrument() {
     });
     CHECK(!cancelled.completed&&cancelled.frames_written==64&&creations==2&&!sampler->speed);
     graph.inserts.clear();
+    CHECK(!sampler->prepared_speed);
     sampler->supports_fast=false;
     rejects([&]{(void)borrow();});
     graph.inserts={borrow(OfflineRenderSpeed::realtime)};
@@ -835,6 +842,8 @@ void offline_loaded_instrument() {
     },OfflineRenderSpeed::realtime);
     CHECK(real_time.completed&&real_time.peak==.375f&&creations==2&&!sampler->speed);
     CHECK(std::chrono::steady_clock::now()-started>=std::chrono::milliseconds(80));
+    graph.inserts.clear();
+    CHECK(!sampler->prepared_speed);
 }
 void offline_stems() {
     using namespace mrs::processing;

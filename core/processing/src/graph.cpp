@@ -50,9 +50,14 @@ struct PreparedGraph::Impl {
     ProcessConfig config;
     std::shared_ptr<PreparedGraph> instrument_source;
     OfflineRenderSpeed instrument_speed{OfflineRenderSpeed::fast};
+    bool instrument_prepared{};
     std::atomic<bool> instrument_lent{}, borrowed_render_used{};
     ~Impl() {
-        if(instrument_source)instrument_source->impl_->instrument_lent.store(false);
+        if(instrument_source){
+            auto& source=*instrument_source->impl_;
+            if(instrument_prepared)source.nodes.front().processor->restore_instrument_render();
+            source.instrument_lent.store(false);
+        }
     }
     // A negative value represents bypass, distinct from an enabled instrument at zero gain.
     std::atomic<float> instrument_output{1.f};
@@ -103,11 +108,16 @@ PreparedGraph::PreparedGraph(GraphSnapshot snapshot, ProcessConfig config, Proce
             throw std::logic_error("The VST3 instrument is already reserved for rendering");
         p.instrument_source=std::move(instrument_source);
         p.instrument_speed=speed;
-        if(speed==OfflineRenderSpeed::fast&&!state.nodes.front().bypass&&
-           !source.nodes.front().processor->can_prefetch_instrument()) {
-            const auto name=source.nodes.front().processor->instrument_name();
-            throw std::runtime_error(std::string(name.empty()?std::string_view{from.front().processor_id}:name)+
-                " cannot use Fast Offline with the loaded instrument. Select Real Time (1×).");
+        if(!state.nodes.front().bypass) {
+            auto& processor=*source.nodes.front().processor;
+            p.instrument_prepared=true;
+            try{
+                processor.prepare_instrument_render(speed);
+            }catch(const std::exception& error){
+                const auto name=processor.instrument_name();
+                throw std::runtime_error(std::string(name.empty()?std::string_view{from.front().processor_id}:name)+
+                    " cannot use Fast Offline: "+error.what()+". Select Real Time (1×).");
+            }
         }
         p.config.max_block=std::min(config.max_block,source.config.max_block);
     }
@@ -379,6 +389,12 @@ void PreparedGraph::panic() noexcept { impl_->panic_requested = true; }
 bool PreparedGraph::borrows_instrument() const noexcept { return static_cast<bool>(impl_->instrument_source); }
 std::string_view PreparedGraph::failed_borrowed_instrument() const noexcept {
     if(!borrows_instrument()||!impl_->nodes.front().processor->failed())return {};
+    const auto name=impl_->nodes.front().processor->instrument_name();
+    return name.empty()?std::string_view{impl_->snapshot.graph->nodes.front().processor_id}:name;
+}
+std::string_view PreparedGraph::unrecovered_instrument() const noexcept {
+    if(!impl_->config.instrument||impl_->nodes.empty()||
+       !impl_->nodes.front().processor->instrument_recovery_failed())return {};
     const auto name=impl_->nodes.front().processor->instrument_name();
     return name.empty()?std::string_view{impl_->snapshot.graph->nodes.front().processor_id}:name;
 }

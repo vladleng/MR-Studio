@@ -197,6 +197,12 @@ void render_loaded_instrument(const std::filesystem::path& fixture) {
     check_level("Live master",reference,25,.03125f);
     check_level("Live master",reference,50,0.f);
     app.stop();pump();
+    const auto verify_playback=[&]{
+        app.play();pump();
+        check_level("Live master after render",live,0,reference[0]);
+        check_level("Live master after render",live,25,reference[2*25]);
+        app.stop();pump();
+    };
     const auto before=app.services().projects->state().project;
     const auto identity=app.insert_runtime_identity(first);
     const auto failed=dir.path/"failed.wav";
@@ -207,6 +213,7 @@ void render_loaded_instrument(const std::filesystem::path& fixture) {
     };
     rejects([&]{app.export_wav(failed,0,128,fail);});
     CHECK(!std::filesystem::exists(failed)&&app.audio_running()&&app.insert_runtime_identity(first)==identity);
+    verify_playback();
     for(const auto speed:{OfflineRenderSpeed::fast,OfflineRenderSpeed::realtime}){
         const auto mix=dir.path/(speed==OfflineRenderSpeed::fast?"fast-mix.wav":"realtime-mix.wav");
         CHECK(app.export_wav(mix,0,128,{},speed).completed);
@@ -223,6 +230,7 @@ void render_loaded_instrument(const std::filesystem::path& fixture) {
     }}).completed);
     app.finish_master_export(stem);
     CHECK(app.services().projects->state().project==before&&app.audio_running());
+    verify_playback();
 
     WavExportCallbacks cancel;
     cancel.continue_render=[](const OfflineRenderProgress& progress){return progress.written==0;};
@@ -230,6 +238,7 @@ void render_loaded_instrument(const std::filesystem::path& fixture) {
     CHECK(!cancelled->render(0,cancel).completed);
     app.finish_freeze_batch(cancelled,false);
     CHECK(app.services().projects->state().project==before&&app.audio_running()&&app.insert_runtime_identity(first)==identity);
+    verify_playback();
 
     const auto frozen_audio=[&](const Id& id) {
         const auto project=app.services().projects->state().project;
@@ -256,23 +265,26 @@ void render_loaded_instrument(const std::filesystem::path& fixture) {
     app.unfreeze_instrument(second);
     CHECK(app.audio_running()&&app.services().projects->state().project->clips.size()==2);
 
-    const auto realtimeOnly=dir.path/"realtime-only-loading-instrument.vst3";
-    std::filesystem::copy_file(fixture,realtimeOnly);
-    const auto realtimePath=realtimeOnly.u8string();
-    instrument.plugin_path=std::string(realtimePath.begin(),realtimePath.end());
-    app.set_inserts(second,{instrument});
-    for(int i=0;i<3;++i)pump();
-    const auto realtimeIdentity=app.insert_runtime_identity(second);
-    std::string rejection;
-    const auto unsupported=dir.path/"unsupported.wav";
-    try { (void)app.export_wav(unsupported,0,128); }
-    catch(const std::runtime_error& error){rejection=error.what();}
-    CHECK(rejection.find(info.name)!=std::string::npos&&rejection.find("Select Real Time")!=std::string::npos);
-    CHECK(!std::filesystem::exists(unsupported)&&app.audio_running()&&!app.export_active());
-    const auto realtime=dir.path/"explicit-realtime.wav";
-    CHECK(app.export_wav(realtime,0,128,{},OfflineRenderSpeed::realtime).completed);
-    check_level("Explicit real-time fallback",open_wav(realtime).samples,0,.125f);
-    CHECK(app.audio_running()&&app.insert_runtime_identity(second)==realtimeIdentity);
+    for(const auto* name:{"realtime-only-loading-instrument.vst3","reset-on-offline-loading-instrument.vst3"}){
+        const auto restricted=dir.path/name;
+        std::filesystem::copy_file(fixture,restricted);
+        const auto encoded=restricted.u8string();
+        instrument.plugin_path=std::string(encoded.begin(),encoded.end());
+        app.set_inserts(second,{instrument});
+        for(int i=0;i<3;++i)pump();
+        const auto realtimeIdentity=app.insert_runtime_identity(second);
+        std::string rejection;
+        const auto unsupported=dir.path/"unsupported.wav";
+        try { (void)app.export_wav(unsupported,0,128); }
+        catch(const std::runtime_error& error){rejection=error.what();}
+        CHECK(rejection.find(info.name)!=std::string::npos&&rejection.find("Select Real Time")!=std::string::npos);
+        CHECK(!std::filesystem::exists(unsupported)&&app.audio_running()&&!app.export_active());
+        verify_playback();
+        const auto realtime=dir.path/(restricted.stem().string()+".wav");
+        CHECK(app.export_wav(realtime,0,128,{},OfflineRenderSpeed::realtime).completed);
+        check_level("Explicit real-time fallback",open_wav(realtime).samples,0,.125f);
+        CHECK(app.audio_running()&&app.insert_runtime_identity(second)==realtimeIdentity);
+    }
 }
 void application(const std::filesystem::path& fixture,bool velocityOnly=false){Directory dir;const auto plugin=dir.path/"instrument.vst3";std::filesystem::copy_file(fixture,plugin);auto u=plugin.u8string();auto info=probe_vst3(std::string(u.begin(),u.end())).front();NativeInsert fx;fx.id=new_id();fx.kind=InsertKind::vst3;fx.plugin_path=info.path;fx.class_id=info.class_id;fx.plugin_name=info.name;
     if(velocityOnly){

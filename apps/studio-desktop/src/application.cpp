@@ -2827,6 +2827,16 @@ void Application::finish_master_export(const std::shared_ptr<PreparedMasterExpor
     plan->graph_=audio::RenderGraph{};
     active_export_.reset();
     const bool restart=std::exchange(export_restart_device_,false);
+    resume_audio_after_render(restart);
+}
+void Application::resume_audio_after_render(bool restart){
+    for(const auto& [key,runtime]:insert_runtime_)if(runtime.graph){
+        const auto failed=runtime.graph->unrecovered_instrument();
+        if(!failed.empty())
+            throw std::runtime_error(std::string(failed)+
+                " could not return safely to real-time playback. Audio remains stopped. "
+                "Reconnect audio, then select Real Time (1×).");
+    }
     if(restart)device_->start();
 }
 audio::OfflineRenderResult Application::export_master(Sample begin,Sample end,const audio::OfflineRenderCallbacks& callbacks,OfflineRenderSpeed speed) {
@@ -2891,7 +2901,7 @@ std::shared_ptr<Application::PreparedInstrumentFreeze> Application::prepare_inst
         export_restart_device_=restart;
         active_export_=plan->offline_;
         return plan;
-    }catch(...){if(restart)device_->start();throw;}
+    }catch(...){resume_audio_after_render(restart);throw;}
 }
 std::shared_ptr<Application::PreparedInstrumentFreeze> Application::make_instrument_freeze_plan(const Id& id,FreezeMode mode,OfflineRenderSpeed speed){
     require(workspace_!=Workspace::live&&!performance_plan_,"Instrument Freeze is Studio-only");
@@ -3056,7 +3066,7 @@ std::shared_ptr<Application::PreparedFreezeBatch> Application::prepare_freeze_ba
         export_restart_device_=restart;
         active_freeze_batch_=batch;
         return batch;
-    }catch(...){if(restart)device_->start();throw;}
+    }catch(...){resume_audio_after_render(restart);throw;}
 }
 void Application::finish_freeze_batch(const std::shared_ptr<PreparedFreezeBatch>& batch,bool publish){
     require_ai_owner();
@@ -3069,7 +3079,7 @@ void Application::finish_freeze_batch(const std::shared_ptr<PreparedFreezeBatch>
     }
     active_freeze_batch_.reset();
     const bool restart=std::exchange(export_restart_device_,false);
-    if(restart)device_->start();
+    resume_audio_after_render(restart);
     if(!publish)return;
     const auto current=services_.projects->state().project;
     require(current==batch->project_&&graphs_->state().revision==batch->graph_revision_,"Project changed during Freeze; render again");
@@ -3543,7 +3553,7 @@ std::shared_ptr<Application::PreparedMasterExport> Application::prepare_audio_ex
         export_restart_device_=restart;active_export_=plan;return plan;
     }catch(...){
         const auto original=std::current_exception();
-        if(restart)device_->start();
+        resume_audio_after_render(restart);
         std::rethrow_exception(original);
     }
 }

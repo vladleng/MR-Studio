@@ -12,7 +12,6 @@
 #include "pluginterfaces/vst/ivstprocesscontext.h"
 #include "pluginterfaces/vst/ivstevents.h"
 #include "pluginterfaces/vst/ivstmidicontrollers.h"
-#include "pluginterfaces/vst/ivstprefetchablesupport.h"
 #include "pluginterfaces/gui/iplugview.h"
 #include <windows.h>
 #include <algorithm>
@@ -74,7 +73,7 @@ class Plugin final : public IProcessor, public IComponentHandler, public IPlugFr
     FUnknownPtr<IAudioProcessor> processor_;
     IPtr<IPlugView> view_;
     std::string uid_, display_name_;
-    bool realtime_only_{}, prefetch_by_category_{};
+    bool realtime_only_{};
     ProcessConfig config_{};
     HostProcessData data_;
     Vst::ProcessContext context_{};
@@ -108,10 +107,68 @@ class Plugin final : public IProcessor, public IComponentHandler, public IPlugFr
     audio::SpscQueue<ParameterChange,1024> editor_changes_;
     std::array<bool,4096> initial_pending_{};std::size_t initial_count_{};
     std::unordered_map<ParamID,std::size_t> parameter_index_;
-    std::atomic<bool> edited_{},fault_{},refresh_values_{},prefetch_changed_{};
+    std::atomic<bool> edited_{},fault_{},refresh_values_{},fast_render_{},offline_invalidated_{};
+    bool render_recovery_failed_{};
+    struct OfflineBaseline {
+        std::vector<std::byte> component;
+        uint32 latency{};
+    };
+    std::optional<OfflineBaseline> offline_baseline_;
     HWND parent_{};
     uint32 latency_{};bool active_{},processing_{};
     std::optional<std::size_t> index(ParamID id) const noexcept{auto it=parameter_index_.find(id);return it==parameter_index_.end()?std::nullopt:std::optional<std::size_t>{it->second};}
+    static std::vector<std::byte> state_bytes(MemoryStream& stream){
+        const auto size=stream.getSize();
+        if(size<0||static_cast<std::uint64_t>(size)>PluginState::maximum_bytes)
+            throw std::runtime_error("VST3 state exceeds 16 MiB budget");
+        std::vector<std::byte> bytes(static_cast<std::size_t>(size));
+        if(!bytes.empty())std::memcpy(bytes.data(),stream.getData(),bytes.size());
+        return bytes;
+    }
+    std::vector<std::byte> component_state() const {
+        MemoryStream stream;
+        ok(component_->getState(&stream),"capture component state failed");
+        return state_bytes(stream);
+    }
+    void setup_mode(int32 mode){
+        ProcessSetup setup{mode,kSample32,static_cast<int32>(config_.max_block),static_cast<double>(config_.sample_rate)};
+        ok(processor_->setupProcessing(setup),"setup processing failed");
+        data_.processMode=mode;
+    }
+    void check_render_layout() const {
+        for(auto direction:{kInput,kOutput}){
+            const auto count=direction==kInput?data_.numInputs:data_.numOutputs;
+            const auto* buses=direction==kInput?data_.inputs:data_.outputs;
+            if(component_->getBusCount(kAudio,direction)!=count)
+                throw std::runtime_error("VST3 changed its audio bus count");
+            for(int32 i=0;i<count;++i){
+                BusInfo info{};
+                ok(component_->getBusInfo(kAudio,direction,i,info),"cannot verify the audio bus");
+                if(info.channelCount!=buses[i].numChannels)
+                    throw std::runtime_error("VST3 changed its audio channel layout");
+            }
+        }
+        if(component_->getBusCount(kEvent,kInput)<1)
+            throw std::runtime_error("VST3 removed its MIDI input");
+    }
+    void switch_render_mode(int32 mode){
+        // VST3 requires setupProcessing on an inactive component (UI thread).
+        if(processing_){
+            ok(processor_->setProcessing(false),"stop processing failed");
+            processing_=false;
+        }
+        if(active_){
+            ok(component_->setActive(false),"deactivation failed");
+            active_=false;
+        }
+        setup_mode(mode);
+        ok(component_->setActive(true),"activation failed");
+        active_=true;
+        check_render_layout();
+        ok(processor_->setProcessing(true),"start processing failed");
+        processing_=true;
+        latency_=processor_->getLatencySamples();
+    }
 public:
     explicit Plugin(const NodeState& node,bool instrument_only=false):uid_(node.plugin.class_id){
         std::string error;module_=VST3::Hosting::Module::create(node.processor_id,error);if(!module_)throw std::runtime_error("Cannot load VST3: "+error);
@@ -124,10 +181,6 @@ public:
                 return std::find(categories.begin(),categories.end(),category)!=categories.end();
             };
             realtime_only_=has_category(PlugType::kOnlyRealTime)||has_category(PlugType::kNoOfflineProcess);
-            // With no explicit answer, VST3 leaves the decision to the host.
-            // Samplers and drum instruments may depend on disk throughput.
-            prefetch_by_category_=has_category("Synth")&&!has_category("Sampler")&&!has_category("Drum")&&
-                !has_category("External")&&display_name_.find("Superior Drummer")==std::string::npos;
             provider_=std::make_unique<PlugProvider>(factory,info,true);
         }
         if(!provider_ || !provider_->initialize())throw std::runtime_error("VST3 component/controller initialization failed: "+uid_);
@@ -155,7 +208,8 @@ public:
         FUnknownPtr<IMidiMapping> mapping(controller_);
         if(mapping&&c.instrument)for(int16 ch=0;ch<16;++ch)for(int16 cc=0;cc<131;++cc){ParamID id=kNoParamId;if(mapping->getMidiControllerAssignment(0,ch,cc,id)==kResultOk)midi_mapping_[ch][cc]=id;}
         const auto mode=c.offline?kOffline:kRealtime;
-        ProcessSetup setup{mode,kSample32,static_cast<int32>(c.max_block),static_cast<double>(c.sample_rate)};ok(processor_->canProcessSampleSize(kSample32),"32-bit processing unsupported");ok(processor_->setupProcessing(setup),"setup processing failed");
+        ok(processor_->canProcessSampleSize(kSample32),"32-bit processing unsupported");
+        setup_mode(mode);
         if(!data_.prepare(*component_,static_cast<int32>(c.max_block),kSample32))throw std::runtime_error("VST3 audio buffer preparation failed");
         const int32 channels=c.channels==1?1:2;
         if((data_.numInputs&&data_.inputs[0].numChannels!=channels)||data_.outputs[0].numChannels!=channels)throw std::runtime_error("VST3 bus layout mismatch");
@@ -188,9 +242,10 @@ public:
             if(!emitted)break;
             self.data_.numSamples=0;if(!safe_process(processor_,&self.data_))throw std::runtime_error("VST3: pending parameter state flush failed");
         }
-        PluginState state;state.class_id=uid_;
-        const auto copy=[](MemoryStream& stream){if(stream.getSize()<0 || static_cast<std::uint64_t>(stream.getSize())>PluginState::maximum_bytes)throw std::runtime_error("VST3 state exceeds 16 MiB budget");std::vector<std::byte> v(static_cast<std::size_t>(stream.getSize()));if(!v.empty())std::memcpy(v.data(),stream.getData(),v.size());return v;};
-        MemoryStream component,controller;ok(component_->getState(&component),"capture component state failed");state.component=copy(component);if(controller_->getState(&controller)==kResultOk)state.controller=copy(controller);return state;
+        PluginState state;state.class_id=uid_;state.component=component_state();
+        MemoryStream controller;
+        if(controller_->getState(&controller)==kResultOk)state.controller=state_bytes(controller);
+        return state;
     }
     // Capture/dirty reads run on the control thread. ParameterInfo.initial
     // is the host's captured normalized value here, not the creation-time
@@ -219,27 +274,38 @@ public:
         return config_.instrument&&!config_.offline&&active_&&processing_&&!fault_&&
             (!freeze||component_->getBusCount(kEvent,kInput)==1);
     }
-    bool can_prefetch_instrument() noexcept override {
-        prefetch_changed_=false;
-        if(realtime_only_)return false;
-        FUnknownPtr<IPrefetchableSupport> support(component_);
-        if(!support)return prefetch_by_category_;
-        PrefetchableSupport capability=kIsNeverPrefetchable;
-        return support->getPrefetchableSupport(capability)==kResultOk&&capability==kIsYetPrefetchable;
-    }
     std::string_view instrument_name() const noexcept override { return display_name_; }
-    void begin_instrument_render(OfflineRenderSpeed speed) noexcept override {
-        borrowed_render_=true;
-        // VST3 permits this ProcessData mode change on an active component.
-        // kOffline would also require setupProcessing on an inactive component.
-        data_.processMode=speed==OfflineRenderSpeed::fast?kPrefetch:kRealtime;
+    void prepare_instrument_render(OfflineRenderSpeed speed) override {
+        if(speed!=OfflineRenderSpeed::fast)return;
+        if(realtime_only_)throw std::runtime_error("the plug-in declares real-time processing only");
+        offline_baseline_.emplace(OfflineBaseline{component_state(),latency_});
+        offline_invalidated_=false;
+        fast_render_=true;
+        switch_render_mode(kOffline);
+        if(offline_invalidated_||component_state()!=offline_baseline_->component)
+            throw std::runtime_error("the plug-in changed its configuration or state during activation");
     }
+    void restore_instrument_render() noexcept override {
+        if(!offline_baseline_)return;
+        fast_render_=false;
+        try{
+            if(data_.processMode!=kRealtime||!active_||!processing_)
+                switch_render_mode(kRealtime);
+            // Retain the original live graph only if its PDC and the saved
+            // component state still apply. Never use setState as recovery here.
+            render_recovery_failed_=latency_!=offline_baseline_->latency||
+                component_state()!=offline_baseline_->component;
+        }catch(...){render_recovery_failed_=true;}
+        offline_baseline_.reset();
+        fault_=render_recovery_failed_;
+        reset();
+    }
+    bool instrument_recovery_failed() const noexcept override { return render_recovery_failed_; }
+    void begin_instrument_render(OfflineRenderSpeed) noexcept override { borrowed_render_=true; }
     void end_instrument_render() noexcept override {
         // The next live block retries DSP through the ordinary fault handling.
-        // Release notes there as well if a failed render could not flush them.
         fault_=false;
         reset();
-        data_.processMode=kRealtime;
         borrowed_render_=false;
     }
     bool open_editor(void* parent,int& width,int& height) override{
@@ -256,16 +322,19 @@ public:
     tresult PLUGIN_API performEdit(ParamID id,ParamValue value) override{const auto i=index(id);if(!i||!std::isfinite(value)||value<0||value>1)return kInvalidArgument;values_[*i]=static_cast<float>(value);edited_=true;return editor_changes_.push({0,id,static_cast<float>(value)})?kResultOk:kOutOfMemory;}
     tresult PLUGIN_API endEdit(ParamID) override{edited_=true;return kResultOk;}
     tresult PLUGIN_API restartComponent(int32 flags) override{
-        if(flags&kPrefetchableSupportChanged)prefetch_changed_=true;
-        if(flags&(kIoChanged|kLatencyChanged|kReloadComponent))return kNotImplemented;
+        constexpr auto restart_required=kIoChanged|kLatencyChanged|kReloadComponent;
+        if(flags&restart_required){
+            if(fast_render_)offline_invalidated_=true;
+            return kNotImplemented;
+        }
         if(flags&kParamValuesChanged)refresh_values_=true;
-        if(flags&~kPrefetchableSupportChanged)edited_=true;
+        edited_=true;
         return kResultOk;
     }
     tresult PLUGIN_API resizeView(IPlugView* view,ViewRect* rect) override{if(!parent_||!rect||rect->getWidth()<1||rect->getHeight()<1||rect->getWidth()>4096||rect->getHeight()>4096)return kInvalidArgument;RECT r{0,0,rect->getWidth(),rect->getHeight()};AdjustWindowRect(&r,static_cast<DWORD>(GetWindowLongPtrW(parent_,GWL_STYLE)),FALSE);SetWindowPos(parent_,nullptr,0,0,r.right-r.left,r.bottom-r.top,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);return view->onSize(rect);}
     void process(ProcessBlock block) noexcept override{
         if(fault_)return;
-        if(data_.processMode==kPrefetch&&prefetch_changed_){fault_=true;return;}
+        if(borrowed_render_&&data_.processMode==kOffline&&offline_invalidated_){fault_=true;return;}
         input_.clear();output_.clear();if(initial_count_){std::size_t emitted=0;for(std::size_t i=0;i<infos_.size()&&emitted<256;++i)if(initial_pending_[i]){input_.add(infos_[i].id,values_[i].load(),0);initial_pending_[i]=false;--initial_count_;++emitted;}}
         events_in_.clear();events_out_.clear();
         if(reset_midi_){reset_midi_=false;for(std::uint8_t ch=0;ch<16;++ch){midi_event({0,MidiKind::cc,ch,123,0});midi_event({0,MidiKind::pitch_bend,ch,0,64});}}
@@ -281,7 +350,7 @@ public:
         context_.state=(block.playing?Vst::ProcessContext::kPlaying:0)|Vst::ProcessContext::kTempoValid|Vst::ProcessContext::kProjectTimeMusicValid;
         if(block.meter.valid){context_.timeSigNumerator=block.meter.numerator;context_.timeSigDenominator=block.meter.denominator;context_.barPositionMusic=block.meter.bar_quarter;context_.state|=Vst::ProcessContext::kTimeSigValid|Vst::ProcessContext::kBarPositionValid;}
         if(!safe_process(processor_,&data_)||
-           (data_.processMode==kPrefetch&&prefetch_changed_)){fault_=true;return;}
+           (borrowed_render_&&data_.processMode==kOffline&&offline_invalidated_)){fault_=true;return;}
         if (observe_output_&&!borrowed_render_) for (int32 i = events_out_.getEventCount(); i > 0; --i) {
             Event e{};
             if (events_out_.getEvent(i - 1, e) == kResultOk && e.busIndex == 0 && e.type == Event::kNoteOnEvent &&

@@ -695,6 +695,7 @@ private:
     std::shared_ptr<PreparedInstrumentFreeze> make_instrument_freeze_plan(const Id&,FreezeMode,OfflineRenderSpeed);
     std::shared_ptr<PreparedMasterExport> prepare_audio_export(Sample begin,Sample end,
         std::span<const Id> stem_tracks,OfflineRenderSpeed);
+    void resume_audio_after_render(bool restart);
     std::shared_ptr<PreparedMasterExport> active_export_;
     std::shared_ptr<PreparedFreezeBatch> active_freeze_batch_;
     // Unsaved projects render into private temp folders; keep them available

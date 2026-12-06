@@ -4,6 +4,7 @@
 #include <array>
 #include <cstddef>
 #include <span>
+#include <stdexcept>
 
 namespace mrs::processing {
 inline constexpr std::size_t event_capacity = 256;
@@ -178,8 +179,13 @@ public:
     virtual bool failed() const noexcept { return false; }
     // A render can borrow a compatible, active instrument without reconfiguring it.
     virtual bool can_borrow_instrument(bool) const noexcept { return false; }
-    virtual bool can_prefetch_instrument() noexcept { return false; }
     virtual std::string_view instrument_name() const noexcept { return {}; }
+    // Both lifecycle calls run on the control owner with all DSP quiesced.
+    virtual void prepare_instrument_render(OfflineRenderSpeed speed) {
+        if(speed==OfflineRenderSpeed::fast)throw std::runtime_error("Offline processing is unsupported");
+    }
+    virtual void restore_instrument_render() noexcept {}
+    virtual bool instrument_recovery_failed() const noexcept { return false; }
     virtual void begin_instrument_render(OfflineRenderSpeed) noexcept {}
     virtual void end_instrument_render() noexcept {}
     virtual void sync_controller(std::uint32_t,float) {}
@@ -235,6 +241,7 @@ public:
     void begin_borrowed_instrument_render(OfflineRenderSpeed); // exclusive, single-use, offline worker
     void end_borrowed_instrument_render() noexcept;
     std::string_view failed_borrowed_instrument() const noexcept;
+    std::string_view unrecovered_instrument() const noexcept;
     void set_instrument_output(float gain,bool bypass) noexcept;
     void adopt_instrument_output(float gain,bool bypass) noexcept;
     void reset_anticipation() noexcept; // single quiescent DSP owner, retain parameter targets
