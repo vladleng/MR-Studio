@@ -168,7 +168,22 @@ export const DEFAULT_PALETTE=Object.freeze([
 export const HEX=/^#[0-9a-f]{6}$/i;
 export const STATES=['normal','hover','active','disabled'];
 export const FIELDS=['background','foreground','border','rail','fill','thumb','scale','meterOff','meterLow','meterMid','meterHigh','meterPeak'];
-export const defaults=()=>({schemaVersion:1,theme:{...DEFAULT_THEME},palette:DEFAULT_PALETTE.map(s=>({...s})),overrides:{}});
+export const defaults=()=>({schemaVersion:1,theme:{...DEFAULT_THEME},palette:DEFAULT_PALETTE.map(s=>({...s})),overrides:{},channelBackgrounds:{}});
+ // Shared visual category for the two views. A Send is a routing relationship,
+ // not an additional native TrackHeaderLayout type. FX destinations remain FX.
+export const CHANNEL_BACKGROUND_ROLES=Object.freeze(['folder','fx','busSend']);
+export function channelBackgroundRole(type){
+  if(type==='folder'||type==='folder-bus')return 'folder';
+  if(type==='fx')return 'fx';
+  if(type==='bus'||type==='send')return 'busSend';
+  if(type==='audio'||type==='instrument')return 'ordinary';
+  throw Error('Неизвестный тип канала: '+type);
+}
+export function channelBackground(doc,type){
+  const role=channelBackgroundRole(type);
+  return role==='ordinary'?doc.theme.channel:doc.channelBackgrounds?.[role]??doc.theme.channel;
+}
+
 const validHex=v=>typeof v==='string'&&HEX.test(v);
 const object=v=>v&&typeof v==='object'&&!Array.isArray(v);
 export function normalizeColors(input){
@@ -177,6 +192,14 @@ export function normalizeColors(input){
   for(const [key,value] of Object.entries(input.theme)){
     if(!Object.hasOwn(DEFAULT_THEME,key)||!validHex(value))throw Error('Неверный цвет темы: '+key);
     next.theme[key]=value.toUpperCase();
+  }
+  // Old v1 drafts inherit their own ordinary channel color, not a new default.
+  if(Object.hasOwn(input,'channelBackgrounds')){
+    if(!object(input.channelBackgrounds))throw Error('Неверные фоны каналов');
+    for(const [role,value] of Object.entries(input.channelBackgrounds)){
+      if(!CHANNEL_BACKGROUND_ROLES.includes(role)||!validHex(value))throw Error('Неверный фон канала: '+role);
+      next.channelBackgrounds[role]=value.toUpperCase();
+    }
   }
   if(input.palette.length<8||input.palette.length>32)throw Error('Палитра: от 8 до 32 цветов');
   next.palette=input.palette.map(s=>{

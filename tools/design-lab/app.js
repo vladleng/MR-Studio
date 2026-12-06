@@ -2,7 +2,7 @@
 // Assets are referenced from ../../assets/ui/mr-uds; never copied or inlined.
 const ROOT = new URL('../../assets/ui/mr-uds/', import.meta.url);
 import {normalizeLayout,baselineKey,oldEditorBaseline,previousVariantBaseline,validAssetPath,minElementWidth,normalizeFaderVisual,FADER_NUMBERS,FADER_COLORS,groupMode,isGroupFolder,exampleTracks,groupRows,groupRemove,groupGeometry} from './layout-model.mjs';
-import {DEFAULT_THEME,DEFAULT_PALETTE,HEX,defaults,normalizeColors,moveSwatch,contrastInk,partsFor,inherited,resolvePart} from './color-model.mjs';
+import {DEFAULT_THEME,DEFAULT_PALETTE,HEX,defaults,normalizeColors,moveSwatch,contrastInk,partsFor,inherited,resolvePart,channelBackground,channelBackgroundRole} from './color-model.mjs';
 const COLOR_STORE='mr-design-lab.colors.v1';
 let colorDoc=defaults(),paletteIndex=8,appearanceState='normal';
 try{const saved=localStorage.getItem(COLOR_STORE);if(saved)colorDoc=normalizeColors(JSON.parse(saved));}catch(e){console.warn('Color draft ignored',e);}
@@ -299,6 +299,7 @@ function renderStage(){
   $('stage-height-caption').textContent='↕ '+p.height+' px';
   $('canvas-mode-label').textContent=$('track-type').selectedOptions[0].textContent+' / '+MODE_LABELS[mode];
   stage.dataset.trackType=trackType;
+  applyChannelBackground(stage,trackType);
   stage.dataset.previewState=$('preview-state').value;
   const frag=document.createDocumentFragment();
   for(const el of p.elements){
@@ -458,7 +459,7 @@ function renderGroup(parentChoice=$('group-parent').value){
     line.style.height=height+'px';line.style.paddingLeft=geometry.offset+'px';
     line.setAttribute('aria-label',row.name+' · '+trackLabels[row.type]);
     line.dataset.selected=String(row.id===groupSelected);
-    const panel=document.createElement('div');panel.className='track-stage group-track-stage';panel.dataset.trackType=row.type;
+    const panel=document.createElement('div');panel.className='track-stage group-track-stage';panel.dataset.trackType=row.type;applyChannelBackground(panel,row.type);
     panel.style.width=geometry.width+'px';panel.style.height=geometry.height+'px';
     panel.addEventListener('click',()=>selectGroupTrack(row.id));
     panel.tabIndex=0;panel.addEventListener('keydown',e=>{if(e.target===panel&&(e.key==='Enter'||e.key===' ')){e.preventDefault();selectGroupTrack(row.id);}});
@@ -620,6 +621,12 @@ $('import-file').addEventListener('change',async event=>{
 function selectedObjectColor(){return colorDoc.palette[Math.min(paletteIndex,colorDoc.palette.length-1)].hex;}
 function groupObjectColor(row){return row.id===groupSelected?selectedObjectColor():colorDoc.palette[(Number(row.id.slice(1))+7)%colorDoc.palette.length].hex;}
 function colorKey(type,profileMode,el){return type+'/'+profileMode+'/'+el.id;}
+function applyChannelBackground(node,type){
+  node.style.setProperty('--resolved-channel-background',channelBackground(colorDoc,type));
+}
+function paintChannelBackgroundSamples(){
+  document.querySelectorAll('[data-channel-sample]').forEach(node=>applyChannelBackground(node,node.dataset.channelSample));
+}
 function themeVars(){for(const [k,v] of Object.entries(colorDoc.theme))document.documentElement.style.setProperty('--mr-'+k,v);}
 function persistColors(){
   try{localStorage.setItem(COLOR_STORE,JSON.stringify(normalizeColors(colorDoc)));$('colors-status').textContent='Цвета сохранены в браузере';}
@@ -659,13 +666,41 @@ function hexField(parent,label,value,change,id,reset=null){
   if(reset){const button=document.createElement('button');button.type='button';button.className='hex-reset';button.textContent='↺';button.title='Наследовать';button.setAttribute('aria-label','Наследовать '+label);button.addEventListener('click',reset);row.append(button);}
   parent.append(row);
 }
-function refreshColors(){themeVars();persistColors();renderStage();renderObjectPreview();}
+function refreshColors(){themeVars();persistColors();renderStage();renderObjectPreview();paintChannelBackgroundSamples();syncChannelFields();}
+const channelFields=[['ordinary','audio','Audio / Instrument'],['folder','folder','Folder / Folder + Bus'],['fx','fx','FX Return'],['busSend','bus','Bus / Send']];
+function syncChannelFields(){
+  for(const [role,type] of channelFields){
+    const row=$('channel-bg-'+role)?.parentElement;if(!row)continue;
+    const value=channelBackground(colorDoc,type),input=row.querySelector('input[type=text]'),picker=row.querySelector('input[type=color]');
+    if(document.activeElement!==input&&!input.hasAttribute('aria-invalid'))input.value=value;
+    if(document.activeElement!==picker)picker.value=value;
+    row.querySelector('span').textContent=channelFields.find(v=>v[0]===role)[2]+(role!=='ordinary'&&!Object.hasOwn(colorDoc.channelBackgrounds,role)?' · inherited':'');
+  }
+  const ordinary=$('theme-channel');if(ordinary&&document.activeElement!==ordinary&&!ordinary.hasAttribute('aria-invalid')){ordinary.value=colorDoc.theme.channel;ordinary.parentElement.querySelector('input[type=color]').value=colorDoc.theme.channel;}
+}
+function renderChannelBackgrounds(){
+  const target=$('channel-background-fields');target.replaceChildren();
+  for(const [role,type,label] of channelFields){
+    hexField(target,label,channelBackground(colorDoc,type),value=>{
+      if(role==='ordinary')colorDoc.theme.channel=value;
+      else colorDoc.channelBackgrounds[role]=value;
+      refreshColors();
+    },'channel-bg-'+role,()=>{
+      if(role==='ordinary')colorDoc.theme.channel=DEFAULT_THEME.channel;
+      else delete colorDoc.channelBackgrounds[role];
+      refreshColors();renderChannelBackgrounds();
+    });
+  }
+  syncChannelFields();paintChannelBackgroundSamples();
+}
 function renderTheme(){
   const target=$('theme-fields');target.replaceChildren();
   for(const key of Object.keys(DEFAULT_THEME))hexField(target,labels[key]||key,colorDoc.theme[key],value=>{colorDoc.theme[key]=value;refreshColors();},'theme-'+key,()=>{colorDoc.theme[key]=DEFAULT_THEME[key];refreshColors();renderTheme();});
+  renderChannelBackgrounds();
 }
 function renderObjectPreview(){
   const c=selectedObjectColor(),kind=$('object-preview-type').value,preview=$('object-color-preview');
+  applyChannelBackground($('object-color-track'),'audio');
   preview.style.setProperty('--sample-color',c);preview.style.setProperty('--sample-ink',contrastInk(c,colorDoc.theme.canvas));
   $('object-color-track').textContent=kind==='track'?'Guitar':kind==='marker'?'Marker':'Section';
   $('object-color-clip').textContent=kind==='track'?'Guitar 01 · ▂▅▃▆▂▇▃▅▂▆':kind==='marker'?'Marker 01':'Verse · 01';
