@@ -625,8 +625,9 @@ function persistColors(){
   try{localStorage.setItem(COLOR_STORE,JSON.stringify(normalizeColors(colorDoc)));$('colors-status').textContent='Цвета сохранены в браузере';}
   catch(e){$('colors-status').textContent='Экспортируй цвета: '+e.message;}
 }
+function previewStateFor(node,role){if(role==='freeze'&&node.dataset.state==='unavailable')return 'disabled';return appearanceState;}
 function applyElementColors(node,el,type,profileMode,objectColor){
-  const role=node.dataset.role,key=colorKey(type,profileMode,el),state=appearanceState;
+  const role=node.dataset.role,key=colorKey(type,profileMode,el),state=(type==='folder'&&['gain','pan','mute','solo'].includes(role))?'disabled':(previewStateFor(node,role));
   const overrides=colorDoc.overrides[key]||{};
   node.dataset.appearanceState=state;
   for(const part of partsFor(el,role)){
@@ -635,13 +636,13 @@ function applyElementColors(node,el,type,profileMode,objectColor){
     for(const st of ['hover','active','disabled']){const c=resolvePart(colorDoc,key,el,role,part,st,objectColor);if(c)node.style.setProperty('--part-'+part+'-'+st,c);}
   }
   const explicit=part=>Boolean(overrides[state]?.[part]||overrides.normal?.[part]);
-  for(const part of ['background','border'])if(explicit(part))node.style[part==='border'?'borderColor':'backgroundColor']=resolvePart(colorDoc,key,el,role,part,state,objectColor);
+  for(const part of ['background','border'])if(explicit(part)&&(!['button','badge'].includes(el.kind)||['freeze','frozen','color'].includes(role)))node.style[part==='border'?'borderColor':'backgroundColor']=resolvePart(colorDoc,key,el,role,part,state,objectColor);
   if(role==='color')node.style.backgroundColor=resolvePart(colorDoc,key,el,role,'background',state,objectColor);
   const img=node.querySelector('img');
   // SVG original is preserved unless the user explicitly chooses a monochrome tint.
   if(img&&(role==='freeze'||explicit('foreground'))){
     const mask=document.createElement('span');mask.className='color-tint';mask.style.maskImage='url("'+img.src+'")';mask.style.webkitMaskImage=mask.style.maskImage;
-    if(role==='freeze'){img.style.opacity='0';node.append(mask);}else{img.style.opacity='0';node.append(mask);}
+    img.style.opacity='0';node.append(mask);
   }
   if(role==='frozen')node.style.color=resolvePart(colorDoc,key,el,role,'foreground',state,objectColor);
 }
@@ -669,13 +670,14 @@ function renderObjectPreview(){
   $('object-color-track').textContent=kind==='track'?'Guitar':kind==='marker'?'Marker':'Section';
   $('object-color-clip').textContent=kind==='track'?'Guitar 01 · ▂▅▃▆▂▇▃▅▂▆':kind==='marker'?'Marker 01':'Verse · 01';
 }
+function paintSwatchButtons(){const buttons=$('object-swatches').children;for(let i=0;i<colorDoc.palette.length;i++){const s=colorDoc.palette[i],b=buttons[i];if(!b)continue;b.style.backgroundColor=s.hex;b.style.color=contrastInk(s.hex,colorDoc.theme.canvas,1);b.title=s.name+' '+s.hex;b.setAttribute('aria-label',b.title);}}
 function renderPalette(){
   paletteIndex=Math.min(paletteIndex,colorDoc.palette.length-1);
   const target=$('object-swatches');target.replaceChildren();
   colorDoc.palette.forEach((s,i)=>{const b=document.createElement('button');b.type='button';b.style.backgroundColor=s.hex;b.style.color=contrastInk(s.hex,colorDoc.theme.canvas,1);b.title=s.name+' '+s.hex;b.setAttribute('aria-label',s.name+' '+s.hex);b.setAttribute('aria-pressed',String(i===paletteIndex));b.textContent=i===paletteIndex?'✓':'';b.addEventListener('click',()=>{paletteIndex=i;renderPalette();renderStage();});target.append(b);});
   const editor=$('swatch-edit');editor.replaceChildren();
   const name=document.createElement('input');name.id='swatch-name';name.type='text';name.maxLength=40;name.value=colorDoc.palette[paletteIndex].name;name.setAttribute('aria-label','Название цвета');name.addEventListener('change',()=>{if(name.value.trim()){colorDoc.palette[paletteIndex].name=name.value.trim();persistColors();renderPalette();}});editor.append(name);
-  hexField(editor,'HEX',selectedObjectColor(),v=>{colorDoc.palette[paletteIndex].hex=v;refreshColors();renderPalette();},'swatch-hex');
+  hexField(editor,'HEX',selectedObjectColor(),v=>{colorDoc.palette[paletteIndex].hex=v;refreshColors();paintSwatchButtons();},'swatch-hex');
   $('swatch-left').disabled=paletteIndex===0;$('swatch-right').disabled=paletteIndex===colorDoc.palette.length-1;
   $('swatch-add').disabled=colorDoc.palette.length>=32;$('swatch-remove').disabled=colorDoc.palette.length<=8;
   renderObjectPreview();

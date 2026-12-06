@@ -151,8 +151,15 @@ try:
         page.locator('#swatch-hex').fill('#ABCDEF')
         page.locator('#swatch-hex').press('Tab')
         assert page.locator('#track-stage [data-role="color"]').evaluate("(e)=>getComputedStyle(e).backgroundColor") == 'rgb(171, 205, 239)'
-        page.locator('#layer-list .layer-select[title="expanded-mute"]').click() if page.locator('#layer-list .layer-select[title="expanded-mute"]').count() else page.locator('#layer-list .layer-select').first.click()
         page.locator('#colors-panel summary').click()
+        page.locator('#track-type').select_option('audio')
+        page.locator('[data-mode="medium"]').click()
+        page.locator('#layer-list .layer-select[title="medium-mute"]').click()
+        page.locator('#appearance-edit-state').select_option('active')
+        page.locator('#appearance-background').fill('#AABBCC')
+        page.locator('#appearance-background').press('Tab')
+        assert page.locator('#track-stage [data-role="mute"]').evaluate("(e)=>getComputedStyle(e).backgroundColor") == 'rgb(170, 187, 204)'
+        page.locator('#appearance-edit-state').select_option('normal')
         page.locator('#preview-group').click()
         assert page.locator('#group-stack .group-track-stage').first.evaluate("(e)=>getComputedStyle(e).backgroundColor") == 'rgb(18, 52, 86)'
         page.locator('#preview-single').click()
@@ -166,6 +173,7 @@ try:
         color_payload=json.loads(Path(downloaded.value.path()).read_bytes())
         assert color_payload['theme']['channel']=='#123456'
         assert color_payload['palette'][8]['hex']=='#ABCDEF'
+        assert color_payload['overrides']['audio/medium/medium-mute']['active']['background']=='#AABBCC'
         assert not errors, errors
         browser.close()
 finally:
