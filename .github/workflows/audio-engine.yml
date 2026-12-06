@@ -1,6 +1,6 @@
 name: Windows Studio Release
 # Product versions are validated against the source header before building.
-run-name: ${{ (startsWith(github.event.pull_request.title, '[candidate:studio]') || startsWith(github.event.pull_request.title, '[candidate:studio-ui]')) && 'MR Studio 0.19.1 — Windows candidate' || startsWith(github.event.pull_request.title, '[candidate:live]') && 'MR Live 0.9.9-Upd1 — Windows candidate' || startsWith(github.event.pull_request.title, '[candidate:studio-live]') && 'MR Studio 0.19.1 / MR Live 0.9.9-Upd1 — Windows candidate' || (inputs.checks == 'live' && !inputs.integration && 'MR Live 0.9.9-Upd1 — Windows Release' || ((inputs.checks == 'studio' || inputs.checks == 'studio-ui' || inputs.checks == 'separation' || inputs.checks == 'separation-ui') && !inputs.integration && 'MR Studio 0.19.1 — Windows Release' || 'MR Studio 0.19.1 / MR Live 0.9.9-Upd1 — Windows Release')) }}
+run-name: ${{ (startsWith(github.event.pull_request.title, '[candidate:studio]') || startsWith(github.event.pull_request.title, '[candidate:studio-ui]')) && 'MR Studio 0.19.1-Upd999 — Windows candidate' || startsWith(github.event.pull_request.title, '[candidate:live]') && 'MR Live 0.9.9-Upd1 — Windows candidate' || startsWith(github.event.pull_request.title, '[candidate:studio-live]') && 'MR Studio 0.19.1-Upd999 / MR Live 0.9.9-Upd1 — Windows candidate' || (inputs.checks == 'live' && !inputs.integration && 'MR Live 0.9.9-Upd1 — Windows Release' || ((inputs.checks == 'studio' || inputs.checks == 'studio-ui' || inputs.checks == 'separation' || inputs.checks == 'separation-ui') && !inputs.integration && 'MR Studio 0.19.1-Upd999 — Windows Release' || 'MR Studio 0.19.1-Upd999 / MR Live 0.9.9-Upd1 — Windows Release')) }}
 # Heavy acceptance packages are explicit: manual dispatch OR one PR title request.
 # An ordinary commit, body edit or title edit never launches a Windows build.
 on:
@@ -25,7 +25,7 @@ permissions:
   contents: read
   actions: read
 env:
-  RELEASE_BANNER: 'MR Studio 0.19.1 / MR Live 0.9.9-Upd1 — Windows Release'
+  RELEASE_BANNER: 'MR Studio 0.19.1-Upd999 / MR Live 0.9.9-Upd1 — Windows Release'
 jobs:
   plan:
     if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.action == 'edited' && github.event.changes.title.from != null && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.ref == 'main' && !startsWith(github.event.changes.title.from, '[candidate:') && ((startsWith(github.event.pull_request.title, '[candidate:studio]') || startsWith(github.event.pull_request.title, '[candidate:studio-ui]')) || startsWith(github.event.pull_request.title, '[candidate:live]') || startsWith(github.event.pull_request.title, '[candidate:studio-live]'))) }}

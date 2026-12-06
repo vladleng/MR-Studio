@@ -5,6 +5,7 @@ on:
   pull_request:
     paths:
       - 'tools/separation/**'
+      - 'tools/ci/separation_ab_reuse.py'
       - 'tools/separation_check.cpp'
       - 'tools/separation_project_check.cpp'
       - 'apps/studio-juce/src/Separation*'
@@ -24,6 +25,9 @@ concurrency:
   cancel-in-progress: true
 jobs:
   cpu:
+    permissions:
+      contents: read
+      actions: read
     # Reuse verified model compatibility for GUI or unrelated Studio changes.
     # Native/Core/desktop tests still run in their explicitly selected workflow.
     if: ${{ !contains(github.event.head_commit.message, '[ci separation-ui]') && !contains(github.event.head_commit.message, '[skip separation-cpu]') }}
@@ -34,6 +38,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+          fetch-depth: 2
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
@@ -84,11 +89,41 @@ jobs:
         run: |
           & build/separation-cache/runtimes/cpu-py3119-audiosep048-v1/python.exe -I -B -m unittest discover -s tests -p test_separation_worker.py -v
           if($LASTEXITCODE){throw 'Worker contracts failed'}
+      - name: Look for a compatible Separation A/B result
+        id: reuse
+        continue-on-error: true
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          $runtime = 'build/separation-cache/runtimes/cpu-py3119-audiosep048-v1'
+          & "$runtime/python.exe" -I -B -c "import runpy,sys;sys.path.insert(0,'tools/ci');runpy.run_module('separation_ab_reuse',run_name='__main__')" prepare --freeze "$runtime/resolved-packages.txt" --models build/separation-cache/models --report build/separation-evidence/selected-stem-ab.json --reuse build/separation-evidence/selected-stem-ab-reuse.json --fingerprint build/separation-evidence/selected-stem-ab-fingerprint.txt
       - name: Real selected-stem A/B (all pinned profiles)
+        id: ab
         shell: pwsh
         run: |
-          & build/separation-cache/runtimes/cpu-py3119-audiosep048-v1/python.exe -I -B tests/separation_real_ab.py --models-root build/separation-cache/models --evidence build/separation-evidence/selected-stem-ab.json --threads 2 --all-profiles
-          if($LASTEXITCODE){throw 'Real selected-stem A/B failed'}
+          $python = 'build/separation-cache/runtimes/cpu-py3119-audiosep048-v1/python.exe'
+          $report = 'build/separation-evidence/selected-stem-ab.json'
+          $reuse = 'build/separation-evidence/selected-stem-ab-reuse.json'
+          $fingerprint = 'build/separation-evidence/selected-stem-ab-fingerprint.txt'
+          $receipt = 'build/separation-ab-fresh/receipt.json'
+          if ('${{ steps.reuse.outcome }}' -eq 'success' -and (Test-Path $reuse) -and (Test-Path $report)) {
+            Get-Content $reuse | Add-Content $env:GITHUB_STEP_SUMMARY
+          } else {
+            & $python -I -B tests/separation_real_ab.py --models-root build/separation-cache/models --evidence $report --threads 2 --all-profiles
+            if ($LASTEXITCODE) { throw 'Real selected-stem A/B failed' }
+            & $python -I -B -c "import runpy,sys;sys.path.insert(0,'tools/ci');runpy.run_module('separation_ab_reuse',run_name='__main__')" record --report $report --fingerprint $fingerprint --receipt $receipt
+            if ($LASTEXITCODE) { throw 'Could not record fresh A/B provenance' }
+            if (Test-Path $receipt) { 'fresh=true' >> $env:GITHUB_OUTPUT }
+          }
+      - name: Upload fresh A/B receipt
+        if: steps.ab.outputs.fresh == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: separation-ab-fresh-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/separation-ab-fresh/
+          if-no-files-found: error
+          retention-days: 2
       - name: Upload synthetic evidence, no weights/runtime
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
