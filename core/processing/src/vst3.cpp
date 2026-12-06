@@ -302,7 +302,7 @@ public:
                 switch_render_mode(kRealtime);
         }catch(const std::exception& error){
             const std::string_view detail{error.what()};
-            std::copy_n(detail.begin(),std::min(detail.size(),recovery_transition_error_.size()-1),
+            std::copy_n(detail.begin(),(std::min)(detail.size(),recovery_transition_error_.size()-1),
                         recovery_transition_error_.begin());
         }catch(...){
             constexpr std::string_view detail{"unknown VST3 lifecycle exception"};
