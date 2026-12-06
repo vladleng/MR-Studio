@@ -145,3 +145,13 @@ body.track-header-editor{height:auto;min-height:100vh;overflow-y:auto;overflow-x
 .track-element[data-role=freeze]:hover,.track-element[data-role=frozen]:hover{background:transparent;border-color:transparent}
 .track-element[data-role=color]{border:0}
 .track-element[aria-selected=true]{outline-color:var(--mr-channelSelection)}
+
+/* Shared background resolver for Track Header and illustrative Mixer strips. */
+.track-stage,#object-color-track{background:var(--resolved-channel-background,var(--mr-channel))}
+.channel-background-editor{border:1px solid var(--line);border-radius:6px;padding:10px;margin-bottom:12px}
+.channel-background-editor h3{margin:0 0 6px;font-size:12px}.channel-background-editor p{margin:4px 0 10px;font-size:11px}
+.channel-preview-table{display:grid;grid-template-columns:minmax(65px,1fr) minmax(75px,1.4fr) minmax(50px,.75fr);gap:3px;align-items:center;margin-top:12px;font-size:10px}
+.channel-preview-table>strong{font-size:10px;color:var(--soft);font-weight:500}.channel-preview-table>span{overflow-wrap:anywhere}
+.channel-color-sample{background:var(--resolved-channel-background,var(--mr-channel));border:1px solid var(--mr-border);color:var(--mr-channelText);border-radius:3px;display:flex;align-items:center;gap:6px;min-width:0;height:26px;padding:3px 6px;overflow:hidden;white-space:nowrap}
+.channel-color-sample i{width:3px;height:15px;flex:none;background:var(--mr-controlFill)}.channel-color-sample span{overflow:hidden;text-overflow:ellipsis}
+.mixer-sample{justify-content:center}.mixer-sample span{color:var(--mr-channelText)}

@@ -151,6 +151,20 @@ try:
         page.locator('#swatch-hex').fill('#ABCDEF')
         page.locator('#swatch-hex').press('Tab')
         assert page.locator('#track-stage [data-role="color"]').evaluate("(e)=>getComputedStyle(e).backgroundColor") == 'rgb(171, 205, 239)'
+        # Distinct channel roles update both linked previews with a single HEX.
+        for role, value, types, rgb in (
+            ('folder','#456789',('folder','folder-bus'),'rgb(69, 103, 137)'),
+            ('fx','#56789A',('fx',),'rgb(86, 120, 154)'),
+            ('bus','#6789AB',('bus',),'rgb(103, 137, 171)')):
+            page.locator('#channel-bg-'+role).fill(value)
+            page.locator('#channel-bg-'+role).press('Tab')
+            for channel_type in types:
+                samples=page.locator('[data-channel-sample="'+channel_type+'"]')
+                assert samples.count()==2
+                for sample in samples.all():
+                    assert sample.evaluate("(e)=>getComputedStyle(e).backgroundColor")==rgb
+                page.locator('#track-type').select_option(channel_type)
+                assert page.locator('#track-stage').evaluate("(e)=>getComputedStyle(e).backgroundColor")==rgb
         page.locator('#colors-panel summary').click()
         page.locator('#track-type').select_option('audio')
         page.locator('[data-mode="medium"]').click()
@@ -161,7 +175,9 @@ try:
         assert page.locator('#track-stage [data-role="mute"]').evaluate("(e)=>getComputedStyle(e).backgroundColor") == 'rgb(170, 187, 204)'
         page.locator('#appearance-edit-state').select_option('normal')
         page.locator('#preview-group').click()
-        assert page.locator('#group-stack .group-track-stage').first.evaluate("(e)=>getComputedStyle(e).backgroundColor") == 'rgb(18, 52, 86)'
+        assert page.locator('#group-stack .group-track-stage').first.evaluate("(e)=>getComputedStyle(e).backgroundColor") == 'rgb(69, 103, 137)'
+        for channel_type, rgb in (('audio','rgb(18, 52, 86)'),('instrument','rgb(18, 52, 86)'),('folder-bus','rgb(69, 103, 137)'),('bus','rgb(103, 137, 171)'),('fx','rgb(86, 120, 154)')):
+            assert page.locator('#group-stack [data-track-type="'+channel_type+'"]').first.evaluate("(e)=>getComputedStyle(e).backgroundColor")==rgb
         page.locator('#preview-single').click()
         page.reload()
         page.wait_for_selector('#track-stage [data-role="color"]')
@@ -172,6 +188,14 @@ try:
             page.locator('#colors-export').click()
         color_payload=json.loads(Path(downloaded.value.path()).read_bytes())
         assert color_payload['theme']['channel']=='#123456'
+        assert color_payload['channelBackgrounds']=={'folder':'#456789','fx':'#56789A','bus':'#6789AB'}
+        page.locator('#track-type').select_option('folder-bus')
+        assert page.locator('#track-stage').evaluate("(e)=>getComputedStyle(e).backgroundColor")=='rgb(69, 103, 137)'
+        page.locator('#channel-bg-folder').locator('..').get_by_role('button').click()
+        assert page.locator('#track-stage').evaluate("(e)=>getComputedStyle(e).backgroundColor")=='rgb(18, 52, 86)'
+        with page.expect_download() as downloaded:
+            page.locator('#export-btn').click()
+        assert json.loads(Path(downloaded.value.path()).read_bytes()) == before_group
         assert color_payload['palette'][8]['hex']=='#ABCDEF'
         assert color_payload['overrides']['audio/medium/medium-mute']['active']['background']=='#AABBCC'
         assert not errors, errors
