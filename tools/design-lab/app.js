@@ -2,6 +2,10 @@
 // Assets are referenced from ../../assets/ui/mr-uds; never copied or inlined.
 const ROOT = new URL('../../assets/ui/mr-uds/', import.meta.url);
 import {normalizeLayout,baselineKey,oldEditorBaseline,previousVariantBaseline,validAssetPath,minElementWidth,normalizeFaderVisual,FADER_NUMBERS,FADER_COLORS,groupMode,isGroupFolder,exampleTracks,groupRows,groupRemove,groupGeometry} from './layout-model.mjs';
+import {DEFAULT_THEME,DEFAULT_PALETTE,HEX,defaults,normalizeColors,moveSwatch,contrastInk,partsFor,inherited,resolvePart} from './color-model.mjs';
+const COLOR_STORE='mr-design-lab.colors.v1';
+let colorDoc=defaults(),paletteIndex=8,appearanceState='normal';
+try{const saved=localStorage.getItem(COLOR_STORE);if(saved)colorDoc=normalizeColors(JSON.parse(saved));}catch(e){console.warn('Color draft ignored',e);}
 const LEGACY_STORE = 'mr-design-lab.track-panel.v1';
 const MODES = ['compact', 'medium', 'expanded'];
 // Layout units are Strip logical pixels; Arrangement track height is Strip height + 2.
@@ -255,7 +259,7 @@ function renderLayers(){
   list.replaceChildren(frag);
   $('layer-count').textContent=String(elements().length);
 }
-function paintTrackElement(node,el,previewState,isSelected=false){
+function paintTrackElement(node,el,previewState,isSelected=false,type=trackType,profileMode=mode,objectColor=selectedObjectColor()){
     if(node.dataset.role==='freeze'){
       const url=assetUrl('icons/octicons/north-star-16');
       if(url){const img=document.createElement('img');img.src=url;img.alt='';img.draggable=false;node.append(img);}else node.textContent='✳';
@@ -285,6 +289,7 @@ function paintTrackElement(node,el,previewState,isSelected=false){
       if(url){const img=document.createElement('img');img.src=url;img.alt=el.label||'SVG';img.draggable=false;node.append(img);}
       else{node.textContent='◇';node.title='SVG появится после загрузки каталога';}
     }else node.textContent=el.label;
+    applyElementColors(node,el,type,profileMode,objectColor);
  }
 function renderStage(){
   const p=profile();
@@ -381,6 +386,7 @@ function renderProperties(){
   $('prop-asset').value=assetMap.has(el.assetId)?el.assetId:'';
   $('prop-style').parentElement.hidden=el.id!==mode+'-gain'||el.kind!=='fader';
   $('prop-asset').parentElement.hidden=el.kind!=='asset'&&el.id!==mode+'-instrument-editor';
+  renderAppearance();
   $('delete-btn').disabled=el.kind!=='asset'||el.id===mode+'-icon';
   $('duplicate-btn').disabled=el.kind!=='asset';
 }
@@ -463,7 +469,7 @@ function renderGroup(parentChoice=$('group-parent').value){
       const node=document.createElement(toggle?'button':'div');
       node.className='track-element kind-'+el.kind;node.dataset.role=role;
       node.style.cssText='left:'+el.x+'px;top:'+el.y+'px;width:'+el.w+'px;height:'+el.h+'px;';
-      paintTrackElement(node,el,'normal');
+      paintTrackElement(node,el,'normal',false,row.type,geometry.mode,groupObjectColor(row));
       if(role==='name'){node.textContent=row.name;node.title=row.name;}
       if(toggle){
         node.type='button';node.textContent=row.collapsed?'▸':'▾';
@@ -557,6 +563,7 @@ $('track-height').addEventListener('input',event=>{
   queueSave();renderStage();renderProperties();applyFit();
 });
 $('preview-state').addEventListener('change',renderStage);
+$('appearance-state').addEventListener('change',e=>{appearanceState=e.target.value;$('appearance-edit-state').value=appearanceState;renderStage();renderAppearance();});
 $('zoom-fit').addEventListener('click',applyFit);
 window.addEventListener('resize',applyFit);
 $('asset-search').addEventListener('input',()=>{libraryLimit=300;renderLibrary();});
@@ -609,6 +616,93 @@ $('import-file').addEventListener('change',async event=>{
   try{const next=validateImport(JSON.parse(await file.text()));doc=next;chosen=null;queueSave();setMode('medium');toast('Макеты Track Header импортированы');}
   catch(err){toast('Импорт не выполнен: '+err.message);}
 });
+// Color state is intentionally independent of the approved geometry JSON.
+function selectedObjectColor(){return colorDoc.palette[Math.min(paletteIndex,colorDoc.palette.length-1)].hex;}
+function groupObjectColor(row){return row.id===groupSelected?selectedObjectColor():colorDoc.palette[(Number(row.id.slice(1))+7)%colorDoc.palette.length].hex;}
+function colorKey(type,profileMode,el){return type+'/'+profileMode+'/'+el.id;}
+function themeVars(){for(const [k,v] of Object.entries(colorDoc.theme))document.documentElement.style.setProperty('--mr-'+k,v);}
+function persistColors(){
+  try{localStorage.setItem(COLOR_STORE,JSON.stringify(normalizeColors(colorDoc)));$('colors-status').textContent='Цвета сохранены в браузере';}
+  catch(e){$('colors-status').textContent='Экспортируй цвета: '+e.message;}
+}
+function previewStateFor(node,role){if(role==='freeze'&&node.dataset.state==='unavailable')return 'disabled';return appearanceState;}
+function applyElementColors(node,el,type,profileMode,objectColor){
+  const role=node.dataset.role,key=colorKey(type,profileMode,el),state=(type==='folder'&&['gain','pan','mute','solo'].includes(role))?'disabled':(previewStateFor(node,role));
+  const overrides=colorDoc.overrides[key]||{};
+  node.dataset.appearanceState=state;
+  for(const part of partsFor(el,role)){
+    const value=resolvePart(colorDoc,key,el,role,part,state,objectColor);
+    if(value)node.style.setProperty('--part-'+part,value);
+    for(const st of ['hover','active','disabled']){const c=resolvePart(colorDoc,key,el,role,part,st,objectColor);if(c)node.style.setProperty('--part-'+part+'-'+st,c);}
+  }
+  const explicit=part=>Boolean(overrides[state]?.[part]||overrides.normal?.[part]);
+  for(const part of ['background','border'])if(explicit(part)&&(!['button','badge'].includes(el.kind)||['freeze','frozen','color'].includes(role)))node.style[part==='border'?'borderColor':'backgroundColor']=resolvePart(colorDoc,key,el,role,part,state,objectColor);
+  if(role==='color')node.style.backgroundColor=resolvePart(colorDoc,key,el,role,'background',state,objectColor);
+  const img=node.querySelector('img');
+  // SVG original is preserved unless the user explicitly chooses a monochrome tint.
+  if(img&&(role==='freeze'||explicit('foreground'))){
+    const mask=document.createElement('span');mask.className='color-tint';mask.style.maskImage='url("'+img.src+'")';mask.style.webkitMaskImage=mask.style.maskImage;
+    img.style.opacity='0';node.append(mask);
+  }
+  if(role==='frozen')node.style.color=resolvePart(colorDoc,key,el,role,'foreground',state,objectColor);
+}
+const labels={canvas:'Canvas',window:'Window',panel:'Panel',raised:'Raised',text:'Text',muted:'Secondary text',border:'Border',separator:'Separator',focus:'Focus',on:'On',error:'Error',warning:'Warning',channel:'Track background',channelButton:'Track button',channelText:'Track text',channelSelection:'Track selection',controlRail:'Fader rail',controlFill:'Fader fill',controlThumb:'Fader thumb',controlStroke:'Fader outline',controlScale:'Fader scale',meterOff:'Meter off',meterLow:'Meter low',meterMid:'Meter mid',meterHigh:'Meter high',meterPeak:'Meter peak',muteActive:'Mute active',soloActive:'Solo active',recordActive:'Record active',monitorActive:'Monitor active',activeText:'Active text',freeze:'Freeze / Frozen'};
+function hexField(parent,label,value,change,id,reset=null){
+  const row=document.createElement('div');row.className='hex-row';
+  const name=document.createElement('span');name.textContent=label;
+  const picker=document.createElement('input');picker.type='color';picker.value=value;picker.setAttribute('aria-label',label+' picker');
+  const input=document.createElement('input');input.type='text';input.value=value;input.maxLength=7;input.spellcheck=false;input.setAttribute('aria-label',label+' HEX');if(id)input.id=id;
+  function update(v){if(!HEX.test(v)){input.setAttribute('aria-invalid','true');return;}input.removeAttribute('aria-invalid');const c=v.toUpperCase();picker.value=c;input.value=c;change(c);}
+  picker.addEventListener('input',()=>update(picker.value));input.addEventListener('change',()=>update(input.value));
+  input.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();update(input.value);}});
+  row.append(name,picker,input);
+  if(reset){const button=document.createElement('button');button.type='button';button.className='hex-reset';button.textContent='↺';button.title='Наследовать';button.setAttribute('aria-label','Наследовать '+label);button.addEventListener('click',reset);row.append(button);}
+  parent.append(row);
+}
+function refreshColors(){themeVars();persistColors();renderStage();renderObjectPreview();}
+function renderTheme(){
+  const target=$('theme-fields');target.replaceChildren();
+  for(const key of Object.keys(DEFAULT_THEME))hexField(target,labels[key]||key,colorDoc.theme[key],value=>{colorDoc.theme[key]=value;refreshColors();},'theme-'+key,()=>{colorDoc.theme[key]=DEFAULT_THEME[key];refreshColors();renderTheme();});
+}
+function renderObjectPreview(){
+  const c=selectedObjectColor(),kind=$('object-preview-type').value,preview=$('object-color-preview');
+  preview.style.setProperty('--sample-color',c);preview.style.setProperty('--sample-ink',contrastInk(c,colorDoc.theme.canvas));
+  $('object-color-track').textContent=kind==='track'?'Guitar':kind==='marker'?'Marker':'Section';
+  $('object-color-clip').textContent=kind==='track'?'Guitar 01 · ▂▅▃▆▂▇▃▅▂▆':kind==='marker'?'Marker 01':'Verse · 01';
+}
+function paintSwatchButtons(){const buttons=$('object-swatches').children;for(let i=0;i<colorDoc.palette.length;i++){const s=colorDoc.palette[i],b=buttons[i];if(!b)continue;b.style.backgroundColor=s.hex;b.style.color=contrastInk(s.hex,colorDoc.theme.canvas,1);b.title=s.name+' '+s.hex;b.setAttribute('aria-label',b.title);}}
+function renderPalette(){
+  paletteIndex=Math.min(paletteIndex,colorDoc.palette.length-1);
+  const target=$('object-swatches');target.replaceChildren();
+  colorDoc.palette.forEach((s,i)=>{const b=document.createElement('button');b.type='button';b.style.backgroundColor=s.hex;b.style.color=contrastInk(s.hex,colorDoc.theme.canvas,1);b.title=s.name+' '+s.hex;b.setAttribute('aria-label',s.name+' '+s.hex);b.setAttribute('aria-pressed',String(i===paletteIndex));b.textContent=i===paletteIndex?'✓':'';b.addEventListener('click',()=>{paletteIndex=i;renderPalette();renderStage();});target.append(b);});
+  const editor=$('swatch-edit');editor.replaceChildren();
+  const name=document.createElement('input');name.id='swatch-name';name.type='text';name.maxLength=40;name.value=colorDoc.palette[paletteIndex].name;name.setAttribute('aria-label','Название цвета');name.addEventListener('change',()=>{if(name.value.trim()){colorDoc.palette[paletteIndex].name=name.value.trim();persistColors();renderPalette();}});editor.append(name);
+  hexField(editor,'HEX',selectedObjectColor(),v=>{colorDoc.palette[paletteIndex].hex=v;refreshColors();paintSwatchButtons();},'swatch-hex');
+  $('swatch-left').disabled=paletteIndex===0;$('swatch-right').disabled=paletteIndex===colorDoc.palette.length-1;
+  $('swatch-add').disabled=colorDoc.palette.length>=32;$('swatch-remove').disabled=colorDoc.palette.length<=8;
+  renderObjectPreview();
+}
+function renderAppearance(){
+  const el=selected(),target=$('appearance-fields');target.replaceChildren();if(!el)return;
+  const key=colorKey(trackType,mode,el),role=el.id.slice(mode.length+1),state=$('appearance-edit-state').value;
+  for(const part of partsFor(el,role)){
+    const explicit=colorDoc.overrides[key]?.[state]?.[part];
+    const label=(part==='foreground'&&['asset','button'].includes(el.kind)&&['icon','freeze','instrument-editor'].includes(role)?'Tint / foreground':part)+(explicit?' · custom':' · inherited');
+    hexField(target,label,resolvePart(colorDoc,key,el,role,part,state,selectedObjectColor()),v=>{
+      ((colorDoc.overrides[key]??={})[state]??={})[part]=v;refreshColors();
+    },'appearance-'+part,()=>{const parts=colorDoc.overrides[key]?.[state];if(parts)delete parts[part];colorDoc=normalizeColors(colorDoc);refreshColors();renderAppearance();});
+  }
+}
+$('appearance-edit-state').addEventListener('change',e=>{appearanceState=e.target.value;$('appearance-state').value=appearanceState;renderStage();renderAppearance();});
+$('object-preview-type').addEventListener('change',renderObjectPreview);
+for(const [id,delta] of [['swatch-left',-1],['swatch-right',1]])$(id).addEventListener('click',()=>{paletteIndex=moveSwatch(colorDoc.palette,paletteIndex,delta);refreshColors();renderPalette();});
+$('swatch-add').addEventListener('click',()=>{if(colorDoc.palette.length<32){colorDoc.palette.push({name:'Custom',hex:selectedObjectColor()});paletteIndex=colorDoc.palette.length-1;refreshColors();renderPalette();}});
+$('swatch-remove').addEventListener('click',()=>{if(colorDoc.palette.length>8){colorDoc.palette.splice(paletteIndex,1);paletteIndex=Math.min(paletteIndex,colorDoc.palette.length-1);refreshColors();renderPalette();}});
+$('colors-reset').addEventListener('click',()=>{if(confirm('Восстановить исходные цвета, не меняя макеты?')){colorDoc=defaults();paletteIndex=8;refreshColors();renderTheme();renderPalette();renderAppearance();}});
+$('colors-export').addEventListener('click',()=>{const url=URL.createObjectURL(new Blob([JSON.stringify(normalizeColors(colorDoc),null,2)+'\n'],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='mr-design-colors-v1.json';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);});
+$('colors-import').addEventListener('click',()=>$('colors-file').click());
+$('colors-file').addEventListener('change',async e=>{const file=e.target.files[0];e.target.value='';if(!file)return;try{if(file.size>1024*1024)throw Error('Файл больше 1 МБ');colorDoc=normalizeColors(JSON.parse(await file.text()));paletteIndex=Math.min(8,colorDoc.palette.length-1);refreshColors();renderTheme();renderPalette();renderAppearance();toast('Цвета импортированы');}catch(err){toast('Импорт цветов отклонён: '+err.message);}});
+themeVars();renderTheme();renderPalette();
 setMode('medium');
 refreshRecovery();
 loadAssets();
