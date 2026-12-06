@@ -28,7 +28,8 @@ jobs:
     # Native/Core/desktop tests still run in their explicitly selected workflow.
     if: ${{ !contains(github.event.head_commit.message, '[ci separation-ui]') && !contains(github.event.head_commit.message, '[skip separation-cpu]') }}
     runs-on: windows-2022
-    timeout-minutes: 60
+    # Includes the full nine-profile A/B on actual weights; no change to individual test deadlines.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -83,10 +84,10 @@ jobs:
         run: |
           & build/separation-cache/runtimes/cpu-py3119-audiosep048-v1/python.exe -I -B -m unittest discover -s tests -p test_separation_worker.py -v
           if($LASTEXITCODE){throw 'Worker contracts failed'}
-      - name: Real selected-stem A/B (HTDemucs FT and MDX)
+      - name: Real selected-stem A/B (all pinned profiles)
         shell: pwsh
         run: |
-          & build/separation-cache/runtimes/cpu-py3119-audiosep048-v1/python.exe -I -B tests/separation_real_ab.py --models-root build/separation-cache/models --evidence build/separation-evidence/selected-stem-ab.json --threads 2
+          & build/separation-cache/runtimes/cpu-py3119-audiosep048-v1/python.exe -I -B tests/separation_real_ab.py --models-root build/separation-cache/models --evidence build/separation-evidence/selected-stem-ab.json --threads 2 --all-profiles
           if($LASTEXITCODE){throw 'Real selected-stem A/B failed'}
       - name: Upload synthetic evidence, no weights/runtime
         if: always()

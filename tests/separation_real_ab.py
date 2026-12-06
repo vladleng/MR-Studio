@@ -161,6 +161,7 @@ def main():
                 full, reference = execute_case(work, profile, roles, args.models_root, source, args.threads, "full", True)
                 entry["baseline"] = full
                 save()
+                print("A/B baseline " + json.dumps({"model": model_id, **full}, allow_nan=False), flush=True)
                 if model_id == FT:
                     subsets = [["Bass"], ["Vocals"], ["Drums", "Bass"], ["Drums", "Bass", "Other"]]
                 elif model_id == MDX:
@@ -182,6 +183,7 @@ def main():
                                                    err_msg=f"{model_id}/{selected}/{stem}")
                     measured["wall_speedup"] = full["wall_seconds"] / measured["wall_seconds"]
                     save()
+                    print("A/B result " + json.dumps({"model": model_id, **measured}, allow_nan=False), flush=True)
                 entry["status"] = "PASS"
                 save()
         report["status"] = "PASS"
