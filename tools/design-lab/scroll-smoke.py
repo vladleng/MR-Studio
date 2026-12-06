@@ -143,6 +143,29 @@ try:
         with page.expect_download() as downloaded:
             page.locator('#export-btn').click()
         assert json.loads(Path(downloaded.value.path()).read_bytes()) == before_group, 'group preview must not mutate layout JSON'
+        # Color draft is independent from layout and survives reload.
+        page.locator('#colors-panel summary').click()
+        page.locator('#theme-channel').fill('#123456')
+        page.locator('#theme-channel').press('Tab')
+        assert page.locator('#track-stage').evaluate("(e)=>getComputedStyle(e).backgroundColor") == 'rgb(18, 52, 86)'
+        page.locator('#swatch-hex').fill('#ABCDEF')
+        page.locator('#swatch-hex').press('Tab')
+        assert page.locator('#track-stage [data-role="color"]').evaluate("(e)=>getComputedStyle(e).backgroundColor") == 'rgb(171, 205, 239)'
+        page.locator('#layer-list .layer-select[title="expanded-mute"]').click() if page.locator('#layer-list .layer-select[title="expanded-mute"]').count() else page.locator('#layer-list .layer-select').first.click()
+        page.locator('#colors-panel summary').click()
+        page.locator('#preview-group').click()
+        assert page.locator('#group-stack .group-track-stage').first.evaluate("(e)=>getComputedStyle(e).backgroundColor") == 'rgb(18, 52, 86)'
+        page.locator('#preview-single').click()
+        page.reload()
+        page.wait_for_selector('#track-stage [data-role="color"]')
+        assert page.locator('#track-stage').evaluate("(e)=>getComputedStyle(e).backgroundColor") == 'rgb(18, 52, 86)'
+        assert page.locator('#track-stage [data-role="color"]').evaluate("(e)=>getComputedStyle(e).backgroundColor") == 'rgb(171, 205, 239)'
+        with page.expect_download() as downloaded:
+            page.locator('#colors-panel summary').click()
+            page.locator('#colors-export').click()
+        color_payload=json.loads(Path(downloaded.value.path()).read_bytes())
+        assert color_payload['theme']['channel']=='#123456'
+        assert color_payload['palette'][8]['hex']=='#ABCDEF'
         assert not errors, errors
         browser.close()
 finally:

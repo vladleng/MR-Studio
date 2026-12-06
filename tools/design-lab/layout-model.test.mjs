@@ -126,3 +126,23 @@ test('group zoom resolves all profiles without modifying the approved layout',()
  }
  assert.equal(JSON.stringify(layout),before);
 });
+
+import {DEFAULT_THEME,DEFAULT_PALETTE,defaults,normalizeColors,moveSwatch,resolvePart,contrastInk} from './color-model.mjs';
+test('browser color baseline and object palette match current native sources',()=>{
+  const text=readFileSync(new URL('../../apps/studio-juce/src/ObjectPalette.h',import.meta.url),'utf8');
+  assert.deepEqual(DEFAULT_PALETTE,[...text.matchAll(/\{"([^"]+)",0x([0-9a-f]{6})\}/gi)].map(m=>({name:m[1],hex:'#'+m[2].toUpperCase()})));
+  const tokens=readFileSync(new URL('../../apps/studio-juce/src/DesignTokens.h',import.meta.url),'utf8');
+  assert.ok(tokens.includes(DEFAULT_THEME.canvas.slice(1).toLowerCase()));
+  assert.equal(DEFAULT_PALETTE.length,32);
+});
+test('color drafts validate, preserve exact hex and reject invalid inputs',()=>{
+  const d=defaults();d.theme.channel='#ABCDEF';d.palette[8].hex='#112233';d.overrides['audio/medium/medium-mute']={active:{background:'#ABC123'}};
+  assert.deepEqual(normalizeColors(d),d);
+  assert.throws(()=>normalizeColors({...d,theme:{channel:'url(x)'}}));
+  assert.throws(()=>normalizeColors({...d,palette:[]}));
+  assert.throws(()=>normalizeColors({...d,overrides:{'__proto__/x/y':{normal:{background:'#123456'}}}}));
+  assert.equal(resolvePart(d,'audio/medium/medium-mute',{kind:'button'},'mute','background','active','#123456'),'#ABC123');
+  assert.equal(resolvePart(d,'audio/medium/medium-mute',{kind:'button'},'mute','background','normal','#123456'),DEFAULT_THEME.channelButton);
+  assert.equal(moveSwatch(d.palette,8,1),9);assert.equal(d.palette[9].hex,'#112233');
+  assert.equal(contrastInk('#FFFFFF','#FFFFFF',1),'#111720');
+});
