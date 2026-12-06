@@ -184,7 +184,8 @@ export function normalizeColors(input){
     return {name:s.name.trim(),hex:s.hex.toUpperCase()};
   });
   for(const [key,states] of Object.entries(input.overrides)){
-    if(!new RegExp('^(audio|instrument|bus|folder|folder-bus|fx)/(compact|medium|expanded)/[a-z0-9_-]{1,120}
+    const segments=key.split('/');
+    if(segments.length!==3||!['audio','instrument','bus','folder','folder-bus','fx'].includes(segments[0])||!['compact','medium','expanded'].includes(segments[1])||!/^[a-z0-9_-]{1,120}$/i.test(segments[2])||!object(states))throw Error('Неверная роль: '+key);
     const resolved={};
     for(const [state,parts] of Object.entries(states)){
       if(!STATES.includes(state)||!object(parts))throw Error('Неверное состояние');
@@ -234,59 +235,6 @@ export function inherited(el,role,part,t,state,objectColor){
   if(state==='hover'&&part==='background'){
     const h=t.channelButton;return '#'+[1,3,5].map(i=>Math.round(parseInt(h.slice(i,i+2),16)*.94+255*.06).toString(16).padStart(2,'0')).join('').toUpperCase();
   }
-  return t.channelButton;
-}
-export function resolvePart(doc,key,el,role,part,state,objectColor){
-  const o=doc.overrides[key];
-  return o?.[state]?.[part]??o?.normal?.[part]??inherited(el,role,part,doc.theme,state,objectColor);
-}
-,'i').test(key)||!object(states))throw Error('Неверная роль: '+key);
-    const resolved={};
-    for(const [state,parts] of Object.entries(states)){
-      if(!STATES.includes(state)||!object(parts))throw Error('Неверное состояние');
-      const clean={};
-      for(const [part,value] of Object.entries(parts)){
-        if(!FIELDS.includes(part)||!validHex(value))throw Error('Неверный цвет элемента');
-        clean[part]=value.toUpperCase();
-      }
-      if(Object.keys(clean).length)resolved[state]=clean;
-    }
-    if(Object.keys(resolved).length)next.overrides[key]=resolved;
-  }
-  return next;
-}
-export function moveSwatch(palette,index,delta){
-  const to=index+delta;
-  if(index<0||index>=palette.length||to<0||to>=palette.length)return index;
-  [palette[index],palette[to]]=[palette[to],palette[index]];
-  return to;
-}
-export function contrastInk(hex,background='#1A1E24',alpha=.72){
-  const rgb=h=>[1,3,5].map(i=>parseInt(h.slice(i,i+2),16)/255);
-  const lum=rgb=>rgb.map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4).reduce((a,v,i)=>a+v*[.2126,.7152,.0722][i],0);
-  const bg=rgb(background),l=lum(rgb(hex).map((v,i)=>v*alpha+bg[i]*(1-alpha)));
-  const light=lum(rgb('#DCE3EA')),dark=lum(rgb('#111720'));
-  return (light+.05)/(l+.05)>(l+.05)/(dark+.05)?'#DCE3EA':'#111720';
-}
-export function partsFor(el,role){
-  if(role==='color')return ['background'];
-  if(role==='freeze'||role==='frozen'||role==='icon'||el.kind==='asset'||role==='instrument-editor')return ['foreground','background','border'];
-  if(el.kind==='fader')return ['rail','fill','thumb','scale'];
-  if(el.kind==='meter')return ['meterOff','meterLow','meterMid','meterHigh','meterPeak'];
-  if(el.kind==='label')return ['foreground','background'];
-  return ['background','foreground','border'];
-}
-export function inherited(el,role,part,t,state,objectColor){
-  if(role==='color'&&part==='background')return objectColor;
-  if(el.kind==='fader')return el.faderVisual?.[({rail:'trackColor',fill:'fillColor',thumb:'thumbColor',scale:'scaleColor'})[part]]||t[({rail:'controlRail',fill:'controlFill',thumb:'controlThumb',scale:'controlScale'})[part]];
-  if(el.kind==='meter')return t[part];
-  if(part==='foreground'){
-    if(role==='freeze'||role==='frozen')return t.freeze;
-    if(state==='active'&&['mute','solo','record','monitor'].includes(role))return t.activeText;
-    return t.channelText;
-  }
-  if(part==='border')return t.border;
-  if(state==='active'&&['mute','solo','record','monitor'].includes(role))return t[role+'Active'];
   return t.channelButton;
 }
 export function resolvePart(doc,key,el,role,part,state,objectColor){
