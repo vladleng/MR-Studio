@@ -51,12 +51,16 @@
         <div><div class="eyebrow">ARRANGEMENT · TRACK HEADER</div><h1>Адаптивная панель трека</h1><p id="baseline-status" role="status">Загрузка утверждённого макета…</p></div>
         <button id="reset-btn" type="button" class="button ghost">Сбросить режим</button>
       </div>
+      <div class="preview-switch" role="group" aria-label="Режим предпросмотра">
+        <button id="preview-single" type="button" class="button secondary" aria-pressed="true">Один трек</button>
+        <button id="preview-group" type="button" class="button secondary" aria-pressed="false">Группа треков</button>
+      </div>
       <div class="mode-switcher" role="tablist" aria-label="Режимы панели трека">
         <button role="tab" type="button" data-mode="compact" class="mode-tab" aria-selected="false"><span class="mode-symbol compact-symbol" aria-hidden="true"></span><span><strong>Compact</strong><small>менее 84 px</small></span></button>
         <button role="tab" type="button" data-mode="medium" class="mode-tab" aria-selected="false"><span class="mode-symbol medium-symbol" aria-hidden="true"></span><span><strong>Medium</strong><small>84–123 px</small></span></button>
         <button role="tab" type="button" data-mode="expanded" class="mode-tab" aria-selected="false"><span class="mode-symbol expanded-symbol" aria-hidden="true"></span><span><strong>Expanded</strong><small>от 124 px</small></span></button>
       </div>
-      <section class="canvas-panel" aria-label="Холст редактора">
+      <section id="single-preview-panel" class="canvas-panel" aria-label="Холст редактора">
         <div class="canvas-toolbar">
           <div class="canvas-caption"><span class="live-point"></span> LIVE PREVIEW <span class="divider">·</span> <span id="canvas-mode-label">TRACK / MEDIUM</span></div>
           <div class="canvas-controls">
@@ -79,6 +83,33 @@
           </div>
         </div>
         <div class="canvas-bottom"><span>Перетаскивай элементы · стрелки ±1 px · Shift+стрелка ±4 px · Delete для пользовательского SVG</span><span id="selected-counter">Нет выделения</span></div>
+      </section>
+      <section id="group-preview-panel" class="canvas-panel group-preview" aria-label="Предпросмотр группы дорожек" hidden>
+        <div class="canvas-toolbar">
+          <div class="canvas-caption"><span class="live-point"></span> GROUP PREVIEW <span class="divider">·</span><span id="group-profile-label">MEDIUM</span></div>
+          <div class="group-zoom-controls">
+            <label class="toolbar-field">Высота треков <input id="group-height" type="range" min="40" max="360" value="112" step="1"><output id="group-height-label">112 px</output></label>
+            <div class="group-height-presets" role="group" aria-label="Пресеты зума">
+              <button type="button" class="button secondary" data-group-height="64">Compact</button>
+              <button type="button" class="button secondary" data-group-height="112">Medium</button>
+              <button type="button" class="button secondary" data-group-height="160">Expanded</button>
+            </div>
+            <label class="toolbar-field">Отступ <input id="group-indent" type="range" min="0" max="24" value="12" step="1"><output id="group-indent-label">12 px</output></label>
+          </div>
+        </div>
+        <div class="group-tools">
+          <label class="toolbar-field">Новый трек <select id="group-add-type"><option value="audio">Audio</option><option value="instrument">Instrument</option><option value="bus">Bus</option><option value="folder">Folder</option><option value="folder-bus">Folder + Bus</option><option value="fx">FX</option></select></label>
+          <label class="toolbar-field">Куда <select id="group-parent" aria-label="Родительская папка"></select></label>
+          <button id="group-add" class="button primary" type="button">+ Трек</button>
+          <button id="group-edit" class="button secondary" type="button">Редактировать макет</button>
+          <button id="group-remove" class="button secondary" type="button">Удалить</button>
+          <button id="group-reset" class="button ghost" type="button">Сбросить пример</button>
+        </div>
+        <div id="group-viewport" class="group-viewport" tabindex="0" aria-label="Список дорожек. Ctrl + колесо меняет высоту.">
+          <div id="group-stack" class="group-stack" role="group" aria-label="Иерархия дорожек"></div>
+        </div>
+        <div class="canvas-bottom"><span>Ctrl + колесо · вертикальный зум. Нажми стрелку папки для раскрытия.</span><span id="group-count" role="status"></span></div>
+        <div class="group-note">Экспериментальный браузерный режим: геометрия из текущего JSON, отступы и состав группы только для предпросмотра. Интеграции в MR Studio пока нет.</div>
       </section>
       <section class="info-row">
         <div class="info-icon">↕</div><div><strong>Адаптивное поведение сохранено.</strong><p>Высота панели следует за треком. Режим определяется существующими границами 84 / 124 px; макеты редактируются независимо. Геометрия загружается из утверждённого JSON. Freeze, Frozen, Track color и Gain skin имеют нативные адаптеры. Preview states — демонстрация, не состояние DAW. Произвольные SVG и декоративные слои пока только для браузера.</p></div>

@@ -1,7 +1,7 @@
 // MR Design Lab v1 — standalone static browser editor. No JUCE or DSP coupling.
 // Assets are referenced from ../../assets/ui/mr-uds; never copied or inlined.
 const ROOT = new URL('../../assets/ui/mr-uds/', import.meta.url);
-import {normalizeLayout,baselineKey,oldEditorBaseline,previousVariantBaseline,validAssetPath,minElementWidth,normalizeFaderVisual,FADER_NUMBERS,FADER_COLORS} from './layout-model.mjs';
+import {normalizeLayout,baselineKey,oldEditorBaseline,previousVariantBaseline,validAssetPath,minElementWidth,normalizeFaderVisual,FADER_NUMBERS,FADER_COLORS,groupMode,isGroupFolder,exampleTracks,groupRows,groupRemove,groupGeometry} from './layout-model.mjs';
 const LEGACY_STORE = 'mr-design-lab.track-panel.v1';
 const MODES = ['compact', 'medium', 'expanded'];
 // Layout units are Strip logical pixels; Arrangement track height is Strip height + 2.
@@ -49,6 +49,9 @@ let libraryLimit = 300;
 let saveTimer = null;
 let toastTimer = null;
 let activePointer = null;
+let groupPreview=false, groupTracks=exampleTracks(), groupSelected='t1', groupNextId=8;
+const groupViewport=$('group-viewport'), groupStack=$('group-stack');
+const trackLabels={audio:'Audio',instrument:'Instrument',bus:'Bus',folder:'Folder','folder-bus':'Folder + Bus',fx:'FX'};
 
 function modeOf(panelHeight){return panelHeight<HEIGHT_LIMITS.medium[0]?'compact':panelHeight<HEIGHT_LIMITS.expanded[0]?'medium':'expanded';}
 function profiles(layout){return trackType==='audio'?layout.profiles:layout.trackTypes[trackType];}
@@ -252,28 +255,13 @@ function renderLayers(){
   list.replaceChildren(frag);
   $('layer-count').textContent=String(elements().length);
 }
-function renderStage(){
-  const p=profile();
-  stage.style.height=p.height+'px';
-  stage.style.width=doc.width+'px';
-  $('stage-size').textContent=doc.width+' × '+p.height;
-  $('stage-height-caption').textContent='↕ '+p.height+' px';
-  $('canvas-mode-label').textContent=$('track-type').selectedOptions[0].textContent+' / '+MODE_LABELS[mode];
-  stage.dataset.trackType=trackType;
-  stage.dataset.previewState=$('preview-state').value;
-  const frag=document.createDocumentFragment();
-  for(const el of p.elements){
-    if(!el.visible)continue;
-    const node=document.createElement('div');
-    node.className='track-element kind-'+el.kind;node.dataset.id=el.id;node.dataset.role=el.id.slice(mode.length+1);node.tabIndex=0;
-    node.setAttribute('role','button');node.setAttribute('aria-label',el.label||el.kind);node.setAttribute('aria-selected',String(el.id===chosen));
-    node.style.cssText='left:'+el.x+'px;top:'+el.y+'px;width:'+el.w+'px;height:'+el.h+'px;';
+function paintTrackElement(node,el,previewState,isSelected=false){
     if(node.dataset.role==='freeze'){
       const url=assetUrl('icons/octicons/north-star-16');
       if(url){const img=document.createElement('img');img.src=url;img.alt='';img.draggable=false;node.append(img);}else node.textContent='✳';
-      node.dataset.state=$('preview-state').value;
+      node.dataset.state=previewState;
     }else if(node.dataset.role==='frozen'){
-      if($('preview-state').value==='frozen'||el.id===chosen){
+      if(previewState==='frozen'||isSelected){
         const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg');svg.setAttribute('viewBox','0 0 12 12');
         for(let i=0;i<3;i++){const a=i*Math.PI/3,line=document.createElementNS(ns,'line');for(const [k,v] of Object.entries({x1:6-5.5*Math.cos(a),y1:6-5.5*Math.sin(a),x2:6+5.5*Math.cos(a),y2:6+5.5*Math.sin(a)}))line.setAttribute(k,String(v));svg.append(line);}
         node.append(svg);
@@ -297,6 +285,24 @@ function renderStage(){
       if(url){const img=document.createElement('img');img.src=url;img.alt=el.label||'SVG';img.draggable=false;node.append(img);}
       else{node.textContent='◇';node.title='SVG появится после загрузки каталога';}
     }else node.textContent=el.label;
+ }
+function renderStage(){
+  const p=profile();
+  stage.style.height=p.height+'px';
+  stage.style.width=doc.width+'px';
+  $('stage-size').textContent=doc.width+' × '+p.height;
+  $('stage-height-caption').textContent='↕ '+p.height+' px';
+  $('canvas-mode-label').textContent=$('track-type').selectedOptions[0].textContent+' / '+MODE_LABELS[mode];
+  stage.dataset.trackType=trackType;
+  stage.dataset.previewState=$('preview-state').value;
+  const frag=document.createDocumentFragment();
+  for(const el of p.elements){
+    if(!el.visible)continue;
+    const node=document.createElement('div');
+    node.className='track-element kind-'+el.kind;node.dataset.id=el.id;node.dataset.role=el.id.slice(mode.length+1);node.tabIndex=0;
+    node.setAttribute('role','button');node.setAttribute('aria-label',el.label||el.kind);node.setAttribute('aria-selected',String(el.id===chosen));
+    node.style.cssText='left:'+el.x+'px;top:'+el.y+'px;width:'+el.w+'px;height:'+el.h+'px;';
+    paintTrackElement(node,el,$('preview-state').value,el.id===chosen);
     node.addEventListener('pointerdown',event=>beginPointer(event,node,el));
     node.addEventListener('keydown',event=>elementKey(event,el));
     frag.append(node);
@@ -304,6 +310,7 @@ function renderStage(){
   stage.replaceChildren(frag);
   $('selected-counter').textContent=selected()?'Выбран: '+(selected().label||selected().kind):'Нет выделения';
   renderLayers();
+  if(groupPreview)renderGroup();
 }
 function beginPointer(event,node,el){
   if(event.button!==0)return;
@@ -420,6 +427,105 @@ function setMode(key){
   $('track-height-label').textContent=String(profile().height+2)+' px';
   renderStage();renderProperties();applyFit();
 }
+function groupTarget(){
+  return groupTracks.find(t=>t.id===groupSelected);
+}
+function selectGroupTrack(id){
+  groupSelected=id;
+  const row=groupTarget();
+  renderGroup(isGroupFolder(row?.type)?row.id:row?.parent??'');
+}
+function renderGroup(parentChoice=$('group-parent').value){
+  if(!groupPreview)return;
+  const height=Number($('group-height').value),indent=Number($('group-indent').value);
+  const rows=groupRows(groupTracks),all=groupRows(groupTracks,true);
+  $('group-height-label').textContent=height+' px';$('group-indent-label').textContent=indent+' px';
+  $('group-profile-label').textContent=MODE_LABELS[groupMode(height)];
+  document.querySelectorAll('[data-group-height]').forEach(b=>b.setAttribute('aria-pressed',String(Number(b.dataset.groupHeight)===height)));
+  const parent=$('group-parent');parent.replaceChildren(new Option('Корень проекта',''));
+  for(const row of all)if(isGroupFolder(row.type))parent.add(new Option('　'.repeat(row.depth)+row.name,row.id));
+  parent.value=Array.from(parent.options).some(o=>o.value===parentChoice)?parentChoice:'';
+  const fragment=document.createDocumentFragment();
+  for(const row of rows){
+    const geometry=groupGeometry(doc,row.type,height,row.depth,indent);
+    const line=document.createElement('div');line.className='group-row';line.dataset.trackId=row.id;line.dataset.depth=row.depth;
+    line.style.height=height+'px';line.style.paddingLeft=geometry.offset+'px';
+    line.setAttribute('aria-label',row.name+' · '+trackLabels[row.type]);
+    line.dataset.selected=String(row.id===groupSelected);
+    const panel=document.createElement('div');panel.className='track-stage group-track-stage';panel.dataset.trackType=row.type;
+    panel.style.width=geometry.width+'px';panel.style.height=geometry.height+'px';
+    panel.addEventListener('click',()=>selectGroupTrack(row.id));
+    panel.tabIndex=0;panel.addEventListener('keydown',e=>{if(e.target===panel&&(e.key==='Enter'||e.key===' ')){e.preventDefault();selectGroupTrack(row.id);}});
+    for(const el of geometry.elements){
+      if(!el.visible)continue;
+      const role=el.id.slice(geometry.mode.length+1);
+      const toggle=role==='folder-toggle'&&isGroupFolder(row.type);
+      const node=document.createElement(toggle?'button':'div');
+      node.className='track-element kind-'+el.kind;node.dataset.role=role;
+      node.style.cssText='left:'+el.x+'px;top:'+el.y+'px;width:'+el.w+'px;height:'+el.h+'px;';
+      paintTrackElement(node,el,'normal');
+      if(role==='name'){node.textContent=row.name;node.title=row.name;}
+      if(toggle){
+        node.type='button';node.textContent=row.collapsed?'▸':'▾';
+        node.setAttribute('aria-expanded',String(!row.collapsed));node.setAttribute('aria-label',(row.collapsed?'Раскрыть ':'Свернуть ')+row.name);
+        node.addEventListener('click',e=>{e.stopPropagation();const target=groupTracks.find(t=>t.id===row.id);target.collapsed=!target.collapsed;groupSelected=row.id;renderGroup(row.id);});
+      }
+      panel.append(node);
+    }
+    line.append(panel);fragment.append(line);
+  }
+  groupStack.replaceChildren(fragment);
+  $('group-count').textContent=rows.length+' / '+groupTracks.length+' треков';
+  $('group-edit').disabled=!groupTarget();$('group-remove').disabled=!groupTarget();
+  $('group-add').disabled=groupTracks.length>=64;
+}
+function setPreview(next){
+  groupPreview=next==='group';
+  $('preview-single').setAttribute('aria-pressed',String(!groupPreview));$('preview-group').setAttribute('aria-pressed',String(groupPreview));
+  $('single-preview-panel').hidden=groupPreview; // visibility only; keep draft controls unchanged
+  document.querySelector('.mode-switcher').hidden=groupPreview;
+  $('group-preview-panel').hidden=!groupPreview;
+  $('reset-btn').disabled=groupPreview;
+  for(const sidebar of document.querySelectorAll('.workspace > .sidebar'))sidebar.inert=groupPreview;
+  if(groupPreview)renderGroup(groupTarget()&&isGroupFolder(groupTarget().type)?groupSelected:groupTarget()?.parent??'');
+  else {groupStack.replaceChildren();renderStage();renderProperties();applyFit();}
+}
+function zoomGroup(next,anchor=null){
+  const input=$('group-height'),previous=Number(input.value),height=clamp(Math.round(next),40,360);
+  if(previous===height)return;
+  const top=groupViewport.scrollTop;
+  input.value=height;renderGroup();
+  if(anchor!==null)groupViewport.scrollTop=(top+anchor)*height/previous-anchor;
+}
+$('preview-single').addEventListener('click',()=>setPreview('single'));
+$('preview-group').addEventListener('click',()=>setPreview('group'));
+$('group-height').addEventListener('input',()=>renderGroup());
+$('group-indent').addEventListener('input',()=>renderGroup());
+document.querySelectorAll('[data-group-height]').forEach(b=>b.addEventListener('click',()=>zoomGroup(Number(b.dataset.groupHeight))));
+groupViewport.addEventListener('wheel',e=>{
+  if(!e.ctrlKey)return;e.preventDefault();
+  zoomGroup(Number($('group-height').value)+(e.deltaY<0?12:-12),e.clientY-groupViewport.getBoundingClientRect().top);
+},{passive:false});
+$('group-add').addEventListener('click',()=>{
+  if(groupTracks.length>=64)return;
+  const type=$('group-add-type').value,parent=$('group-parent').value||null;
+  const id='t'+groupNextId++;
+  if(parent){let p=groupTracks.find(t=>t.id===parent);while(p){p.collapsed=false;p=groupTracks.find(t=>t.id===p.parent);}}
+  const row={id,type,name:trackLabels[type]+' '+id.slice(1),parent,collapsed:false};
+  groupTracks.push(row);groupSelected=id;renderGroup(isGroupFolder(type)?id:parent||'');
+  groupStack.querySelector('[data-track-id="'+id+'"]').scrollIntoView({block:'nearest'});
+});
+$('group-remove').addEventListener('click',()=>{
+  const row=groupTarget();if(!row)return;
+  groupTracks=groupRemove(groupTracks,row.id);groupSelected=row.parent||groupRows(groupTracks)[0]?.id||null;renderGroup(groupTarget()?.parent||'');
+});
+$('group-edit').addEventListener('click',()=>{
+  const row=groupTarget();if(!row)return;
+  trackType=row.type;$('track-type').value=trackType;setPreview('single');setMode(groupMode(Number($('group-height').value)));
+});
+$('group-reset').addEventListener('click',()=>{
+  groupTracks=exampleTracks();groupNextId=8;groupSelected='t1';$('group-height').value=112;$('group-indent').value=12;renderGroup('t1');groupViewport.scrollTop=0;
+});
 function applyFit(){
   // Keep the resized stage inside the canvas via a separate flow-space frame.
   // Pointer movement remains correct because it reads the actual rendered bounds.
