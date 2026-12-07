@@ -2977,7 +2977,7 @@ void Arrangement::clipMenu(mrs::Id id,juce::Point<int> point){
 #ifdef MRS_HAS_ARA
     if(!c->midi)owner.addAraMenus(menu,id);
 #endif
-    if(!owner.standaloneLive&&owner.app.workspace()!=mrs::Workspace::live){
+    if(!owner.standaloneLive&&owner.app.workspace()!=mrs::desktop::Workspace::live){
         const auto renderTrack=std::find_if(p->tracks.begin(),p->tracks.end(),[&](const auto& track){return track.id==c->track;});
         const bool sameAudioTrack=!c->midi&&std::all_of(ids.begin(),ids.end(),[&](const auto& selectedId){
             const auto selected=std::find_if(p->clips.begin(),p->clips.end(),[&](const auto& clip){return clip.id==selectedId;});
