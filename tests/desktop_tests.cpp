@@ -75,16 +75,16 @@ void clip_render_plan() {
         CHECK(data.samples.size()==baseline.size()/2*channels);
         for(std::size_t frame=0;frame<baseline.size()/2;++frame)for(std::size_t channel=0;channel<channels;++channel)
             CHECK(std::abs(data.samples[frame*channels+channel]-baseline[frame*2+channel])<1e-7f);
+        CHECK(app.undo());
+        CHECK(app.snapshot().project.clips.front().id==faded.id);
+        CHECK(app.redo());
+        CHECK(app.snapshot().project.clips.front().id==rendered.id);
         const auto projectFile=dir.path/"Rendered.mrsproject";
         app.save_project(projectFile);app.open_project(projectFile);
         std::vector<float> reopened;
         CHECK(app.export_master(0,faded.length,{[&](std::span<const float> block){reopened.insert(reopened.end(),block.begin(),block.end());}}).completed);
         CHECK(reopened.size()==baseline.size());
         for(std::size_t i=0;i<baseline.size();++i)CHECK(std::abs(reopened[i]-baseline[i])<1e-7f);
-        CHECK(app.undo());
-        CHECK(app.snapshot().project->clips.front().id==faded.id);
-        CHECK(app.redo());
-        CHECK(app.snapshot().project->clips.front().id==rendered.id);
     }
     const auto selection=plan_clip_render(project,{second,first});
     CHECK(selection.track==track&&selection.begin==100&&selection.end==260);
