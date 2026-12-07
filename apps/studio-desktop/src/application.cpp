@@ -256,6 +256,7 @@ Application::~Application() {
     // the UI did not attach/save its project reference.
     for (auto& capture : captures_) try { (void)capture.recorder->finish(); } catch (const std::exception&) {}
     for (auto& [key,value] : assets_) { (void)key; *value.cancel = true; }
+    assets_.clear();temporary_clip_renders_.clear();temporary_freezes_.clear();
 }
 void Application::workspace(Workspace w) { require(!export_active(),"Audio export in progress");(void)workspace_name(w); workspace_ = w; }
 void Application::replace(persistence::ProjectDocument next) {
@@ -281,7 +282,7 @@ void Application::replace(persistence::ProjectDocument next) {
     assets_.clear(); import_staging_.clear(); separation_media_.clear(); separation_files_.clear(); owned_media_.clear(); waveform_error_.clear();
     // Unsaved-document Freeze renders die with the closed document; saved ones
     // belong to the project folder and are released by their project only.
-    temporary_freezes_.clear();
+    temporary_clip_renders_.clear();temporary_freezes_.clear();
 #ifdef MRS_HAS_ARA
     ara_.reset();ara_cycle_.reset();
 #endif
@@ -2857,6 +2858,21 @@ std::shared_ptr<Application::PreparedMasterExport> Application::prepare_stem_exp
     require(!tracks.empty(),"Select at least one stem track");
     return prepare_audio_export(begin,end,tracks,speed);
 }
+Application::PreparedClipRender::~PreparedClipRender(){
+    if(!keep_file_&&!directory_.empty()){
+        std::error_code ignored;
+        std::filesystem::remove(file_,ignored);
+        std::filesystem::remove(directory_,ignored);
+    }
+}
+audio::WavExportResult Application::PreparedClipRender::render(const audio::WavExportCallbacks& callbacks){
+    if(completed_||!offline_)throw std::logic_error("Render in Place plan is not available");
+    const auto result=audio::export_native_float_wav(file_,offline_->rate(),
+        selection_.end-selection_.begin,[job=offline_](const auto& sink){return job->render(sink);},
+        callbacks,channels_);
+    completed_=result.completed;
+    return result;
+}
 Application::PreparedInstrumentFreeze::~PreparedInstrumentFreeze(){
     if(!keep_file_&&!directory_.empty()){
         std::error_code ignored;
@@ -3426,6 +3442,108 @@ std::shared_ptr<processing::PreparedGraph> Application::prepare_offline_insert_c
         }
     }
     return prepared;
+}
+std::shared_ptr<Application::PreparedClipRender> Application::prepare_clip_render(std::span<const Id> ids,OfflineRenderSpeed speed){
+    require_ai_owner();require_not_playing();require_not_recording();
+    require(!export_active(),"Another render is already active");
+    require(workspace_!=Workspace::live&&!performance_plan_,"Render in Place is Studio-only");
+    require(!preparing_project_&&!pending_live_insert_switch_.transition&&!staged_insert_target_&&
+            staged_insert_graphs_.empty()&&retained_insert_keys_.empty(),"Wait for pending graph changes before Render in Place");
+    poll_clip_updates();require(clip_updates_.empty(),"Wait for pending clip edits before Render in Place");
+    const auto original=services_.projects->state().project;
+    auto selection=plan_clip_render(*original,std::vector<Id>(ids.begin(),ids.end()));
+    require(original->ara_bindings.empty(),"Render in Place is unavailable while this project contains ARA bindings; render/restore ARA Event FX first");
+    const auto track=std::find_if(original->tracks.begin(),original->tracks.end(),[&](const auto& item){return item.id==selection.track;});
+    require(track!=original->tracks.end()&&!track_armed(selection.track),"Disarm the track before Render in Place");
+    require(!track->input_monitor,"Turn off input monitoring before Render in Place");
+    std::uint32_t channels=1;
+    for(const auto& clip:selection.clips){
+        const auto source=asset(clip.source);
+        require(source->channels==1||source->channels==2,"Render in Place supports mono and stereo clips");
+        if(clip.stretch&&!stretch::neutral(clip.stretch->parameters)){
+            const auto key=audio::stretch_cache_key(*source,clip,clip_stretch_backend(clip));
+            const auto entry=stretch_cache_.find(key);
+            require(!stretch_publication_failed_&&entry!=stretch_cache_.end()&&entry->second->source_current(),
+                    "Wait for current Time / Pitch preparation before Render in Place");
+        }
+        const auto data=clip_audio(clip,source);
+        require(static_cast<bool>(data),"Wait for current Time / Pitch preparation before Render in Place");
+        require(data->channels==1||data->channels==2,"Render in Place supports mono and stereo clips");
+        channels=std::max(channels,data->channels);
+    }
+    const auto phase=device_?device_->status().phase:audio::DevicePhase::closed;
+    require(phase!=audio::DevicePhase::error,"Recover audio device before Render in Place");
+    const bool restart=phase==audio::DevicePhase::running;
+    if(restart)device_->stop();
+    try{
+        if(device_)engine_->quiesce();
+        require(!engine_->state().count_remaining,"End count-in before Render in Place");
+        Project isolated;
+        isolated.id=original->id;isolated.title=original->title;isolated.sample_rate=original->sample_rate;
+        isolated.time=original->time;isolated.master_gain=1.f;
+        auto isolated_track=*track;
+        isolated_track.folder.reset();isolated_track.mix={};isolated_track.output.reset();
+        isolated_track.sends.clear();isolated_track.hardware_outputs.clear();isolated_track.inserts.clear();
+        isolated_track.midi_input.clear();isolated_track.midi_output.clear();isolated_track.input_monitor=false;
+        isolated_track.midi_monitor=false;
+        isolated.tracks.push_back(std::move(isolated_track));
+        isolated.clips=selection.clips;
+        audio::RenderGraph graph;std::vector<Id> mixer_ids;
+        project_mixer(&isolated,graph,mixer_ids,{});
+        project_midi(&isolated,graph,mixer_ids,{});
+        graph.monitoring=false;graph.live_midi.assign(mixer_ids.size(),false);
+        graph.midi_monitor.assign(mixer_ids.size(),false);graph.input_monitoring.assign(mixer_ids.size(),false);
+        graph.master_outputs={0,1};graph.master_gain=1.f;
+        graph.voices=prepare_clip_voices(isolated,mixer_ids,2,true);
+        constexpr std::uint32_t block=512;
+        graph.inserts.push_back(prepare_offline_insert_chain(isolated.tracks.front().inserts,
+            selection.track,isolated.sample_rate,block,false,speed));
+        auto offline=std::make_shared<PreparedMasterExport>();
+        offline->config_={isolated.sample_rate,0,2,block};offline->graph_=std::move(graph);
+        offline->begin_=selection.begin;offline->end_=selection.end;offline->speed_=speed;
+        auto plan=std::make_shared<PreparedClipRender>();
+        plan->offline_=offline;plan->selection_=std::move(selection);plan->project_=original;
+        plan->graph_revision_=graphs_->state().revision;plan->rendered_=new_id();plan->channels_=channels;
+        const auto root=asset_root_.empty()?std::filesystem::temp_directory_path():asset_root_/"Media";
+        std::filesystem::create_directories(root);
+        auto folder=root/(".mrs-render-"+new_id().value);
+        require(std::filesystem::create_directory(folder),"Cannot create private Render in Place directory");
+        plan->directory_=std::move(folder);plan->file_=plan->directory_/"Rendered Audio.wav";
+        export_restart_device_=restart;active_export_=std::move(offline);
+        return plan;
+    }catch(...){
+        const auto original_error=std::current_exception();
+        resume_audio_after_render(restart);
+        std::rethrow_exception(original_error);
+    }
+}
+void Application::finish_clip_render(const std::shared_ptr<PreparedClipRender>& plan,bool publish){
+    require_ai_owner();
+    require(plan&&plan->offline_&&active_export_==plan->offline_,"Render in Place plan is not active");
+    auto offline=std::move(plan->offline_);
+    finish_master_export(offline);
+    if(!publish)return;
+    require(plan->completed_,"Render in Place was not completed");
+    const auto current=services_.projects->state().project;
+    require(current==plan->project_&&graphs_->state().revision==plan->graph_revision_,
+            "Project changed during Render in Place; render again");
+    const auto source=utf8(plan->file_);
+    const auto data=asset(source);
+    require(data->sample_rate==current->sample_rate&&data->channels==plan->channels_&&
+            data->frames()==plan->selection_.end-plan->selection_.begin,
+            "Render in Place WAV has unexpected format or length");
+    const bool temporary=asset_root_.empty();
+    if(temporary)temporary_clip_renders_.reserve(temporary_clip_renders_.size()+1);
+    try{
+        edit_clip_command(CommitClipRender{plan->selection_,plan->rendered_,source});
+        const auto updated=services_.projects->state().project;
+        require(std::any_of(updated->clips.begin(),updated->clips.end(),[&](const auto& clip){return clip.id==plan->rendered_;}),
+                "Render in Place command did not publish its clip");
+        if(temporary)temporary_clip_renders_.push_back(plan);else plan->keep_file_=true;
+    }catch(...){
+        if(const auto at=assets_.find(source);at!=assets_.end()){*at->second.cancel=true;assets_.erase(at);}
+        throw;
+    }
 }
 std::shared_ptr<Application::PreparedMasterExport> Application::prepare_audio_export(Sample begin,Sample end,
         std::span<const Id> stem_tracks,OfflineRenderSpeed speed) {

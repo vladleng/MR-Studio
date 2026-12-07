@@ -139,19 +139,21 @@ class ExportWavWriter {
     std::ofstream out_;
     Sample expected_,written_{};
     bool pcm24_;
+    std::uint32_t channels_;
     WavExportResult stats_{};
     std::vector<unsigned char> bytes_;
 public:
-    ExportWavWriter(const fs::path& path,std::uint32_t rate,Sample frames,bool pcm24)
-        :out_(path,std::ios::binary|std::ios::trunc),expected_(frames),pcm24_(pcm24) {
+    ExportWavWriter(const fs::path& path,std::uint32_t rate,Sample frames,bool pcm24,std::uint32_t channels=2)
+        :out_(path,std::ios::binary|std::ios::trunc),expected_(frames),pcm24_(pcm24),channels_(channels) {
         if(!out_)throw std::runtime_error("Cannot create staged WAV");
+        if(channels_<1||channels_>2)throw std::invalid_argument("Native WAV output must be mono or stereo");
         const auto width=pcm24?3u:4u;
-        const auto bytes=static_cast<std::uint64_t>(frames)*2*width;
+        const auto bytes=static_cast<std::uint64_t>(frames)*channels_*width;
         if(!frames||bytes>riff_payload)throw std::invalid_argument("WAV exceeds RIFF size limit");
         const auto put=[&](std::uint32_t n,unsigned count){for(unsigned i=0;i<count;++i)out_.put(static_cast<char>((n>>(8*i))&255));};
         out_.write("RIFF",4);put(static_cast<std::uint32_t>(bytes+36),4);out_.write("WAVEfmt ",8);
-        put(16,4);put(pcm24?1u:3u,2);put(2,2);put(rate,4);put(rate*2*width,4);
-        put(2*width,2);put(width*8,2);out_.write("data",4);put(static_cast<std::uint32_t>(bytes),4);
+        put(16,4);put(pcm24?1u:3u,2);put(channels_,2);put(rate,4);put(rate*channels_*width,4);
+        put(channels_*width,2);put(width*8,2);out_.write("data",4);put(static_cast<std::uint32_t>(bytes),4);
         if(!out_)throw std::runtime_error("Cannot write staged WAV header");
     }
     void write(std::span<const float> stereo){
@@ -159,11 +161,12 @@ public:
             throw std::runtime_error("Export sink received unexpected frame count");
         const auto width=pcm24_?3u:4u;
         // Bound temporary encoding storage independently of render block size.
-        for(std::size_t first=0;first<stereo.size();){
-            const auto count=std::min<std::size_t>(8192,stereo.size()-first);
-            bytes_.resize(count*width);
-            for(std::size_t i=0;i<count;++i){
-                const float sample=stereo[first+i];
+        const auto frames=stereo.size()/2;
+        for(std::size_t first=0;first<frames;){
+            const auto count=std::min<std::size_t>(4096,frames-first);
+            bytes_.resize(count*channels_*width);
+            for(std::size_t i=0;i<count;++i)for(std::uint32_t channel=0;channel<channels_;++channel){
+                const float sample=stereo[(first+i)*2+channel];
                 if(!std::isfinite(sample))throw std::runtime_error("Non-finite export sample");
                 stats_.peak=std::max(stats_.peak,std::abs(sample));
                 std::uint32_t word{};
@@ -173,34 +176,36 @@ public:
                     const auto quantized=std::clamp(std::llround(scaled),-8388608LL,8388607LL);
                     word=static_cast<std::uint32_t>(quantized);
                 }else word=std::bit_cast<std::uint32_t>(sample);
-                for(unsigned b=0;b<width;++b)bytes_[i*width+b]=static_cast<unsigned char>((word>>(8*b))&255);
+                const auto offset=(i*channels_+channel)*width;
+                for(unsigned b=0;b<width;++b)bytes_[offset+b]=static_cast<unsigned char>((word>>(8*b))&255);
             }
             out_.write(reinterpret_cast<const char*>(bytes_.data()),static_cast<std::streamsize>(bytes_.size()));
             if(!out_)throw std::runtime_error("Cannot write export WAV (disk full?)");
             first+=count;
         }
-        written_+=static_cast<Sample>(stereo.size()/2);
+        written_+=static_cast<Sample>(frames);
     }
     WavExportResult finish(){
         if(written_!=expected_)throw std::runtime_error("Incomplete WAV render");
         out_.flush();out_.close();if(!out_)throw std::runtime_error("Cannot finalize export WAV");
         stats_.completed=true;stats_.frames=written_;return stats_;
     }
-};
+}
 }
 namespace {
 WavExportResult export_file(const std::filesystem::path& requested,std::uint32_t source_rate,
-        Sample source_frames,const MasterRenderSource& render,const WavExportCallbacks& callbacks,bool mp3,bool native_float=false){
-    if(source_rate<8000||source_rate>768000||source_frames<=0||!render)
+        Sample source_frames,const MasterRenderSource& render,const WavExportCallbacks& callbacks,bool mp3,bool native_float=false,std::uint32_t output_channels=2){
+    if(source_rate<8000||source_rate>768000||source_frames<=0||!render||output_channels<1||output_channels>2||(!native_float&&output_channels!=2))
         throw std::invalid_argument("Invalid WAV export source");
     // Check multiplication before computing output geometry, including the
     // existing resampler's intermediate float32 RIFF size limit.
     const bool convert=!native_float&&source_rate!=export_rate;
     const bool stage_float=convert||mp3||native_float;
-    if(static_cast<std::uint64_t>(source_frames)>riff_payload/(stage_float?8u:6u))
+    const auto bytes_per_frame=static_cast<std::uint64_t>(output_channels)*(stage_float?4u:3u);
+    if(static_cast<std::uint64_t>(source_frames)>riff_payload/bytes_per_frame)
         throw std::invalid_argument("Export exceeds RIFF size limit");
     const auto frames=native_float?static_cast<std::uint64_t>(source_frames):(static_cast<std::uint64_t>(source_frames)*export_rate+source_rate-1)/source_rate;
-    if(!frames||frames>riff_payload/(stage_float?8u:6u))throw std::invalid_argument("Export exceeds RIFF size limit");
+    if(!frames||frames>riff_payload/bytes_per_frame)throw std::invalid_argument("Export exceeds RIFF size limit");
     if(callbacks.stop.stop_requested())return {};
     const auto destination=fs::absolute(requested).lexically_normal();
     if(destination.filename().empty()||occupied(destination))throw std::invalid_argument("Export destination already exists; choose a new filename");
@@ -216,7 +221,7 @@ WavExportResult export_file(const std::filesystem::path& requested,std::uint32_t
     try{
         WavExportResult result;
         {
-            ExportWavWriter writer(input,source_rate,source_frames,!stage_float);
+            ExportWavWriter writer(input,source_rate,source_frames,!stage_float,output_channels);
             const auto rendered=render({
                 [&](std::span<const float> block){check_cancel();writer.write(block);},
                 [&](const OfflineRenderProgress& p){
@@ -285,8 +290,8 @@ WavExportResult export_wav24(const std::filesystem::path& destination,std::uint3
     return export_file(destination,source_rate,source_frames,render,callbacks,false);
 }
 WavExportResult export_native_float_wav(const std::filesystem::path& destination,std::uint32_t source_rate,
-        Sample source_frames,const MasterRenderSource& render,const WavExportCallbacks& callbacks){
-    return export_file(destination,source_rate,source_frames,render,callbacks,false,true);
+        Sample source_frames,const MasterRenderSource& render,const WavExportCallbacks& callbacks,std::uint32_t output_channels){
+    return export_file(destination,source_rate,source_frames,render,callbacks,false,true,output_channels);
 }
 StemWavExportResult export_stem_wavs24(const std::filesystem::path& requested,
         std::uint32_t source_rate,Sample source_frames,std::size_t stem_count,

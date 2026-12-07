@@ -41,6 +41,50 @@ void clip_render_plan() {
     Clip d{new_id(),other,"Other",120,50,0,"other.wav"};
     project.clips={a,b,c,d};
     project.validate();
+    {
+        Directory dir;const auto path=dir.path/"native-mono.wav";
+        const auto source=[](const audio::OfflineRenderCallbacks& callbacks){
+            const std::array<float,8> block{.25f,.25f,-.5f,-.5f,.125f,.125f,0.f,0.f};
+            callbacks.write_stereo(block);return audio::OfflineRenderResult{true,4,.5f};
+        };
+        const auto result=audio::export_native_float_wav(path,48000,4,source,{},1);
+        const auto info=audio::inspect_wav(path);const auto data=audio::load_wav(path);
+        CHECK(result.completed&&result.frames==4&&info.channels==1&&info.sample_rate==48000&&info.bits==32&&info.format==3);
+        CHECK(data.channels==1&&data.samples==std::vector<float>({.25f,-.5f,.125f,0.f}));
+        rejects([&]{(void)audio::export_native_float_wav(dir.path/"bad.wav",48000,4,source,{},3);});
+    }
+    for(const std::uint16_t channels:{1,2}){
+        Directory dir;const auto source=dir.path/"source.wav";wav(source,channels,48000);
+        Application app;app.import_wav(source);
+        const auto original=app.snapshot().project.clips.front();
+        app.set_clip_fades(original,32,64,FadeCurves{-20,30});
+        const auto faded=app.snapshot().project.clips.front();
+        std::vector<float> baseline;
+        CHECK(app.export_master(0,faded.length,{[&](std::span<const float> block){baseline.insert(baseline.end(),block.begin(),block.end());}}).completed);
+        auto plan=app.prepare_clip_render(std::array<Id,1>{faded.id});
+        CHECK(plan->channels()==channels&&plan->render().completed);
+        app.finish_clip_render(plan,true);
+        const auto rendered=app.snapshot().project.clips.front();
+        CHECK(app.snapshot().project.clips.size()==1&&rendered.id==plan->rendered_clip());
+        CHECK(rendered.track==faded.track&&rendered.start==faded.start&&rendered.length==faded.length);
+        CHECK(rendered.fade_in==0&&rendered.fade_out==0&&rendered.fade_curves==FadeCurves{}&&!rendered.stretch);
+        const auto file=std::filesystem::path(rendered.source);
+        const auto info=audio::inspect_wav(file);const auto data=audio::load_wav(file);
+        CHECK(info.channels==channels&&info.sample_rate==48000&&info.frame_count==faded.length&&info.bits==32&&info.format==3);
+        CHECK(data.samples.size()==baseline.size()/2*channels);
+        for(std::size_t frame=0;frame<baseline.size()/2;++frame)for(std::size_t channel=0;channel<channels;++channel)
+            CHECK(std::abs(data.samples[frame*channels+channel]-baseline[frame*2+channel])<1e-7f);
+        const auto projectFile=dir.path/"Rendered.mrsproject";
+        app.save_project(projectFile);app.open_project(projectFile);
+        std::vector<float> reopened;
+        CHECK(app.export_master(0,faded.length,{[&](std::span<const float> block){reopened.insert(reopened.end(),block.begin(),block.end());}}).completed);
+        CHECK(reopened.size()==baseline.size());
+        for(std::size_t i=0;i<baseline.size();++i)CHECK(std::abs(reopened[i]-baseline[i])<1e-7f);
+        CHECK(app.undo());
+        CHECK(app.snapshot().project->clips.front().id==faded.id);
+        CHECK(app.redo());
+        CHECK(app.snapshot().project->clips.front().id==rendered.id);
+    }
     const auto selection=plan_clip_render(project,{second,first});
     CHECK(selection.track==track&&selection.begin==100&&selection.end==260);
     CHECK(selection.clips==std::vector<Clip>({a,b}));
