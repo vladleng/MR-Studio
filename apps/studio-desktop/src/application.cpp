@@ -3449,7 +3449,7 @@ std::shared_ptr<Application::PreparedClipRender> Application::prepare_clip_rende
     require(workspace_!=Workspace::live&&!performance_plan_,"Render in Place is Studio-only");
     require(!preparing_project_&&!pending_live_insert_switch_.transition&&!staged_insert_target_&&
             staged_insert_graphs_.empty()&&retained_insert_keys_.empty(),"Wait for pending graph changes before Render in Place");
-    poll_clip_updates();require(clip_updates_.empty(),"Wait for pending clip edits before Render in Place");
+    poll_clip_updates();
     const auto original=services_.projects->state().project;
     auto selection=plan_clip_render(*original,std::vector<Id>(ids.begin(),ids.end()));
     require(original->ara_bindings.empty(),"Render in Place is unavailable while this project contains ARA bindings; render/restore ARA Event FX first");
@@ -3503,7 +3503,7 @@ std::shared_ptr<Application::PreparedClipRender> Application::prepare_clip_rende
         offline->begin_=selection.begin;offline->end_=selection.end;offline->speed_=speed;
         auto plan=std::make_shared<PreparedClipRender>();
         plan->offline_=offline;plan->selection_=std::move(selection);plan->project_=original;
-        plan->graph_revision_=graphs_->state().revision;plan->rendered_=new_id();plan->channels_=channels;
+        plan->rendered_=new_id();plan->channels_=channels;
         const auto root=asset_root_.empty()?std::filesystem::temp_directory_path():asset_root_/"Media";
         std::filesystem::create_directories(root);
         auto folder=root/(".mrs-render-"+new_id().value);
@@ -3525,10 +3525,18 @@ void Application::finish_clip_render(const std::shared_ptr<PreparedClipRender>& 
     if(!publish)return;
     require(plan->completed_,"Render in Place was not completed");
     const auto current=services_.projects->state().project;
-    require(current==plan->project_&&graphs_->state().revision==plan->graph_revision_,
-            "Project changed during Render in Place; render again");
+    require(current==plan->project_,"Project changed during Render in Place; render again");
     const auto source=utf8(plan->file_);
     try{
+        for(const auto& clip:plan->selection_.clips){
+            const auto original=asset(clip.source);original->validate();
+            if(clip.stretch&&!stretch::neutral(clip.stretch->parameters)){
+                const auto key=audio::stretch_cache_key(*original,clip,clip_stretch_backend(clip));
+                const auto entry=stretch_cache_.find(key);
+                require(!stretch_publication_failed_&&entry!=stretch_cache_.end()&&entry->second->source_current(),
+                        "Source WAV or Time / Pitch cache changed during Render in Place");
+            }
+        }
         const auto data=asset(source);
         require(data->sample_rate==current->sample_rate&&data->channels==plan->channels_&&
                 data->frames()==plan->selection_.end-plan->selection_.begin,
@@ -3540,8 +3548,16 @@ void Application::finish_clip_render(const std::shared_ptr<PreparedClipRender>& 
         require(std::any_of(updated->clips.begin(),updated->clips.end(),[&](const auto& clip){return clip.id==plan->rendered_;}),
                 "Render in Place command did not publish its clip");
         if(temporary)temporary_clip_renders_.push_back(plan);else plan->keep_file_=true;
+        plan->project_.reset();plan->selection_.clips.clear();
     }catch(...){
-        if(const auto at=assets_.find(source);at!=assets_.end()){*at->second.cancel=true;assets_.erase(at);}
+        const auto updated=services_.projects->state().project;
+        const bool referenced=std::any_of(updated->clips.begin(),updated->clips.end(),[&](const auto& clip){return !clip.midi&&clip.source==source;});
+        if(referenced){
+            if(asset_root_.empty()){
+                if(temporary_clip_renders_.capacity()>temporary_clip_renders_.size())temporary_clip_renders_.push_back(plan);
+                else plan->keep_file_=true;
+            }else plan->keep_file_=true;
+        }else if(const auto at=assets_.find(source);at!=assets_.end()){*at->second.cancel=true;assets_.erase(at);}
         throw;
     }
 }

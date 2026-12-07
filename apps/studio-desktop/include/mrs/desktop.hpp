@@ -145,7 +145,6 @@ public:
         std::shared_ptr<PreparedMasterExport> offline_;
         ClipRenderSelection selection_;
         std::shared_ptr<const Project> project_;
-        std::uint64_t graph_revision_{};
         std::filesystem::path directory_,file_;
         Id rendered_;
         std::uint32_t channels_{2};
