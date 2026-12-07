@@ -73,13 +73,15 @@ void Session::update(std::shared_ptr<const Project> project){
 void Session::close(){
     if(closed_)return;
     closed_=true;
+    cancellation_.request_stop();
     project_.reset();
     cache_->close();
 }
-const Clip* Session::find(const Id& id) const noexcept{
-    if(closed_||!project_)return nullptr;
-    const auto at=std::find_if(project_->clips.begin(),project_->clips.end(),[&](const auto& c){return c.id==id&&c.pitch.has_value();});
-    return at==project_->clips.end()?nullptr:&*at;
+std::shared_ptr<const Clip> Session::find(const Id& id) const noexcept{
+    if(closed_||!project_)return {};
+    const auto snapshot=project_;
+    const auto at=std::find_if(snapshot->clips.begin(),snapshot->clips.end(),[&](const auto& c){return c.id==id&&c.pitch.has_value();});
+    return at==snapshot->clips.end()?std::shared_ptr<const Clip>{}:std::shared_ptr<const Clip>(snapshot,&*at);
 }
 std::vector<InstanceView> Session::instances(const Id& active_track) const{
     std::vector<InstanceView> result;

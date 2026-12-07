@@ -1492,7 +1492,11 @@ void pitch_session_lifecycle(){
     CHECK(session->find(duplicate)->track==destination&&session->cache()==cache);
     const auto copied=app.copy_clips({original.id,duplicate},5000);
     CHECK(copied.size()==2);
-    for(const auto& id:copied)CHECK(session->find(id)&&session->find(id)->pitch->analysis==key);
+    for(const auto& id:copied){
+        const auto clip=session->find(id);
+        CHECK(clip&&clip->pitch->analysis==key);
+        CHECK(find_current_pitch_analysis(session,*clip->pitch,app.pitch_source_file(id))==shared);
+    }
 
     app.trim_clip(original.id,100,1900);
     const auto trimmed=session->find(original.id);
@@ -1502,9 +1506,12 @@ void pitch_session_lifecycle(){
     const auto left_pitch=session->find(original.id)->pitch;
     const auto right_pitch=session->find(right)->pitch;
     CHECK(left_pitch==right_pitch&&left_pitch->analysis==key);
+    CHECK(find_current_pitch_analysis(session,*left_pitch,source)==shared);
+    CHECK(find_current_pitch_analysis(session,*right_pitch,source)==shared);
     auto independent=*right_pitch;independent.edits[1].semitones=3;
     app.services().projects->execute(pitch::SetInstance{*session->find(right),independent});
     CHECK(session->find(original.id)->pitch==left_pitch&&session->find(right)->pitch==independent);
+    CHECK(find_current_pitch_analysis(session,*session->find(right)->pitch,source)==shared);
 
     app.remove_clip(duplicate);CHECK(!session->find(duplicate));
     CHECK(app.undo()&&session->find(duplicate));
@@ -1513,9 +1520,10 @@ void pitch_session_lifecycle(){
     const auto projectFile=dir.path/"Pitch.mrsproject";
     app.save_project(projectFile);const auto saved=app.snapshot().project;
     const auto old_session=session;
+    const auto old_token=old_session->stop_token();
     app.open_project(projectFile);
     const auto reopened=app.pitch_session();
-    CHECK(reopened&&reopened!=old_session&&old_session->closed()&&cache->closed());
+    CHECK(reopened&&reopened!=old_session&&old_session->closed()&&cache->closed()&&old_token.stop_requested());
     CHECK(*app.services().projects->state().project==saved);
     CHECK(reopened->find(original.id)->pitch==left_pitch);
     CHECK(reopened->find(right)->pitch==independent);

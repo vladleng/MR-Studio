@@ -111,14 +111,17 @@ void pitch_model(){
 
     Session lifecycle(prepared);
     const auto lifecycle_cache=lifecycle.cache();
+    const auto lifecycle_token=lifecycle.stop_token();
+    const auto held_clip=lifecycle.find(first.id);
     auto updated=std::make_shared<Project>(*prepared);
     updated->clips.front().start+=10;
     lifecycle.update(updated);
-    CHECK(lifecycle.find(first.id)->start==110&&lifecycle.cache()==lifecycle_cache);
+    CHECK(held_clip&&held_clip->start==100&&lifecycle.find(first.id)->start==110&&lifecycle.cache()==lifecycle_cache);
     auto foreign=std::make_shared<Project>(*updated);foreign->id=new_id();
     rejects([&]{lifecycle.update(foreign);});
     lifecycle.close();
     CHECK(lifecycle.closed()&&!lifecycle.find(first.id)&&lifecycle_cache->closed());
+    CHECK(lifecycle_token.stop_requested()&&held_clip&&held_clip->start==100);
     CHECK(!lifecycle_cache->find(key));
     rejects([&]{lifecycle_cache->publish(analysis);});
     CHECK(shared->notes.size()==2);
@@ -126,6 +129,7 @@ void pitch_model(){
     const auto legacy_freeze=[](TrackKind kind,FreezeMode mode,bool audio){
         Project source;source.id=new_id();
         NativeInsert insert;insert.id=new_id();
+        if(kind==TrackKind::instrument){insert.kind=InsertKind::vst3;insert.plugin_path="test.vst3";insert.class_id=std::string(32,'A');insert.component_state={std::byte{0x11}};}
         Track track{new_id(),"Legacy",kind,{}};track.inserts={insert};source.tracks.push_back(track);
         Clip original;original.id=new_id();original.track=track.id;original.name="Original";
         if(audio){original.start=0;original.length=4800;original.source="Audio/original.wav";}

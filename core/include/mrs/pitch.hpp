@@ -1,5 +1,6 @@
 #pragma once
 #include <mrs/core.hpp>
+#include <stop_token>
 #include <mutex>
 
 namespace mrs::pitch {
@@ -58,8 +59,10 @@ public:
     bool closed() const noexcept { return closed_; }
     const Id& project_id() const noexcept { return project_id_; }
     std::vector<InstanceView> instances(const Id& active_track) const;
-    const Clip* find(const Id&) const noexcept;
+    // Aliasing ownership keeps the immutable project snapshot alive across updates.
+    std::shared_ptr<const Clip> find(const Id&) const noexcept;
     std::shared_ptr<AnalysisCache> cache() const noexcept { return cache_; }
+    std::stop_token stop_token() const noexcept { return cancellation_.get_token(); }
     // The caller must first verify the source file against the stored key.
     // Use the desktop source-identity guard before exposing a cached result.
     std::shared_ptr<const Analysis> find_analysis(const PitchAnalysisKey&) const;
@@ -67,6 +70,7 @@ private:
     Id project_id_;
     std::shared_ptr<const Project> project_;
     std::shared_ptr<AnalysisCache> cache_{std::make_shared<AnalysisCache>()};
+    std::stop_source cancellation_;
     bool closed_{};
 };
 // Atomically replace one clip's instance via the existing project store.
