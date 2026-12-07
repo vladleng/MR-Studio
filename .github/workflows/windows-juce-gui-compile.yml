@@ -8,6 +8,10 @@ on:
       live:
         type: boolean
         default: false
+      gui_only_advisory:
+        description: Compile without the host suite and without Release evidence (reusable diagnostics only)
+        type: boolean
+        default: false
   pull_request:
     paths:
       - 'apps/studio-juce/**'
@@ -98,13 +102,14 @@ jobs:
         id: diff
         run: python3 tools/ci/design_scope.py
       - name: Resolve explicit diagnostic EXE request
+        if: ${{ !inputs.gui_only_advisory }}
         id: design
         env:
           REQUEST_DESIGN_EXE: ${{ inputs.design_ui_exe }}
         run: python3 tools/ci/design_exe_request.py
   midi-host:
     needs: scope
-    if: ${{ github.workflow != 'Windows JUCE GUI compile' || needs.scope.outputs.scope == 'normal' }}
+    if: ${{ !inputs.gui_only_advisory && (github.workflow != 'Windows JUCE GUI compile' || needs.scope.outputs.scope == 'normal') }}
     name: Native MIDI recording, clips and live contracts (no app package)
     runs-on: windows-2022
     timeout-minutes: 25
@@ -134,7 +139,7 @@ jobs:
   live-runtime:
     # Explicit same-repository PR opt-in for targeted runtime recovery when
     # the development connector cannot dispatch workflows directly.
-    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.live_runtime) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.ref == 'main' && startsWith(github.event.pull_request.title, '[live-runtime]')) }}
+    if: ${{ !inputs.gui_only_advisory && ((github.event_name == 'workflow_dispatch' && inputs.live_runtime) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.ref == 'main' && startsWith(github.event.pull_request.title, '[live-runtime]'))) }}
     name: Live runtime regression (ARA OFF, no package)
     runs-on: windows-2022
     timeout-minutes: 45
@@ -171,7 +176,7 @@ jobs:
           if($testExit){throw 'Live runtime regression failed'}
   compile:
     needs: scope
-    if: ${{ github.workflow != 'Windows JUCE GUI compile' || needs.scope.outputs.scope != 'design-assets' || needs.scope.outputs.design_ui == 'true' }}
+    if: ${{ inputs.gui_only_advisory || github.workflow != 'Windows JUCE GUI compile' || needs.scope.outputs.scope != 'design-assets' || needs.scope.outputs.design_ui == 'true' }}
     name: Compile JUCE GUI with MSVC (no link/package)
     runs-on: windows-2022
     timeout-minutes: 45
@@ -188,8 +193,9 @@ jobs:
         shell: pwsh
         env:
           REQUESTED_LIVE: ${{ inputs.live }}
+          GUI_ONLY_ADVISORY: ${{ inputs.gui_only_advisory }}
         run: |
-          $live=($env:GITHUB_EVENT_NAME -ne 'workflow_dispatch') -or ($env:REQUESTED_LIVE -eq 'true')
+          $live=($env:GUI_ONLY_ADVISORY -ne 'true' -and $env:GITHUB_EVENT_NAME -ne 'workflow_dispatch') -or ($env:REQUESTED_LIVE -eq 'true')
           if('${{ needs.scope.outputs.design_ui }}' -eq 'true'){$live=$false}
           "live=$($live.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
       - name: Diagnostic EXE source version preflight
@@ -344,8 +350,10 @@ jobs:
             build/gui-compile/validation/svg-runtime/
           retention-days: 7
       - name: Record successful source and profile evidence
+        if: ${{ !inputs.gui_only_advisory }}
         run: python tools/ci/ci_evidence.py windows-juce-gui-compile.yml gui ${{ steps.coverage.outputs.live == 'true' && 'gui-live' || '' }} ${{ needs.scope.outputs.design_ui == 'true' && 'studio-ui-runtime' || '' }}
       - name: Upload check evidence
+        if: ${{ !inputs.gui_only_advisory }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: ci-evidence-gui-${{ github.event.pull_request.head.sha || github.sha }}
