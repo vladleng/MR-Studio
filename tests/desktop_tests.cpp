@@ -158,6 +158,13 @@ void clip_render_plan() {
     auto ara=project;
     AraBinding binding;binding.source=a.source;ara.ara_bindings.push_back(binding);
     rejects([&]{plan_clip_render(ara,{first});});
+    {
+        auto muted=project;muted.clips[0].muted=true;
+        const auto mutedSelection=plan_clip_render(muted,{first});
+        ProjectStore mutedStore(muted);
+        mutedStore.execute(CommitClipRender{mutedSelection,new_id(),"muted-render.wav"});
+        CHECK(mutedStore.state().project->clips.back().muted);
+    }
     const auto rendered=new_id();
     const CommitClipRender command{selection,rendered,"rendered.wav"};
     ProjectStore store(project);

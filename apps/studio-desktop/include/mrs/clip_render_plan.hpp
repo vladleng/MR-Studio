@@ -82,8 +82,10 @@ public:
         Clip replacement{rendered_,selection_.track,first.name+" Rendered",
             selection_.begin,selection_.end-selection_.begin,0,source_};
         replacement.color=first.color;
-        // New clip defaults are neutral. Fades, mute and stretch are already
-        // reflected in the rendered PCM; do not process them a second time.
+        replacement.muted=std::all_of(selection_.clips.begin(),selection_.clips.end(),
+            [](const Clip& clip){return clip.muted;});
+        // New clip defaults are neutral. Fades and stretch are already
+        // reflected in the rendered PCM; retain mute only when every source was muted.
         auto next=project.clips;
         std::erase_if(next,[&](const Clip& clip){
             return std::any_of(ids.begin(),ids.end(),[&](const Id& id){return clip.id==id;});
