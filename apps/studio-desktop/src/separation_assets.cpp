@@ -41,6 +41,7 @@ std::shared_ptr<const pitch::Analysis> find_current_pitch_analysis(
 }
 #if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
 void Application::prepare_pitch(const Id& id) {
+    require_not_playing();
     require_not_recording();
     const auto project = services_.projects->state().project;
     const auto at = std::find_if(project->clips.begin(), project->clips.end(),
@@ -54,10 +55,12 @@ void Application::prepare_pitch(const Id& id) {
     else next = PitchInstance{key, {}, false}; // Source/recipe changed: never carry stale note edits.
     edit_clip_command(pitch::SetInstance{*at, std::move(next)});
     if (!pitch_processor_) pitch_processor_ = std::make_shared<PitchNetProcessor>();
+    stretch_publication_failed_ = true;
     retry_stretch();
 }
 
 void Application::set_pitch_instance(const Id& id, std::optional<PitchInstance> next) {
+    require_not_playing();
     require_not_recording();
     const auto project = services_.projects->state().project;
     const auto at = std::find_if(project->clips.begin(), project->clips.end(),
@@ -70,6 +73,7 @@ void Application::set_pitch_instance(const Id& id, std::optional<PitchInstance> 
             throw std::runtime_error("MR Pitch source or analysis recipe changed; prepare the clip again");
     }
     edit_clip_command(pitch::SetInstance{*at, std::move(next)});
+    stretch_publication_failed_ = true;
     retry_stretch();
 }
 
