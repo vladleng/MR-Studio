@@ -372,8 +372,8 @@ private:
         explicit VelocityPane(MidiClipPanel& p):panel(p){setTitle("Drum velocity");setComponentID("drum-velocity");}
         float xForNote(const mrs::MidiNote& n) const {
             const auto rect=panel.roll.displayedNoteRect(n);
-            const auto& roll=panel.roll;
-            const float x=roll.drums?rect.getCentreX():std::max(rect.getX(),roll.railWidth()+static_cast<float>(static_cast<double>(roll.clip.start)/mrs::ppq)*roll.beatWidth);
+            const auto& pianoRoll=panel.roll;
+            const float x=pianoRoll.drums?rect.getCentreX():std::max(rect.getX(),pianoRoll.railWidth()+static_cast<float>(static_cast<double>(pianoRoll.clip.start)/mrs::ppq)*pianoRoll.beatWidth);
             return x-panel.viewport.getViewPositionX();
         }
         void paint(juce::Graphics& g) override{
