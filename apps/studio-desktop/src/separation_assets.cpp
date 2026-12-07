@@ -1,8 +1,48 @@
 #include <mrs/desktop.hpp>
+#include <mrs/sha256.hpp>
 #include <algorithm>
 #include <stdexcept>
 
 namespace mrs::desktop {
+PitchAnalysisKey make_pitch_analysis_key(const std::filesystem::path& path,std::string recipe,std::stop_token stop){
+    const auto digest=[](std::string_view value){
+        return value.size()==64&&value.find_first_not_of("0123456789abcdef")==std::string_view::npos;
+    };
+    if(!digest(recipe))throw std::invalid_argument("Invalid MR Pitch analysis recipe digest");
+    if(stop.stop_requested())throw std::runtime_error("MR Pitch source identity cancelled");
+    const auto before_size=std::filesystem::file_size(path);
+    const auto before_time=std::filesystem::last_write_time(path);
+    const auto before=audio::inspect_wav(path);
+    const auto source_hash=sha256_file(path,stop);
+    const auto after=audio::inspect_wav(path);
+    const auto after_size=std::filesystem::file_size(path);
+    const auto after_time=std::filesystem::last_write_time(path);
+    if(before_size!=after_size||before_time!=after_time||before.sample_rate!=after.sample_rate||
+       before.channels!=after.channels||before.frame_count!=after.frame_count)
+        throw std::runtime_error("MR Pitch source changed while computing analysis identity");
+    if(before.sample_rate<8000||before.sample_rate>768000||before.frame_count<=0||
+       before.frame_count>max_sample)
+        throw std::invalid_argument("Unsupported MR Pitch source WAV geometry");
+    return {source_hash,std::move(recipe),before.sample_rate,static_cast<Sample>(before.frame_count)};
+}
+bool pitch_analysis_source_matches(const std::filesystem::path& path,const PitchAnalysisKey& expected,std::stop_token stop){
+    return make_pitch_analysis_key(path,expected.recipe,stop)==expected;
+}
+std::shared_ptr<const pitch::Analysis> find_current_pitch_analysis(
+    const std::shared_ptr<pitch::Session>& session,const PitchInstance& instance,
+    const std::filesystem::path& path,std::stop_token stop){
+    if(!session)return {};
+    const auto current=make_pitch_analysis_key(path,instance.analysis.recipe,stop);
+    if(current!=instance.analysis)return {};
+    return session->find_analysis(current);
+}
+std::filesystem::path Application::pitch_source_file(const Id& id) const {
+    if(!pitch_session_||pitch_session_->closed())throw std::logic_error("MR Pitch project session is closed");
+    const auto project=services_.projects->state().project;
+    const auto at=std::find_if(project->clips.begin(),project->clips.end(),[&](const auto& clip){return clip.id==id;});
+    if(at==project->clips.end()||at->midi)throw std::invalid_argument("MR Pitch requires an existing audio clip");
+    return std::filesystem::absolute(source_file(at->source)).lexically_normal();
+}
 std::shared_ptr<const audio::AudioData> Application::source_lifetime(const std::string& source) const {
     const auto at=assets_.find(source);return at==assets_.end()?nullptr:at->second.data;
 }

@@ -5,9 +5,11 @@
 #include <mrs/midi_input.hpp>
 #include <mrs/midi_output.hpp>
 #include <mrs/persistence.hpp>
+#include <mrs/pitch.hpp>
 #include <mrs/musical.hpp>
 #include <mrs/device.hpp>
 #include <fstream>
+#include <stop_token>
 #include <set>
 #include <mrs/arrangement.hpp>
 #include <mrs/clip_render_plan.hpp>
@@ -86,6 +88,8 @@ public:
     Application(const Application&) = delete;
     Application& operator=(const Application&) = delete;
     const Services& services() const { return services_; }
+    // One shared MR Pitch session per active project; all Studio workspaces use it.
+    std::shared_ptr<pitch::Session> pitch_session() const noexcept { return pitch_session_; }
     std::shared_ptr<processing::GraphStore> graphs() const { return graphs_; }
     MusicalTimeline& musical() { return *musical_; }
     std::shared_ptr<audio::AudioEngine> engine() const { return engine_; }
@@ -383,6 +387,8 @@ public:
     persistence::ProjectDocument snapshot() const;
     // NON-RT: workers use immutable copies of these file paths. No graph access.
     std::filesystem::path source_file(const std::string&) const;
+    // Resolve a file-backed audio clip on the control thread; hash/verify it on a worker.
+    std::filesystem::path pitch_source_file(const Id&) const;
     std::shared_ptr<const audio::AudioData> source_lifetime(const std::string&) const;
     std::shared_ptr<void> separation_media_guard() const;
     void keep_separation(const Clip& expected,SeparationResult,std::shared_ptr<void> media);
@@ -541,6 +547,8 @@ private:
     ai::PreviewResult ai_ara_preview(const std::vector<std::shared_ptr<const ai::ToolPlan>>&);
     void ai_ara_execute(const ai::ToolCall&);
     Connection ai_project_changed_, ai_graph_changed_;
+    std::shared_ptr<pitch::Session> pitch_session_;
+    Connection pitch_project_changed_;
     void require_ai_owner() const;
     ai::ContextKey ai_key() const;
     persistence::ProjectDocument document_;
@@ -735,4 +743,10 @@ private:
     audio::RenderGraph render(const audio::DeviceConfig&,bool retain_inserts=false);
     void start_empty_clock(bool prepare_plugins=false);
 };
+// File-backed source identity is calculated off the realtime thread. The key
+// intentionally excludes path/placement and includes content + recipe + WAV geometry.
+PitchAnalysisKey make_pitch_analysis_key(const std::filesystem::path&,std::string recipe,std::stop_token = {});
+bool pitch_analysis_source_matches(const std::filesystem::path&,const PitchAnalysisKey&,std::stop_token = {});
+std::shared_ptr<const pitch::Analysis> find_current_pitch_analysis(
+    const std::shared_ptr<pitch::Session>&,const PitchInstance&,const std::filesystem::path&,std::stop_token = {});
 } // namespace mrs::desktop

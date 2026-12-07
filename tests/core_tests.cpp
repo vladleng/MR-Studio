@@ -8,6 +8,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -57,10 +58,18 @@ void pitch_model(){
     Analysis analysis{key,{{100,500,60.25},{600,1000,64}},{{100,261.6f,.95f},{600,329.6f,.9f}}};
     const auto shared=cache.publish(analysis);
     CHECK(cache.publish(analysis)==shared&&cache.find(key)==shared);
+    std::vector<std::shared_ptr<const Analysis>> concurrent(8);
+    std::vector<std::thread> publishers;
+    for(std::size_t i=0;i<concurrent.size();++i)
+        publishers.emplace_back([&,i]{concurrent[i]=cache.publish(analysis);});
+    for(auto& publisher:publishers)publisher.join();
+    for(const auto& result:concurrent)CHECK(result==shared);
     auto conflicting=analysis;conflicting.notes[0].midi_pitch=61;
     rejects([&]{cache.publish(conflicting);});
     auto other_key=key;other_key.recipe=std::string(64,'c');
     CHECK(!cache.find(other_key));
+    auto other_source=key;other_source.source_sha256=std::string(64,'d');
+    CHECK(!cache.find(other_source));
     cache.clear();CHECK(!cache.find(key)&&shared->notes.size()==2);
     auto changed=instance;changed.edits[0].semitones=2;
     store.execute(SetInstance{*session.find(first.id),changed});
@@ -99,6 +108,40 @@ void pitch_model(){
     rejects([&]{malformed.validate();});
     store.execute(SetInstance{store.state().project->clips[0],std::nullopt});
     CHECK(!store.state().project->clips[0].pitch&&store.undo());
+
+    Session lifecycle(prepared);
+    const auto lifecycle_cache=lifecycle.cache();
+    auto updated=std::make_shared<Project>(*prepared);
+    updated->clips.front().start+=10;
+    lifecycle.update(updated);
+    CHECK(lifecycle.find(first.id)->start==110&&lifecycle.cache()==lifecycle_cache);
+    auto foreign=std::make_shared<Project>(*updated);foreign->id=new_id();
+    rejects([&]{lifecycle.update(foreign);});
+    lifecycle.close();
+    CHECK(lifecycle.closed()&&!lifecycle.find(first.id)&&lifecycle_cache->closed());
+    CHECK(!lifecycle_cache->find(key));
+    rejects([&]{lifecycle_cache->publish(analysis);});
+    CHECK(shared->notes.size()==2);
+
+    const auto legacy_freeze=[](TrackKind kind,FreezeMode mode,bool audio){
+        Project source;source.id=new_id();
+        NativeInsert insert;insert.id=new_id();
+        Track track{new_id(),"Legacy",kind,{}};track.inserts={insert};source.tracks.push_back(track);
+        Clip original;original.id=new_id();original.track=track.id;original.name="Original";
+        if(audio){original.start=0;original.length=4800;original.source="Audio/original.wav";}
+        else original.midi=MidiClip{0,ppq,0,{}};
+        source.clips.push_back(original);source.validate();
+        Clip rendered{new_id(),track.id,"Freeze",0,4800,0,"Audio/freeze.wav"};
+        ProjectStore legacy(source);
+        legacy.execute(FreezeInstrument{rendered,{insert},mode});
+        return *legacy.state().project;
+    };
+    const auto schema41=legacy_freeze(TrackKind::instrument,FreezeMode::instrument_only,false);
+    const auto schema42=legacy_freeze(TrackKind::instrument,FreezeMode::with_inserts,false);
+    const auto schema43=legacy_freeze(TrackKind::audio,FreezeMode::with_inserts,true);
+    CHECK(serialize(schema41).starts_with("MRS_CORE_SNAPSHOT 41\n")&&deserialize(serialize(schema41))==schema41);
+    CHECK(serialize(schema42).starts_with("MRS_CORE_SNAPSHOT 42\n")&&deserialize(serialize(schema42))==schema42);
+    CHECK(serialize(schema43).starts_with("MRS_CORE_SNAPSHOT 43\n")&&deserialize(serialize(schema43))==schema43);
 }
 
 void marker_colors(){

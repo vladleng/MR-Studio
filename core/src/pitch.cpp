@@ -32,6 +32,7 @@ void validate(const Analysis& a){
 std::shared_ptr<const Analysis> AnalysisCache::publish(Analysis value){
     validate(value);
     const std::lock_guard lock(mutex_);
+    if(closed_)throw std::logic_error("MR Pitch analysis cache is closed");
     for(const auto& entry:entries_)if(entry->key==value.key){
         if(*entry!=value)throw std::invalid_argument("Conflicting pitch analysis for identical key");
         return entry;
@@ -42,6 +43,7 @@ std::shared_ptr<const Analysis> AnalysisCache::publish(Analysis value){
 }
 std::shared_ptr<const Analysis> AnalysisCache::find(const PitchAnalysisKey& key) const{
     const std::lock_guard lock(mutex_);
+    if(closed_)return {};
     for(const auto& entry:entries_)if(entry->key==key)return entry;
     return {};
 }
@@ -49,15 +51,39 @@ void AnalysisCache::clear(){
     const std::lock_guard lock(mutex_);
     entries_.clear();
 }
+void AnalysisCache::close(){
+    const std::lock_guard lock(mutex_);
+    entries_.clear();
+    closed_=true;
+}
+bool AnalysisCache::closed() const{
+    const std::lock_guard lock(mutex_);
+    return closed_;
+}
 Session::Session(std::shared_ptr<const Project> project):project_(std::move(project)){
     if(!project_)throw std::invalid_argument("Missing MR Pitch project");
+    project_id_=project_->id;
+}
+Session::~Session(){close();}
+void Session::update(std::shared_ptr<const Project> project){
+    if(closed_)throw std::logic_error("MR Pitch project session is closed");
+    if(!project||project->id!=project_id_)throw std::invalid_argument("MR Pitch session cannot change project identity");
+    project_=std::move(project);
+}
+void Session::close(){
+    if(closed_)return;
+    closed_=true;
+    project_.reset();
+    cache_->close();
 }
 const Clip* Session::find(const Id& id) const noexcept{
+    if(closed_||!project_)return nullptr;
     const auto at=std::find_if(project_->clips.begin(),project_->clips.end(),[&](const auto& c){return c.id==id&&c.pitch.has_value();});
     return at==project_->clips.end()?nullptr:&*at;
 }
 std::vector<InstanceView> Session::instances(const Id& active_track) const{
     std::vector<InstanceView> result;
+    if(closed_||!project_)return result;
     for(const auto& track:project_->tracks)for(const auto& clip:project_->clips){
         if(clip.track!=track.id||!clip.pitch)continue;
         const double base=static_cast<double>(clip.source_offset);
@@ -66,6 +92,9 @@ std::vector<InstanceView> Session::instances(const Id& active_track) const{
         result.push_back({clip.id,clip.track,clip.start,clip.length,first,last,audio_time_ratio(clip),clip.track==active_track});
     }
     return result;
+}
+std::shared_ptr<const Analysis> Session::find_analysis(const PitchAnalysisKey& key) const{
+    return cache_->find(key);
 }
 void SetInstance::apply(Project& project) const{
     const auto at=std::find_if(project.clips.begin(),project.clips.end(),[&](const auto& c){return c.id==expected_.id;});

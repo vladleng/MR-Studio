@@ -28,9 +28,14 @@ public:
     std::shared_ptr<const Analysis> publish(Analysis);
     std::shared_ptr<const Analysis> find(const PitchAnalysisKey&) const;
     void clear();
+    // Permanently retires this project cache. Workers retaining the cache may
+    // finish safely, but cannot publish results into a closed project session.
+    void close();
+    bool closed() const;
 private:
     mutable std::mutex mutex_;
     std::vector<std::shared_ptr<const Analysis>> entries_;
+    bool closed_{};
 };
 // The projection owns its project snapshot, not another editable copy.
 // All analyzed clips are visible; only the active track is editable in stage 2.
@@ -42,11 +47,27 @@ struct InstanceView {
 };
 class Session {
 public:
+    // Session and its project projection are owned/updated by the application
+    // control thread. The cache is independently safe for worker access.
     explicit Session(std::shared_ptr<const Project> project);
+    ~Session();
+    Session(const Session&) = delete;
+    Session& operator=(const Session&) = delete;
+    void update(std::shared_ptr<const Project> project);
+    void close();
+    bool closed() const noexcept { return closed_; }
+    const Id& project_id() const noexcept { return project_id_; }
     std::vector<InstanceView> instances(const Id& active_track) const;
     const Clip* find(const Id&) const noexcept;
+    std::shared_ptr<AnalysisCache> cache() const noexcept { return cache_; }
+    // The caller must first verify the source file against the stored key.
+    // Use the desktop source-identity guard before exposing a cached result.
+    std::shared_ptr<const Analysis> find_analysis(const PitchAnalysisKey&) const;
 private:
+    Id project_id_;
     std::shared_ptr<const Project> project_;
+    std::shared_ptr<AnalysisCache> cache_{std::make_shared<AnalysisCache>()};
+    bool closed_{};
 };
 // Atomically replace one clip's instance via the existing project store.
 // Exact baseline prevents a stale worker/gesture overwriting newer edits.

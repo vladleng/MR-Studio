@@ -1461,7 +1461,80 @@ void backlog150(){
     const auto section=app.add_section("Verse",0,4*ppq,0x845CFF);const auto chord=app.add_chord("Em",0,4*ppq);auto lanes=state();app.split_sections({lanes.sections.front()},2*ppq);auto sectionSplit=state();CHECK(sectionSplit.sections.size()==2&&sectionSplit.sections[0].id==section&&sectionSplit.sections[0].end==2*ppq&&sectionSplit.sections[1].start==2*ppq&&sectionSplit.sections[1].color==0x845CFFu);CHECK(app.undo()&&state()==lanes);CHECK(app.redo()&&state()==sectionSplit);
     app.split_chords({lanes.chords.front()},ppq);auto chordSplit=state();CHECK(chordSplit.chords.size()==2&&chordSplit.chords[0].id==chord&&chordSplit.chords[1].symbol=="Em");CHECK(app.undo()&&state()==sectionSplit);CHECK(app.redo()&&state()==chordSplit);rejects([&]{app.split_chords({lanes.chords.front()},0);});CHECK(state()==chordSplit);
 }
+void pitch_session_lifecycle(){
+    Directory dir;const auto file=dir.path/"Pitch.wav";wav_tone(file,1,48000,2000);
+    Application app;app.import_wav(file);
+    const auto session=app.pitch_session();CHECK(session&&session==app.pitch_session());
+    const auto cache=session->cache();
+    const auto original=app.services().projects->state().project->clips.front();
+    const std::string recipe(64,'b');
+    const auto source=app.pitch_source_file(original.id);
+    const auto key=make_pitch_analysis_key(source,recipe);
+    CHECK(key.sample_rate==48000&&key.source_frames==2000);
+    const auto twin=dir.path/"Twin.wav";std::filesystem::copy_file(file,twin);
+    CHECK(make_pitch_analysis_key(twin,recipe)==key);
+    CHECK(make_pitch_analysis_key(source,std::string(64,'c'))!=key);
+    pitch::Analysis analysis{key,{{10,50,60.0},{1500,1900,64.0}},{{10,261.6f,.95f}}};
+    const auto shared=cache->publish(analysis);
+    PitchInstance instance{key,{{10,50,60.0,1.0},{1500,1900,64.0,-0.5}},false};
+    app.services().projects->execute(pitch::SetInstance{original,instance});
+    CHECK(session->find(original.id)&&session->find(original.id)->pitch==instance);
+    CHECK(find_current_pitch_analysis(session,instance,source)==shared);
+
+    const auto destination=app.add_audio_track("Pitch destination");
+    CHECK(session==app.pitch_session());
+    CHECK(session->instances(original.track).size()==1&&session->instances(original.track).front().editable);
+    CHECK(session->instances(destination).size()==1&&!session->instances(destination).front().editable);
+    const auto duplicate=app.duplicate_clip(original.id);
+    CHECK(session->find(duplicate)->pitch==instance);
+    CHECK(make_pitch_analysis_key(app.pitch_source_file(duplicate),recipe)==key);
+    app.move_clip(duplicate,destination,2500);
+    CHECK(session->find(duplicate)->track==destination&&session->cache()==cache);
+    const auto copied=app.copy_clips({original.id,duplicate},5000);
+    CHECK(copied.size()==2);
+    for(const auto& id:copied)CHECK(session->find(id)&&session->find(id)->pitch->analysis==key);
+
+    app.trim_clip(original.id,100,1900);
+    const auto trimmed=session->find(original.id);
+    CHECK(trimmed->source_offset==100&&trimmed->length==1800);
+    CHECK(trimmed->pitch->edits==instance.edits); // hidden source-range edits survive Trim
+    const auto right=app.split_clip(original.id,1000);
+    const auto left_pitch=session->find(original.id)->pitch;
+    const auto right_pitch=session->find(right)->pitch;
+    CHECK(left_pitch==right_pitch&&left_pitch->analysis==key);
+    auto independent=*right_pitch;independent.edits[1].semitones=3;
+    app.services().projects->execute(pitch::SetInstance{*session->find(right),independent});
+    CHECK(session->find(original.id)->pitch==left_pitch&&session->find(right)->pitch==independent);
+
+    app.remove_clip(duplicate);CHECK(!session->find(duplicate));
+    CHECK(app.undo()&&session->find(duplicate));
+    CHECK(app.redo()&&!session->find(duplicate));
+    CHECK(app.undo()&&session->find(duplicate));
+    const auto projectFile=dir.path/"Pitch.mrsproject";
+    app.save_project(projectFile);const auto saved=app.snapshot().project;
+    const auto old_session=session;
+    app.open_project(projectFile);
+    const auto reopened=app.pitch_session();
+    CHECK(reopened&&reopened!=old_session&&old_session->closed()&&cache->closed());
+    CHECK(*app.services().projects->state().project==saved);
+    CHECK(reopened->find(original.id)->pitch==left_pitch);
+    CHECK(reopened->find(right)->pitch==independent);
+    CHECK(reopened->find(copied[0])->pitch->analysis==key&&reopened->find(copied[1])->pitch->analysis==key);
+    CHECK(!reopened->cache()->find(key)); // immutable analysis is runtime-cached, edits/key persist in the project
+    const auto reopened_source=app.pitch_source_file(original.id);
+    const auto reopened_analysis=reopened->cache()->publish(analysis);
+    CHECK(find_current_pitch_analysis(reopened,*left_pitch,reopened_source)==reopened_analysis);
+    wav(reopened_source,1,48000); // same path and WAV geometry, replaced content
+    CHECK(!pitch_analysis_source_matches(reopened_source,key));
+    CHECK(!find_current_pitch_analysis(reopened,*left_pitch,reopened_source));
+    CHECK(reopened->cache()->find(key)==reopened_analysis); // raw cache entry cannot bypass the source guard
+    std::stop_source cancelled;cancelled.request_stop();
+    rejects([&]{(void)make_pitch_analysis_key(reopened_source,recipe,cancelled.get_token());});
+    app.new_project();
+    CHECK(reopened->closed()&&reopened->cache()->closed());
+}
 void clip_edits() {
+    pitch_session_lifecycle();
     {Directory fadeDir;const auto sourceFile=fadeDir.path/"Fades.wav";wav(sourceFile);Application faded;faded.new_project(44100);faded.import_wavs({sourceFile});const auto first=faded.services().projects->state().project->clips.front();const auto second=faded.duplicate_clip(first.id);
         faded.connect(std::make_unique<ManualDevice>(),{0,44100,128,{}, {0,1}});const auto generation=faded.insert_generation();
         std::array<float,256> baselineFade{},scratchFade{},renderedFade{};faded.play();faded.engine()->process(nullptr,baselineFade.data(),128);faded.stop();faded.engine()->process(nullptr,scratchFade.data(),128);
