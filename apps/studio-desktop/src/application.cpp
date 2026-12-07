@@ -3528,13 +3528,13 @@ void Application::finish_clip_render(const std::shared_ptr<PreparedClipRender>& 
     require(current==plan->project_&&graphs_->state().revision==plan->graph_revision_,
             "Project changed during Render in Place; render again");
     const auto source=utf8(plan->file_);
-    const auto data=asset(source);
-    require(data->sample_rate==current->sample_rate&&data->channels==plan->channels_&&
-            data->frames()==plan->selection_.end-plan->selection_.begin,
-            "Render in Place WAV has unexpected format or length");
-    const bool temporary=asset_root_.empty();
-    if(temporary)temporary_clip_renders_.reserve(temporary_clip_renders_.size()+1);
     try{
+        const auto data=asset(source);
+        require(data->sample_rate==current->sample_rate&&data->channels==plan->channels_&&
+                data->frames()==plan->selection_.end-plan->selection_.begin,
+                "Render in Place WAV has unexpected format or length");
+        const bool temporary=asset_root_.empty();
+        if(temporary)temporary_clip_renders_.reserve(temporary_clip_renders_.size()+1);
         edit_clip_command(CommitClipRender{plan->selection_,plan->rendered_,source});
         const auto updated=services_.projects->state().project;
         require(std::any_of(updated->clips.begin(),updated->clips.end(),[&](const auto& clip){return clip.id==plan->rendered_;}),
