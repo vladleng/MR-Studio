@@ -8,6 +8,10 @@ on:
       live:
         type: boolean
         default: false
+      gui_only_advisory:
+        description: Compile without the host suite and without Release evidence (reusable diagnostics only)
+        type: boolean
+        default: false
   pull_request:
     paths:
       - 'apps/studio-juce/**'
@@ -104,7 +108,7 @@ jobs:
         run: python3 tools/ci/design_exe_request.py
   midi-host:
     needs: scope
-    if: ${{ github.workflow != 'Windows JUCE GUI compile' || needs.scope.outputs.scope == 'normal' }}
+    if: ${{ !inputs.gui_only_advisory && (github.workflow != 'Windows JUCE GUI compile' || needs.scope.outputs.scope == 'normal') }}
     name: Native MIDI recording, clips and live contracts (no app package)
     runs-on: windows-2022
     timeout-minutes: 25
@@ -171,7 +175,7 @@ jobs:
           if($testExit){throw 'Live runtime regression failed'}
   compile:
     needs: scope
-    if: ${{ github.workflow != 'Windows JUCE GUI compile' || needs.scope.outputs.scope != 'design-assets' || needs.scope.outputs.design_ui == 'true' }}
+    if: ${{ inputs.gui_only_advisory || github.workflow != 'Windows JUCE GUI compile' || needs.scope.outputs.scope != 'design-assets' || needs.scope.outputs.design_ui == 'true' }}
     name: Compile JUCE GUI with MSVC (no link/package)
     runs-on: windows-2022
     timeout-minutes: 45
@@ -344,8 +348,10 @@ jobs:
             build/gui-compile/validation/svg-runtime/
           retention-days: 7
       - name: Record successful source and profile evidence
+        if: ${{ !inputs.gui_only_advisory }}
         run: python tools/ci/ci_evidence.py windows-juce-gui-compile.yml gui ${{ steps.coverage.outputs.live == 'true' && 'gui-live' || '' }} ${{ needs.scope.outputs.design_ui == 'true' && 'studio-ui-runtime' || '' }}
       - name: Upload check evidence
+        if: ${{ !inputs.gui_only_advisory }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: ci-evidence-gui-${{ github.event.pull_request.head.sha || github.sha }}
