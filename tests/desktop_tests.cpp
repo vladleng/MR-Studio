@@ -32,8 +32,8 @@ void clip_render_plan() {
     Project project;
     project.id=new_id();project.title="Clip render";
     const auto track=new_id(),other=new_id(),first=new_id(),second=new_id(),neighbor=new_id();
-    project.tracks.push_back(Track{track,"Audio"});
-    project.tracks.push_back(Track{other,"Other"});
+    project.tracks.push_back(Track{track,"Audio",TrackKind::audio,{}});
+    project.tracks.push_back(Track{other,"Other",TrackKind::audio,{}});
     Clip a{first,track,"A",100,80,7,"a.wav"};
     a.fade_in=8;a.fade_out=12;a.fade_curves={-20,30};a.color=0x1166AAu;
     Clip b{second,track,"B",200,60,3,"b.wav"};
@@ -1983,7 +1983,7 @@ int main(int argc, char** argv) {
         if(name=="sections"){sections();std::cout<<"PASS desktop sections\n";return 0;}
         if(name=="chords"){chords();std::cout<<"PASS desktop chords\n";return 0;}
         if(name=="markers"){markers();std::cout<<"PASS desktop markers\n";return 0;}
-        if(name=="cab_combo")cab_combo();else if(name=="cab_collection")cab_collection();else if(name=="reverb")reverb();else if(name=="cab_ir")cab_ir();else if (name == "inserts") inserts(); else if (name == "multi_input") multi_input(); else if (name == "hardware") hardware(); else if (name == "offline_export") {offline_export();offline_external_ir();offline_wav_file();offline_worker_export();offline_stem_plan();offline_stem_wavs();} else if (name == "profiles") profiles(); else if (name == "sends") sends(); else if (name == "buses") buses(); else if (name == "mixer") mixer(); else if (name == "workspaces") workspaces(); else if (name == "transport") transport();
+        if(name=="cab_combo")cab_combo();else if(name=="cab_collection")cab_collection();else if(name=="reverb")reverb();else if(name=="cab_ir")cab_ir();else if (name == "inserts") inserts(); else if (name == "multi_input") multi_input(); else if (name == "hardware") hardware(); else if (name == "offline_export") {offline_export();offline_external_ir();offline_wav_file();offline_worker_export();offline_stem_plan();offline_stem_wavs();clip_render_plan();} else if (name == "profiles") profiles(); else if (name == "sends") sends(); else if (name == "buses") buses(); else if (name == "mixer") mixer(); else if (name == "workspaces") workspaces(); else if (name == "transport") transport();
         else if (name == "files") files(); else if (name == "freeze_recovery") freeze_recovery(); else if(name=="audio_freeze") audio_freeze(); else if(name=="freeze_batch") freeze_batch(); else if (name == "assets") assets();
         else if (name == "mono_route") mono_route(); else if (name == "audio") audio_settings(); else if (name == "config") config(); else if (name == "arrangement") arrangement(); else if (name == "waveform") waveform(); else if (name == "nonplaying_edits") nonplaying_edits(); else if (name == "streaming") streaming(); else if (name == "clip_edits") {clip_edits();clip_render_plan();} else if (name == "recording") recording(); else if (name == "project_folders") project_folders(); else throw std::runtime_error("unknown suite");
         std::cout << "PASS desktop " << name << '\n'; return 0;
