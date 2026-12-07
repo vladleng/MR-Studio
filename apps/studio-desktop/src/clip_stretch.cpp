@@ -4,6 +4,8 @@
 #endif
 #include <algorithm>
 #include <chrono>
+#include <cmath>
+#include <set>
 #include <stdexcept>
 #include <mutex>
 #include <thread>
@@ -263,6 +265,10 @@ void Application::poll_stretch() {
                 [](const auto& clip) { return !clip.midi && pitch_processed(clip); });
             stretch_publication_failed_ = needs_pcm;
             stretch_status_.message = std::string("PitchNet failed: ") + e.what();
+            // Do not spin on a deterministic failure (stale source, missing
+            // model, invalid edits). A user retry or project edit starts a new job.
+            stretch_checked_revision_ = state.revision;
+            return;
         }
         // Re-enter once so the following pass can prepare Time Stretch from
         // the immutable PitchNet PCM, rather than from the original source.
@@ -499,18 +505,8 @@ void Application::poll_stretch() {
         }
 
         if (requests.empty()) {
-            if (stretch_publication_failed_ && (!needed.empty()
-#if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
-                || !neededPitch.empty()
-#endif
-                )) {
+            if (stretch_publication_failed_) {
                 if (!refresh_clip_audio(*state.project)) rebuild_audio(true);
-                stretch_publication_failed_ = false;
-            } else if (needed.empty()
-#if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
-                && neededPitch.empty()
-#endif
-                ) {
                 stretch_publication_failed_ = false;
             }
             const auto message =
