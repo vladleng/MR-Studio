@@ -311,7 +311,7 @@ void Project::validate() const {
             if (color[bus->id.value] == 0) { color[bus->id.value] = 1; stack.emplace_back(bus,0); }
         }
     }
-    std::size_t midi_notes{},midi_events{};
+    std::size_t midi_notes{},midi_events{},pitch_notes{};
     const auto validate_clip=[&](const Clip& clip) {
         add_id(clip.id);
         require(!clip.color||*clip.color<=0xFFFFFF,"invalid clip color");
@@ -320,7 +320,7 @@ void Project::validate() const {
         if (clip.midi) {
             const auto& m=*clip.midi;
             require(channels.at(clip.track.value)->kind==TrackKind::instrument,"MIDI clip requires an instrument track");
-            require(!clip.stretch&&clip.fade_in==0&&clip.fade_out==0&&clip.fade_curves==FadeCurves{}&&clip.start==0 && clip.length==1 && clip.source_offset==0 && clip.source.empty(),"MIDI clip sample fields must be defaults");
+            require(!clip.pitch&&!clip.stretch&&clip.fade_in==0&&clip.fade_out==0&&clip.fade_curves==FadeCurves{}&&clip.start==0 && clip.length==1 && clip.source_offset==0 && clip.source.empty(),"MIDI clip sample fields must be defaults");
             require(m.start>=0 && m.start<=max_tick && m.length>0 && m.length<=max_tick-m.start,"invalid MIDI clip range");
             require(m.source_offset>=0 && m.source_offset<=max_tick-m.length,"invalid MIDI source offset");
             midi_notes+=m.notes.size();
@@ -338,13 +338,32 @@ void Project::validate() const {
         require(!clip.stretch||std::none_of(ara_bindings.begin(),ara_bindings.end(),[&](const auto& b){return b.source==clip.source;}),"Detach native time / pitch before attaching ARA processing");
         require(clip.source_offset >= 0 && clip.source_offset <= max_sample - audio_source_span(clip),
                 "invalid source offset");
+        if(clip.pitch){
+            const auto& instance=*clip.pitch;
+            const auto& key=instance.analysis;
+            require(channels.at(clip.track.value)->kind==TrackKind::audio&&!clip.source.empty(),"MR Pitch requires an audio source");
+            require(digest(key.source_sha256)&&digest(key.recipe)&&key.sample_rate==sample_rate&&
+                    key.source_frames>0&&key.source_frames<=max_sample&&clip.source_offset<=key.source_frames&&
+                    audio_source_span(clip)<=key.source_frames-clip.source_offset,"Invalid MR Pitch source identity");
+            require(std::none_of(ara_bindings.begin(),ara_bindings.end(),[&](const auto& b){return b.source==clip.source;}),"Detach ARA before enabling MR Pitch");
+            require(instance.edits.size()<=max_pitch_notes_per_clip&&instance.edits.size()<=max_project_pitch_notes-pitch_notes,"Too many MR Pitch edits");
+            pitch_notes+=instance.edits.size();
+            Sample previous_end{};
+            for(const auto& note:instance.edits){
+                require(note.begin>=previous_end&&note.end>note.begin&&note.end<=key.source_frames&&
+                        std::isfinite(note.original_pitch)&&note.original_pitch>=0&&note.original_pitch<=127&&
+                        std::isfinite(note.semitones)&&note.semitones>=-48&&note.semitones<=48&&
+                        note.original_pitch+note.semitones>=0&&note.original_pitch+note.semitones<=127,"Invalid MR Pitch note edit");
+                previous_end=note.end;
+            }
+        }
     };
     for(const auto& clip:clips){
         validate_clip(clip);
         if(const auto at=frozen.find(clip.track.value);at!=frozen.end()){
             const auto& f=*at->second;
             require(clip.id==f.rendered_clip&&!clip.midi&&clip.start==f.start&&clip.length==f.length&&
-                    !clip.source.empty()&&clip.source_offset==0&&!clip.stretch&&!clip.fade_in&&!clip.muted,
+                    !clip.source.empty()&&clip.source_offset==0&&!clip.stretch&&!clip.pitch&&!clip.fade_in&&!clip.muted,
                     "Only fade-out is allowed on the Freeze render; unfreeze before editing its placement or adding clips");
         }
     }

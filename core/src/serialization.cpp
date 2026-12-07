@@ -85,7 +85,7 @@ std::vector<NativeInsert> read_inserts(std::istream& in, std::uint32_t version) 
     }
     return result;
 }
-void write_clip(std::ostream& out,const Clip& clip,bool clip_mute,bool fade_curves){
+void write_clip(std::ostream& out,const Clip& clip,bool clip_mute,bool fade_curves,bool pitch_wire){
     out << std::quoted(clip.id.value) << ' ' << std::quoted(clip.track.value) << ' '
         << std::quoted(clip.name) << ' ' << clip.start << ' ' << clip.length << ' '
         << clip.source_offset << ' ' << std::quoted(clip.source) << '\n';
@@ -96,6 +96,14 @@ void write_clip(std::ostream& out,const Clip& clip,bool clip_mute,bool fade_curv
     out<<"AUDIOFADE "<<clip.fade_in<<' '<<clip.fade_out<<'\n';
     if(clip_mute||fade_curves)out<<"CLIPMUTE "<<clip.muted<<'\n';
     if(fade_curves)out<<"FADECURVES "<<clip.fade_curves.in<<' '<<clip.fade_curves.out<<'\n';
+    if(pitch_wire){
+        out<<"MR_PITCH "<<static_cast<int>(clip.pitch.has_value())<<'\n';
+        if(clip.pitch){
+            const auto& p=*clip.pitch;const auto& k=p.analysis;
+            out<<std::quoted(k.source_sha256)<<' '<<std::quoted(k.recipe)<<' '<<k.sample_rate<<' '<<k.source_frames<<' '<<p.bypass<<' '<<p.edits.size()<<'\n';
+            for(const auto& n:p.edits)out<<n.begin<<' '<<n.end<<' '<<n.original_pitch<<' '<<n.semitones<<'\n';
+        }
+    }
 }
 Clip read_clip(std::istream& in,unsigned input_version){
     Clip clip;
@@ -111,6 +119,20 @@ Clip read_clip(std::istream& in,unsigned input_version){
     if(input_version>=26){tag(in,"AUDIOFADE");in>>clip.fade_in>>clip.fade_out;check_stream(in);}
     if(input_version>=39){tag(in,"CLIPMUTE");int value{};in>>value;check_stream(in);if(value!=0&&value!=1)throw std::invalid_argument("invalid clip mute flag");clip.muted=value!=0;}
     if(input_version>=40){tag(in,"FADECURVES");in>>clip.fade_curves.in>>clip.fade_curves.out;check_stream(in);}
+    if(input_version>=44){
+        tag(in,"MR_PITCH");int present{};in>>present;check_stream(in);
+        if(present!=0&&present!=1)throw std::invalid_argument("Invalid MR Pitch presence");
+        if(present){
+            PitchInstance p;auto& k=p.analysis;
+            k.source_sha256=quoted(in);k.recipe=quoted(in);int bypass{};
+            in>>k.sample_rate>>k.source_frames>>bypass;check_stream(in);
+            if(bypass!=0&&bypass!=1)throw std::invalid_argument("Invalid MR Pitch bypass");
+            p.bypass=bypass!=0;const auto n=count(in);
+            if(n>max_pitch_notes_per_clip)throw std::invalid_argument("Too many MR Pitch edits");
+            for(std::size_t i=0;i<n;++i){PitchNoteEdit edit;in>>edit.begin>>edit.end>>edit.original_pitch>>edit.semitones;check_stream(in);p.edits.push_back(edit);}
+            clip.pitch=std::move(p);
+        }
+    }
     return clip;
 }
 }
@@ -131,8 +153,11 @@ std::string serialize(const Project& p) {
     // Records written before 42 stored the instrument only and had no mode field.
     const bool audio_freeze=std::any_of(p.instrument_freezes.begin(),p.instrument_freezes.end(),[](const auto& f){return !f.originals.front().midi;});
     const bool freeze_chain=audio_freeze||std::any_of(p.instrument_freezes.begin(),p.instrument_freezes.end(),[](const auto& f){return f.mode==FreezeMode::with_inserts;});
-    const bool wire40=fade_curves||has_freeze;
-    out << "MRS_CORE_SNAPSHOT " << (has_freeze ? (audio_freeze ? 43 : freeze_chain ? 42 : 41) : fade_curves ? 40 : clip_mute ? 39 : note_color_views ? 38 : drum_views ? 37 : drum_maps ? 36 : !p.transcription_results.empty()?35:p.separation_results.empty()?32:std::all_of(p.separation_results.begin(),p.separation_results.end(),legacy_separation)?33:34) << '\n';
+    const auto has_pitch=[](const Clip& c){return c.pitch.has_value();};
+    const bool pitch_wire=std::any_of(p.clips.begin(),p.clips.end(),has_pitch)||
+        std::any_of(p.instrument_freezes.begin(),p.instrument_freezes.end(),[&](const auto& f){return std::any_of(f.originals.begin(),f.originals.end(),has_pitch);});
+    const bool wire40=fade_curves||has_freeze||pitch_wire;
+    out << "MRS_CORE_SNAPSHOT " << (pitch_wire ? 44 : has_freeze ? (audio_freeze ? 43 : freeze_chain ? 42 : 41) : fade_curves ? 40 : clip_mute ? 39 : note_color_views ? 38 : drum_views ? 37 : drum_maps ? 36 : !p.transcription_results.empty()?35:p.separation_results.empty()?32:std::all_of(p.separation_results.begin(),p.separation_results.end(),legacy_separation)?33:34) << '\n';
     out << "PROJECT " << std::quoted(p.id.value) << ' ' << std::quoted(p.title) << ' '
         << std::quoted(p.artist) << ' ' << p.sample_rate << '\n';
     section(out, "TEMPOS", p.time.tempos);
@@ -162,7 +187,7 @@ std::string serialize(const Project& p) {
         out << "TRACKCOLOR " << (track.color?1:0) << ' ' << track.color.value_or(0) << '\n';
     }
     section(out, "CLIPS", p.clips);
-    for(const auto& clip:p.clips)write_clip(out,clip,clip_mute||wire40,wire40);
+    for(const auto& clip:p.clips)write_clip(out,clip,clip_mute||wire40,wire40,pitch_wire);
     section(out, "MARKERS", p.markers);
     for (const auto& marker : p.markers)
         out << std::quoted(marker.id.value) << ' ' << std::quoted(marker.name) << ' '
@@ -227,11 +252,11 @@ std::string serialize(const Project& p) {
         section(out,"INSTRUMENT_FREEZES",p.instrument_freezes);
         for(const auto& f:p.instrument_freezes){
             out<<std::quoted(f.track.value)<<' '<<std::quoted(f.rendered_clip.value)<<' '<<f.start<<' '<<f.length;
-            if(freeze_chain)out<<' '<<static_cast<int>(f.mode);
+            if(freeze_chain||pitch_wire)out<<' '<<static_cast<int>(f.mode);
             out<<'\n';
             write_inserts(out,f.inserts);
             section(out,f.originals.front().midi?"ORIGINAL_MIDI":"ORIGINAL_AUDIO",f.originals);
-            for(const auto& clip:f.originals)write_clip(out,clip,true,true);
+            for(const auto& clip:f.originals)write_clip(out,clip,true,true,pitch_wire);
         }
     }
     out << "END\n";
@@ -461,7 +486,7 @@ Project deserialize(std::string_view bytes) {
         }
         in >> ending; check_stream(in);
     }
-    if(input_version>=41){
+    if((input_version>=41&&input_version<=43)||(input_version>=44&&ending=="INSTRUMENT_FREEZES")){
         if(ending!="INSTRUMENT_FREEZES")throw std::invalid_argument("Missing instrument freeze records");
         const auto total=count(in);
         if(total==0||total>p.tracks.size()||total>32)throw std::invalid_argument("Invalid instrument freeze count");
