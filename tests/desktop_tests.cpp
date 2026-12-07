@@ -83,8 +83,13 @@ void clip_render_plan() {
         const auto info=audio::inspect_wav(file);const auto data=audio::load_wav(file);
         CHECK(info.channels==channels&&info.sample_rate==48000&&info.frame_count==faded.length&&info.bits==32&&info.format==3);
         CHECK(data.samples.size()==baseline.size()/2*channels);
-        for(std::size_t frame=0;frame<baseline.size()/2;++frame)for(std::size_t channel=0;channel<channels;++channel)
-            CHECK(std::abs(data.samples[frame*channels+channel]-baseline[frame*2+channel])<1e-7f);
+        for(std::size_t frame=0;frame<baseline.size()/2;++frame)for(std::size_t channel=0;channel<channels;++channel){
+            const auto actual=data.samples[frame*channels+channel],expected=baseline[frame*2+channel];
+            if(std::abs(actual-expected)>=1e-7f)
+                throw std::runtime_error("Render in Place mismatch channels="+std::to_string(channels)+
+                    " frame="+std::to_string(frame)+" channel="+std::to_string(channel)+
+                    " actual="+std::to_string(actual)+" baseline="+std::to_string(expected));
+        }
         CHECK(app.undo());settle_clip_edits(app);
         CHECK(app.snapshot().project.clips.front().id==faded.id);
         CHECK(app.redo());settle_clip_edits(app);
