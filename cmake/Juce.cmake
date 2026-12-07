@@ -456,8 +456,16 @@ endif()
 
 endif() # MRS_BUILD_LIVE
 
+if(MRS_ENABLE_PITCHNET AND BUILD_TESTING)
+  add_executable(mrs_pitch_net_tests tests/pitch_net_tests.cpp)
+  target_link_libraries(mrs_pitch_net_tests PRIVATE mrs_desktop)
+  add_test(NAME pitchnet_runtime COMMAND mrs_pitch_net_tests "${MRS_PITCHNET_MODEL_DIR}")
+  set_tests_properties(pitchnet_runtime PROPERTIES TIMEOUT 240)
+  mrs_deploy_pitchnet_runtime(mrs_pitch_net_tests)
+endif()
+
 if(MRS_ENABLE_PITCHNET)
-  foreach(mrs_pitch_runtime_target mrs_desktop_tests mrs_clip_response_tests mrs_ara_clip_tests mrs_ai_ara_tests)
+  foreach(mrs_pitch_runtime_target mrs_desktop_tests mrs_clip_response_tests mrs_ara_clip_tests mrs_ai_ara_tests mrs_pitch_net_tests)
     if(TARGET ${mrs_pitch_runtime_target})
       mrs_deploy_pitchnet_runtime(${mrs_pitch_runtime_target})
     endif()
