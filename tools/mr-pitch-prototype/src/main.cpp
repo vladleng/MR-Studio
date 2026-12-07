@@ -147,9 +147,12 @@ bool writeMonoWav(const juce::File& file,
         return false;
     }
 
-    juce::StringPairArray metadata;
-    std::unique_ptr<juce::AudioFormatWriter> writer(
-        wav.createWriterFor(std::move(stream), sampleRate, 1, 24, metadata, 0));
+    std::unique_ptr<juce::OutputStream> output = std::move(stream);
+    const auto options = juce::AudioFormatWriterOptions{}
+        .withSampleRate(static_cast<double>(sampleRate))
+        .withChannelLayout(juce::AudioChannelSet::mono())
+        .withBitsPerSample(24);
+    auto writer = wav.createWriterFor(output, options);
     if (!writer)
     {
         error = "Could not create 24-bit WAV writer";
