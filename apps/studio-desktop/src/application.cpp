@@ -3493,6 +3493,7 @@ std::shared_ptr<Application::PreparedClipRender> Application::prepare_clip_rende
         project_midi(&isolated,graph,mixer_ids,{});
         graph.monitoring=false;graph.live_midi.assign(mixer_ids.size(),false);
         graph.midi_monitor.assign(mixer_ids.size(),false);graph.input_monitoring.assign(mixer_ids.size(),false);
+        // Render into a neutral stereo pair, independent of the project's Master output mapping.
         graph.master_outputs={0,1};graph.master_gain=1.f;
         graph.voices=prepare_clip_voices(isolated,mixer_ids,2,true);
         constexpr std::uint32_t block=512;

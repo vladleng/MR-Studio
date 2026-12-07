@@ -31,6 +31,13 @@ template<class F> void eventually(F f) {
     }
     throw std::runtime_error("timed out");
 }
+void use_stereo_master_for_render_test(Application& app){
+    struct StereoMaster final:ICommand{
+        std::string_view name()const override{return "Test stereo master outputs";}
+        void apply(Project& project)const override{project.master_outputs={0,1};}
+    };
+    app.services().projects->execute(StereoMaster{});
+}
 void settle_clip_edits(Application& app){
     for(int i=0;i<24;++i){
         try{app.poll();}
@@ -68,6 +75,7 @@ void clip_render_plan() {
         Application app;app.import_wav(source);
         const auto original=app.snapshot().project.clips.front();
         app.set_clip_fades(original,32,64,FadeCurves{-20,30});
+        use_stereo_master_for_render_test(app);
         const auto faded=app.snapshot().project.clips.front();
         std::vector<float> baseline;
         CHECK(app.export_master(0,faded.length,{[&](std::span<const float> block){baseline.insert(baseline.end(),block.begin(),block.end());}}).completed);
@@ -389,6 +397,7 @@ void clip_render_stretch(){
     Directory dir;const auto source=dir.path/"stretched-mono.wav";wav_tone(source,1,44100,44100);
     Application app;app.import_wav(source);
     app.connect(std::make_unique<ManualDevice>(),{0,44100,128,{}, {0,1}});
+    use_stereo_master_for_render_test(app);
     const auto original=app.snapshot().project.clips.front();
     stretch::Parameters params;params.duration_ratio=1.25;params.semitones=3;params.cents=7;
     app.set_clip_stretch(original.id,params);
