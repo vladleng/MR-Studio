@@ -24,6 +24,18 @@
 namespace mrs::desktop {
 namespace {
 void require(bool ok, const char* message) { if (!ok) throw std::invalid_argument(message); }
+struct PitchSessionBinding {
+    std::shared_ptr<pitch::Session> session;
+    Connection observer;
+};
+PitchSessionBinding bind_pitch_session(const std::shared_ptr<IProjectStore>& projects) {
+    auto session=std::make_shared<pitch::Session>(projects->state().project);
+    const std::weak_ptr<pitch::Session> weak=session;
+    auto observer=projects->subscribe([weak](const ProjectState& state){
+        if(auto active=weak.lock())active->update(state.project);
+    });
+    return {std::move(session),std::move(observer)};
+}
 const char* record_fault_name(audio::RecordFault fault) noexcept {
     switch(fault) {
         case audio::RecordFault::none: return "none";
@@ -248,6 +260,9 @@ Application::~Application() {
     if (device_) device_->close();
     stop_wav_imports();
     stop_stretch();
+    pitch_project_changed_.disconnect();
+    if(pitch_session_)pitch_session_->close();
+    pitch_session_.reset();
     ++*ai_permission_revision_; // invalidate captured reads before worker shutdown
     if (ai_worker_) ai_worker_->shutdown(); // no audio callback waits for AI
     stop_reverb_loaders();
@@ -270,6 +285,7 @@ void Application::replace(persistence::ProjectDocument next) {
     // Build application models before releasing the old session.
     {std::vector<Id> tracks;for(const auto& t:next.project.tracks)if(t.kind!=TrackKind::midi)tracks.push_back(t.id);(void)audio::compile_midi_clips(next.project,tracks);(void)audio::compile_midi_events(next.project,tracks);}
     auto projects = std::make_shared<ProjectStore>(next.project);
+    auto pitchBinding = bind_pitch_session(projects);
     auto graphs = std::make_shared<processing::GraphStore>(next.graph);
     const auto ai_session = new_id();
     if(ai_worker_)ai_worker_->cancel_all();
@@ -289,6 +305,9 @@ void Application::replace(persistence::ProjectDocument next) {
     document_ = std::move(next);
     mixer_tracks_.clear(); applied_mix_revision_ = 0;
     services_ = {projects,transport}; graphs_ = std::move(graphs);
+    pitch_project_changed_ = std::move(pitchBinding.observer);
+    if(pitch_session_)pitch_session_->close();
+    pitch_session_ = std::move(pitchBinding.session);
     ai_session_ = ai_session;
     ++*ai_permission_revision_;
     ai_receipts_.clear();ai_operations_.clear();for(auto& preview:ai_previews_)if(preview->state_==ai::PreviewState::preview)preview->state_=ai::PreviewState::stale;ai_previews_.clear();
@@ -1501,6 +1520,7 @@ void Application::install_playback(Project candidate,
     validate_hardware(candidate,config);(void)mapped_click(click,config.outputs);
     auto head=engine_->state();require(!head.count_remaining,"End count-in before switching items");
     auto nextProjects=std::make_shared<ProjectStore>(candidate);
+    auto nextPitchBinding=bind_pitch_session(nextProjects);
     auto nextTransport=std::make_shared<audio::EngineTransport>(engine_,Timeline(candidate.time,candidate.sample_rate));
     auto nextMusical=std::make_unique<MusicalTimeline>(Services{nextProjects,nextTransport},[this]{require_not_recording();require(!engine_->state().count_remaining,"End count-in before navigating");});
     auto nextObserver=nextProjects->subscribe([this](const ProjectState&){if(ai_worker_)ai_worker_->cancel_all();});
@@ -1586,6 +1606,9 @@ void Application::install_playback(Project candidate,
     for(auto& [source,cached]:oldAssets){(void)source;*cached.cancel=true;}
     cancel_wav_import();if(ai_worker_)ai_worker_->cancel_all();
     ai_project_changed_=std::move(nextObserver);
+    pitch_project_changed_=std::move(nextPitchBinding.observer);
+    if(pitch_session_)pitch_session_->close();
+    pitch_session_=std::move(nextPitchBinding.session);
     ai_session_=std::move(nextSession);++*ai_permission_revision_;ai_receipts_.clear();ai_operations_.clear();ai_applied_operations_.clear();
     document_.project=std::move(candidate);document_.mixer.clear();
     armed_.reset();armed_tracks_.clear();owned_media_.clear();waveform_error_.clear();
@@ -1605,6 +1628,7 @@ void Application::poll_staged_playback(){
     auto& next=*staged_playback_;
     // Construct control-side services before retiring the outgoing render state.
     auto projects=std::make_shared<ProjectStore>(next.project);
+    auto pitchBinding=bind_pitch_session(projects);
     auto transport=std::make_shared<audio::EngineTransport>(engine_,Timeline(next.project.time,next.project.sample_rate));
     auto musical=std::make_unique<MusicalTimeline>(Services{projects,transport},[this]{require_not_recording();});
     auto observer=projects->subscribe([this](const ProjectState&){if(ai_worker_)ai_worker_->cancel_all();});
@@ -1614,6 +1638,9 @@ void Application::poll_staged_playback(){
     insert_runtime_=std::move(next.inserts);prepared_=std::move(next.prepared);click_settings_=next.click;
     performance_plan_=std::move(next.performance);performance_token_=next.token;
     services_={projects,transport};transport_=std::move(transport);musical_=std::move(musical);ai_project_changed_=std::move(observer);
+    pitch_project_changed_=std::move(pitchBinding.observer);
+    if(pitch_session_)pitch_session_->close();
+    pitch_session_=std::move(pitchBinding.session);
     playback_sources_=std::move(next.sources);playback_source_project_=next.project.id;
     document_.project=std::move(next.project);document_.mixer.clear();armed_.reset();armed_tracks_.clear();owned_media_.clear();
     applied_mix_revision_=projects->state().revision;staged_playback_.reset();

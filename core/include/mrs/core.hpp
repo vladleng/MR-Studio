@@ -22,7 +22,7 @@ inline constexpr Tick ppq = 960;
 inline constexpr std::size_t max_project_midi_notes = 32768;
 inline constexpr Tick max_tick = 1'000'000'000'000;
 inline constexpr Sample max_sample = 4'503'599'627'370'496;
-inline constexpr std::uint32_t schema_version = 43;
+inline constexpr std::uint32_t schema_version = 44;
 struct Id {
     std::string value;
     bool operator==(const Id&) const = default;
@@ -303,6 +303,27 @@ inline float audio_fade_gain(Sample relative,Sample length,Sample fade_in,Sample
     };
     return ramp(relative,fade_in,curves.in)*ramp(length-1-relative,fade_out,curves.out);
 }
+// MR Pitch edits use absolute source coordinates in project-rate samples.
+// Cache identity includes the source content and the analysis recipe, not its path.
+struct PitchAnalysisKey {
+    std::string source_sha256, recipe;
+    std::uint32_t sample_rate{};
+    Sample source_frames{};
+    bool operator==(const PitchAnalysisKey&) const = default;
+};
+struct PitchNoteEdit {
+    Sample begin{}, end{}; // original, untrimmed source range [begin,end)
+    double original_pitch{}, semitones{};
+    bool operator==(const PitchNoteEdit&) const = default;
+};
+inline constexpr std::size_t max_pitch_notes_per_clip = 32768;
+inline constexpr std::size_t max_project_pitch_notes = 100000;
+struct PitchInstance {
+    PitchAnalysisKey analysis;
+    std::vector<PitchNoteEdit> edits;
+    bool bypass{};
+    bool operator==(const PitchInstance&) const = default;
+};
 struct Clip {
     Id id;
     Id track;
@@ -317,6 +338,7 @@ struct Clip {
     std::optional<ClipStretch> stretch{};
     bool muted{};
     FadeCurves fade_curves{};
+    std::optional<PitchInstance> pitch{};
     bool operator==(const Clip&) const = default;
 };
 struct Marker {

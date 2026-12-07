@@ -35,7 +35,7 @@ endif()
 add_library(mrs_core STATIC
   core/src/ace_midi_protocol.cpp core/src/drum_maps.cpp
   core/src/model.cpp core/src/rig.cpp core/src/timeline.cpp core/src/transport.cpp
-  core/src/project_store.cpp core/src/separation.cpp core/src/sha256.cpp core/src/serialization.cpp core/src/fixtures.cpp core/src/musical.cpp core/src/arrangement.cpp core/src/midi_clips.cpp core/src/midi_import.cpp core/src/stretch.cpp core/src/audio_to_midi.cpp)
+  core/src/project_store.cpp core/src/pitch.cpp core/src/separation.cpp core/src/sha256.cpp core/src/serialization.cpp core/src/fixtures.cpp core/src/musical.cpp core/src/arrangement.cpp core/src/midi_clips.cpp core/src/midi_import.cpp core/src/stretch.cpp core/src/audio_to_midi.cpp)
 target_include_directories(mrs_core PUBLIC core/include)
 target_compile_features(mrs_core PUBLIC cxx_std_20)
 set_target_properties(mrs_core PROPERTIES CXX_EXTENSIONS OFF)
@@ -68,7 +68,7 @@ if(BUILD_TESTING)
   add_test(NAME core_ace_midi_protocol COMMAND mrs_ace_midi_protocol_tests)
   add_executable(mrs_core_tests tests/core_tests.cpp)
   target_link_libraries(mrs_core_tests PRIVATE mrs_core)
-  foreach(suite remove_tracks track_folders model timeline transport commands serialization integration buses sends hardware inputs inserts)
+  foreach(suite remove_tracks track_folders model timeline transport commands serialization integration buses sends hardware inputs inserts pitch)
     add_test(NAME core_${suite} COMMAND mrs_core_tests ${suite})
   endforeach()
   add_test(NAME core_acceptance COMMAND mrs_core_check)

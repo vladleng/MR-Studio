@@ -1,11 +1,14 @@
 #include "legacy_midi_snapshot.hpp"
 #include <mrs/core.hpp>
 #include <mrs/arrangement.hpp>
+#include <mrs/pitch.hpp>
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -27,6 +30,123 @@ template<class F> void invalid_project(F edit) {
     rejects([&] { project.validate(); });
 }
 
+
+void pitch_model(){
+    using namespace mrs;
+    using namespace mrs::pitch;
+    Project p;p.id=new_id();
+    Track lead{new_id(),"Lead",TrackKind::audio,{}},back{new_id(),"Back",TrackKind::audio,{}};
+    p.tracks={lead,back};
+    Clip first{new_id(),lead.id,"Vocal",100,1000,100,"Audio/voice.wav"};
+    Clip second=first;second.id=new_id();second.start=2000;
+    Clip third=second;third.id=new_id();third.track=back.id;
+    p.clips={first,second,third};
+    const auto legacy=serialize(p);
+    CHECK(legacy.starts_with("MRS_CORE_SNAPSHOT 32\n")&&deserialize(legacy)==p);
+    PitchAnalysisKey key{std::string(64,'a'),std::string(64,'b'),48000,2000};
+    PitchInstance instance{key,{{100,500,60.25,1.0},{600,1000,64,-0.5}},false};
+    ProjectStore store(p);
+    store.execute(SetInstance{first,instance});
+    store.execute(SetInstance{second,instance});
+    store.execute(SetInstance{third,instance});
+    const auto prepared=store.state().project;
+    Session session(prepared);const auto views=session.instances(lead.id);
+    CHECK(views.size()==3&&views[0].editable&&views[1].editable&&!views[2].editable);
+    CHECK(views[0].source_begin==100&&views[0].source_end==1100);
+    CHECK(session.find(first.id)->pitch==instance);
+    AnalysisCache cache;
+    Analysis analysis{key,{{100,500,60.25},{600,1000,64}},{{100,261.6f,.95f},{600,329.6f,.9f}}};
+    const auto shared=cache.publish(analysis);
+    CHECK(cache.publish(analysis)==shared&&cache.find(key)==shared);
+    std::vector<std::shared_ptr<const Analysis>> concurrent(8);
+    std::vector<std::thread> publishers;
+    for(std::size_t i=0;i<concurrent.size();++i)
+        publishers.emplace_back([&,i]{concurrent[i]=cache.publish(analysis);});
+    for(auto& publisher:publishers)publisher.join();
+    for(const auto& result:concurrent)CHECK(result==shared);
+    auto conflicting=analysis;conflicting.notes[0].midi_pitch=61;
+    rejects([&]{cache.publish(conflicting);});
+    auto other_key=key;other_key.recipe=std::string(64,'c');
+    CHECK(!cache.find(other_key));
+    auto other_source=key;other_source.source_sha256=std::string(64,'d');
+    CHECK(!cache.find(other_source));
+    cache.clear();CHECK(!cache.find(key)&&shared->notes.size()==2);
+    auto changed=instance;changed.edits[0].semitones=2;
+    store.execute(SetInstance{*session.find(first.id),changed});
+    CHECK(store.state().project->clips[1].pitch==instance&&session.find(first.id)->pitch==instance);
+    const auto edited=store.state().project;
+    rejects([&]{store.execute(SetInstance{*session.find(first.id),instance});});
+    CHECK(store.state().project==edited);
+    CHECK(store.undo()&&*store.state().project==*prepared);
+    CHECK(store.redo()&&*store.state().project==*edited);
+    store.execute(MoveAudioClip{first.id,back.id,300});
+    CHECK(store.state().project->clips[0].pitch==changed);
+    store.execute(TrimAudioClip{first.id,500,1000,2000});
+    CHECK(store.state().project->clips[0].pitch==changed);
+    CHECK(Session(store.state().project).instances(back.id).size()==3);
+    const auto right=new_id();
+    store.execute(SplitAudioClip{first.id,750,right});
+    const auto split=store.state().project;
+    CHECK(split->clips[0].pitch==changed&&split->clips[1].pitch==changed);
+    auto right_edit=changed;right_edit.edits[1].semitones=3;
+    store.execute(SetInstance{split->clips[1],right_edit});
+    CHECK(store.state().project->clips[0].pitch==changed);
+    auto copy=store.state().project->clips[1];copy.id=new_id();copy.start=4000;
+    store.execute(ImportAudio{{},{copy}});
+    CHECK(store.state().project->clips.back().pitch==right_edit);
+    store.execute(RemoveAudioClip{right});
+    CHECK(!Session(store.state().project).find(right));
+    CHECK(store.undo()&&Session(store.state().project).find(right));
+    const auto saved=*store.state().project;
+    const auto bytes=serialize(saved);
+    CHECK(bytes.starts_with("MRS_CORE_SNAPSHOT 44\n")&&deserialize(bytes)==saved);
+    auto malformed=saved;malformed.clips[0].pitch->edits[0].end=3000;
+    rejects([&]{malformed.validate();});
+    malformed=saved;malformed.clips[0].pitch->analysis.source_sha256="bad";
+    rejects([&]{malformed.validate();});
+    malformed=saved;malformed.clips[0].pitch->edits[0].semitones=std::numeric_limits<double>::quiet_NaN();
+    rejects([&]{malformed.validate();});
+    store.execute(SetInstance{store.state().project->clips[0],std::nullopt});
+    CHECK(!store.state().project->clips[0].pitch&&store.undo());
+
+    Session lifecycle(prepared);
+    const auto lifecycle_cache=lifecycle.cache();
+    const auto lifecycle_token=lifecycle.stop_token();
+    const auto held_clip=lifecycle.find(first.id);
+    auto updated=std::make_shared<Project>(*prepared);
+    updated->clips.front().start+=10;
+    lifecycle.update(updated);
+    CHECK(held_clip&&held_clip->start==100&&lifecycle.find(first.id)->start==110&&lifecycle.cache()==lifecycle_cache);
+    auto foreign=std::make_shared<Project>(*updated);foreign->id=new_id();
+    rejects([&]{lifecycle.update(foreign);});
+    lifecycle.close();
+    CHECK(lifecycle.closed()&&!lifecycle.find(first.id)&&lifecycle_cache->closed());
+    CHECK(lifecycle_token.stop_requested()&&held_clip&&held_clip->start==100);
+    CHECK(!lifecycle_cache->find(key));
+    rejects([&]{lifecycle_cache->publish(analysis);});
+    CHECK(shared->notes.size()==2);
+
+    const auto legacy_freeze=[](TrackKind kind,FreezeMode mode,bool audio){
+        Project source;source.id=new_id();
+        NativeInsert insert;insert.id=new_id();
+        if(kind==TrackKind::instrument){insert.kind=InsertKind::vst3;insert.plugin_path="test.vst3";insert.class_id=std::string(32,'A');insert.component_state={std::byte{0x11}};}
+        Track track{new_id(),"Legacy",kind,{}};track.inserts={insert};source.tracks.push_back(track);
+        Clip original;original.id=new_id();original.track=track.id;original.name="Original";
+        if(audio){original.start=0;original.length=4800;original.source="Audio/original.wav";}
+        else original.midi=MidiClip{0,ppq,0,{}};
+        source.clips.push_back(original);source.validate();
+        Clip rendered{new_id(),track.id,"Freeze",0,4800,0,"Audio/freeze.wav"};
+        ProjectStore legacy(source);
+        legacy.execute(FreezeInstrument{rendered,{insert},mode});
+        return *legacy.state().project;
+    };
+    const auto schema41=legacy_freeze(TrackKind::instrument,FreezeMode::instrument_only,false);
+    const auto schema42=legacy_freeze(TrackKind::instrument,FreezeMode::with_inserts,false);
+    const auto schema43=legacy_freeze(TrackKind::audio,FreezeMode::with_inserts,true);
+    CHECK(serialize(schema41).starts_with("MRS_CORE_SNAPSHOT 41\n")&&deserialize(serialize(schema41))==schema41);
+    CHECK(serialize(schema42).starts_with("MRS_CORE_SNAPSHOT 42\n")&&deserialize(serialize(schema42))==schema42);
+    CHECK(serialize(schema43).starts_with("MRS_CORE_SNAPSHOT 43\n")&&deserialize(serialize(schema43))==schema43);
+}
 
 void marker_colors(){
     auto p=mrs::demo_project();p.markers.front().color=0xAD5677;CHECK(mrs::deserialize(mrs::serialize(p))==p);
@@ -633,6 +753,7 @@ int main(int argc, char** argv) {
         if (suite == "inserts") inserts(); else if (suite == "inputs") inputs(); else if (suite == "hardware") hardware(); else if (suite == "sends") sends();
         else if (suite == "buses") buses();
         else if (suite == "track_folders") track_folders();
+        else if (suite == "pitch") pitch_model();
         else if (suite == "model") model();
         else if (suite == "timeline") timeline();
         else if (suite == "transport") transport();
