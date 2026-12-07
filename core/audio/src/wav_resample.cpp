@@ -190,7 +190,7 @@ public:
         out_.flush();out_.close();if(!out_)throw std::runtime_error("Cannot finalize export WAV");
         stats_.completed=true;stats_.frames=written_;return stats_;
     }
-}
+};
 }
 namespace {
 WavExportResult export_file(const std::filesystem::path& requested,std::uint32_t source_rate,
