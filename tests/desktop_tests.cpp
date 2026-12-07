@@ -413,9 +413,16 @@ void clip_render_stretch(){
     settle();
     const auto stretched=app.snapshot().project.clips.front();
     CHECK(stretched.length>original.length&&stretched.stretch.has_value());
+    // Render in Place deliberately excludes Master processing. Build a neutral
+    // reference, then restore a non-unity Master gain before rendering so this
+    // comparison verifies that the clip render does not bake the Master graph.
+    const auto masterGraph=app.graphs()->state().graph;
+    processing::GraphState neutralMaster;neutralMaster.id=new_id();neutralMaster.patch_name="Neutral reference";
+    app.graphs()->replace(std::move(neutralMaster));
     std::vector<float> baseline;
     CHECK(app.export_master(0,stretched.length,{[&](std::span<const float> block){baseline.insert(baseline.end(),block.begin(),block.end());}}).completed);
     settle();
+    app.graphs()->replace(*masterGraph);
     const std::array<Id,1> selected{stretched.id};
     auto plan=app.prepare_clip_render(selected);
     CHECK(plan->channels()==1&&plan->render().completed);
