@@ -946,6 +946,54 @@ void Desktop::startFreeze(mrs::Id target,mrs::FreezeMode mode,mrs::OfflineRender
     };
     (new Render(*this,std::move(plan),mode))->launchThread();
 }
+void Desktop::startRenderInPlace(std::vector<mrs::Id> clips){
+    if(app.export_active()||clips.empty())return;
+    std::shared_ptr<mrs::desktop::Application::PreparedClipRender> plan;
+    try{plan=app.prepare_clip_render(clips,mrs::OfflineRenderSpeed::fast);}
+    catch(const std::exception& e){message=label(e.what());repaint();return;}
+    struct Render final:public StudioFreezeProgressWindow {
+        juce::Component::SafePointer<Desktop> owner;
+        std::shared_ptr<mrs::desktop::Application::PreparedClipRender> plan;
+        std::string error;
+        bool completed{};
+        Render(Desktop& desktop,std::shared_ptr<mrs::desktop::Application::PreparedClipRender> shared)
+            :StudioFreezeProgressWindow(desktop,"Render in Place"),owner(&desktop),plan(std::move(shared)){
+            setStatusMessage("Rendering selected audio clips...");
+        }
+        void run()override{
+            try{
+                mrs::audio::WavExportCallbacks callbacks;
+                callbacks.continue_render=[this](const auto& progress){
+                    const auto total=juce::jmax<mrs::Sample>(1,progress.total);
+                    setProgress(juce::jlimit(0.0,1.0,
+                        static_cast<double>(progress.processed)/static_cast<double>(total)));
+                    return !threadShouldExit();
+                };
+                completed=plan->render(callbacks).completed&&!threadShouldExit();
+            }catch(const std::exception& e){error=e.what();}
+        }
+        void threadComplete(bool userPressedCancel)override{
+            bool ok=completed&&!userPressedCancel&&error.empty();
+            if(owner){
+                std::string failure=error;
+                try{owner->app.finish_clip_render(plan,ok);}
+                catch(const std::exception& e){failure=e.what();ok=false;}
+                if(!failure.empty()){owner->message=label(failure);owner->repaint();}
+                else if(ok){
+                    const auto rendered=plan->rendered_clip();
+                    owner->refresh(true);
+                    owner->selectedClip=rendered;
+                    owner->selectedClips.clear();
+                    owner->selectedClips.insert(rendered.value);
+                    owner->message="Render in Place complete";
+                    owner->repaint();
+                }else{owner->message="Render in Place cancelled";owner->repaint();}
+            }
+            delete this;
+        }
+    };
+    (new Render(*this,std::move(plan)))->launchThread();
+}
 void Desktop::freezeSelection(){
     if(app.export_active())return;
     const auto p=project();
@@ -2929,6 +2977,18 @@ void Arrangement::clipMenu(mrs::Id id,juce::Point<int> point){
 #ifdef MRS_HAS_ARA
     if(!c->midi)owner.addAraMenus(menu,id);
 #endif
+    if(!owner.standaloneLive&&owner.app.workspace()!=mrs::desktop::Workspace::live){
+        const auto renderTrack=std::find_if(p->tracks.begin(),p->tracks.end(),[&](const auto& track){return track.id==c->track;});
+        const bool sameAudioTrack=!c->midi&&std::all_of(ids.begin(),ids.end(),[&](const auto& selectedId){
+            const auto selected=std::find_if(p->clips.begin(),p->clips.end(),[&](const auto& clip){return clip.id==selectedId;});
+            return selected!=p->clips.end()&&!selected->midi&&selected->track==c->track;
+        });
+        const bool canRender=enabled&&!owner.app.export_active()&&
+            owner.displayState().playback!=mrs::PlaybackState::playing&&sameAudioTrack&&
+            renderTrack!=p->tracks.end()&&renderTrack->kind==mrs::TrackKind::audio&&
+            !renderTrack->input_monitor&&!p->freeze_for(c->track)&&p->ara_bindings.empty();
+        menu.addItem(24,ids.size()>1?"Render selected clips in place":"Render in Place",canRender);
+    }
     if(!c->midi)menu.addItem(20,"Time / Pitch...",enabled&&owner.displayState().playback!=mrs::PlaybackState::playing);
 #if defined(MRS_SEPARATION_UI)
     if(!c->midi&&!owner.standaloneLive){menu.addItem(21,"Separate into Stems...",enabled);menu.addItem(22,"Separation results...",enabled);}
@@ -2942,6 +3002,7 @@ void Arrangement::clipMenu(mrs::Id id,juce::Point<int> point){
 #ifdef MRS_HAS_ARA
         if(result>=300){safe->owner.araChoice(id,result);return;}
 #endif
+        if(result==24){safe->owner.startRenderInPlace(ids);return;}
         if(result==20){safe->owner.editClipStretch(id);return;}
 #if defined(MRS_SEPARATION_UI)
         if(result==21||result==22){showSeparation(safe->owner,id);return;}

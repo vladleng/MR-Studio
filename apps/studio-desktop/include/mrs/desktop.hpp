@@ -10,6 +10,7 @@
 #include <fstream>
 #include <set>
 #include <mrs/arrangement.hpp>
+#include <mrs/clip_render_plan.hpp>
 #include <mrs/midi_clips.hpp>
 #include <mrs/waveform.hpp>
 #include <mrs/stretch_cache.hpp>
@@ -132,6 +133,25 @@ public:
     std::shared_ptr<PreparedMasterExport> prepare_stem_export(Sample begin,Sample end,std::span<const Id> tracks,
         OfflineRenderSpeed=OfflineRenderSpeed::fast);
     void finish_master_export(const std::shared_ptr<PreparedMasterExport>&);
+    // Render selected audio clips into a permanent project WAV without track or master processing.
+    class PreparedClipRender {
+    public:
+        ~PreparedClipRender();
+        audio::WavExportResult render(const audio::WavExportCallbacks& = {});
+        Id rendered_clip()const noexcept{return rendered_;}
+        std::uint32_t channels()const noexcept{return channels_;}
+    private:
+        friend class Application;
+        std::shared_ptr<PreparedMasterExport> offline_;
+        ClipRenderSelection selection_;
+        std::shared_ptr<const Project> project_;
+        std::filesystem::path directory_,file_;
+        Id rendered_;
+        std::uint32_t channels_{2};
+        bool completed_{},keep_file_{};
+    };
+    std::shared_ptr<PreparedClipRender> prepare_clip_render(std::span<const Id>,OfflineRenderSpeed=OfflineRenderSpeed::fast);
+    void finish_clip_render(const std::shared_ptr<PreparedClipRender>&,bool publish);
     bool export_active()const noexcept{return static_cast<bool>(active_export_)||static_cast<bool>(active_freeze_batch_);}
     class PreparedInstrumentFreeze {
     public:
@@ -701,6 +721,7 @@ private:
     // Unsaved projects render into private temp folders; keep them available
     // for Undo and the next Save As, then reclaim when the document closes.
     std::vector<std::shared_ptr<PreparedInstrumentFreeze>> temporary_freezes_;
+    std::vector<std::shared_ptr<PreparedClipRender>> temporary_clip_renders_;
     void commit_freeze_change(const Project&,const ICommand*,std::optional<bool> history={});
     void commit_freeze_batch(std::span<const FreezeInstrument>);
     bool export_restart_device_{};

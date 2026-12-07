@@ -1,13 +1,16 @@
 #include <mrs/desktop.hpp>
+#include <mrs/clip_render_plan.hpp>
 #include <mrs/offline_device.hpp>
 #include <mrs/ahead_renderer.hpp>
 #include <mrs/wav_resample.hpp>
 #include "audio_state_test_access.hpp"
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <thread>
 #include <fstream>
 #include <iostream>
+#include <numbers>
 #include <stdexcept>
 namespace {
 using namespace mrs; using namespace mrs::desktop;
@@ -19,6 +22,8 @@ struct Directory {
     Directory() { std::filesystem::create_directory(path); }
     ~Directory() { std::error_code error; std::filesystem::remove_all(path,error); }
 };
+void wav(const std::filesystem::path&,std::uint16_t,std::uint32_t);
+void wav_tone(const std::filesystem::path&,std::uint16_t,std::uint32_t,std::uint32_t);
 template<class F> void eventually(F f) {
     auto end = std::chrono::steady_clock::now()+std::chrono::seconds(2);
     while (std::chrono::steady_clock::now()<end) {
@@ -26,6 +31,171 @@ template<class F> void eventually(F f) {
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
     throw std::runtime_error("timed out");
+}
+void settle_clip_edits(Application& app){
+    for(int i=0;i<24;++i){
+        try{app.poll();}
+        catch(const std::runtime_error& e){if(std::string(e.what())!="audio state busy; poll again")throw;}
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+}
+void clip_render_plan() {
+    Project project;
+    project.id=new_id();project.title="Clip render";
+    const auto track=new_id(),other=new_id(),first=new_id(),second=new_id(),neighbor=new_id();
+    project.tracks.push_back(Track{track,"Audio",TrackKind::audio,{}});
+    project.tracks.push_back(Track{other,"Other",TrackKind::audio,{}});
+    Clip a{first,track,"A",100,80,7,"a.wav"};
+    a.fade_in=8;a.fade_out=12;a.fade_curves={-20,30};a.color=0x1166AAu;
+    Clip b{second,track,"B",200,60,3,"b.wav"};
+    Clip c{neighbor,track,"Neighbor",260,40,0,"c.wav"};
+    Clip d{new_id(),other,"Other",120,50,0,"other.wav"};
+    project.clips={a,b,c,d};
+    project.validate();
+    {
+        Directory dir;const auto path=dir.path/"native-mono.wav";
+        const auto source=[](const audio::OfflineRenderCallbacks& callbacks){
+            const std::array<float,8> block{.25f,.25f,-.5f,-.5f,.125f,.125f,0.f,0.f};
+            callbacks.write_stereo(block);return audio::OfflineRenderResult{true,4,.5f};
+        };
+        const auto result=audio::export_native_float_wav(path,48000,4,source,{},1);
+        const auto info=audio::inspect_wav(path);const auto data=audio::load_wav(path);
+        CHECK(result.completed&&result.frames==4&&info.channels==1&&info.sample_rate==48000&&info.bits==32&&info.format==3);
+        CHECK(data.channels==1&&data.samples==std::vector<float>({.25f,-.5f,.125f,0.f}));
+        rejects([&]{(void)audio::export_native_float_wav(dir.path/"bad.wav",48000,4,source,{},3);});
+    }
+    const std::array<std::uint16_t,2> channel_counts{1,2};
+    for(const auto channels:channel_counts){
+        Directory dir;const auto source=dir.path/"source.wav";wav(source,channels,48000);
+        Application app;app.import_wav(source);
+        const auto original=app.snapshot().project.clips.front();
+        app.set_clip_fades(original,32,64,FadeCurves{-20,30});
+        const auto faded=app.snapshot().project.clips.front();
+        settle_clip_edits(app);
+        const std::array<Id,1> selected{faded.id};auto plan=app.prepare_clip_render(selected);
+        CHECK(plan->channels()==channels&&plan->render().completed);
+        app.finish_clip_render(plan,true);settle_clip_edits(app);
+        const auto rendered=app.snapshot().project.clips.front();
+        CHECK(app.snapshot().project.clips.size()==1&&rendered.id==plan->rendered_clip());
+        CHECK(rendered.track==faded.track&&rendered.start==faded.start&&rendered.length==faded.length);
+        CHECK(rendered.fade_in==0&&rendered.fade_out==0&&rendered.fade_curves==FadeCurves{}&&!rendered.stretch);
+        const auto file=std::filesystem::path(rendered.source);
+        const auto info=audio::inspect_wav(file);const auto data=audio::load_wav(file);
+        CHECK(info.channels==channels&&info.sample_rate==48000&&info.frame_count==faded.length&&info.bits==32&&info.format==3);
+        const auto raw=audio::load_wav(source);
+        CHECK(data.channels==channels&&data.samples.size()==raw.samples.size());
+        const auto middle=static_cast<std::size_t>(data.frames()/2);
+        const auto last=(static_cast<std::size_t>(data.frames())-1)*channels;
+        for(std::size_t channel=0;channel<channels;++channel){
+            CHECK(std::abs(data.samples[channel])<std::abs(raw.samples[channel]));
+            CHECK(std::abs(data.samples[last+channel])<std::abs(raw.samples[last+channel]));
+            CHECK(std::abs(data.samples[middle*channels+channel]-raw.samples[middle*channels+channel])<1e-7f);
+        }
+        const auto renderedSamples=data.samples;
+        CHECK(app.undo());settle_clip_edits(app);
+        CHECK(app.snapshot().project.clips.front().id==faded.id);
+        CHECK(app.redo());settle_clip_edits(app);
+        CHECK(app.snapshot().project.clips.front().id==rendered.id);
+        const auto projectFile=dir.path/"Rendered.mrsproject";
+        app.save_project(projectFile);app.open_project(projectFile);
+        // Saved project media references are relative to the project root.
+        const auto reopenedSource=app.snapshot().project.clips.front().source;
+        auto reopenedPath=std::filesystem::path(std::u8string(reopenedSource.begin(),reopenedSource.end()));
+        if(reopenedPath.is_relative())reopenedPath=projectFile.parent_path()/reopenedPath;
+        CHECK(std::filesystem::exists(reopenedPath));
+        const auto reopened=audio::load_wav(reopenedPath);
+        CHECK(reopened.samples==renderedSamples);
+    }
+    {
+        Directory dir;const auto source=dir.path/"group.wav";wav(source,2,48000);
+        Application app;app.import_wav(source);
+        const auto original=app.snapshot().project.clips.front();
+        const auto second_clip_id=app.duplicate_clip(original.id);
+        app.move_clip(second_clip_id,original.track,original.length+128);
+        auto mix=Track::Mix{};mix.gain=.25f;app.set_track_mix(original.track,mix);app.set_master_gain(.25f);
+        settle_clip_edits(app);
+        const auto raw=audio::load_wav(source);
+        const std::array<Id,2> selected{original.id,second_clip_id};
+        auto plan=app.prepare_clip_render(selected);
+        CHECK(plan->channels()==2&&plan->render().completed);
+        app.finish_clip_render(plan,true);settle_clip_edits(app);
+        const auto rendered_project=app.snapshot().project;
+        CHECK(rendered_project.clips.size()==1&&rendered_project.tracks.size()==1);
+        const auto merged=rendered_project.clips.front();
+        CHECK(merged.track==original.track&&merged.start==original.start&&merged.length==2*original.length+128);
+        CHECK(rendered_project.tracks.front().mix.gain==.25f&&rendered_project.master_gain==.25f);
+        const auto data=audio::load_wav(merged.source);
+        CHECK(data.channels==2&&data.frames()==merged.length&&data.samples.size()==static_cast<std::size_t>(merged.length)*2);
+        for(std::size_t frame=0;frame<static_cast<std::size_t>(merged.length);++frame)for(std::size_t channel=0;channel<2;++channel){
+            float expected{};
+            if(frame<static_cast<std::size_t>(original.length))expected=raw.samples[frame*2+channel];
+            else if(frame>=static_cast<std::size_t>(original.length)+128)
+                expected=raw.samples[(frame-static_cast<std::size_t>(original.length)-128)*2+channel];
+            CHECK(std::abs(data.samples[frame*2+channel]-expected)<1e-7f);
+        }
+        CHECK(app.undo());settle_clip_edits(app);CHECK(app.snapshot().project.clips.size()==2);
+        CHECK(app.redo());settle_clip_edits(app);CHECK(app.snapshot().project.clips.size()==1);
+    }
+    {
+        Directory dir;const auto source=dir.path/"cancel.wav";wav(source,2,48000);
+        Application app;app.import_wav(source);
+        const auto before=app.snapshot().project;
+        const std::array<Id,1> selected{before.clips.front().id};
+        auto cancelled=app.prepare_clip_render(selected);
+        audio::WavExportCallbacks stop;stop.continue_render=[](const auto&){return false;};
+        CHECK(!cancelled->render(stop).completed);
+        app.finish_clip_render(cancelled,false);settle_clip_edits(app);
+        CHECK(app.snapshot().project==before&&!app.export_active()&&app.audio_running());
+        auto failed=app.prepare_clip_render(selected);
+        audio::WavExportCallbacks failure;failure.continue_render=[](const auto&)->bool{throw std::runtime_error("render fixture failure");};
+        bool threw{};try{(void)failed->render(failure);}catch(const std::exception&){threw=true;}
+        CHECK(threw);
+        app.finish_clip_render(failed,false);settle_clip_edits(app);
+        CHECK(app.snapshot().project==before&&!app.export_active()&&app.audio_running());
+        CHECK(std::filesystem::exists(source));
+    }
+    const auto selection=plan_clip_render(project,{second,first});
+    CHECK(selection.track==track&&selection.begin==100&&selection.end==260);
+    CHECK(selection.clips==std::vector<Clip>({a,b}));
+    CHECK(plan_clip_render(project,{first}).end==180);
+    rejects([&]{plan_clip_render(project,{});});
+    rejects([&]{plan_clip_render(project,{first,first});});
+    rejects([&]{plan_clip_render(project,{new_id()});});
+    rejects([&]{plan_clip_render(project,{first,d.id});});
+    auto overlapping=project;
+    overlapping.clips[2].start=190;
+    rejects([&]{plan_clip_render(overlapping,{first,second});});
+    auto ara=project;
+    AraBinding binding;binding.source=a.source;ara.ara_bindings.push_back(binding);
+    rejects([&]{plan_clip_render(ara,{first});});
+    {
+        auto muted=project;muted.clips[0].muted=true;
+        const auto mutedSelection=plan_clip_render(muted,{first});
+        ProjectStore mutedStore(muted);
+        mutedStore.execute(CommitClipRender{mutedSelection,new_id(),"muted-render.wav"});
+        CHECK(mutedStore.state().project->clips.back().muted);
+    }
+    const auto rendered=new_id();
+    const CommitClipRender command{selection,rendered,"rendered.wav"};
+    ProjectStore store(project);
+    store.execute(command);
+    const auto result=*store.state().project;
+    CHECK(result.tracks==project.tracks&&result.clips.size()==3);
+    CHECK(result.clips[0]==c&&result.clips[1]==d);
+    const auto& clip=result.clips.back();
+    CHECK(clip.id==rendered&&clip.track==track&&clip.start==100&&clip.length==160);
+    CHECK(clip.source=="rendered.wav"&&clip.source_offset==0&&clip.color==a.color);
+    CHECK(clip.fade_in==0&&clip.fade_out==0&&clip.fade_curves==FadeCurves{}&&!clip.stretch&&!clip.muted);
+    CHECK(store.undo()&&*store.state().project==project);
+    CHECK(store.redo()&&*store.state().project==result);
+    auto stale=project;stale.clips[0].fade_in=9;
+    ProjectStore changed(stale);
+    const auto revision=changed.state().revision;
+    rejects([&]{changed.execute(command);});
+    CHECK(changed.state().revision==revision&&*changed.state().project==stale);
+    ProjectStore invalid(project);
+    rejects([&]{invalid.execute(CommitClipRender{selection,rendered,a.source});});
+    CHECK(*invalid.state().project==project);
 }
 void drum_maps() {
     Application app;
@@ -191,6 +361,19 @@ void wav(const std::filesystem::path& path, std::uint16_t channels = 2,std::uint
     f.write("RIFF",4); u32(36+4000); f.write("WAVEfmt ",8); u32(16); u16(1); u16(channels); u32(rate); u32(rate*channels*2); u16(static_cast<std::uint16_t>(channels*2)); u16(16);
     f.write("data",4); u32(4000); for (int i = 0; i < 2000; ++i) u16(4000);
 }
+void wav_tone(const std::filesystem::path& path,std::uint16_t channels,std::uint32_t rate,std::uint32_t frames){
+    std::ofstream f(path,std::ios::binary);
+    const auto bytes=frames*channels*2;
+    const auto u16=[&](std::uint16_t value){for(int i=0;i<2;++i)f.put(static_cast<char>((value>>(8*i))&255));};
+    const auto u32=[&](std::uint32_t value){for(int i=0;i<4;++i)f.put(static_cast<char>((value>>(8*i))&255));};
+    f.write("RIFF",4);u32(36+bytes);f.write("WAVEfmt ",8);u32(16);u16(1);u16(channels);
+    u32(rate);u32(rate*channels*2);u16(static_cast<std::uint16_t>(channels*2));u16(16);
+    f.write("data",4);u32(bytes);
+    for(std::uint32_t frame=0;frame<frames;++frame){
+        const auto value=static_cast<std::int16_t>(std::lround(12000.0*std::sin(2.0*std::numbers::pi*220.0*frame/rate)));
+        for(std::uint16_t channel=0;channel<channels;++channel)u16(static_cast<std::uint16_t>(value));
+    }
+}
 class ManualDevice final : public audio::IAudioDevice {
 public:
     std::vector<audio::DeviceInfo> enumerate() override { if (phase_ != audio::DevicePhase::closed) throw std::runtime_error("driver cannot enumerate an open stream"); return {{0,"Manual render test",{"Mic","Line","DI","Aux"},{"L","R","Cue 1","Cue 2"},32,2048,128,-1}}; }
@@ -207,6 +390,53 @@ private:
     audio::DevicePhase phase_{audio::DevicePhase::closed};
     bool fail_stop_{};
 };
+void clip_render_stretch(){
+    Directory dir;const auto source=dir.path/"stretched-mono.wav";wav_tone(source,1,44100,44100);
+    Application app;app.import_wav(source);
+    app.connect(std::make_unique<ManualDevice>(),{0,44100,128,{}, {0,1}});
+    const auto original=app.snapshot().project.clips.front();
+    stretch::Parameters params;params.duration_ratio=1.25;params.semitones=3;params.cents=7;
+    app.set_clip_stretch(original.id,params);
+    const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(15);
+    while(app.stretch_status().message!="Time / pitch ready"&&std::chrono::steady_clock::now()<deadline){
+        try{app.poll();}
+        catch(const std::runtime_error& e){if(std::string(e.what())!="audio state busy; poll again")throw;}
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    CHECK(!app.stretch_status().busy&&app.stretch_status().message=="Time / pitch ready");
+    const auto settle=[&]{
+        std::array<float,256> output{};
+        for(int i=0;i<24;++i){
+            app.engine()->process(nullptr,output.data(),128);
+            try{app.poll();}
+            catch(const std::runtime_error& e){if(std::string(e.what())!="audio state busy; poll again")throw;}
+        }
+    };
+    settle();
+    const auto stretched=app.snapshot().project.clips.front();
+    CHECK(stretched.length>original.length&&stretched.stretch.has_value());
+    // Render in Place deliberately excludes Master processing. Build a neutral
+    // reference, then restore a non-unity Master gain before rendering so this
+    // comparison verifies that the clip render does not bake the Master graph.
+    const auto masterGraph=app.graphs()->state().graph;
+    processing::GraphState neutralMaster;neutralMaster.id=new_id();neutralMaster.patch_name="Neutral reference";
+    app.graphs()->replace(std::move(neutralMaster));
+    std::vector<float> baseline;
+    CHECK(app.export_master(0,stretched.length,{[&](std::span<const float> block){baseline.insert(baseline.end(),block.begin(),block.end());}}).completed);
+    settle();
+    app.graphs()->replace(*masterGraph);
+    const std::array<Id,1> selected{stretched.id};
+    auto plan=app.prepare_clip_render(selected);
+    CHECK(plan->channels()==1&&plan->render().completed);
+    app.finish_clip_render(plan,true);settle();
+    const auto rendered=app.snapshot().project.clips.front();
+    CHECK(rendered.id==plan->rendered_clip()&&rendered.length==stretched.length&&!rendered.stretch);
+    const auto data=audio::load_wav(rendered.source);
+    CHECK(data.channels==1&&data.frames()==stretched.length&&baseline.size()==data.samples.size()*2);
+    for(std::size_t frame=0;frame<data.samples.size();++frame)
+        CHECK(std::abs(data.samples[frame]-baseline[frame*2])<1e-6f);
+}
+
 void tempo(){
     Directory dir;Application app;app.new_project(48000);const auto id=app.add_instrument_track("Tempo keys");app.create_midi_clip(id,0,8*ppq);app.add_section("Verse",0,4*ppq);app.add_marker("Cue",ppq,MarkerKind::cue);const auto audioFile=dir.path/"Tempo.wav";wav(audioFile,2,48000);app.import_wavs({audioFile});
     struct Device final:audio::IAudioDevice{
@@ -1935,7 +2165,7 @@ int main(int argc, char** argv) {
         if(name=="markers"){markers();std::cout<<"PASS desktop markers\n";return 0;}
         if(name=="cab_combo")cab_combo();else if(name=="cab_collection")cab_collection();else if(name=="reverb")reverb();else if(name=="cab_ir")cab_ir();else if (name == "inserts") inserts(); else if (name == "multi_input") multi_input(); else if (name == "hardware") hardware(); else if (name == "offline_export") {offline_export();offline_external_ir();offline_wav_file();offline_worker_export();offline_stem_plan();offline_stem_wavs();} else if (name == "profiles") profiles(); else if (name == "sends") sends(); else if (name == "buses") buses(); else if (name == "mixer") mixer(); else if (name == "workspaces") workspaces(); else if (name == "transport") transport();
         else if (name == "files") files(); else if (name == "freeze_recovery") freeze_recovery(); else if(name=="audio_freeze") audio_freeze(); else if(name=="freeze_batch") freeze_batch(); else if (name == "assets") assets();
-        else if (name == "mono_route") mono_route(); else if (name == "audio") audio_settings(); else if (name == "config") config(); else if (name == "arrangement") arrangement(); else if (name == "waveform") waveform(); else if (name == "nonplaying_edits") nonplaying_edits(); else if (name == "streaming") streaming(); else if (name == "clip_edits") clip_edits(); else if (name == "recording") recording(); else if (name == "project_folders") project_folders(); else throw std::runtime_error("unknown suite");
+        else if (name == "mono_route") mono_route(); else if (name == "audio") audio_settings(); else if (name == "config") config(); else if (name == "arrangement") arrangement(); else if (name == "waveform") waveform(); else if (name == "nonplaying_edits") nonplaying_edits(); else if (name == "streaming") streaming(); else if (name == "clip_edits") {clip_edits();clip_render_plan();clip_render_stretch();} else if (name == "recording") recording(); else if (name == "project_folders") project_folders(); else throw std::runtime_error("unknown suite");
         std::cout << "PASS desktop " << name << '\n'; return 0;
     } catch (const std::exception& e) { std::cerr << "FAIL: " << e.what() << '\n'; return 1; }
 }
