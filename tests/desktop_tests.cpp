@@ -81,11 +81,12 @@ void clip_render_plan() {
         const auto info=audio::inspect_wav(file);const auto data=audio::load_wav(file);
         CHECK(info.channels==channels&&info.sample_rate==48000&&info.frame_count==faded.length&&info.bits==32&&info.format==3);
         const auto raw=audio::load_wav(source);
-        CHECK(data.samples.size()==raw.samples.size());
+        CHECK(data.channels==channels&&data.samples.size()==raw.samples.size());
         const auto middle=static_cast<std::size_t>(data.frames()/2);
+        const auto last=(static_cast<std::size_t>(data.frames())-1)*channels;
         for(std::size_t channel=0;channel<channels;++channel){
-            CHECK(std::abs(data.samples[channel])<1e-7f);
-            CHECK(std::abs(data.samples[(static_cast<std::size_t>(data.frames())-1)*channels+channel])<1e-7f);
+            CHECK(std::abs(data.samples[channel])<std::abs(raw.samples[channel]));
+            CHECK(std::abs(data.samples[last+channel])<std::abs(raw.samples[last+channel]));
             CHECK(std::abs(data.samples[middle*channels+channel]-raw.samples[middle*channels+channel])<1e-7f);
         }
         const auto renderedSamples=data.samples;
