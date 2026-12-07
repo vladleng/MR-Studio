@@ -102,6 +102,7 @@ jobs:
         id: diff
         run: python3 tools/ci/design_scope.py
       - name: Resolve explicit diagnostic EXE request
+        if: ${{ !inputs.gui_only_advisory }}
         id: design
         env:
           REQUEST_DESIGN_EXE: ${{ inputs.design_ui_exe }}
@@ -138,7 +139,7 @@ jobs:
   live-runtime:
     # Explicit same-repository PR opt-in for targeted runtime recovery when
     # the development connector cannot dispatch workflows directly.
-    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.live_runtime) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.ref == 'main' && startsWith(github.event.pull_request.title, '[live-runtime]')) }}
+    if: ${{ !inputs.gui_only_advisory && ((github.event_name == 'workflow_dispatch' && inputs.live_runtime) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.ref == 'main' && startsWith(github.event.pull_request.title, '[live-runtime]'))) }}
     name: Live runtime regression (ARA OFF, no package)
     runs-on: windows-2022
     timeout-minutes: 45
@@ -192,8 +193,9 @@ jobs:
         shell: pwsh
         env:
           REQUESTED_LIVE: ${{ inputs.live }}
+          GUI_ONLY_ADVISORY: ${{ inputs.gui_only_advisory }}
         run: |
-          $live=($env:GITHUB_EVENT_NAME -ne 'workflow_dispatch') -or ($env:REQUESTED_LIVE -eq 'true')
+          $live=($env:GUI_ONLY_ADVISORY -ne 'true' -and $env:GITHUB_EVENT_NAME -ne 'workflow_dispatch') -or ($env:REQUESTED_LIVE -eq 'true')
           if('${{ needs.scope.outputs.design_ui }}' -eq 'true'){$live=$false}
           "live=$($live.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
       - name: Diagnostic EXE source version preflight

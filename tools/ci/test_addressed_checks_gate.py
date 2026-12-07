@@ -57,6 +57,8 @@ class WorkflowWiringTests(unittest.TestCase):
         self.assertIn("gui_only_advisory:", call)
         self.assertNotIn("gui_only_advisory:", other)
         self.assertIn("!inputs.gui_only_advisory && (", gui.split("  midi-host:", 1)[1].split("    name:", 1)[0])
+        self.assertIn("!inputs.gui_only_advisory && (", gui.split("  live-runtime:", 1)[1].split("    name:", 1)[0])
+        self.assertIn("Resolve explicit diagnostic EXE request\n        if: ${{ !inputs.gui_only_advisory }}", gui)
         for step in ("Record successful source and profile evidence", "Upload check evidence"):
             self.assertIn("- name: " + step + "\n        if: ${{ !inputs.gui_only_advisory }}", gui)
 
