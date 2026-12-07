@@ -72,10 +72,19 @@ public:
         return {x,y,static_cast<float>(static_cast<double>(n.length)/mrs::ppq)*beatWidth,rowHeight-1};
     }
     static juce::String noteName(int pitch){static const std::array<const char*,12> names{"C","C#","D","D#","E","F","F#","G","G#","A","A#","B"};return juce::String(names[static_cast<std::size_t>(pitch%12)])+juce::String(pitch/12-1);}
+    static juce::Colour pianoVelocityColour(int velocity){
+        // Keep the Drum Grid and Live palette unchanged.
+        static constexpr std::array<unsigned,7> colours{0xffb76cf0u,0xff5578f5u,0xff36c5e9u,0xff52ce79u,0xffefd654u,0xfff49a45u,0xffef4545u};
+        const auto value=std::clamp(velocity,1,127)-1;
+        const auto index=std::min(5,value/21);
+        return juce::Colour(colours[static_cast<std::size_t>(index)]).interpolatedWith(
+            juce::Colour(colours[static_cast<std::size_t>(index+1)]),(value-index*21)/21.f);
+    }
     juce::Colour noteColour(const mrs::MidiNote& n,const mrs::Clip& c,int velocity=-1)const{
         if(noteColorMode()==mrs::MidiNoteColorMode::instrument){const auto rgb=drumRows.color(n.pitch,n.channel);return juce::Colour(0xff000000u | rgb.value_or(c.color.value_or(ObjectPalette::defaultClip)));}
         if(noteColorMode()==mrs::MidiNoteColorMode::clip)return juce::Colour(0xff000000|c.color.value_or(ObjectPalette::defaultClip));
-        return ObjectPalette::midiVelocityColour(velocity<0?n.velocity:velocity);
+        const int value=velocity<0?n.velocity:velocity;
+        return drums||owner.standaloneLive?ObjectPalette::midiVelocityColour(value):pianoVelocityColour(value);
     }
     juce::Colour displayedNoteColour(const mrs::MidiNote& n,const mrs::Clip& c,bool active,int velocity=-1)const{
         const int value=velocity<0?n.velocity:velocity;
@@ -123,7 +132,17 @@ public:
             owner.run([&]{owner.app.seek(mrs::Timeline(p->time,p->sample_rate).to_samples(tick));});
             repaint();return;
         }
-        if(e.x>=scrollX()+railWidth()&&e.y>=scrollY()+ruler)for(const auto& c:contextClips)if(c.id!=id&&e.x>=railWidth()+static_cast<double>(c.midi->start)/mrs::ppq*beatWidth&&e.x<railWidth()+static_cast<double>(c.midi->start+c.midi->length)/mrs::ppq*beatWidth){cancel();owner.activateClip(c.id);return;}
+        if(e.x>=scrollX()+railWidth()&&e.y>=scrollY()+ruler)for(const auto& c:contextClips)if(c.id!=id&&e.x>=railWidth()+static_cast<double>(c.midi->start)/mrs::ppq*beatWidth&&e.x<railWidth()+static_cast<double>(c.midi->start+c.midi->length)/mrs::ppq*beatWidth){
+            // Preserve a neighbouring clip click; only a pointer drag becomes a marquee
+            // over the active clip. Drum Grid, Live and the split tool keep their old route.
+            const auto neighbour=c.id;
+            cancel();
+            if(drums||owner.standaloneLive||splitTool||!editable()){owner.activateClip(neighbour);return;}
+            pendingNeighbour=neighbour;gestureStore=owner.app.services().projects;
+            selectionBefore=selected;initialSelection=selected;
+            if(!e.mods.isCtrlDown()&&!e.mods.isShiftDown())initialSelection.clear();
+            origin=e.position;box={origin,origin};dragged=false;gesture=4;repaint();return;
+        }
         if(drums&&e.x<scrollX()+railWidth()&&e.y>=scrollY()+ruler){
             if(const auto* r=drumRowAt(e.position.y)){
                 if(r->header&&!r->group.value.empty()&&toggleDrumGroup){const auto group=r->group;toggleDrumGroup(group);}
@@ -159,7 +178,7 @@ public:
     }
     void mouseDrag(const juce::MouseEvent& e) override{
         if(!gesture||gesture==6)return;dragged=dragged||origin.getDistanceFrom(e.position)>4.f;
-        if(gesture==4){box=juce::Rectangle<float>(origin,e.position);selected=initialSelection;for(const auto& n:notes)if(noteDisplayed(n)&&visibleRect(n).intersects(box))selected.insert(n.id.value);repaint();return;}
+        if(gesture==4){if(pendingNeighbour&&!dragged)return;box=juce::Rectangle<float>(origin,e.position);selected=initialSelection;for(const auto& n:notes)if(noteDisplayed(n)&&visibleRect(n).intersects(box))selected.insert(n.id.value);repaint();return;}
         if(!dragged)return;shiftRemove=false;notes=before;
         const auto dt=static_cast<mrs::Tick>(std::llround((e.position.x-origin.x)/beatWidth*mrs::ppq));const bool useSnap=snapGrid&&!e.mods.isShiftDown();
         auto snapped=useSnap?gridSpec.snap(dt):dt;
@@ -197,6 +216,12 @@ public:
         const int heldMs=e.getLengthOfMousePress();
         const bool quickTap=heldMs<quickTapMs&&!(gesture&&dragged);
         releaseNote(gesture==3&&dragged?velocityPreviewTailMs:static_cast<unsigned>(quickTap?quickPreviewMs-heldMs:normalReleaseMs));
+        if(pendingNeighbour){
+            const auto neighbour=*pendingNeighbour;pendingNeighbour.reset();
+            const bool current=gestureStore==owner.app.services().projects;
+            if(!current){cancel();sync();return;}
+            if(!dragged){gesture=0;gestureStore.reset();owner.activateClip(neighbour);return;}
+        }
         if(gesture&&gesture!=4){
             auto next=notes;notes=before;gesture=0;
             if(shiftRemove&&!dragged)selected.erase(dragNote.value);
@@ -292,12 +317,13 @@ public:
         selected=std::move(result);submit(std::move(next));
     }
     void erase(){cancel();sync();if(!editable())return;auto next=notes;std::erase_if(next,[&](const auto& n){return (!drums||visible(n))&&selected.contains(n.id.value);});submit(std::move(next));selected.clear();}
-    void cancel(){releaseNote();if(gesture){if(gesture!=4)notes=before;selected=selectionBefore;}gesture=0;gestureStore.reset();copying=false;shiftRemove=false;copyIds.clear();repaint();}
+    void cancel(){releaseNote();if(gesture){if(gesture!=4)notes=before;selected=selectionBefore;}gesture=0;pendingNeighbour.reset();gestureStore.reset();copying=false;shiftRemove=false;copyIds.clear();repaint();}
 private:
     friend void stateBusySmoke();
     friend void pianoRoll214Smoke();
     Desktop& owner;mrs::Id id,track,dragNote;int gesture{};juce::Point<float> origin;juce::Rectangle<float> box;std::set<std::string> initialSelection;std::vector<mrs::MidiNote> before;mrs::MidiClip beforeClip;
     bool copying{},dragged{},shiftRemove{};
+    std::optional<mrs::Id> pendingNeighbour;
     std::set<std::string> selectionBefore;
     std::map<std::string,mrs::Id> copyIds;
     std::shared_ptr<mrs::IProjectStore> gestureStore;
