@@ -1,5 +1,8 @@
 #include <mrs/desktop.hpp>
 #include <mrs/sha256.hpp>
+#if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
+#include <mrs/pitch_net.hpp>
+#endif
 #include <algorithm>
 #include <stdexcept>
 
@@ -36,6 +39,49 @@ std::shared_ptr<const pitch::Analysis> find_current_pitch_analysis(
     if(current!=instance.analysis)return {};
     return session->find_analysis(current);
 }
+#if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
+void Application::prepare_pitch(const Id& id) {
+    require_not_recording();
+    const auto project = services_.projects->state().project;
+    const auto at = std::find_if(project->clips.begin(), project->clips.end(),
+        [&](const auto& clip) { return clip.id == id; });
+    if (at == project->clips.end() || at->midi)
+        throw std::invalid_argument("MR Pitch requires an existing audio clip");
+
+    const auto key = make_pitch_analysis_key(pitch_source_file(id), PitchNetProcessor::analysis_recipe());
+    std::optional<PitchInstance> next;
+    if (at->pitch && at->pitch->analysis == key) next = *at->pitch;
+    else next = PitchInstance{key, {}, false}; // Source/recipe changed: never carry stale note edits.
+    edit_clip_command(pitch::SetInstance{*at, std::move(next)});
+    if (!pitch_processor_) pitch_processor_ = std::make_shared<PitchNetProcessor>();
+    retry_stretch();
+}
+
+void Application::set_pitch_instance(const Id& id, std::optional<PitchInstance> next) {
+    require_not_recording();
+    const auto project = services_.projects->state().project;
+    const auto at = std::find_if(project->clips.begin(), project->clips.end(),
+        [&](const auto& clip) { return clip.id == id; });
+    if (at == project->clips.end() || at->midi)
+        throw std::invalid_argument("MR Pitch requires an existing audio clip");
+    if (next) {
+        const auto current = make_pitch_analysis_key(pitch_source_file(id), PitchNetProcessor::analysis_recipe());
+        if (next->analysis != current)
+            throw std::runtime_error("MR Pitch source or analysis recipe changed; prepare the clip again");
+    }
+    edit_clip_command(pitch::SetInstance{*at, std::move(next)});
+    retry_stretch();
+}
+
+std::shared_ptr<const pitch::Analysis> Application::pitch_analysis(const Id& id) const {
+    const auto project = services_.projects->state().project;
+    const auto at = std::find_if(project->clips.begin(), project->clips.end(),
+        [&](const auto& clip) { return clip.id == id; });
+    if (at == project->clips.end() || at->midi || !at->pitch) return {};
+    return find_current_pitch_analysis(pitch_session_, *at->pitch, pitch_source_file(id));
+}
+#endif
+
 std::filesystem::path Application::pitch_source_file(const Id& id) const {
     if(!pitch_session_||pitch_session_->closed())throw std::logic_error("MR Pitch project session is closed");
     const auto project=services_.projects->state().project;
