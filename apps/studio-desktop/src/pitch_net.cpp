@@ -8,6 +8,9 @@
 #include <JuceHeader.h>
 
 #include <algorithm>
+#include <atomic>
+#include <span>
+#include <string_view>
 #include <array>
 #include <bit>
 #include <cmath>
@@ -213,7 +216,7 @@ PitchGrid make_pitch_grid(const audio::AudioData& source, const pitch::Analysis&
     int next = -1;
     for (int i = frame_count - 1; i >= 0; --i) {
         if (grid.voiced[static_cast<std::size_t>(i)]) next = i;
-        else if (next >= 0 && previous < 0) grid.f0[static_cast<std::size_t>(i)] = grid.f0[static_cast<std::size_t>(next)];
+        else if (next >= 0 && grid.f0[static_cast<std::size_t>(i)] <= 0.0f) grid.f0[static_cast<std::size_t>(i)] = grid.f0[static_cast<std::size_t>(next)];
     }
     if (grid.f0.front() <= 0.0f) {
         const auto first = std::find_if(grid.f0.begin(), grid.f0.end(), [](float value) { return value > 0.0f; });
