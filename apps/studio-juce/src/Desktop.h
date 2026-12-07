@@ -106,6 +106,7 @@ public:
     void chooseFreezeMode(std::vector<mrs::Id>,bool hasInserts,juce::Component* anchor=nullptr);
     void startFreeze(mrs::Id,mrs::FreezeMode,mrs::OfflineRenderSpeed);
     void startFreezeBatch(std::vector<mrs::Id>,mrs::FreezeMode,mrs::OfflineRenderSpeed);
+    void startRenderInPlace(std::vector<mrs::Id>);
     bool freezeAvailable(const mrs::Track&) const;
     void editClipStretch(mrs::Id);
     void renameClips(std::vector<mrs::Id>);
