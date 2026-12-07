@@ -476,7 +476,7 @@ public:
     void setAiPermissions(mrs::ai::PermissionPolicy);
     void showProfiling();
     void openMidiClip(mrs::Id);
-    void openClipEditor(mrs::Id);
+    void openClipEditor(mrs::Id,bool focusMidi=false);
     void openSelectedEditor();
     void toggleEditor();
     bool clipEditorOpen() const;

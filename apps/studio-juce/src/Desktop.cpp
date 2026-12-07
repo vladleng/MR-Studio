@@ -3223,9 +3223,9 @@ void Arrangement::mouseDoubleClick(const juce::MouseEvent& e){
             owner.selectedTrack=c.track;owner.selectedClips={c.id.value};owner.openAra(c.id);return;
         }
 #endif
-        owner.openClipEditor(c.id);return;
+        owner.openClipEditor(c.id,c.midi.has_value()&&!owner.standaloneLive);return;
     }
-    const int at=trackAt(e.position.y);if(e.x<left||e.y<headerHeight()||at<0||at>=static_cast<int>(p->tracks.size()))return;const auto& track=p->tracks[static_cast<std::size_t>(at)];if(track.kind==mrs::TrackKind::instrument){const mrs::Timeline t(p->time,p->sample_rate);owner.selectedClip=owner.app.create_midi_clip(track.id,t.to_ticks(sampleAt(e.position.x)));owner.openMidiClip(*owner.selectedClip);}});
+    const int at=trackAt(e.position.y);if(e.x<left||e.y<headerHeight()||at<0||at>=static_cast<int>(p->tracks.size()))return;const auto& track=p->tracks[static_cast<std::size_t>(at)];if(track.kind==mrs::TrackKind::instrument){const mrs::Timeline t(p->time,p->sample_rate);owner.selectedClip=owner.app.create_midi_clip(track.id,t.to_ticks(sampleAt(e.position.x)));owner.openClipEditor(*owner.selectedClip,!owner.standaloneLive);}});
 }
 void Arrangement::zoom(double factor){const double anchor=juce::jmax(0.,(getWidth()-left)*.5);const auto before=(horizontal+anchor)/pixelsPerSecond;pixelsPerSecond=juce::jlimit(.1,2400.,pixelsPerSecond*factor);horizontal=juce::jmax(0.,before*pixelsPerSecond-anchor);resized();repaint();}
 void Arrangement::fit(){const auto p=owner.project();const mrs::Timeline t(p->time,p->sample_rate);mrs::Sample end=p->sample_rate*16;for(const auto& c:p->clips)end=juce::jmax(end,mrs::clip_end(c,t));horizontal=0;pixelsPerSecond=juce::jlimit(.1,2400.,(getWidth()-left)*static_cast<double>(p->sample_rate)/end);repaint();}
