@@ -309,6 +309,10 @@ public:
     void edit_midi_notes(const Id&,std::vector<Id>,const NoteEdit&);
     void set_midi_events(const Id&,std::vector<MidiChannelEvent>);
     void set_midi_notes(const Id&,std::vector<MidiNote>);
+    // One edit/Undo entry for a UI selection spanning MIDI clips. Each target
+    // carries its exact gesture baseline, so a stale target aborts the whole edit.
+    struct MidiNoteBatchEdit { Clip before; std::vector<MidiNote> notes; };
+    void set_midi_notes_batch(std::vector<MidiNoteBatchEdit>);
     MidiQuantizePreferences midi_quantize_preferences() const;
     void set_midi_quantize_preferences(MidiQuantizePreferences);
     Id duplicate_clip(const Id&);

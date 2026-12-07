@@ -2521,6 +2521,24 @@ void Application::edit_midi_notes(const Id& id,std::vector<Id> selected,const No
 }
 void Application::set_midi_events(const Id& id,std::vector<MidiChannelEvent> events){edit_clip_command(SetMidiEvents{id,std::move(events)});}
 void Application::set_midi_notes(const Id& id,std::vector<MidiNote> notes){edit_clip_command(SetMidiNotes{id,std::move(notes)});}
+void Application::set_midi_notes_batch(std::vector<MidiNoteBatchEdit> edits){
+    if(edits.empty())return;
+    struct Batch final:ICommand {
+        std::vector<MidiNoteBatchEdit> edits;
+        std::string_view name()const override{return "Edit selected MIDI notes";}
+        void apply(Project& p)const override{
+            std::set<std::string> seen;
+            for(const auto& item:edits){
+                require(item.before.midi.has_value()&&seen.insert(item.before.id.value).second,"Invalid MIDI batch target");
+                const auto at=std::find_if(p.clips.begin(),p.clips.end(),[&](const auto& c){return c.id==item.before.id;});
+                require(at!=p.clips.end()&&*at==item.before,"MIDI clip changed; retry note edit");
+            }
+            for(const auto& item:edits)SetMidiNotes{item.before.id,item.notes}.apply(p);
+        }
+    } command;
+    command.edits=std::move(edits);
+    edit_clip_command(command);
+}
 namespace {
 bool valid_quantize_preferences(const MidiQuantizePreferences& p){
     const auto percent=[](int v){return v>=0&&v<=100;};

@@ -16,7 +16,7 @@ public:
         velocityHeight=owner.view.midiVelocityHeight;laneHeight=owner.view.midiControllerHeight;
         for(auto* b:{&drumMode,&drumMap,&expand,&collapse})b->setVisible(false);
         addAndMakeVisible(controllerLane);controllerLane.setComponentID("embedded-controllers");controllerLane.setEmbedded();controllerLane.setVisible(owner.view.controllersOpen);
-        viewport.changed=[this]{alignControllers();velocity.repaint();};roll.viewChanged=[this]{
+        viewport.changed=[this]{alignControllers();velocity.repaint();};roll.selectionChanged=[this]{velocity.repaint();};roll.viewChanged=[this]{
             if(roll.drums && viewport.getWidth()>0 && lastRollExtent!=juce::Point<int>{roll.getWidth(),roll.getHeight()})
                 layoutEditorPanes(viewport.getX(),viewport.getWidth());
             alignControllers();velocity.repaint();
@@ -57,7 +57,7 @@ public:
         controllerLane.laneChanged=[this]{updateQuickCC();};updateQuickCC();
         addAndMakeVisible(noteGrid);noteGrid.setState(noteGridFromView(),gridSnapEnabled());roll.setNoteGrid(noteGrid.spec(),noteGrid.snapEnabled());noteGrid.onClick=[this]{chooseNoteGrid();};
         for(auto* b:{&zoomIn,&zoomOut,&copy,&paste,&selectAll,&musical,&controllers,&attach,&details,&fullScreen})addAndMakeVisible(b);
-        zoomIn.onClick=[this]{zoom(1.25f);};zoomOut.onClick=[this]{zoom(.8f);};copy.onClick=[this]{roll.copy();};paste.onClick=[this]{roll.paste();};selectAll.onClick=[this]{if(roll.drums)roll.selectVisible();else{for(const auto& n:roll.notes)roll.selected.insert(n.id.value);roll.repaint();}};
+        zoomIn.onClick=[this]{zoom(1.25f);};zoomOut.onClick=[this]{zoom(.8f);};copy.onClick=[this]{roll.copy();};paste.onClick=[this]{roll.paste();};selectAll.onClick=[this]{if(roll.drums||roll.contextualSelection())roll.selectVisible();else{for(const auto& n:roll.notes)roll.selected.insert(n.id.value);roll.repaint();}};
         musical.setComponentID("musical-edit-open");musical.onClick=[this]{roll.cancel();auto* musicalPanel=new MusicalEditPanel(owner.theme,[safe=juce::Component::SafePointer<MidiClipPanel>(this)](bool all,const mrs::NoteEdit& edit){if(!safe||!safe->isShowing())throw std::runtime_error("Piano roll is closed");safe->roll.cancel();safe->roll.sync();const auto p=safe->owner.project();const auto& clip=*safe->current(*p).midi;std::vector<mrs::Id> selected;for(const auto& n:clip.notes)if((!safe->roll.drums||safe->roll.noteVisible(n))&&(all?(n.start<clip.source_offset+clip.length&&n.start+n.length>clip.source_offset):safe->roll.selected.contains(n.id.value)))selected.push_back(n.id);if(selected.empty())throw std::runtime_error("Select visible notes or choose Whole clip");if(safe->roll.drums&&edit.kind==mrs::NoteEditKind::transpose){const auto next=mrs::transform_midi_notes(clip,selected,edit);std::set<std::string> targets;for(const auto& note:selected)targets.insert(note.value);for(const auto& n:next)if(targets.contains(n.id.value)&&!safe->roll.drumAddressVisible(n))throw std::runtime_error("Show the destination drum rows before transposing");}safe->owner.app.edit_midi_notes(safe->id,std::move(selected),edit);safe->owner.refresh();safe->roll.sync();safe->reload();});auto window=std::make_unique<EditorWindow>("Musical note edit",musicalPanel);window->getProperties().set("mrs-midi-clip",true);window->setOwner(owner);owner.windows.push_back(std::move(window));};
         controllers.setComponentID("controller-edit-open");controllers.onClick=[this]{roll.cancel();controllerLane.cancelGesture();controllerLane.setVisible(!controllerLane.isVisible());owner.view.controllersOpen=controllerLane.isVisible();owner.saveSettings();resized();};
         fullScreen.setComponentID("editor-fullscreen");fullScreen.setTitle("Toggle MIDI editor full screen (F11)");fullScreen.onClick=[this]{deferFullScreen();};attach.setComponentID("editor-attach");attach.onClick=[this]{deferAttach();};details.onClick=[this]{roll.cancel();controllerLane.cancelGesture();showDetails=!showDetails;resized();};
@@ -121,7 +121,21 @@ public:
         return roll.keyStateChanged(isKeyDown);
     }
     void activate(mrs::Id next){velocity.cancel();id=next;roll.activate(next);controllerLane.activate(next);showDetails=false;controllerLane.setVisible(owner.view.controllersOpen);restoreDrumMode();syncToolbarPreferences();reload();resized();}
-    ~MidiClipPanel() override{controllerLane.laneChanged=nullptr;sideViewport.setViewedComponent(nullptr,false);viewport.setViewedComponent(nullptr,false);setLookAndFeel(nullptr);}
+    void focusClip(){
+        if(!roll.contextualSelection())return;
+        int y=viewport.getViewPositionY();
+        std::vector<int> pitches;
+        for(const auto& n:roll.notes)if(roll.noteDisplayed(n))pitches.push_back(n.pitch);
+        if(!pitches.empty()){
+            const auto middle=pitches.begin()+static_cast<std::ptrdiff_t>(pitches.size()/2);
+            std::nth_element(pitches.begin(),middle,pitches.end());
+            y=static_cast<int>(PianoRoll::ruler+(127-*middle)*roll.rowHeight)-viewport.getViewHeight()/2;
+        }
+        const int x=static_cast<int>(static_cast<double>(roll.clip.start)/mrs::ppq*roll.beatWidth);
+        viewport.setViewPosition(std::max(0,x),std::max(0,y));
+        if(roll.isShowing())roll.grabKeyboardFocus();
+    }
+    ~MidiClipPanel() override{velocity.cancel();roll.selectionChanged=nullptr;controllerLane.laneChanged=nullptr;sideViewport.setViewedComponent(nullptr,false);viewport.setViewedComponent(nullptr,false);setLookAndFeel(nullptr);}
     void resized() override{
         const int sideWidth=juce::jlimit(156,196,getWidth()/4);
         sideViewport.setBounds(0,0,sideWidth,getHeight());
@@ -186,7 +200,7 @@ private:
         return span>0 && (x<left || x>=left+span) ? std::clamp(x-span/8,0,maximum) : left;
     }
     void followPlayback(float timelineX){
-        if(!follow.getToggleState() || !isShowing() || !roll.isEnabled() || velocity.grabbed)return;
+        if(!follow.getToggleState() || !isShowing() || !roll.isEnabled() || velocity.grabbed||velocity.selecting)return;
         mrs::audio::RealtimeState state;
         if(!owner.app.engine()->try_state(state) || state.playback!=mrs::PlaybackState::playing)return;
         const auto visible=viewport.getViewArea();
@@ -369,51 +383,89 @@ private:
         int preview{}, delta{};
         double lastAudition{};
         std::unordered_map<std::string,int> originalVelocity;
+        std::vector<mrs::Clip> expectedClips;
+        bool selecting{};
+        juce::Point<float> marqueeOrigin;
+        juce::Rectangle<float> marquee;
+        std::set<std::string> selectionBefore,selectionBase;
         explicit VelocityPane(MidiClipPanel& p):panel(p){setTitle("Drum velocity");setComponentID("drum-velocity");}
-        float xForNote(const mrs::MidiNote& n) const {
-            const auto rect=panel.roll.displayedNoteRect(n);
+        float xForNote(const mrs::MidiNote& n) const {return xForNote(n,panel.roll.clip);}
+        float xForNote(const mrs::MidiNote& n,const mrs::MidiClip& midi) const {
             const auto& pianoRoll=panel.roll;
-            const float x=pianoRoll.drums?rect.getCentreX():std::max(rect.getX(),pianoRoll.railWidth()+static_cast<float>(static_cast<double>(pianoRoll.clip.start)/mrs::ppq)*pianoRoll.beatWidth);
+            const auto rect=pianoRoll.drums?pianoRoll.displayedNoteRect(n):pianoRoll.eventRect(n,midi);
+            const float x=pianoRoll.drums?rect.getCentreX():std::max(rect.getX(),pianoRoll.railWidth()+static_cast<float>(static_cast<double>(midi.start)/mrs::ppq)*pianoRoll.beatWidth);
             return x-panel.viewport.getViewPositionX();
+        }
+        float yForValue(int value)const{return static_cast<float>(getHeight()-4)-value/127.f*std::max(1,getHeight()-9);}
+        bool visibleHandle(float x)const{return x>=panel.roll.railWidth()&&x<panel.viewport.getViewWidth();}
+        template<class Visit> void visitNotes(Visit&& visit)const{
+            for(const auto& source:panel.roll.contextClips){
+                const bool active=source.id==panel.id;
+                if(!active&&!panel.roll.contextualSelection())continue;
+                const auto& items=active?panel.roll.notes:source.midi->notes;
+                for(const auto& n:items)if(panel.roll.noteDisplayedIn(n,*source.midi))visit(source,n);
+            }
         }
         void paint(juce::Graphics& g) override{
             g.fillAll(juce::Colour(surface));g.setColour(juce::Colour(outline));g.drawHorizontalLine(0,0.f,static_cast<float>(getWidth()));
             g.setFont(panel.owner.theme.font(12));g.setColour(juce::Colours::lightgrey);g.drawText(panel.roll.drums?"Velocity":"Vel.",panel.roll.drums?10:4,0,panel.roll.railWidth()-(panel.roll.drums?20:8),getHeight(),juce::Justification::centredLeft);
-            const auto& clips=panel.roll.contextClips;
-            const auto clip=std::find_if(clips.begin(),clips.end(),[this](const auto& c){return c.id==panel.id;});
-            if(clip==clips.end() || !panel.roll.isEnabled())return;
-            const auto left=panel.roll.railWidth(),right=panel.viewport.getViewWidth();
-            for(const auto& n:panel.roll.notes){if(!panel.roll.noteDisplayed(n))continue;const auto x=xForNote(n);if(x<left||x>=right)continue;
-                const auto value=originalVelocity.contains(n.id.value)?std::clamp(n.velocity+delta,1,127):n.velocity;
-                const auto y=static_cast<float>(getHeight()-4)-value/127.f*std::max(1,getHeight()-9);
-                g.setColour(panel.roll.displayedNoteColour(n,*clip,true,value));
+            if(!panel.roll.isEnabled())return;
+            visitNotes([&](const auto& source,const auto& n){
+                const auto x=xForNote(n,*source.midi);if(!visibleHandle(x))return;
+                const auto found=originalVelocity.find(n.id.value);
+                const auto value=found!=originalVelocity.end()?std::clamp(found->second+delta,1,127):n.velocity;
+                const auto y=yForValue(value);
+                const bool chosen=panel.roll.selected.contains(n.id.value);
+                g.setColour(panel.roll.displayedNoteColour(n,source,source.id==panel.id||chosen,value));
                 g.drawLine(x,y,x,static_cast<float>(getHeight()-3),panel.roll.drums?1.f:3.f);g.fillEllipse(x-2.5f,y-2.5f,5.f,5.f);
-                if(panel.roll.selected.contains(n.id.value)){g.setColour(juce::Colour(accent));g.drawEllipse(x-3.5f,y-3.5f,7.f,7.f,1.f);}
-            }
+                if(chosen){g.setColour(juce::Colour(accent));g.drawEllipse(x-3.5f,y-3.5f,7.f,7.f,1.f);}
+            });
+            if(selecting){juce::Graphics::ScopedSaveState saved(g);g.reduceClipRegion(panel.roll.railWidth(),0,std::max(0,panel.viewport.getViewWidth()-panel.roll.railWidth()),getHeight());g.setColour(juce::Colours::skyblue.withAlpha(.15f));g.fillRect(marquee);g.setColour(juce::Colours::skyblue);g.drawRect(marquee,1);}
         }
-        void cancel() { grabbed.reset(); store.reset(); originalVelocity.clear(); delta=0; repaint(); }
-        void begin(juce::Point<float> point,bool sameLevel=false) {
-            cancel(); panel.roll.cancel(); panel.roll.sync();
-            if (point.x < panel.roll.railWidth() || point.x >= panel.viewport.getViewWidth()) return;
-            float best = 8.f;
-            for (const auto& n : panel.roll.notes) {
-                if (!panel.roll.noteDisplayed(n)) continue;
-                const float x = xForNote(n);
-                const float y = static_cast<float>(getHeight()-4)-n.velocity/127.f*std::max(1,getHeight()-9);
-                const float distance = point.getDistanceFrom({x,y});
-                const bool selectedTie=!panel.roll.drums&&grabbed&&distance==best&&
-                    panel.roll.selected.contains(n.id.value)&&!panel.roll.selected.contains(grabbed->id.value);
-                if (distance < best || selectedTie) { best = distance; grabbed = n; }
-            }
-            if (grabbed) {
-                preview=grabbed->velocity; lastAudition=-1000.;
+        void cancel(){
+            if(selecting){panel.roll.selected=selectionBefore;panel.roll.repaint();}
+            selecting=false;grabbed.reset();store.reset();originalVelocity.clear();expectedClips.clear();selectionBefore.clear();selectionBase.clear();delta=0;repaint();
+        }
+        void begin(juce::Point<float> point,bool sameLevel=false,bool additive=false){
+            cancel();panel.roll.cancel();panel.roll.sync();
+            if(!visibleHandle(point.x)||!panel.roll.isEnabled())return;
+            float best=8.f;
+            bool bestActive=false;
+            visitNotes([&](const auto& source,const auto& n){
+                const auto x=xForNote(n,*source.midi);if(!visibleHandle(x))return;
+                const float distance=point.getDistanceFrom({x,yForValue(n.velocity)});
+                const bool chosen=panel.roll.selected.contains(n.id.value),active=source.id==panel.id;
+                const bool previousChosen=grabbed&&panel.roll.selected.contains(grabbed->id.value);
+                const bool preferred=panel.roll.contextualSelection()&&grabbed&&distance==best&&((chosen&&!previousChosen)||(chosen==previousChosen&&active&&!bestActive));
+                if(distance<best||preferred){best=distance;grabbed=n;bestActive=active;}
+            });
+            if(grabbed){
+                preview=grabbed->velocity;lastAudition=-1000.;
                 store=panel.owner.app.services().projects;clipId=panel.id;
                 const bool selectedGroup=panel.roll.selected.contains(grabbed->id.value);
-                for(const auto& n:panel.roll.notes)if(panel.roll.noteDisplayed(n) &&
-                    (n.id==grabbed->id || (sameLevel?n.velocity==grabbed->velocity:selectedGroup&&panel.roll.selected.contains(n.id.value))))
-                    originalVelocity.emplace(n.id.value,n.velocity);
+                visitNotes([&](const auto&,const auto& n){
+                    if(n.id==grabbed->id||(sameLevel?n.velocity==grabbed->velocity:selectedGroup&&panel.roll.selected.contains(n.id.value)))originalVelocity.emplace(n.id.value,n.velocity);
+                });
+                if(panel.roll.contextualSelection()){
+                    for(const auto& source:panel.roll.contextClips)if(std::any_of(source.midi->notes.begin(),source.midi->notes.end(),[&](const auto& n){return originalVelocity.contains(n.id.value);}))expectedClips.push_back(source);
+                    panel.roll.selected.clear();for(const auto& entry:originalVelocity)panel.roll.selected.insert(entry.first);panel.roll.repaint();
+                }
                 repaint();
+            }else if(panel.roll.contextualSelection()){
+                store=panel.owner.app.services().projects;clipId=panel.id;
+                selectionBefore=panel.roll.selected;selectionBase=additive?selectionBefore:std::set<std::string>{};
+                panel.roll.selected=selectionBase;marqueeOrigin=point;marquee={point,point};selecting=true;panel.roll.repaint();repaint();
             }
+        }
+        void selectTo(juce::Point<float> point){
+            if(!selecting)return;
+            if(store!=panel.owner.app.services().projects||clipId!=panel.id){cancel();return;}
+            marquee=juce::Rectangle<float>(marqueeOrigin,point);panel.roll.selected=selectionBase;
+            visitNotes([&](const auto& source,const auto& n){
+                const auto x=xForNote(n,*source.midi);
+                if(visibleHandle(x)&&marquee.contains(x,yForValue(n.velocity)))panel.roll.selected.insert(n.id.value);
+            });
+            panel.roll.repaint();repaint();
         }
         void drag(float deltaY) {
             if (!grabbed) return;
@@ -429,27 +481,47 @@ private:
             preview=next;repaint();
         }
         void commit() {
-            if (!grabbed) return;
-            const bool current = store==panel.owner.app.services().projects && clipId==panel.id;
-            const int offset=delta;auto targets=std::move(originalVelocity);cancel();
-            if (!current || !offset) return;
-            try {
-                auto next = panel.current(*panel.owner.project()).midi->notes;
+            if(selecting){if(store!=panel.owner.app.services().projects||clipId!=panel.id){cancel();return;}selecting=false;cancel();panel.roll.repaint();return;}
+            if(!grabbed)return;
+            const bool current=store==panel.owner.app.services().projects&&clipId==panel.id;
+            const int offset=delta;auto targets=std::move(originalVelocity);auto expected=std::move(expectedClips);cancel();
+            if(!current||!offset)return;
+            if(panel.roll.contextualSelection()){
+                std::vector<PianoRoll::BatchEdit> edits;std::size_t found=0;
+                for(const auto& source:expected){auto next=source.midi->notes;
+                    for(auto& n:next)if(const auto at=targets.find(n.id.value);at!=targets.end()){
+                        if(n.velocity!=at->second)return;
+                        ++found;n.velocity=std::clamp(n.velocity+offset,1,127);
+                    }
+                    // Include even a clamped/no-op target in the baseline validation.
+                    edits.push_back({source,std::move(next)});
+                }
+                if(found==targets.size()&&panel.roll.submitBatch(std::move(edits))){panel.roll.selected.clear();for(const auto& item:targets)panel.roll.selected.insert(item.first);panel.roll.repaintSelection();}
+                return;
+            }
+            try{
+                auto next=panel.current(*panel.owner.project()).midi->notes;
                 std::set<std::string> selection;bool changed=false;
                 for(auto& n:next)if(const auto at=targets.find(n.id.value);at!=targets.end()){
-                    if(n.velocity!=at->second || !panel.roll.noteDisplayed(n))return;
+                    if(n.velocity!=at->second||!panel.roll.noteDisplayed(n))return;
                     selection.insert(n.id.value);const int nextValue=std::clamp(n.velocity+offset,1,127);
                     changed|=nextValue!=n.velocity;n.velocity=nextValue;
                 }
-                if(!changed || selection.size()!=targets.size())return;
+                if(!changed||selection.size()!=targets.size())return;
                 panel.owner.app.set_midi_notes(panel.id,std::move(next));
-                panel.owner.refresh(); panel.roll.sync(); panel.roll.selected=std::move(selection); panel.reload();
-            } catch (const std::exception& e) { panel.hint.setText(juce::String::fromUTF8(e.what()),juce::dontSendNotification); }
+                panel.owner.refresh();panel.roll.sync();panel.roll.selected=std::move(selection);panel.reload();
+            }catch(const std::exception& e){panel.hint.setText(juce::String::fromUTF8(e.what()),juce::dontSendNotification);}
         }
-        void mouseDown(const juce::MouseEvent& e) override { if(e.mods.isLeftButtonDown())begin(e.position,e.mods.isCtrlDown()&&e.mods.isShiftDown()); }
-        void mouseDrag(const juce::MouseEvent& e) override { drag(static_cast<float>(e.getDistanceFromDragStartY())); }
-        void mouseUp(const juce::MouseEvent&) override { commit(); }
-        void visibilityChanged() override { if(!isShowing()) cancel(); }
+        void mouseDown(const juce::MouseEvent& e) override{
+            if(!e.mods.isLeftButtonDown())return;
+            if(panel.roll.contextualSelection()&&isShowing())grabKeyboardFocus();
+            begin(e.position,e.mods.isCtrlDown()&&e.mods.isShiftDown(),e.mods.isCtrlDown()||e.mods.isShiftDown());
+        }
+        void mouseDrag(const juce::MouseEvent& e) override{if(selecting)selectTo(e.position);else drag(static_cast<float>(e.getDistanceFromDragStartY()));}
+        void mouseUp(const juce::MouseEvent& e) override{if(selecting)selectTo(e.position);commit();}
+        bool keyPressed(const juce::KeyPress& key)override{if(key.getKeyCode()==juce::KeyPress::escapeKey){cancel();return true;}return false;}
+        void focusLost(FocusChangeType)override{if(panel.roll.contextualSelection())cancel();}
+        void visibilityChanged() override {if(!isShowing())cancel();}
     } velocity{*this};
     struct RollViewport : juce::Viewport {std::function<void()> changed;void visibleAreaChanged(const juce::Rectangle<int>&) override{if(changed)changed();}};
     PianoRoll roll;ControllerPanel controllerLane;RollViewport viewport;bool showDetails{};bool firstLayout{true};
@@ -486,6 +558,7 @@ private:
         pianoVelocity.setToggleState(pianoVelocityOpen,juce::dontSendNotification);
         velocity.setTitle(roll.drums?"Drum velocity":"Piano velocity");
         velocity.setComponentID(roll.drums?"drum-velocity":"piano-velocity");
+        velocity.setWantsKeyboardFocus(roll.contextualSelection());
         velocity.setVisible(!owner.standaloneLive&&(roll.drums||pianoVelocityOpen));
     }
     bool sectionsVisible() const{return !owner.standaloneLive&&owner.view.midiShowSections;}
@@ -942,7 +1015,51 @@ void noteGridSmoke(){
             check(editor.id==active&&roll.selected.contains(target.id.value)&&*d.project()==snapshot&&d.app.services().projects->state().revision==selectionRevision,"Neighbour-start marquee selects active notes without changing either clip");
         };
         marquee(clip,a,16.5f);marquee(next,neighbour,15.5f);
-        editor.activate(clip);roll.beatWidth=96.f;roll.sync();
+        editor.activate(clip);roll.beatWidth=24.f;roll.sync();vp.setViewPosition(0,std::max(0,static_cast<int>(roll.noteRect(a).getY())-100));
+        // Real pointer events across the boundary, including the inactive note.
+        d.selectedClip=clip;d.selectedClips={clip.value};
+        const auto begin=roll.noteRect(a).getTopLeft().translated(-3,-6);
+        const auto end=roll.eventRect(neighbour,*std::find_if(roll.contextClips.begin(),roll.contextClips.end(),[&](const auto& value){return value.id==next;})->midi).getBottomRight().translated(3,6);
+        const auto pointerEvent=[&](juce::Point<float> point,juce::Point<float> originPoint,int mods){return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),point,juce::ModifierKeys(mods),1,0,0,0,0,&roll,&roll,juce::Time::getCurrentTime(),originPoint,juce::Time::getCurrentTime(),1,true);};
+        // A click directly on an inactive note selects that note, never the clip.
+        const auto inactivePoint=end.translated(-15.f,-15.f);
+        roll.mouseDown(pointerEvent(inactivePoint,inactivePoint,left));roll.mouseUp(pointerEvent(inactivePoint,inactivePoint,0));
+        check(roll.selected==std::set<std::string>{neighbour.id.value}&&d.selectedClip==clip&&*d.project()==snapshot,"Inactive note click preserves active clip");
+        // Start on inactive background, drag left, and keep both clip identities.
+        roll.mouseDown(pointerEvent(end,end,left));roll.mouseDrag(pointerEvent(begin,end,left));roll.mouseUp(pointerEvent(begin,end,0));
+        check(roll.selected.contains(a.id.value)&&roll.selected.contains(neighbour.id.value)&&editor.id==clip&&d.selectedClip==clip&&d.selectedClips==std::set<std::string>{clip.value}&&*d.project()==snapshot,"Cross-clip note marquee selects only notes");
+        const auto anchorPoint=roll.noteRect(a).getCentre(),movedPoint=anchorPoint.translated(0,-roll.rowHeight);
+        roll.mouseDown(pointerEvent(anchorPoint,anchorPoint,left));roll.mouseDrag(pointerEvent(movedPoint,anchorPoint,left));
+        check(*d.project()==snapshot,"Cross-clip note move remains preview");roll.mouseUp(pointerEvent(movedPoint,anchorPoint,0));
+        auto movedGroup=*d.project();for(auto& sourceClip:movedGroup.clips)if(sourceClip.midi)for(auto& n:sourceClip.midi->notes)if(n.id==a.id||n.id==neighbour.id){check(n.pitch==a.pitch+1,"Both selected clips move together");n.pitch=a.pitch;}
+        check(movedGroup==snapshot&&d.app.services().projects->state().revision==selectionRevision+1&&d.app.undo()&&*d.project()==snapshot,"One Undo restores cross-clip note move");roll.sync();
+        roll.keyPressed(juce::KeyPress('A',juce::ModifierKeys(juce::ModifierKeys::ctrlModifier),0));
+        check(roll.selected.size()==original.size()&&!roll.selected.contains(neighbour.id.value),"Ctrl+A replaces selection with active clip notes");
+        editor.pianoVelocity.onClick();
+        const auto adjacent=std::find_if(roll.contextClips.begin(),roll.contextClips.end(),[&](const auto& value){return value.id==next;});
+        const float ax=editor.velocity.xForNote(a),nx=editor.velocity.xForNote(neighbour,*adjacent->midi);
+        const float ay=editor.velocity.yForValue(a.velocity);
+        const juce::Point<float> from{nx+10,ay-10},to{ax-10,ay+3};
+        editor.velocity.begin(from);check(editor.velocity.selecting,"Velocity blank press begins marquee");
+        editor.velocity.selectTo(to);editor.velocity.commit();
+        check(roll.selected==std::set<std::string>{a.id.value,neighbour.id.value}&&*d.project()==snapshot,"Velocity marquee uses handle endpoints across active and inactive clips");
+        const auto velocityRevision=d.app.services().projects->state().revision;
+        editor.velocity.begin({nx,ay});check(editor.velocity.grabbed&&editor.velocity.originalVelocity.size()==2,"Selected neighbour velocity participates in group");
+        editor.velocity.drag(-4.f);check(*d.project()==snapshot,"Cross-clip velocity drag is local preview");editor.velocity.commit();
+        const auto groupEdited=*d.project();auto normalized=groupEdited;
+        for(auto& sourceClip:normalized.clips)if(sourceClip.midi)for(auto& n:sourceClip.midi->notes)if(n.id==a.id||n.id==neighbour.id){check(n.velocity>a.velocity,"Both clip velocities increase");n.velocity=a.velocity;}
+        check(normalized==snapshot&&d.app.services().projects->state().revision==velocityRevision+1,"One atomic velocity command, other MIDI unchanged");
+        check(d.app.undo()&&*d.project()==snapshot,"Undo restores both clips");roll.sync();
+        check(d.app.redo()&&*d.project()==groupEdited,"Redo restores both clips");check(d.app.undo(),"Restore group fixture");roll.sync();
+        roll.selected={a.id.value,neighbour.id.value};editor.velocity.begin({nx,ay});editor.velocity.drag(-4.f);
+        auto changedNeighbour=neighbour;++changedNeighbour.velocity;d.app.set_midi_notes(next,{changedNeighbour});
+        const auto concurrent=*d.project();editor.velocity.commit();
+        check(*d.project()==concurrent,"Stale neighbouring velocity aborts the entire batch");
+        check(d.app.undo()&&*d.project()==snapshot,"Restore concurrent fixture");roll.sync();
+        roll.selected={neighbour.id.value};roll.keyPressed(juce::KeyPress(juce::KeyPress::upKey));
+        auto transposed=*d.project();for(auto& sourceClip:transposed.clips)if(sourceClip.midi)for(auto& n:sourceClip.midi->notes)if(n.id==neighbour.id){check(n.pitch==neighbour.pitch+1,"Up edits nonactive note");n.pitch=neighbour.pitch;}
+        check(transposed==snapshot&&d.app.undo(),"Up/Undo preserves clip identity and other fields");roll.sync();
+        editor.pianoVelocity.onClick();editor.activate(clip);roll.beatWidth=96.f;roll.sync();
     }
     // Exercise the existing dock divider, not a second maximize mode.
     d.setSize(1600,1000);d.view.editorAttached=true;d.openClipEditor(clip);
@@ -961,6 +1078,12 @@ void noteGridSmoke(){
     d.resizeMixer(500);
     check(d.arrangeArea.getHeight()>0&&d.dockedEditor.get()==attached,"#469 existing divider restores arrangement without replacing the editor");
     check(attachedMidi->velocity.isVisible()&&attachedMidi->viewport.getHeight()>0,"Velocity survives dock resize");
+    const auto distant=d.app.create_midi_clip(track,48*mrs::ppq,8*mrs::ppq);
+    mrs::MidiNote focusNote;focusNote.id=mrs::new_id();focusNote.start=mrs::ppq;focusNote.length=mrs::ppq;focusNote.pitch=45;focusNote.velocity=80;d.app.set_midi_notes(distant,{focusNote});
+    d.openClipEditor(distant,true);
+    check(d.dockedEditor.get()==attached&&d.selectedClip==distant&&d.selectedClips==std::set<std::string>{distant.value}&&attachedMidi->id==distant,"Explicit double-click focus switches to requested clip in existing dock");
+    const auto focusedRect=attachedMidi->roll.noteRect(focusNote);const auto visible=attachedMidi->viewport.getViewArea();
+    check(focusedRect.getX()>=visible.getX()+attachedMidi->roll.railWidth()&&focusedRect.getX()<visible.getRight()&&focusedRect.getCentreY()>=visible.getY()+PianoRoll::ruler&&focusedRect.getCentreY()<visible.getBottom(),"Focused MIDI clip note is in the viewport");
     d.closeEditors();
     const auto folder=juce::File::getCurrentWorkingDirectory();
     auto save=[&](juce::Component& component,const juce::String& name,float scale){
@@ -1388,14 +1511,16 @@ void Desktop::openMidiClip(mrs::Id id){openClipEditor(std::move(id));}
 bool Desktop::clipEditorOpen() const{if(dockedEditor&&dockedClip&&dockedEditor->isVisible()&&!static_cast<bool>(dockedEditor->getProperties()["mrs-ara-editor"]))return true;for(const auto& w:windows)if(w->isVisible()&&static_cast<bool>(w->getProperties()["mrs-midi-id"].isString())&&!w->getProperties()["mrs-midi-id"].toString().isEmpty())return true;return false;}
 void Desktop::activateClip(mrs::Id id){arrangement->chords->clearSelection();arrangement->markers->clearSelection();selectedClip=id;selectedClips={id.value};const bool opened=clipEditorOpen();if(opened)openClipEditor(id);refresh();}
 void Desktop::toggleEditor(){if(dockedEditor&&dockedClip&&static_cast<bool>(dockedEditor->getProperties()["mrs-ara-editor"])) {setWorkspace(dockedEditor->isVisible()?mrs::desktop::Workspace::arrange:mrs::desktop::Workspace::edit);return;}if(clipEditorOpen()){if(dockedEditor)dockedEditor->setVisible(false);for(auto& w:windows)if(!w->getProperties()["mrs-midi-id"].toString().isEmpty())w->closeButtonPressed();setWorkspace(mrs::desktop::Workspace::arrange);}else openSelectedEditor();}
-void Desktop::openClipEditor(mrs::Id id){
+void Desktop::openClipEditor(mrs::Id id,bool focusMidi){
     arrangement->chords->clearSelection();arrangement->markers->clearSelection();
     const auto p=project();const auto clip=std::find_if(p->clips.begin(),p->clips.end(),[&](const auto& c){return c.id==id;});if(clip==p->clips.end())throw std::runtime_error("Select an audio or MIDI clip");selectedClip=id;selectedTrack=clip->track;
+    if(focusMidi&&clip->midi)selectedClips={id.value};
+    const auto focus=[&](juce::Component* content){if(focusMidi)if(auto* midiPanel=dynamic_cast<MidiClipPanel*>(content))midiPanel->focusClip();};
     const auto create=[&]()->juce::Component*{return clip->midi?static_cast<juce::Component*>(new MidiClipPanel(*this,id)):static_cast<juce::Component*>(new AudioClipPanel(*this,id));};
     const bool fullscreenEditor=std::any_of(windows.begin(),windows.end(),[](const auto& w){return w->isVisible()&&w->isFullScreen()&&!w->getProperties()["mrs-midi-id"].toString().isEmpty();});
-    if(view.editorAttached&&!fullscreenEditor){if(auto* midiPanel=dynamic_cast<MidiClipPanel*>(dockedEditor.get());midiPanel&&clip->midi)midiPanel->activate(id);else if(dockedClip!=id||!dockedEditor)dockedEditor.reset(create());dockedClip=id;dockedEditor->getProperties().set("mrs-attached",true);addAndMakeVisible(dockedEditor.get());setWorkspace(mrs::desktop::Workspace::edit);return;}
-    for(auto& w:windows)if(w->isVisible()&&!w->getProperties()["mrs-midi-id"].toString().isEmpty()){if(auto* midiPanel=dynamic_cast<MidiClipPanel*>(w->getContentComponent());midiPanel&&clip->midi)midiPanel->activate(id);else w->setContentOwned(create(),true);w->getProperties().set("mrs-midi-id",juce::String::fromUTF8(id.value.c_str()));w->setName(clip->midi?"Piano roll":"Audio editor");w->toFront(true);setWorkspace(mrs::desktop::Workspace::edit);return;}
-    auto window=std::make_unique<EditorWindow>(clip->midi?"Piano roll":"Audio editor",create());window->setResizable(true,false);window->setResizeLimits(720,550,1800,1400);window->getProperties().set("mrs-midi-clip",true);window->getProperties().set("mrs-midi-id",juce::String::fromUTF8(id.value.c_str()));window->setOwner(*this);window->onClose=[this]{setWorkspace(mrs::desktop::Workspace::arrange);};windows.push_back(std::move(window));setWorkspace(mrs::desktop::Workspace::edit);
+    if(view.editorAttached&&!fullscreenEditor){if(auto* midiPanel=dynamic_cast<MidiClipPanel*>(dockedEditor.get());midiPanel&&clip->midi)midiPanel->activate(id);else if(dockedClip!=id||!dockedEditor)dockedEditor.reset(create());dockedClip=id;dockedEditor->getProperties().set("mrs-attached",true);addAndMakeVisible(dockedEditor.get());setWorkspace(mrs::desktop::Workspace::edit);focus(dockedEditor.get());return;}
+    for(auto& w:windows)if(w->isVisible()&&!w->getProperties()["mrs-midi-id"].toString().isEmpty()){if(auto* midiPanel=dynamic_cast<MidiClipPanel*>(w->getContentComponent());midiPanel&&clip->midi)midiPanel->activate(id);else w->setContentOwned(create(),true);w->getProperties().set("mrs-midi-id",juce::String::fromUTF8(id.value.c_str()));w->setName(clip->midi?"Piano roll":"Audio editor");w->toFront(true);setWorkspace(mrs::desktop::Workspace::edit);focus(w->getContentComponent());return;}
+    auto window=std::make_unique<EditorWindow>(clip->midi?"Piano roll":"Audio editor",create());window->setResizable(true,false);window->setResizeLimits(720,550,1800,1400);window->getProperties().set("mrs-midi-clip",true);window->getProperties().set("mrs-midi-id",juce::String::fromUTF8(id.value.c_str()));window->setOwner(*this);window->onClose=[this]{setWorkspace(mrs::desktop::Workspace::arrange);};auto* content=window->getContentComponent();windows.push_back(std::move(window));setWorkspace(mrs::desktop::Workspace::edit);focus(content);
 }
 void Desktop::openSelectedEditor(){const auto p=project();if(!selectedClip){const auto head=app.engine()->state().sample;const mrs::Timeline time(p->time,p->sample_rate);for(const auto& c:p->clips)if((!selectedTrack||c.track==*selectedTrack)&&mrs::clip_start(c,time)<=head&&mrs::clip_end(c,time)>head){selectedClip=c.id;break;}}if(!selectedClip)throw std::runtime_error("Select an audio or MIDI clip, then press Edit");setWorkspace(mrs::desktop::Workspace::edit);openClipEditor(*selectedClip);}
 void Desktop::attachClipEditor(juce::Component* content,mrs::Id id,bool attach,bool persist){
