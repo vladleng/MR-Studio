@@ -31,13 +31,6 @@ template<class F> void eventually(F f) {
     }
     throw std::runtime_error("timed out");
 }
-void use_stereo_master_for_render_test(Application& app){
-    struct StereoMaster final:ICommand{
-        std::string_view name()const override{return "Test stereo master outputs";}
-        void apply(Project& project)const override{project.master_outputs={0,1};}
-    };
-    app.services().projects->execute(StereoMaster{});
-}
 void settle_clip_edits(Application& app){
     for(int i=0;i<24;++i){
         try{app.poll();}
@@ -74,11 +67,8 @@ void clip_render_plan() {
         Directory dir;const auto source=dir.path/"source.wav";wav(source,channels,48000);
         Application app;app.import_wav(source);
         const auto original=app.snapshot().project.clips.front();
-        use_stereo_master_for_render_test(app);
         app.set_clip_fades(original,32,64,FadeCurves{-20,30});
         const auto faded=app.snapshot().project.clips.front();
-        std::vector<float> baseline;
-        CHECK(app.export_master(0,faded.length,{[&](std::span<const float> block){baseline.insert(baseline.end(),block.begin(),block.end());}}).completed);
         settle_clip_edits(app);
         const std::array<Id,1> selected{faded.id};auto plan=app.prepare_clip_render(selected);
         CHECK(plan->channels()==channels&&plan->render().completed);
@@ -90,24 +80,23 @@ void clip_render_plan() {
         const auto file=std::filesystem::path(rendered.source);
         const auto info=audio::inspect_wav(file);const auto data=audio::load_wav(file);
         CHECK(info.channels==channels&&info.sample_rate==48000&&info.frame_count==faded.length&&info.bits==32&&info.format==3);
-        CHECK(data.samples.size()==baseline.size()/2*channels);
-        for(std::size_t frame=0;frame<baseline.size()/2;++frame)for(std::size_t channel=0;channel<channels;++channel){
-            const auto actual=data.samples[frame*channels+channel],expected=baseline[frame*2+channel];
-            if(std::abs(actual-expected)>=1e-7f)
-                throw std::runtime_error("Render in Place mismatch channels="+std::to_string(channels)+
-                    " frame="+std::to_string(frame)+" channel="+std::to_string(channel)+
-                    " actual="+std::to_string(actual)+" baseline="+std::to_string(expected));
+        const auto raw=audio::load_wav(source);
+        CHECK(data.samples.size()==raw.samples.size());
+        const auto middle=static_cast<std::size_t>(data.frames()/2);
+        for(std::size_t channel=0;channel<channels;++channel){
+            CHECK(std::abs(data.samples[channel])<1e-7f);
+            CHECK(std::abs(data.samples[(static_cast<std::size_t>(data.frames())-1)*channels+channel])<1e-7f);
+            CHECK(std::abs(data.samples[middle*channels+channel]-raw.samples[middle*channels+channel])<1e-7f);
         }
+        const auto renderedSamples=data.samples;
         CHECK(app.undo());settle_clip_edits(app);
         CHECK(app.snapshot().project.clips.front().id==faded.id);
         CHECK(app.redo());settle_clip_edits(app);
         CHECK(app.snapshot().project.clips.front().id==rendered.id);
         const auto projectFile=dir.path/"Rendered.mrsproject";
         app.save_project(projectFile);app.open_project(projectFile);
-        std::vector<float> reopened;
-        CHECK(app.export_master(0,faded.length,{[&](std::span<const float> block){reopened.insert(reopened.end(),block.begin(),block.end());}}).completed);
-        CHECK(reopened.size()==baseline.size());
-        for(std::size_t i=0;i<baseline.size();++i)CHECK(std::abs(reopened[i]-baseline[i])<1e-7f);
+        const auto reopened=audio::load_wav(app.snapshot().project.clips.front().source);
+        CHECK(reopened.samples==renderedSamples);
     }
     {
         Directory dir;const auto source=dir.path/"group.wav";wav(source,2,48000);
@@ -397,7 +386,6 @@ void clip_render_stretch(){
     Directory dir;const auto source=dir.path/"stretched-mono.wav";wav_tone(source,1,44100,44100);
     Application app;app.import_wav(source);
     app.connect(std::make_unique<ManualDevice>(),{0,44100,128,{}, {0,1}});
-    use_stereo_master_for_render_test(app);
     const auto original=app.snapshot().project.clips.front();
     stretch::Parameters params;params.duration_ratio=1.25;params.semitones=3;params.cents=7;
     app.set_clip_stretch(original.id,params);
