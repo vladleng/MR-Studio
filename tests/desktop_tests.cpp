@@ -4,6 +4,7 @@
 #include <mrs/ahead_renderer.hpp>
 #include <mrs/wav_resample.hpp>
 #include "audio_state_test_access.hpp"
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <thread>
@@ -63,7 +64,8 @@ void clip_render_plan() {
         CHECK(data.channels==1&&data.samples==std::vector<float>({.25f,-.5f,.125f,0.f}));
         rejects([&]{(void)audio::export_native_float_wav(dir.path/"bad.wav",48000,4,source,{},3);});
     }
-    for(const std::uint16_t channels:{1,2}){
+    const std::array<std::uint16_t,2> channel_counts{1,2};
+    for(const auto channels:channel_counts){
         Directory dir;const auto source=dir.path/"source.wav";wav(source,channels,48000);
         Application app;app.import_wav(source);
         const auto original=app.snapshot().project.clips.front();
