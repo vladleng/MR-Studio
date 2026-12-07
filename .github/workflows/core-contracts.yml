@@ -52,3 +52,20 @@ jobs:
           overwrite: true
           if-no-files-found: error
           retention-days: 14
+  affected-checks-preview:
+    name: Proposed checks (advisory)
+    if: ${{ github.workflow == 'Fast Core contracts' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - name: Explain checks from the complete PR diff
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 tools/ci/affected_check_plan.py --base "$BASE_SHA" --head "$HEAD_SHA"
