@@ -110,20 +110,20 @@ void clip_render_plan() {
         Directory dir;const auto source=dir.path/"group.wav";wav(source,2,48000);
         Application app;app.import_wav(source);
         const auto original=app.snapshot().project.clips.front();
-        const auto second=app.duplicate_clip(original.id);
-        app.move_clip(second,original.track,original.length+128);
+        const auto second_clip_id=app.duplicate_clip(original.id);
+        app.move_clip(second_clip_id,original.track,original.length+128);
         auto mix=Track::Mix{};mix.gain=.25f;app.set_track_mix(original.track,mix);app.set_master_gain(.25f);
         settle_clip_edits(app);
         const auto raw=audio::load_wav(source);
-        const std::array<Id,2> selected{original.id,second};
+        const std::array<Id,2> selected{original.id,second_clip_id};
         auto plan=app.prepare_clip_render(selected);
         CHECK(plan->channels()==2&&plan->render().completed);
         app.finish_clip_render(plan,true);settle_clip_edits(app);
-        const auto project=app.snapshot().project;
-        CHECK(project.clips.size()==1&&project.tracks.size()==1);
-        const auto merged=project.clips.front();
+        const auto rendered_project=app.snapshot().project;
+        CHECK(rendered_project.clips.size()==1&&rendered_project.tracks.size()==1);
+        const auto merged=rendered_project.clips.front();
         CHECK(merged.track==original.track&&merged.start==original.start&&merged.length==2*original.length+128);
-        CHECK(project.tracks.front().mix.gain==.25f&&project.master_gain==.25f);
+        CHECK(rendered_project.tracks.front().mix.gain==.25f&&rendered_project.master_gain==.25f);
         const auto data=audio::load_wav(merged.source);
         CHECK(data.channels==2&&data.frames()==merged.length&&data.samples.size()==static_cast<std::size_t>(merged.length)*2);
         for(std::size_t frame=0;frame<static_cast<std::size_t>(merged.length);++frame)for(std::size_t channel=0;channel<2;++channel){
