@@ -96,7 +96,12 @@ void clip_render_plan() {
         CHECK(app.snapshot().project.clips.front().id==rendered.id);
         const auto projectFile=dir.path/"Rendered.mrsproject";
         app.save_project(projectFile);app.open_project(projectFile);
-        const auto reopened=audio::load_wav(app.snapshot().project.clips.front().source);
+        // Saved project media references are relative to the project root.
+        const auto reopenedSource=app.snapshot().project.clips.front().source;
+        auto reopenedPath=std::filesystem::path(std::u8string(reopenedSource.begin(),reopenedSource.end()));
+        if(reopenedPath.is_relative())reopenedPath=projectFile.parent_path()/reopenedPath;
+        CHECK(std::filesystem::exists(reopenedPath));
+        const auto reopened=audio::load_wav(reopenedPath);
         CHECK(reopened.samples==renderedSamples);
     }
     {
