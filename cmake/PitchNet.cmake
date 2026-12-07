@@ -71,7 +71,7 @@ file(MAKE_DIRECTORY "${MRS_PITCHNET_GAME_UNPACK}")
 file(ARCHIVE_EXTRACT INPUT "${MRS_PITCHNET_GAME_ZIP}" DESTINATION "${MRS_PITCHNET_GAME_UNPACK}")
 file(GLOB_RECURSE _mrs_pitchnet_game_files LIST_DIRECTORIES FALSE
   "${MRS_PITCHNET_GAME_UNPACK}/*.onnx" "${MRS_PITCHNET_GAME_UNPACK}/config.json")
-set(MRS_PITCHNET_GAME_REQUIRED encoder.onnx segmenter.onnx estimator.onnx bd2dur.onnx dur2bd.onnx config.json)
+set(MRS_PITCHNET_GAME_REQUIRED encoder.onnx segmenter.onnx estimator.onnx bd2dur.onnx config.json)
 foreach(_mrs_model IN LISTS MRS_PITCHNET_GAME_REQUIRED)
   set(_mrs_found FALSE)
   foreach(_mrs_candidate IN LISTS _mrs_pitchnet_game_files)
