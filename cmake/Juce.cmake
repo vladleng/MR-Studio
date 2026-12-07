@@ -461,7 +461,6 @@ if(MRS_ENABLE_PITCHNET AND BUILD_TESTING)
   target_link_libraries(mrs_pitch_net_tests PRIVATE mrs_desktop)
   add_test(NAME pitchnet_runtime COMMAND mrs_pitch_net_tests "${MRS_PITCHNET_MODEL_DIR}")
   set_tests_properties(pitchnet_runtime PROPERTIES TIMEOUT 240)
-  mrs_deploy_pitchnet_runtime(mrs_pitch_net_tests)
 endif()
 
 if(MRS_ENABLE_PITCHNET)
