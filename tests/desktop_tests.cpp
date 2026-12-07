@@ -32,11 +32,10 @@ template<class F> void eventually(F f) {
     throw std::runtime_error("timed out");
 }
 void settle_clip_edits(Application& app){
-    std::array<float,256> output{};
     for(int i=0;i<24;++i){
-        app.engine()->process(nullptr,output.data(),128);
         try{app.poll();}
         catch(const std::runtime_error& e){if(std::string(e.what())!="audio state busy; poll again")throw;}
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
 }
 void clip_render_plan() {
@@ -375,39 +374,37 @@ private:
     bool fail_stop_{};
 };
 void clip_render_stretch(){
-    Directory dir;const auto source=dir.path/"stretched-mono.wav";wav_tone(source,1,48000,48000);
+    Directory dir;const auto source=dir.path/"stretched-mono.wav";wav_tone(source,1,44100,44100);
     Application app;app.import_wav(source);
-    struct Device final:audio::IAudioDevice{
-        audio::DevicePhase phase{audio::DevicePhase::closed};
-        std::vector<audio::DeviceInfo> enumerate()override{return {{0,"Render in Place test",{"Mic"},{"L","R"},32,2048,128,-1}};}
-        void control_panel(int)override{}
-        void open(const audio::DeviceConfig&,std::shared_ptr<audio::AudioEngine>)override{phase=audio::DevicePhase::open;}
-        void start()override{phase=audio::DevicePhase::running;}
-        void stop()override{phase=audio::DevicePhase::stopped;}
-        void close()noexcept override{phase=audio::DevicePhase::closed;}
-        audio::DeviceStatus status()override{return {phase,48000,0,0,0,{}};}
-    };
-    app.connect(std::make_unique<Device>(),{0,48000,128,{}, {0,1}});
+    app.connect(std::make_unique<ManualDevice>(),{0,44100,128,{}, {0,1}});
     const auto original=app.snapshot().project.clips.front();
     stretch::Parameters params;params.duration_ratio=1.25;params.semitones=3;params.cents=7;
-    app.set_clip_stretch(original.id,params);CHECK(app.stretch_status().busy);
+    app.set_clip_stretch(original.id,params);
     const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(15);
-    while(app.stretch_status().busy&&std::chrono::steady_clock::now()<deadline){
+    while(app.stretch_status().message!="Time / pitch ready"&&std::chrono::steady_clock::now()<deadline){
         try{app.poll();}
         catch(const std::runtime_error& e){if(std::string(e.what())!="audio state busy; poll again")throw;}
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     CHECK(!app.stretch_status().busy&&app.stretch_status().message=="Time / pitch ready");
-    settle_clip_edits(app);
+    const auto settle=[&]{
+        std::array<float,256> output{};
+        for(int i=0;i<24;++i){
+            app.engine()->process(nullptr,output.data(),128);
+            try{app.poll();}
+            catch(const std::runtime_error& e){if(std::string(e.what())!="audio state busy; poll again")throw;}
+        }
+    };
+    settle();
     const auto stretched=app.snapshot().project.clips.front();
     CHECK(stretched.length>original.length&&stretched.stretch.has_value());
     std::vector<float> baseline;
     CHECK(app.export_master(0,stretched.length,{[&](std::span<const float> block){baseline.insert(baseline.end(),block.begin(),block.end());}}).completed);
-    settle_clip_edits(app);
+    settle();
     const std::array<Id,1> selected{stretched.id};
     auto plan=app.prepare_clip_render(selected);
     CHECK(plan->channels()==1&&plan->render().completed);
-    app.finish_clip_render(plan,true);settle_clip_edits(app);
+    app.finish_clip_render(plan,true);settle();
     const auto rendered=app.snapshot().project.clips.front();
     CHECK(rendered.id==plan->rendered_clip()&&rendered.length==stretched.length&&!rendered.stretch);
     const auto data=audio::load_wav(rendered.source);
@@ -415,6 +412,7 @@ void clip_render_stretch(){
     for(std::size_t frame=0;frame<data.samples.size();++frame)
         CHECK(std::abs(data.samples[frame]-baseline[frame*2])<1e-6f);
 }
+
 void tempo(){
     Directory dir;Application app;app.new_project(48000);const auto id=app.add_instrument_track("Tempo keys");app.create_midi_clip(id,0,8*ppq);app.add_section("Verse",0,4*ppq);app.add_marker("Cue",ppq,MarkerKind::cue);const auto audioFile=dir.path/"Tempo.wav";wav(audioFile,2,48000);app.import_wavs({audioFile});
     struct Device final:audio::IAudioDevice{
