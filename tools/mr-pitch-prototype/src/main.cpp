@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Development-only harness linked against SessionLoops/PitchNet (pinned upstream revision).
 #include "Audio/GAMEDetector.h"
 #include "Audio/SwiftF0PitchDetector.h"
 #include "Audio/Synthesis/PsolaSynthesizer.h"
