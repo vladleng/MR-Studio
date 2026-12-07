@@ -74,8 +74,8 @@ void clip_render_plan() {
         Directory dir;const auto source=dir.path/"source.wav";wav(source,channels,48000);
         Application app;app.import_wav(source);
         const auto original=app.snapshot().project.clips.front();
-        app.set_clip_fades(original,32,64,FadeCurves{-20,30});
         use_stereo_master_for_render_test(app);
+        app.set_clip_fades(original,32,64,FadeCurves{-20,30});
         const auto faded=app.snapshot().project.clips.front();
         std::vector<float> baseline;
         CHECK(app.export_master(0,faded.length,{[&](std::span<const float> block){baseline.insert(baseline.end(),block.begin(),block.end());}}).completed);
