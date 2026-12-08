@@ -1,6 +1,6 @@
 #include <mrs/pitch_net.hpp>
 #include <Audio/GAMEDetector.h>
-#include <Audio/NoteEdges.h>
+#include <mrs_pitchnet_note_edges.hpp>
 #include <Audio/SwiftF0PitchDetector.h>
 #include <mrs/desktop.hpp>
 #include <mrs/wav_resample.hpp>

@@ -4,7 +4,7 @@
 
 #include <Audio/SwiftF0PitchDetector.h>
 #include <Audio/GAMEDetector.h>
-#include <Audio/NoteEdges.h>
+#include <mrs_pitchnet_note_edges.hpp>
 #include <Utils/AudioResampler.h>
 #include <Audio/Synthesis/PsolaSynthesizer.h>
 #include <JuceHeader.h>

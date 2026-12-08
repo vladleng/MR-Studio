@@ -22,6 +22,26 @@ if(NOT mrs_pitchnet_upstream_POPULATED)
 endif()
 set(MRS_PITCHNET_SOURCE_DIR "${mrs_pitchnet_upstream_SOURCE_DIR}")
 
+# MSVC /WX compatibility for pinned NoteEdges.h: std::fill takes int 1
+# for a uint8_t vector, which triggers C4244 inside the standard library.
+# Generate a build-local copy with an explicitly typed value. Keep the
+# fetched checkout unchanged and retain the original algorithm and /WX.
+set(MRS_PITCHNET_COMPAT_DIR "${CMAKE_BINARY_DIR}/_deps/mrs-pitchnet-compat")
+file(MAKE_DIRECTORY "${MRS_PITCHNET_COMPAT_DIR}")
+file(READ "${MRS_PITCHNET_SOURCE_DIR}/Source/Audio/NoteEdges.h" _mrs_note_edges)
+set(_mrs_note_edges_old "std::fill(vowel.begin() + last + 1, vowel.begin() + frame, 1);")
+set(_mrs_note_edges_new "std::fill(vowel.begin() + last + 1, vowel.begin() + frame, std::uint8_t{1});")
+string(FIND "${_mrs_note_edges}" "${_mrs_note_edges_old}" _mrs_note_edges_pos)
+if(_mrs_note_edges_pos EQUAL -1)
+  message(FATAL_ERROR "Pinned PitchNet NoteEdges compatibility patch no longer matches")
+endif()
+string(REPLACE "${_mrs_note_edges_old}" "${_mrs_note_edges_new}" _mrs_note_edges "${_mrs_note_edges}")
+# The generated header lives outside the upstream Audio directory.
+string(REPLACE "#include \"BreathSibilanceDetector.h\"" "#include <Audio/BreathSibilanceDetector.h>" _mrs_note_edges "${_mrs_note_edges}")
+file(CONFIGURE OUTPUT "${MRS_PITCHNET_COMPAT_DIR}/mrs_pitchnet_note_edges.hpp"
+  CONTENT "${_mrs_note_edges}" @ONLY NEWLINE_STYLE UNIX)
+
+
 # Reuse PitchNet's NuGet helper, but only fetch the CPU ONNX Runtime package.
 include("${MRS_PITCHNET_SOURCE_DIR}/cmake/FetchOnnxRuntimeNuGet.cmake")
 set(MRS_PITCHNET_ORT_ROOT "${CMAKE_BINARY_DIR}/_deps/mrs-pitchnet-onnxruntime-${MRS_PITCHNET_ORT_VERSION}")
@@ -57,6 +77,7 @@ file(COPY_FILE "${_mrs_ort_package}/ThirdPartyNotices.txt" "${MRS_PITCHNET_NOTIC
 file(WRITE "${MRS_PITCHNET_NOTICE_DIR}/UPSTREAM.txt"
   "PitchNet: https://github.com/SessionLoops/PitchNet/tree/${MRS_PITCHNET_UPSTREAM_COMMIT}\n"
   "SwiftF0 model and PSOLA source: pinned PitchNet revision above\n"
+  "NoteEdges.h: build-local explicit uint8_t fill value and include-path adaptation; see cmake/PitchNet.cmake in MR Studio corresponding source. No algorithm change.\n"
   "GAME: ${MRS_PITCHNET_GAME_VERSION}, small ONNX archive SHA256=${MRS_PITCHNET_GAME_SHA256}\n"
   "GAME archive: https://github.com/openvpi/GAME/releases/tag/${MRS_PITCHNET_GAME_VERSION}\n"
   "ONNX Runtime CPU: Microsoft.ML.OnnxRuntime ${MRS_PITCHNET_ORT_VERSION} (NuGet)\n"
@@ -121,6 +142,7 @@ add_library(mrs_pitchnet_core STATIC
 )
 target_include_directories(mrs_pitchnet_core PUBLIC
   "${MRS_PITCHNET_SOURCE_DIR}/Source"
+  "${MRS_PITCHNET_COMPAT_DIR}"
   "${MRS_PITCHNET_SOURCE_DIR}/third_party/r8brain-free-src"
   "${MRS_PITCHNET_ORT_ROOT}/include"
 )
