@@ -2081,10 +2081,10 @@ void pitchEditorSmoke(){
     const auto oldHeight=canvas->getHeight();
     zoomIn->triggerClick();
     check(canvas->getHeight()>oldHeight,"MR Pitch vertical zoom updates canvas geometry");
-    const bool oldSnap=d.view.pitchSnapToSemitone; snap->triggerClick();
-    check(d.view.pitchSnapToSemitone!=oldSnap,"MR Pitch semitone snap toggle is bound");
-    const bool oldFollow=d.view.midiFollowPlayhead; follow->triggerClick();
-    check(d.view.midiFollowPlayhead!=oldFollow,"MR Pitch follow-playback toggle is bound");
+    const bool oldSnap=d.view.pitchSnapToSemitone;snap->triggerClick();
+    check(d.view.pitchSnapToSemitone!=oldSnap,"MR Pitch semitone snap toggle is bound");snap->triggerClick();
+    const bool oldFollow=d.view.midiFollowPlayhead;follow->triggerClick();
+    check(d.view.midiFollowPlayhead!=oldFollow,"MR Pitch follow-playback toggle is bound");follow->triggerClick();
 }
 #endif
 
