@@ -88,7 +88,7 @@ const audio::Waveform* Application::clip_waveform(const Clip& c) const {
     if (pitch_processed(c)) {
         const auto key = pitch_key(c, pcm->channels);
         const auto entry = pitch_cache_.find(key);
-        if (entry == pitch_cache_.end() || !entry->second->source_current()) return nullptr;
+        if (entry == pitch_cache_.end()) return nullptr;
         pcm = entry->second->data;
         if (!processed(c)) return &entry->second->waveform;
     }
@@ -168,6 +168,11 @@ void Application::retry_stretch() {
 bool Application::stretch_ready(bool check_source, const Id* track) {
     for (const auto& c : services_.projects->state().project->clips) {
         if ((track && c.track != *track) || c.midi) continue;
+        if (!processed(c)
+#if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
+            && !pitch_processed(c)
+#endif
+            ) continue;
         auto source = asset(c.source);
 #if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
         if (pitch_processed(c)) {
@@ -333,6 +338,7 @@ void Application::poll_stretch() {
             struct PitchRequest {
                 std::string render_key;
                 std::shared_ptr<const audio::AudioData> source;
+                std::filesystem::path source_path;
                 Clip clip;
                 bool render{};
             };
@@ -355,7 +361,7 @@ void Application::poll_stretch() {
                 const auto requestIdentity = c.pitch->analysis.source_sha256 + "|" +
                     c.pitch->analysis.recipe + "|" + (need_render ? renderKey : std::string("analysis"));
                 if (!seen.insert(requestIdentity).second) continue;
-                pitchRequests.push_back({renderKey, source, c, need_render});
+                pitchRequests.push_back({renderKey, source, pitch_source_file(c.id), c, need_render});
             }
             if (!pitchRequests.empty()) {
                 auto job = std::make_shared<PitchJob>();
@@ -373,10 +379,27 @@ void Application::poll_stretch() {
                             if (token.stop_requested() || sessionStop.stop_requested())
                                 throw std::runtime_error("PitchNet preparation cancelled");
                             const auto& request = requests[i];
+                            // Even preloaded assets have a file-content analysis identity.
+                            // Open the immutable file-backed geometry on this worker; keep
+                            // the original asset alive for its backing-file lifetime.
+                            auto input = audio::open_wav(request.source_path, 0);
+                            if (input.sample_rate != request.source->sample_rate ||
+                                input.channels != request.source->channels ||
+                                input.frames() != request.source->frames())
+                                throw std::runtime_error("PitchNet source geometry changed");
+                            if (input.file) {
+                                auto file = std::make_shared<audio::WavFile>(*input.file);
+                                file->lifetime = request.source;
+                                input.file = std::move(file);
+                            }
+                            auto source = std::make_shared<const audio::AudioData>(std::move(input));
+                            if (make_pitch_analysis_key(request.source_path, request.clip.pitch->analysis.recipe, token)
+                                != request.clip.pitch->analysis)
+                                throw std::runtime_error("PitchNet source changed; re-analyze the clip");
                             auto analysis = analysisCache->find(request.clip.pitch->analysis);
                             if (!analysis) {
                                 analysis = analysisCache->publish(processor->analyze(
-                                    request.source, request.clip.pitch->analysis, token,
+                                    source, request.clip.pitch->analysis, token,
                                     [&, i](float value) {
                                         const auto part = std::clamp(value, 0.0f, 1.0f);
                                         progress->store((static_cast<float>(i) + part * 0.65f) /
@@ -387,7 +410,7 @@ void Application::poll_stretch() {
                             }
                             if (request.render && !entries.contains(request.render_key)) {
                                 auto entry = processor->prepare_cache(
-                                    request.source, *request.clip.pitch, *analysis, cacheRoot, token,
+                                    source, *request.clip.pitch, *analysis, cacheRoot, token,
                                     [&, i](float value) {
                                         const auto part = std::clamp(value, 0.0f, 1.0f);
                                         progress->store((static_cast<float>(i) + 0.65f + part * 0.35f) /
