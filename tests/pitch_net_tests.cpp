@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -113,6 +114,34 @@ template<class F> void wait_for(mrs::desktop::Application& app, F done) {
     throw std::runtime_error("PitchNet Studio preparation timed out: "+app.stretch_status().message);
 }
 
+void wait_for_pitch_failure(mrs::desktop::Application& app) {
+    const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(90);
+    do {
+        try { app.poll(); }
+        catch (const std::runtime_error& e) {
+            if (std::string_view(e.what())!="audio state busy; poll again") throw;
+        }
+        const auto status=app.stretch_status();
+        if (!status.busy && status.message.starts_with("PitchNet failed:")) return;
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    } while(std::chrono::steady_clock::now()<deadline);
+    throw std::runtime_error("PitchNet source mutation was not rejected: "+app.stretch_status().message);
+}
+
+void mutate_wav_payload(const std::filesystem::path& path) {
+    std::fstream file(path,std::ios::binary|std::ios::in|std::ios::out);
+    require(static_cast<bool>(file),"Could not open PitchNet source for mutation");
+    file.seekg(44);
+    char value{};
+    file.read(&value,1);
+    require(static_cast<bool>(file),"Could not read PitchNet WAV payload");
+    value=static_cast<char>(value^0x01);
+    file.seekp(44);
+    file.write(&value,1);
+    file.flush();
+    require(static_cast<bool>(file),"Could not mutate PitchNet WAV payload");
+}
+
 std::vector<float> export_clip(mrs::desktop::Application& app, mrs::Sample length) {
     std::vector<float> output;
     const auto result = app.export_master(0,length,{[&](std::span<const float> block){
@@ -127,6 +156,83 @@ void same_pcm(const std::vector<float>& a, const std::vector<float>& b, const ch
     require(a.size()==b.size(),message);
     for (std::size_t i=0;i<a.size();++i)
         require(std::isfinite(a[i]) && std::isfinite(b[i]) && std::abs(a[i]-b[i])<1.0e-5f,message);
+}
+
+void processor_format_matrix(mrs::desktop::PitchNetProcessor& processor) {
+    for(const auto rate:{44100,48000,96000}) for(const auto channels:{1,2}) {
+        if(rate==44100&&channels==1) continue;
+        auto source=std::make_shared<mrs::audio::AudioData>();
+        source->sample_rate=static_cast<std::uint32_t>(rate);
+        source->channels=static_cast<std::uint32_t>(channels);
+        const auto mono=make_synthetic_voice(rate,rate*2);
+        source->samples.resize(mono.size()*static_cast<std::size_t>(channels));
+        for(std::size_t i=0;i<mono.size();++i) for(int channel=0;channel<channels;++channel)
+            source->samples[i*static_cast<std::size_t>(channels)+static_cast<std::size_t>(channel)]=
+                mono[i]*(channel==0?1.0f:0.72f);
+        source->validate();
+        const auto fingerprint=mrs::audio::fingerprint_stretch_source(*source);
+        mrs::PitchAnalysisKey key{fingerprint.digest,mrs::desktop::PitchNetProcessor::analysis_recipe(),
+            source->sample_rate,source->frames()};
+        const auto analysis=processor.analyze(source,key);
+        const auto median=median_f0(analysis,rate/10,rate*19/10);
+        require(analysis.frames.size()>20&&median>=150.0f&&median<=300.0f,
+            "PitchNet analysis failed supported sample-rate/channel matrix");
+        mrs::PitchInstance instance{key,{{rate/5,rate*9/5,57.0,12.0}},false};
+        const auto entry=processor.prepare_cache(source,instance,analysis);
+        require(entry&&entry->data->sample_rate==source->sample_rate&&
+            entry->data->channels==source->channels&&entry->data->frames()==source->frames(),
+            "PitchNet PSOLA changed supported sample-rate/channel geometry");
+        for(const auto value:entry->data->samples)
+            require(std::isfinite(value),"PitchNet PSOLA produced non-finite multichannel PCM");
+    }
+    std::cout << "PitchNet mono/stereo 44.1/48/96 kHz format matrix PASS\n";
+}
+
+void project_replacement_contract(const mrs::audio::AudioData& source) {
+    Directory dir;
+    const auto wav=dir.path/"replacement.wav";
+    write_source(wav,source);
+    mrs::desktop::Application app;
+    app.new_project(44100);
+    app.import_wav(wav);
+    app.connect(std::make_unique<ManualDevice>(),{0,44100,128,{}, {0,1}});
+    const auto id=app.snapshot().project.clips.front().id;
+    const auto old_session=app.pitch_session();
+    app.prepare_pitch(id);
+    require(app.stretch_status().busy,"PitchNet project-replacement fixture did not start worker");
+    app.new_project(44100);
+    require(old_session->closed()&&old_session->cache()->closed(),
+        "Replacing project did not close the old PitchNet session/cache");
+    require(app.pitch_session()!=old_session&&!app.pitch_session()->closed()&&
+        app.snapshot().project.clips.empty(),
+        "Cancelled PitchNet worker published into the replacement project");
+    app.poll();
+    require(app.snapshot().project.clips.empty(),
+        "Stale PitchNet result changed the replacement project");
+    std::cout << "PitchNet project replacement / worker retirement PASS\n";
+}
+
+void source_mutation_contract(const mrs::audio::AudioData& source) {
+    Directory dir;
+    const auto wav=dir.path/"mutation.wav";
+    write_source(wav,source);
+    mrs::desktop::Application app;
+    app.new_project(44100);
+    app.import_wav(wav);
+    app.connect(std::make_unique<ManualDevice>(),{0,44100,128,{}, {0,1}});
+    const auto id=app.snapshot().project.clips.front().id;
+    app.prepare_pitch(id);
+    wait_for(app,[&]{return static_cast<bool>(app.pitch_analysis(id));});
+    auto instance=*app.pitch_session()->find(id)->pitch;
+    instance.edits.push_back({44100/5,44100*9/5,57.0,12.0});
+    app.set_pitch_instance(id,instance);
+    require(app.stretch_status().busy,"PitchNet source-mutation fixture did not start worker");
+    std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    mutate_wav_payload(wav);
+    wait_for_pitch_failure(app);
+    require(!app.pitch_analysis(id),"PitchNet exposed analysis after the source WAV changed");
+    rejects([&]{app.play();},"Studio allowed playback with stale PitchNet source/PCM");
+    std::cout << "PitchNet source mutation during worker / stale publication rejection PASS\n";
 }
 
 void desktop_contracts(const mrs::audio::AudioData& source) {
@@ -160,6 +266,36 @@ void desktop_contracts(const mrs::audio::AudioData& source) {
     require(graph.voices.size()==1 && graph.voices.front().asset &&
             graph.voices.front().asset->frames()==original.length,
             "Studio playback graph does not contain prepared PitchNet PCM");
+
+    // Exercise the AudioEngine callback with only immutable prepared PCM.
+    std::array<float,256> realtime{};
+    app.play();
+    app.engine()->process(nullptr,realtime.data(),128);
+    double realtime_energy{};
+    for(const auto value:realtime) realtime_energy+=static_cast<double>(value)*value;
+    require(realtime_energy>1.0,"PitchNet prepared PCM was not audible through the AudioEngine callback");
+    app.pause();
+    app.engine()->process(nullptr,realtime.data(),128);
+    app.seek(1024);
+    app.services().transport->set_loop(mrs::LoopRange{1024,1152});
+    app.play();
+    app.engine()->process(nullptr,realtime.data(),128);
+    const auto loop_first=realtime;
+    app.engine()->process(nullptr,realtime.data(),128);
+    require(realtime==loop_first,"PitchNet playback changed across an identical loop iteration");
+    app.pause();
+    app.engine()->process(nullptr,realtime.data(),128);
+    app.services().transport->set_loop({});
+    app.seek(original.length-128);
+    app.play();
+    app.engine()->process(nullptr,realtime.data(),128);
+    require(app.engine()->state().sample==original.length,"PitchNet playback did not reach clip boundary");
+    app.engine()->process(nullptr,realtime.data(),128);
+    require(std::all_of(realtime.begin(),realtime.end(),[](float value){return value==0.0f;}),
+        "PitchNet emitted audio beyond the clip boundary");
+    app.stop();
+    app.engine()->process(nullptr,realtime.data(),128);
+    std::cout << "PitchNet playback start/stop/seek/loop/boundary callback PASS\n";
 
     // Bypass must recover the dry source, and Undo must recover the same edit.
     auto bypass=instance;bypass.bypass=true;
@@ -290,6 +426,24 @@ int main(int argc, char** argv) {
                 shifted_median <= source_median * 2.5f,
                 "PitchNet PSOLA render did not produce the expected octave shift");
 
+        auto multiple=instance;
+        multiple.edits={{4410,33075,57.0,12.0},{44100,66150,57.0,7.0}};
+        const auto multiple_pcm=processor.prepare_cache(source,multiple,analysis);
+        require(multiple_pcm&&multiple_pcm->data->frames()==source->frames(),
+            "PitchNet did not render multiple independent note edits");
+        const auto multiple_fingerprint=mrs::audio::fingerprint_stretch_source(*multiple_pcm->data);
+        mrs::PitchAnalysisKey multiple_key{multiple_fingerprint.digest,key.recipe,
+            multiple_pcm->data->sample_rate,multiple_pcm->data->frames()};
+        const auto multiple_analysis=processor.analyze(multiple_pcm->data,multiple_key);
+        const auto first_shift=median_f0(multiple_analysis,9000,28000);
+        const auto second_shift=median_f0(multiple_analysis,48000,63000);
+        require(first_shift>=source_median*1.5f&&first_shift<=source_median*2.5f&&
+            second_shift>=source_median*1.25f&&second_shift<=source_median*1.8f,
+            "PitchNet did not preserve separate multi-note pitch targets");
+        std::cout << "PitchNet multiple independent note edits PASS\n";
+
+        processor_format_matrix(processor);
+
         auto bypass = instance;
         bypass.bypass = true;
         require(!processor.prepare_cache(source, bypass, analysis),
@@ -338,7 +492,8 @@ int main(int argc, char** argv) {
         require(!std::filesystem::exists(cancelled_file),"Cancelled PitchNet render published partial PCM");
         std::cout << "PitchNet cache, bypass, source identity and cancellation contracts PASS\n";
         desktop_contracts(*source);
-
+        project_replacement_contract(*source);
+        source_mutation_contract(*source);
 
         std::cout << "PitchNet integration PASS: source=" << source_median
                   << " Hz, shifted=" << shifted_median << " Hz, notes="
