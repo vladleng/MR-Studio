@@ -22,7 +22,7 @@ bool pitch_processed(const Clip& c) {
 }
 std::string pitch_key(const Clip& c, std::uint32_t channels) {
     if (!c.pitch) return {};
-    return PitchNetProcessor::render_cache_key(*c.pitch, channels);
+    return "mr-pitch:" + PitchNetProcessor::render_cache_key(*c.pitch, channels);
 }
 #endif
 }
@@ -87,8 +87,8 @@ const audio::Waveform* Application::clip_waveform(const Clip& c) const {
 #if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
     if (pitch_processed(c)) {
         const auto key = pitch_key(c, pcm->channels);
-        const auto entry = pitch_cache_.find(key);
-        if (entry == pitch_cache_.end()) return nullptr;
+        const auto entry = stretch_cache_.find(key);
+        if (entry == stretch_cache_.end()) return nullptr;
         pcm = entry->second->data;
         if (!processed(c)) return &entry->second->waveform;
     }
@@ -103,8 +103,8 @@ std::shared_ptr<const audio::AudioData> Application::clip_audio(
 #if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
     if (pitch_processed(c)) {
         const auto key = pitch_key(c, source->channels);
-        const auto entry = pitch_cache_.find(key);
-        if (entry == pitch_cache_.end() || !entry->second->source_current()) return nullptr;
+        const auto entry = stretch_cache_.find(key);
+        if (entry == stretch_cache_.end() || !entry->second->source_current()) return nullptr;
         source = entry->second->data;
     }
 #endif
@@ -178,8 +178,8 @@ bool Application::stretch_ready(bool check_source, const Id* track) {
         if (pitch_processed(c)) {
             if (stretch_publication_failed_) return false;
             const auto key = pitch_key(c, source->channels);
-            const auto pitchEntry = pitch_cache_.find(key);
-            if (pitchEntry == pitch_cache_.end() || !pitchEntry->second->source_current()) return false;
+            const auto pitchEntry = stretch_cache_.find(key);
+            if (pitchEntry == stretch_cache_.end() || !pitchEntry->second->source_current()) return false;
             if (check_source) {
                 try {
                     if (c.pitch->analysis.recipe != PitchNetProcessor::analysis_recipe() ||
@@ -251,18 +251,14 @@ void Application::poll_stretch() {
         try {
             auto entries = job->result.get();
             for (auto& [key, entry] : entries) {
-                pitch_cache_.insert_or_assign(key, std::move(entry));
-                pitch_cache_used_[key] = ++pitch_cache_clock_;
+                stretch_cache_.insert_or_assign(key, std::move(entry));
+                stretch_cache_used_[key] = ++stretch_cache_clock_;
             }
             const bool needs_pcm = std::any_of(state.project->clips.begin(), state.project->clips.end(),
                 [](const auto& clip) { return !clip.midi && pitch_processed(clip); });
-            if (needs_pcm && (stretch_publication_failed_ || !entries.empty())) {
-                stretch_publication_failed_ = true;
-                if (!refresh_clip_audio(*state.project)) rebuild_audio(true);
-                stretch_publication_failed_ = false;
-            } else if (!needs_pcm) {
-                stretch_publication_failed_ = false;
-            }
+            // The common preparation pass publishes the final graph only
+            // after both pitch PCM and any existing stretch PCM are ready.
+            if (needs_pcm && !entries.empty()) stretch_publication_failed_ = true;
             stretch_status_.message = needs_pcm ? "MR Pitch PCM ready" : "PitchNet analysis ready";
             stretch_status_.progress = 1.0f;
         } catch (const std::exception& e) {
@@ -354,8 +350,8 @@ void Application::poll_stretch() {
                 const auto renderKey = should_render ? pitch_key(c, source->channels) : std::string{};
                 bool need_render = false;
                 if (should_render) {
-                    const auto cached = pitch_cache_.find(renderKey);
-                    need_render = cached == pitch_cache_.end() || !cached->second->source_current();
+                    const auto cached = stretch_cache_.find(renderKey);
+                    need_render = cached == stretch_cache_.end() || !cached->second->source_current();
                 }
                 if (!need_analysis && !need_render) continue;
                 const auto requestIdentity = c.pitch->analysis.source_sha256 + "|" +
@@ -456,8 +452,8 @@ void Application::poll_stretch() {
 #if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
             if (pitch_processed(c)) {
                 const auto key = pitch_key(c, source->channels);
-                const auto pitchEntry = pitch_cache_.find(key);
-                if (pitchEntry == pitch_cache_.end() || !pitchEntry->second->source_current())
+                const auto pitchEntry = stretch_cache_.find(key);
+                if (pitchEntry == stretch_cache_.end() || !pitchEntry->second->source_current())
                     throw std::runtime_error("PitchNet PCM is not ready for a clip with Time Stretch");
                 source = pitchEntry->second->data;
             }
@@ -472,32 +468,7 @@ void Application::poll_stretch() {
         }
 
 #if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
-        // Keep only warm PitchNet renders under the same bounded cache policy
-        // as Time Stretch. Active clips are never evicted.
-        const auto pitchTick = ++pitch_cache_clock_;
-        std::erase_if(pitch_cache_used_, [&](const auto& item) {
-            return !neededPitch.contains(item.first) && !pitch_cache_.contains(item.first);
-        });
-        for (const auto& key : neededPitch) pitch_cache_used_[key] = pitchTick;
-        std::uintmax_t warmPitchBytes{};
-        std::size_t warmPitchCount{};
-        for (const auto& [key, entry] : pitch_cache_) if (!neededPitch.contains(key)) {
-            warmPitchBytes += entry->bytes;
-            ++warmPitchCount;
-        }
-        while (warmPitchBytes > 512ull * 1024 * 1024 || warmPitchCount > 64) {
-            auto victim = pitch_cache_.end();
-            for (auto it = pitch_cache_.begin(); it != pitch_cache_.end(); ++it)
-                if (!neededPitch.contains(it->first) &&
-                    (victim == pitch_cache_.end() ||
-                     pitch_cache_used_[it->first] < pitch_cache_used_[victim->first]))
-                    victim = it;
-            if (victim == pitch_cache_.end()) break;
-            warmPitchBytes -= victim->second->bytes;
-            --warmPitchCount;
-            pitch_cache_used_.erase(victim->first);
-            pitch_cache_.erase(victim);
-        }
+        needed.insert(neededPitch.begin(), neededPitch.end());
 #endif
 
         // Active entries must remain available for playback, regardless of the
@@ -672,8 +643,6 @@ void Application::stop_stretch() {
 #if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
     pitch_job_.reset();
     retired_pitch_.clear();
-    pitch_cache_.clear();
-    pitch_cache_used_.clear();
 #endif
     stretch_cache_.clear();
     stretch_cache_used_.clear();
