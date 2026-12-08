@@ -37,7 +37,7 @@ jobs:
         run: |
           # vocadito v3, Bittner, Pasalo, Bosch, Meseguer Brocal, Rubinstein (2021).
           # CC BY 4.0 https://creativecommons.org/licenses/by/4.0/
-          # DOI 10.5281/zenodo.5578807. Original track 6, annotator A1, unchanged.
+          # DOI 10.5281/zenodo.5578807. Original track 6, annotators A1/A2, unchanged.
           $fixture = Join-Path $pwd 'build/pitch-fixtures'
           New-Item -ItemType Directory -Force $fixture | Out-Null
           $archive = Join-Path $fixture 'vocadito.zip'
@@ -46,12 +46,14 @@ jobs:
           Expand-Archive -LiteralPath $archive -DestinationPath "$fixture/extracted"
           $wav = @(Get-ChildItem "$fixture/extracted" -Recurse -File -Filter 'vocadito_6.wav')
           $notes = @(Get-ChildItem "$fixture/extracted" -Recurse -File -Filter 'vocadito_6_notesA1.csv')
-          if($wav.Count -ne 1 -or $notes.Count -ne 1){throw 'Missing/ambiguous vocadito track 6 fixture'}
+          $notesA2 = @(Get-ChildItem "$fixture/extracted" -Recurse -File -Filter 'vocadito_6_notesA2.csv')
+          if($wav.Count -ne 1 -or $notes.Count -ne 1 -or $notesA2.Count -ne 1){throw 'Missing/ambiguous vocadito track 6 fixture'}
           Copy-Item -LiteralPath $wav[0].FullName -Destination "$fixture/voice.wav"
           Copy-Item -LiteralPath $notes[0].FullName -Destination "$fixture/notes.csv"
+          Copy-Item -LiteralPath $notesA2[0].FullName -Destination "$fixture/notes_a2.csv"
           Remove-Item -LiteralPath "$fixture/extracted" -Recurse -Force
           Remove-Item -LiteralPath $archive
-          Write-Host 'vocadito track 6, A1: Bittner et al., CC BY 4.0, DOI 10.5281/zenodo.5578807'
+          Write-Host 'vocadito track 6, A1/A2: Bittner et al., CC BY 4.0, DOI 10.5281/zenodo.5578807'
       - name: Configure isolated Studio runtime contracts
         shell: pwsh
         run: |

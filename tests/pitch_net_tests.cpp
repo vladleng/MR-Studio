@@ -1,4 +1,5 @@
 #include <mrs/pitch_net.hpp>
+#include <Audio/GAMEDetector.h>
 #include <mrs/desktop.hpp>
 #include <mrs/wav_resample.hpp>
 #include <mrs/sha256.hpp>
@@ -81,17 +82,11 @@ void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
 }
 
-// vocadito track 6, human annotator A1. The original, unchanged recording
-// and annotations are downloaded by CI (CC BY 4.0, Bittner et al., 2021,
-// DOI 10.5281/zenodo.5578807). Never include the fixture in a product package.
-void game_real_voice(const std::filesystem::path& models,
-                     const std::filesystem::path& wav,
-                     const std::filesystem::path& csv) {
-    auto source=std::make_shared<mrs::audio::AudioData>(mrs::audio::load_wav(wav));
-    source->validate();
-    require(source->channels==1 && source->sample_rate==44100, "Unexpected vocadito fixture geometry");
-    struct Reference { double begin, end, midi; };
-    std::vector<Reference> reference;
+// vocadito track 6, independent human annotations A1/A2 (CC BY 4.0,
+// Bittner et al., 2021, DOI 10.5281/zenodo.5578807). CI-only fixture.
+struct ScoredNote { double begin, end, midi; };
+std::vector<ScoredNote> read_vocadito_notes(const std::filesystem::path& csv) {
+    std::vector<ScoredNote> reference;
     std::ifstream input(csv);
     require(static_cast<bool>(input),"Cannot open vocadito note annotations");
     std::string line;
@@ -106,49 +101,138 @@ void game_real_voice(const std::filesystem::path& models,
         reference.push_back({start,start+duration,69.0+12.0*std::log2(hz/440.0)});
     }
     require(reference.size()>=3,"Vocadito fixture must contain multiple annotated notes");
+    return reference;
+}
+
+// Maximum-cardinality one-to-one matching (no double counting of notes).
+// The strict tolerances are unchanged; onset-only and no-offset metrics
+// are diagnostic, not alternate acceptance gates.
+double report_game_score(const char* label, const std::vector<ScoredNote>& predicted,
+                         const std::vector<ScoredNote>& reference,
+                         bool pitch, bool offset) {
+    const auto compatible=[&](std::size_t p,std::size_t r) {
+        const auto& a=predicted[p]; const auto& b=reference[r];
+        return std::abs(a.begin-b.begin)<=0.05 &&
+            (!pitch || 100.0*std::abs(a.midi-b.midi)<=50.0) &&
+            (!offset || std::abs(a.end-b.end)<=std::max(0.05,0.2*(b.end-b.begin)));
+    };
+    std::vector<std::size_t> owner(reference.size(),predicted.size());
+    const auto augment=[&](auto&& self,std::size_t p,std::vector<bool>& seen)->bool {
+        for(std::size_t r=0;r<reference.size();++r) {
+            if(seen[r] || !compatible(p,r)) continue;
+            seen[r]=true;
+            if(owner[r]==predicted.size() || self(self,owner[r],seen)) {
+                owner[r]=p; return true;
+            }
+        }
+        return false;
+    };
+    std::size_t matched{};
+    for(std::size_t p=0;p<predicted.size();++p) {
+        std::vector<bool> seen(reference.size(),false);
+        if(augment(augment,p,seen)) ++matched;
+    }
+    const double precision=predicted.empty()?0.0:static_cast<double>(matched)/predicted.size();
+    const double recall=static_cast<double>(matched)/reference.size();
+    const double f1=2.0*static_cast<double>(matched)/(predicted.size()+reference.size());
+    std::cout<<"GAME "<<label<<" mode="<<(offset?"onset+pitch+offset":pitch?"onset+pitch":"onset")
+             <<" reference="<<reference.size()<<" predicted="<<predicted.size()
+             <<" matched="<<matched<<" precision="<<precision<<" recall="<<recall<<" F1="<<f1<<"\n";
+    double onset_sum{},offset_sum{},pitch_sum{};
+    for(std::size_t r=0;r<owner.size();++r) if(owner[r]!=predicted.size()) {
+        const auto& a=predicted[owner[r]];const auto& b=reference[r];
+        onset_sum+=std::abs(a.begin-b.begin);
+        offset_sum+=std::abs(a.end-b.end);
+        pitch_sum+=100.0*std::abs(a.midi-b.midi);
+    }
+    if(matched) std::cout<<"GAME "<<label<<" matched MAE: onset_ms="<<1000.0*onset_sum/matched
+             <<" offset_ms="<<1000.0*offset_sum/matched<<" pitch_cents="<<pitch_sum/matched<<"\n";
+    return f1;
+}
+
+void game_real_voice(const std::filesystem::path& models,
+                     const std::filesystem::path& wav,
+                     const std::filesystem::path& csv,
+                     const std::filesystem::path& csv_a2) {
+    auto source=std::make_shared<mrs::audio::AudioData>(mrs::audio::load_wav(wav));
+    source->validate();
+    require(source->channels==1 && source->sample_rate==44100 &&
+        source->samples.size()==static_cast<std::size_t>(source->frames()),
+        "Unexpected vocadito fixture geometry");
+    const auto reference=read_vocadito_notes(csv);
+    const auto reference_a2=read_vocadito_notes(csv_a2);
     const auto fingerprint=mrs::audio::fingerprint_stretch_source(*source);
     mrs::PitchAnalysisKey key{fingerprint.digest,mrs::desktop::PitchNetProcessor::analysis_recipe(),
         source->sample_rate,source->frames()};
     mrs::desktop::PitchNetProcessor processor(models);
     const auto analysis=processor.analyze(source,key);
-    std::vector<bool> used(reference.size(),false);
-    std::size_t matched{};
-    double onset_sum{},offset_sum{},pitch_sum{};
+    std::vector<ScoredNote> predicted;
     for(const auto& note:analysis.notes) {
         const double begin=static_cast<double>(note.begin)/source->sample_rate;
         const double end=static_cast<double>(note.end)/source->sample_rate;
         require(note.begin>=0 && note.end>note.begin && note.end<=source->frames() &&
             std::isfinite(note.midi_pitch),"Invalid GAME note geometry or pitch");
-        std::cout<<"GAME note: start="<<begin<<" end="<<end<<" midi="<<note.midi_pitch<<"\n";
-        std::size_t best=reference.size();
-        double best_cost=1.0e9;
-        for(std::size_t i=0;i<reference.size();++i) {
-            if(used[i]) continue;
-            const auto& ref=reference[i];
-            const double onset=std::abs(begin-ref.begin);
-            const double offset=std::abs(end-ref.end);
-            const double cents=100.0*std::abs(note.midi_pitch-ref.midi);
-            const double offset_limit=std::max(0.05,0.2*(ref.end-ref.begin));
-            if(onset>0.05 || offset>offset_limit || cents>50.0) continue;
-            const double cost=onset/0.05+offset/offset_limit+cents/50.0;
-            if(cost<best_cost) {best_cost=cost;best=i;}
-        }
-        if(best!=reference.size()) {
-            used[best]=true; ++matched;
-            onset_sum+=std::abs(begin-reference[best].begin);
-            offset_sum+=std::abs(end-reference[best].end);
-            pitch_sum+=100.0*std::abs(note.midi_pitch-reference[best].midi);
-        }
+        predicted.push_back({begin,end,note.midi_pitch});
+        std::cout<<"GAME adapter note: start="<<begin<<" end="<<end<<" midi="<<note.midi_pitch<<"\n";
     }
-    const double precision=analysis.notes.empty()?0.0:static_cast<double>(matched)/analysis.notes.size();
-    const double recall=static_cast<double>(matched)/reference.size();
-    const double f1=(precision+recall)>0.0?2.0*precision*recall/(precision+recall):0.0;
-    std::cout<<"GAME vocadito_6 A1: reference="<<reference.size()<<" predicted="<<analysis.notes.size()
-             <<" matched="<<matched<<" precision="<<precision<<" recall="<<recall<<" F1="<<f1<<"\n";
-    if(matched) std::cout<<"GAME matched MAE: onset_ms="<<1000.0*onset_sum/matched
-             <<" offset_ms="<<1000.0*offset_sum/matched<<" pitch_cents="<<pitch_sum/matched<<"\n";
-    // Initial integration smoke gate, not a population-wide quality claim.
-    require(matched>=3 && f1>=0.5,"GAME real-vocal segmentation below initial integration gate");
+    const auto score=[&](const char* label,const std::vector<ScoredNote>& notes) {
+        for(const auto& ref:{&reference,&reference_a2}) {
+            const auto name=std::string(label)+(ref==&reference?" A1":" A2");
+            report_game_score(name.c_str(),notes,*ref,false,false);
+            report_game_score(name.c_str(),notes,*ref,true,false);
+            report_game_score(name.c_str(),notes,*ref,true,true);
+        }
+    };
+    score("adapter",predicted);
+    score("human A1",reference);
+
+    // Independent invocation of the pinned, unmodified PitchNet GAME detector.
+    // The upstream default is intentionally one D3PM step for determinism.
+    GAMEDetector raw;
+    const auto model_path=(models/"GAME").u8string();
+    require(raw.loadModels(juce::File(juce::String::fromUTF8(
+        reinterpret_cast<const char*>(model_path.data()),static_cast<int>(model_path.size()))),
+        GPUProvider::CPU,0),"Raw upstream GAME load failed");
+    const auto detect=[&](int steps) {
+        raw.setNumD3PMSteps(steps);
+        const auto start=std::chrono::steady_clock::now();
+        const auto events=raw.detectNotes(source->samples.data(),static_cast<int>(source->frames()),
+                                         static_cast<int>(source->sample_rate));
+        require(raw.getLastError().isEmpty(),"Raw upstream GAME inference failed");
+        std::vector<ScoredNote> notes;
+        for(const auto& event:events) {
+            if(event.isRest || event.endFrame<=event.startFrame || !std::isfinite(event.midiNote)) continue;
+            const auto begin=std::clamp(static_cast<mrs::Sample>(event.startFrame)*GAMEDetector::HOP_SIZE,
+                mrs::Sample{0},source->frames());
+            const auto end=std::clamp(static_cast<mrs::Sample>(event.endFrame)*GAMEDetector::HOP_SIZE,
+                mrs::Sample{0},source->frames());
+            if(end>begin) notes.push_back({static_cast<double>(begin)/source->sample_rate,
+                static_cast<double>(end)/source->sample_rate,event.midiNote});
+        }
+        std::cout<<"GAME raw steps="<<steps<<" elapsed_ms="
+                 <<std::chrono::duration_cast<std::chrono::milliseconds>(
+                     std::chrono::steady_clock::now()-start).count()<<"\n";
+        return notes;
+    };
+    const auto upstream=detect(1);
+    score("raw upstream steps1",upstream);
+    bool same=upstream.size()==predicted.size();
+    for(std::size_t n=0;same&&n<upstream.size();++n) {
+        same=std::abs(upstream[n].begin-predicted[n].begin)<1e-8 &&
+             std::abs(upstream[n].end-predicted[n].end)<1e-8 &&
+             std::abs(upstream[n].midi-predicted[n].midi)<1e-5;
+    }
+    std::cout<<"GAME adapter/raw default parity: "<<(same?"PASS":"FAIL")<<"\n";
+    // Multi-step GAME is stochastic upstream. These three diagnostic runs
+    // are not used to select a result or to alter the production recipe.
+    for(int run=1;run<=3;++run) {
+        const auto notes=detect(8);
+        const auto label="raw upstream steps8 run"+std::to_string(run);
+        score(label.c_str(),notes);
+    }
+    require(same,"MR Studio adapter differs from pinned raw GAME");
+    const double f1=report_game_score("adapter strict gate A1",predicted,reference,true,true);
+    require(f1>=0.5,"GAME real-vocal segmentation below initial integration gate");
     std::cout<<"GAME real-vocal segmentation PASS\n";
 }
 
@@ -502,9 +586,9 @@ void desktop_contracts(const mrs::audio::AudioData& source) {
 int main(int argc, char** argv) {
     juce::ScopedJuceInitialiser_GUI juce_initialiser;
     try {
-        if (argc==4) {
+        if (argc==5) {
             game_real_voice(std::filesystem::path(argv[1]),std::filesystem::path(argv[2]),
-                std::filesystem::path(argv[3]));
+                std::filesystem::path(argv[3]),std::filesystem::path(argv[4]));
             return 0;
         }
         if (argc != 2) throw std::runtime_error("Expected PitchNet model directory argument");
