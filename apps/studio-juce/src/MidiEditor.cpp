@@ -1915,6 +1915,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         const auto oldKey=analysisKey;
         const auto oldPitch=clip.pitch;
         const bool geometry=clip.start!=found->start||clip.length!=found->length||clip.source_offset!=found->source_offset;
+        const bool sourceRangeChanged=clip.length!=found->length||clip.source_offset!=found->source_offset;
         const bool sourceChanged=oldSource!=found->source;
         const bool pitchChanged=oldPitch!=found->pitch;
         clip=*found;
@@ -1925,6 +1926,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
             updateSelectedControls();canvas.repaint();
         }
         if(pitchChanged||sourceChanged||nextKey!=oldKey)rebuildEditShiftCache();
+        if(sourceRangeChanged){dragging=false;dragDelta=0;selectedNote=-1;updateSelectedControls();canvas.repaint();}
         setEnabled(true);
         if(pitchChanged){
             if(clip.pitch){bypass.setToggleState(clip.pitch->bypass,juce::dontSendNotification);analyze.setButtonText("Re-analyze");}
