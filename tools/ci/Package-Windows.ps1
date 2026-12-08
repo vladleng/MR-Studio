@@ -18,10 +18,10 @@ $inputs=Get-PackageInputs $Build ([bool]$LiveOnly) ([bool]$StudioOnly) $packageA
 if($PreparedInput){
  if($env:CI_TEST_RESULT -cne 'success'){throw 'Prepared input requires successful tests'}
  $prepared=Assert-PreparedPayload $PreparedInput $inputs $sha $packageAra
- foreach($name in $inputs.Keys){Copy-Item -LiteralPath (Join-Path (Join-Path $PreparedInput 'payload') $name) -Destination (Join-Path $destination $name)}
+ foreach($name in $inputs.Keys){Copy-PackageFile (Join-Path (Join-Path $PreparedInput 'payload') $name) $destination $name}
 }else{
  Assert-PackageInputs $inputs
- foreach($entry in $inputs.GetEnumerator()){Copy-Item -LiteralPath $entry.Value -Destination (Join-Path $destination $entry.Key)}
+ foreach($entry in $inputs.GetEnumerator()){Copy-PackageFile $entry.Value $destination $entry.Key}
 }
 $gui=Join-Path $destination $(if($LiveOnly){'MR Live.exe'}else{'Moon River Studio JUCE.exe'})
 # Complete stage versions come from the Actions run name; PE FILEVERSION is numeric.
@@ -48,7 +48,10 @@ if($StageOnly){
 }
 @("$application $releaseLabel; source $sha; Windows Release; ARA=$packageAra; MR Live ARA=OFF",$(if($StudioOnly){'Studio-only package. MR Live is a separate installation. Keep the runtime files together.'}else{'Launch MR Live.exe directly to work in MR Live; MR Studio does not need to be opened first. MR Live restores its last saved show by default (Options: Open last show on startup); --empty-show starts a blank show. To open a show, pass its quoted .mrlive path to MR Live.exe. Keep the runtime files together; SDKs and third-party plugins are not included.'}),"Checks: $env:CI_CHECK_SCOPE",'Development acceptance artifact. See the included license notices; commercial distribution is not certified by CI.','CI results do not certify physical ASIO/MIDI/DPI performance. See run test logs for integration status.') | Set-Content -LiteralPath "$Output/README.txt" -Encoding UTF8
 $env:CI_TEST_RESULT | Set-Content -LiteralPath "$Output/CI-TEST-RESULT.txt" -Encoding UTF8
-$files=@(Get-ChildItem -LiteralPath $Output -File | Sort-Object Name | ForEach-Object {@{name=$_.Name;bytes=$_.Length;sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash}})
+$packageRoot=(Resolve-Path -LiteralPath $Output).Path
+$files=@(Get-ChildItem -LiteralPath $Output -Recurse -File | Sort-Object FullName | ForEach-Object {
+ @{name=[IO.Path]::GetRelativePath($packageRoot,$_.FullName).Replace('\','/');bytes=$_.Length;sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash}
+})
 @{application=$application;source=$sha;version=$releaseLabel;binary_version=$version;release_label=$releaseLabel;versions=@{studio=$env:MR_STUDIO_VERSION;live=$env:MR_LIVE_VERSION};ara=$packageAra;run=$env:GITHUB_RUN_ID;tests=$env:CI_TEST_RESULT;checks=$env:CI_CHECK_SCOPE;runner_image=$(if($PreparedInput){$prepared.runner_image}else{$env:ImageVersion});sdk_lock_sha256=(Get-FileHash -LiteralPath "$PSScriptRoot/sdk-lock.json").Hash;files=$files} | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath "$Output/SHA256.json" -Encoding UTF8
 foreach($file in $files){if((Get-FileHash -LiteralPath (Join-Path $Output $file.name)).Hash -ne $file.sha256){throw 'Package integrity failure'}}
 

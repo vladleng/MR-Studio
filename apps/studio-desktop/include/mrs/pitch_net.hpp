@@ -1,0 +1,46 @@
+#pragma once
+
+#include <mrs/audio.hpp>
+#include <mrs/pitch.hpp>
+#include <mrs/stretch_cache.hpp>
+
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <stop_token>
+#include <string>
+
+namespace mrs::desktop {
+
+// Adapter over the pinned PitchNet algorithms. Model inference and PSOLA are
+// worker-only; the audio callback only ever sees the prepared AudioData.
+class PitchNetProcessor {
+public:
+    explicit PitchNetProcessor(std::filesystem::path models_directory = {});
+    ~PitchNetProcessor();
+    PitchNetProcessor(const PitchNetProcessor&) = delete;
+    PitchNetProcessor& operator=(const PitchNetProcessor&) = delete;
+
+    static std::string analysis_recipe();
+    static std::string render_cache_key(const PitchInstance&, std::uint32_t channels);
+
+    pitch::Analysis analyze(
+        const std::shared_ptr<const audio::AudioData>& source,
+        const PitchAnalysisKey& key,
+        std::stop_token stop = {},
+        std::function<void(float)> progress = {});
+
+    std::shared_ptr<const audio::StretchCache> prepare_cache(
+        std::shared_ptr<const audio::AudioData> source,
+        const PitchInstance& instance,
+        const pitch::Analysis& analysis,
+        const std::filesystem::path& project_root = {},
+        std::stop_token stop = {},
+        std::function<void(float)> progress = {});
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+} // namespace mrs::desktop

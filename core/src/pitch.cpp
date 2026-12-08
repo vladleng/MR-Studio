@@ -102,6 +102,8 @@ void SetInstance::apply(Project& project) const{
     const auto at=std::find_if(project.clips.begin(),project.clips.end(),[&](const auto& c){return c.id==expected_.id;});
     if(at==project.clips.end()||*at!=expected_||at->midi)
         throw std::invalid_argument("MR Pitch target changed; retry edit");
+    if(next_&&at->stretch)
+        throw std::invalid_argument("Render in Place or reset native Time / Pitch before enabling MR Pitch");
     at->pitch=next_;
 }
 } // namespace mrs::pitch

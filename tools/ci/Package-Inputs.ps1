@@ -1,4 +1,43 @@
 # Shared allowlist for preflight, staged payload and final package.
+function Get-PitchNetPackageNames {
+    @('onnxruntime.dll','onnxruntime_providers_shared.dll',
+      'PitchNet/LICENSE','PitchNet/THIRD_PARTY_NOTICES.txt',
+      'PitchNet/ONNXRuntime-LICENSE.txt','PitchNet/ONNXRuntime-ThirdPartyNotices.txt',
+      'PitchNet/UPSTREAM.txt','PitchNet/models/swift_f0.onnx',
+      'PitchNet/models/GAME/encoder.onnx','PitchNet/models/GAME/segmenter.onnx',
+      'PitchNet/models/GAME/estimator.onnx','PitchNet/models/GAME/bd2dur.onnx',
+      'PitchNet/models/GAME/config.json')
+}
+
+# Only exact allowlisted nested file paths and their parent directories may be
+# transferred; never trust a manifest-provided arbitrary relative path.
+function Assert-PackageTree([string]$Root,$Names,[string]$Extra='') {
+    $rootPath=(Resolve-Path -LiteralPath $Root).Path
+    $allowed=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $dirs=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach($name in $Names){
+        $null=$allowed.Add($name)
+        $parts=$name -split '/'
+        for($i=1;$i -lt $parts.Count;$i++){
+            $null=$dirs.Add(($parts[0..($i-1)] -join '/'))
+        }
+    }
+    if($Extra){$null=$allowed.Add($Extra)}
+    foreach($entry in Get-ChildItem -LiteralPath $rootPath -Recurse -Force){
+        $relative=[IO.Path]::GetRelativePath($rootPath,$entry.FullName).Replace('\','/')
+        if(($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+           ($entry.PSIsContainer -and !$dirs.Contains($relative)) -or
+           (!$entry.PSIsContainer -and !$allowed.Contains($relative))){
+            throw "Unexpected or unmanifested package entry: $relative"
+        }
+    }
+}
+
+function Copy-PackageFile([string]$Source,[string]$Root,[string]$Name) {
+    $target=Join-Path $Root $Name
+    New-Item -ItemType Directory -Force (Split-Path -Parent $target) | Out-Null
+    Copy-Item -LiteralPath $Source -Destination $target
+}
 function Get-PackageInputs([string]$Build, [bool]$LiveOnly, [bool]$StudioOnly, [bool]$Ara, [string]$Phase) {
     if($LiveOnly -and ($StudioOnly -or $Ara)){throw 'Invalid package scope/ARA'}
     $inputs=[ordered]@{
@@ -7,6 +46,7 @@ function Get-PackageInputs([string]$Build, [bool]$LiveOnly, [bool]$StudioOnly, [
         'Signalsmith-Linear-LICENSE.txt'='third_party/signalsmith-linear/LICENSE.txt'
     }
     if(!$LiveOnly){
+        $inputs['PitchNet/THIRD_PARTY_NOTICES.txt']='tools/mr-pitch-prototype/THIRD_PARTY_NOTICES.txt'
         $inputs['mr_separation_scnet.py']='tools/separation/mr_separation_scnet.py'
         $inputs['SCNet-MIT-LICENSE.txt']='tools/separation/SCNet-MIT-LICENSE.txt'
         $inputs['mr_separation_profiles.json']='tools/separation/mr_separation_profiles.json'
@@ -33,6 +73,25 @@ function Get-PackageInputs([string]$Build, [bool]$LiveOnly, [bool]$StudioOnly, [
         $asio=@(Get-ChildItem -LiteralPath "$Build/_deps/portaudio-build" -Recurse -File -Filter LICENSE.txt | Where-Object {$_.FullName -match 'asiosdk|ASIOSDK'})
         if(!$asio.Count){throw 'ASIO license notice missing'}
         $inputs['ASIO-SDK-LICENSE.txt']=$asio[0].FullName
+    }
+    if(!$LiveOnly){
+        $studioRuntime=Join-Path $Build 'MoonRiverStudioJuce_artefacts/Release'
+        foreach($name in (Get-PitchNetPackageNames)){
+            if($Phase -eq 'prepared'){$inputs[$name]=''}
+            elseif($Phase -eq 'configured'){
+                if($name.StartsWith('PitchNet/models/')){
+                    $inputs[$name]=Join-Path $Build ('_deps/mrs-pitchnet-models/'+$name.Substring('PitchNet/models/'.Length))
+                }elseif($name -eq 'PitchNet/LICENSE'){
+                    $inputs[$name]=Join-Path $Build '_deps/mrs_pitchnet_upstream-src/LICENSE'
+                }elseif($name -eq 'PitchNet/THIRD_PARTY_NOTICES.txt'){
+                    $inputs[$name]='tools/mr-pitch-prototype/THIRD_PARTY_NOTICES.txt'
+                }elseif($name.StartsWith('PitchNet/')){
+                    $inputs[$name]=Join-Path $Build ('_deps/mrs-pitchnet-notices/'+$name.Substring('PitchNet/'.Length))
+                }else{
+                    $inputs[$name]=Join-Path $Build ('_deps/mrs-pitchnet-onnxruntime-1.19.2/lib/'+$name)
+                }
+            }else{$inputs[$name]=Join-Path $studioRuntime $name}
+        }
     }
     if($Phase -eq 'configured'){return $inputs}
     if(!$LiveOnly){$inputs['Moon River Studio JUCE.exe']=Join-Path $Build 'MoonRiverStudioJuce_artefacts/Release/Moon River Studio JUCE.exe'}
@@ -76,6 +135,7 @@ function Assert-PreparedPayload([string]$Root, $Inputs, [string]$Sha, [bool]$Ara
             throw "Staged payload integrity mismatch: $($item.name)"
         }
     }
-    if($seen.Count -ne $Inputs.Count -or @(Get-ChildItem -LiteralPath $payload -Force).Count -ne $Inputs.Count){throw 'Incomplete/unmanifested staged payload'}
+    if($seen.Count -ne $Inputs.Count){throw 'Incomplete/unmanifested staged payload'}
+    Assert-PackageTree $payload $Inputs.Keys
     return $manifest
 }

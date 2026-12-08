@@ -30,6 +30,9 @@
 #include <mrs/rig.hpp>
 #include <mrs/transcription_controller.hpp>
 namespace mrs::desktop {
+#if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
+class PitchNetProcessor;
+#endif
 enum class Workspace { arrange, edit, mix, live };
 // Studio MIDI editor settings, persisted in the project's optional MQTZ chunk.
 struct MidiQuantizePreferences {
@@ -389,6 +392,12 @@ public:
     std::filesystem::path source_file(const std::string&) const;
     // Resolve a file-backed audio clip on the control thread; hash/verify it on a worker.
     std::filesystem::path pitch_source_file(const Id&) const;
+#if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
+    // Stage 3: create/refresh a PitchNet analysis instance and expose its immutable analysis.
+    void prepare_pitch(const Id&);
+    void set_pitch_instance(const Id&,std::optional<PitchInstance>);
+    std::shared_ptr<const pitch::Analysis> pitch_analysis(const Id&) const;
+#endif
     std::shared_ptr<const audio::AudioData> source_lifetime(const std::string&) const;
     std::shared_ptr<void> separation_media_guard() const;
     void keep_separation(const Clip& expected,SeparationResult,std::shared_ptr<void> media);
@@ -689,8 +698,16 @@ private:
     std::shared_ptr<StagedPlayback> staged_playback_;
     struct StretchJob;
     std::shared_ptr<StretchJob> stretch_job_;
+#if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
+    struct PitchJob;
+    std::shared_ptr<PitchJob> pitch_job_;
+    std::vector<std::shared_ptr<PitchJob>> retired_pitch_;
+#endif
     std::vector<std::shared_ptr<StretchJob>> retired_stretch_;
     std::map<std::string,std::shared_ptr<const audio::StretchCache>> stretch_cache_;
+#if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
+    std::shared_ptr<PitchNetProcessor> pitch_processor_;
+#endif
     std::map<std::string,std::uint64_t> stretch_cache_used_;
     std::uint64_t stretch_cache_clock_{};
     unsigned stretch_workers_{};

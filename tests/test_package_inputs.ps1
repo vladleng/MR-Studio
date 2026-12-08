@@ -20,7 +20,11 @@ function Expect-Rejection([scriptblock]$Check,[string]$Expected){
 }
 if(!$Consume){
     New-Item -ItemType Directory -Force $payload | Out-Null
-    foreach($name in $inputs.Keys){Set-Content -LiteralPath (Join-Path $payload $name) -Value "synthetic package input: $name"}
+    foreach($name in $inputs.Keys){
+        $file=Join-Path $payload $name
+        New-Item -ItemType Directory -Force (Split-Path -Parent $file) | Out-Null
+        Set-Content -LiteralPath $file -Value "synthetic package input: $name"
+    }
     $manifest=@{source=$sha;run=$env:GITHUB_RUN_ID;scope=$env:CHECK_SCOPE;integration=$env:INTEGRATION;ara=$true;studio=$env:MR_STUDIO_VERSION;live=$env:MR_LIVE_VERSION;sdk=(Get-FileHash -LiteralPath "$PSScriptRoot/../tools/ci/sdk-lock.json").Hash;files=@(Get-PayloadHashes $payload $inputs)}
     $manifest | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $Output 'input-manifest.json')
 }
@@ -40,6 +44,17 @@ try{
     Set-Content -LiteralPath $extra -Value 'extra'
     Expect-Rejection {Assert-PreparedPayload $Output $inputs $sha $true} 'unmanifested'
 }finally{Remove-Item -LiteralPath $extra}
+$nested=Join-Path $payload 'PitchNet/models/GAME/encoder.onnx'
+$original=[IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $nested).Path)
+try{
+    Set-Content -LiteralPath $nested -Value 'tampered model'
+    Expect-Rejection {Assert-PreparedPayload $Output $inputs $sha $true} 'integrity mismatch'
+}finally{[IO.File]::WriteAllBytes((Resolve-Path -LiteralPath $nested).Path,$original)}
+$extraNested=Join-Path $payload 'PitchNet/models/GAME/unexpected.onnx'
+try{
+    Set-Content -LiteralPath $extraNested -Value 'unlisted model'
+    Expect-Rejection {Assert-PreparedPayload $Output $inputs $sha $true} 'unmanifested'
+}finally{Remove-Item -LiteralPath $extraNested}
 $source=Get-PackageInputs 'build/windows' $false $false $true 'source'
 Assert-PackageInputs $source
 $source['missing-fixture']='this-file-must-not-exist-449'
@@ -51,6 +66,9 @@ foreach($scope in @('live','studio','studio-ui','studio-live','separation-ui','p
         $studio=$scope -in @('studio','studio-ui','separation-ui')
         $map=Get-PackageInputs 'build/windows' $live $studio $ara 'prepared'
         if($map.Contains('MR Live.exe') -eq $studio -or $map.Contains('Moon River Studio JUCE.exe') -eq $live -or $map.Contains('mrs_ara_scan.exe') -ne $ara){throw "Wrong allowlist: $scope/$ara"}
+        foreach($name in (Get-PitchNetPackageNames)){
+            if($map.Contains($name) -eq $live){throw "Wrong PitchNet allowlist: $scope/$ara/$name"}
+        }
     }
 }
 $null=Assert-PreparedPayload $Output $inputs $sha $true
