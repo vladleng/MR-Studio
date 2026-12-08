@@ -2063,7 +2063,7 @@ void pitchEditorSmoke(){
     Desktop d(true);d.app.demo();d.refresh(true);
     const auto project=d.project();
     const auto clip=std::find_if(project->clips.begin(),project->clips.end(),
-        [](const auto& value){return !value.midi&&!value.stretch&&!value.pitch;});
+        [](const auto& value){return !value.midi&&!value.pitch;});
     check(clip!=project->clips.end(),"MR Pitch smoke audio clip");
     PitchClipPanel editor(d,clip->id);editor.setSize(720,420);editor.resized();
     const auto child=[&](const juce::String& id)->juce::Component*{
@@ -2080,8 +2080,9 @@ void pitchEditorSmoke(){
     auto* viewport=dynamic_cast<juce::Viewport*>(child("mr-pitch-viewport"));
     auto* status=dynamic_cast<juce::Label*>(child("mr-pitch-status"));
     check(analyze&&bypass&&reset&&snap&&follow&&zoomIn&&viewport&&status,"MR Pitch toolbar roles");
-    check(analyze->isEnabled()&&!bypass->isEnabled()&&!reset->isEnabled(),"MR Pitch controls reflect unanalyzed clip");
-    check(status->getText().contains("analysis"),"MR Pitch analysis state is visible");
+    check(analyze->isEnabled()==!clip->stretch.has_value()&&!bypass->isEnabled()&&!reset->isEnabled(),
+        "MR Pitch controls reflect native Time Stretch exclusion and unanalyzed state");
+    check(status->getText().contains(clip->stretch?"Time Stretch":"analysis"),"MR Pitch analysis/exclusion state is visible");
     auto* canvas=viewport->getViewedComponent();
     check(canvas&&viewport->getWidth()>0&&viewport->getHeight()>0&&canvas->getHeight()>viewport->getHeight(),
         "MR Pitch viewport supports vertical scrolling");
