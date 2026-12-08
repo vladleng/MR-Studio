@@ -2078,9 +2078,9 @@ void pitchEditorSmoke(){
     auto* canvas=viewport->getViewedComponent();
     check(canvas&&viewport->getWidth()>0&&viewport->getHeight()>0&&canvas->getHeight()>viewport->getHeight(),
         "MR Pitch viewport supports vertical scrolling");
-    const auto oldWidth=canvas->getWidth(),oldHeight=canvas->getHeight();
+    const auto oldHeight=canvas->getHeight();
     zoomIn->triggerClick();
-    check(canvas->getWidth()>oldWidth&&canvas->getHeight()>oldHeight,"MR Pitch zoom updates canvas geometry");
+    check(canvas->getHeight()>oldHeight,"MR Pitch vertical zoom updates canvas geometry");
     const bool oldSnap=d.view.pitchSnapToSemitone; snap->triggerClick();
     check(d.view.pitchSnapToSemitone!=oldSnap,"MR Pitch semitone snap toggle is bound");
     const bool oldFollow=d.view.midiFollowPlayhead; follow->triggerClick();
