@@ -1483,7 +1483,12 @@ void pianoRoll214Smoke(){
 }
 class AudioClipPanel final : public juce::Component, private juce::Timer {
 public:
-    AudioClipPanel(Desktop& d,mrs::Id clip):owner(d),id(std::move(clip)),wave(*this){setLookAndFeel(&owner.theme);setName("Audio editor");setComponentID("audio-clip-editor");for(auto* c:std::array<juce::Component*,7>{&wave,&attach,&pitch,&start,&end,&apply,&hint})addAndMakeVisible(c);
+    AudioClipPanel(Desktop& d,mrs::Id clip):owner(d),id(std::move(clip)),wave(*this){setLookAndFeel(&owner.theme);setName("Audio editor");setComponentID("audio-clip-editor");
+#if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
+        for(auto* c:std::array<juce::Component*,7>{&wave,&attach,&pitch,&start,&end,&apply,&hint})addAndMakeVisible(c);
+#else
+        for(auto* c:std::array<juce::Component*,6>{&wave,&attach,&start,&end,&apply,&hint})addAndMakeVisible(c);
+#endif
 #if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
         pitch.setTitle("Open native MR Pitch editor");pitch.setComponentID("pitch-editor-open");
         pitch.onClick=[this]{owner.run([this]{owner.openPitchEditor(id);});};
@@ -1493,17 +1498,19 @@ public:
         start.setTitle("Clip start (seconds)");start.setComponentID("audio-trim-start");end.setComponentID("audio-trim-end");end.setTitle("Clip end (seconds)");apply.setTitle("Apply audio trim");attach.setComponentID("editor-attach");apply.setComponentID("audio-trim-apply");attach.onClick=[this]{juce::Component::SafePointer<AudioClipPanel> safe(this);juce::MessageManager::callAsync([safe]{if(safe)safe->owner.attachClipEditor(safe,safe->id,!static_cast<bool>(safe->getProperties()["mrs-attached"]));});};apply.onClick=[this]{owner.run([&]{const auto p=owner.project();const auto parse=[](const juce::TextEditor& f){std::istringstream in(f.getText().toStdString());in.imbue(std::locale::classic());double n{};if(!(in>>n)||!std::isfinite(n)||n<0||n>static_cast<double>(mrs::max_sample)/192000)throw std::runtime_error("Enter valid trim seconds");in>>std::ws;if(!in.eof())throw std::runtime_error("Unexpected trim characters");return n;};owner.app.trim_clip(id,static_cast<mrs::Sample>(std::llround(parse(start)*p->sample_rate)),static_cast<mrs::Sample>(std::llround(parse(end)*p->sample_rate)));reload();});};setSize(1000,600);reload();startTimer(150);}
     bool keyPressed(const juce::KeyPress& key) override{return owner.workspaceShortcut(key);}
     ~AudioClipPanel() override{setLookAndFeel(nullptr);}
-    void resized() override{attach.setBounds(getWidth()-122,8,106,26);pitch.setBounds(getWidth()-236,8,106,26);
+    void resized() override{attach.setBounds(getWidth()-122,8,106,26);
 #if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
-        pitch.setVisible(!owner.standaloneLive);
-#else
-        pitch.setVisible(false);
+        pitch.setBounds(getWidth()-236,8,106,26);pitch.setVisible(!owner.standaloneLive);
 #endif
         attach.setButtonText(static_cast<bool>(getProperties()["mrs-attached"])?"Detach":"Attach");wave.setBounds(16,44,getWidth()-32,getHeight()-132);start.setBounds(16,getHeight()-76,150,26);end.setBounds(174,getHeight()-76,150,26);apply.setBounds(332,getHeight()-76,160,26);hint.setBounds(16,getHeight()-40,getWidth()-32,28);}
     void paint(juce::Graphics& g) override{g.fillAll(juce::Colour(background));g.setColour(juce::Colour(primaryText));g.drawText("Audio editor - "+juce::String::fromUTF8(clip.name.c_str()),16,8,getWidth()-250,26,juce::Justification::left);}
 private:
     struct Wave final:juce::Component {AudioClipPanel& owner;explicit Wave(AudioClipPanel& p):owner(p){}void paint(juce::Graphics& g) override{g.fillAll(juce::Colour(surface));if(const auto* waveform=owner.owner.app.waveform(owner.clip.source)){g.setColour(juce::Colours::skyblue);drawWaveform(g,*waveform,getLocalBounds().toFloat(),static_cast<double>(owner.clip.source_offset),static_cast<double>(owner.clip.length)/juce::jmax(1,getWidth()));}else{g.setColour(juce::Colours::lightgrey);g.drawText("Waveform unavailable",getLocalBounds(),juce::Justification::centred);}}};
-    Desktop& owner;mrs::Id id;mrs::Clip clip;Wave wave;juce::TextButton attach{"Attach"},pitch{"MR Pitch"},apply{"Apply trim"};juce::TextEditor start,end;juce::Label hint;
+    Desktop& owner;mrs::Id id;mrs::Clip clip;Wave wave;juce::TextButton attach{"Attach"},apply{"Apply trim"};
+#if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
+    juce::TextButton pitch{"MR Pitch"};
+#endif
+    juce::TextEditor start,end;juce::Label hint;
     void reload(){const auto p=owner.project();const auto it=std::find_if(p->clips.begin(),p->clips.end(),[&](const auto& c){return c.id==id;});if(it==p->clips.end()||it->midi){setEnabled(false);return;}clip=*it;start.setText(juce::String(static_cast<double>(clip.start)/p->sample_rate,6));end.setText(juce::String(static_cast<double>(clip.start+clip.length)/p->sample_rate,6));hint.setText("Start / end in project seconds. Apply trim: one Undo. Ctrl+Z/Y in main window.",juce::dontSendNotification);wave.repaint();}
     void timerCallback() override{const auto p=owner.project();const auto it=std::find_if(p->clips.begin(),p->clips.end(),[&](const auto& c){return c.id==id;});if(it==p->clips.end()){setEnabled(false);return;}if(it->start!=clip.start||it->length!=clip.length||it->source_offset!=clip.source_offset)reload();wave.repaint();}
 };
@@ -2123,8 +2130,8 @@ void Desktop::openClipEditor(mrs::Id id,bool focusMidi){
     for(auto& w:windows)if(w->isVisible()&&!w->getProperties()["mrs-midi-id"].toString().isEmpty()){if(auto* midiPanel=dynamic_cast<MidiClipPanel*>(w->getContentComponent());midiPanel&&clip->midi)midiPanel->activate(id);else w->setContentOwned(create(),true);w->getProperties().set("mrs-midi-id",juce::String::fromUTF8(id.value.c_str()));w->getProperties().set("mrs-pitch-editor",false);w->setName(clip->midi?"Piano roll":"Audio editor");w->toFront(true);setWorkspace(mrs::desktop::Workspace::edit);focus(w->getContentComponent());return;}
     auto window=std::make_unique<EditorWindow>(clip->midi?"Piano roll":"Audio editor",create());window->setResizable(true,false);window->setResizeLimits(720,550,1800,1400);window->getProperties().set("mrs-midi-clip",true);window->getProperties().set("mrs-midi-id",juce::String::fromUTF8(id.value.c_str()));window->setOwner(*this);window->onClose=[this]{setWorkspace(mrs::desktop::Workspace::arrange);};auto* content=window->getContentComponent();windows.push_back(std::move(window));setWorkspace(mrs::desktop::Workspace::edit);focus(content);
 }
-void Desktop::openPitchEditor(mrs::Id id){
 #if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
+void Desktop::openPitchEditor(mrs::Id id){
     if(standaloneLive)throw std::runtime_error("MR Pitch is available in MR Studio, not standalone MR Live");
     arrangement->chords->clearSelection();arrangement->markers->clearSelection();
     const auto p=project();
@@ -2158,9 +2165,6 @@ void Desktop::openPitchEditor(mrs::Id id){
     window->getProperties().set("mrs-pitch-editor",true);
     window->setOwner(*this);window->onClose=[this]{setWorkspace(mrs::desktop::Workspace::arrange);};
     windows.push_back(std::move(window));setWorkspace(mrs::desktop::Workspace::edit);
-#else
-    (void)id;throw std::runtime_error("MR Pitch is unavailable in this build");
-#endif
 }
 
 void Desktop::openSelectedEditor(){const auto p=project();if(!selectedClip){const auto head=app.engine()->state().sample;const mrs::Timeline time(p->time,p->sample_rate);for(const auto& c:p->clips)if((!selectedTrack||c.track==*selectedTrack)&&mrs::clip_start(c,time)<=head&&mrs::clip_end(c,time)>head){selectedClip=c.id;break;}}if(!selectedClip)throw std::runtime_error("Select an audio or MIDI clip, then press Edit");setWorkspace(mrs::desktop::Workspace::edit);openClipEditor(*selectedClip);}

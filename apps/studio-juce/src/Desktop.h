@@ -477,7 +477,9 @@ public:
     void showProfiling();
     void openMidiClip(mrs::Id);
     void openClipEditor(mrs::Id,bool focusMidi=false);
+#if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
     void openPitchEditor(mrs::Id);
+#endif
     void openSelectedEditor();
     void toggleEditor();
     bool clipEditorOpen() const;
