@@ -707,9 +707,6 @@ private:
     std::map<std::string,std::shared_ptr<const audio::StretchCache>> stretch_cache_;
 #if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
     std::shared_ptr<PitchNetProcessor> pitch_processor_;
-    std::map<std::string,std::shared_ptr<const audio::StretchCache>> pitch_cache_;
-    std::map<std::string,std::uint64_t> pitch_cache_used_;
-    std::uint64_t pitch_cache_clock_{};
 #endif
     std::map<std::string,std::uint64_t> stretch_cache_used_;
     std::uint64_t stretch_cache_clock_{};
