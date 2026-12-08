@@ -1918,6 +1918,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         const bool sourceRangeChanged=clip.length!=found->length||clip.source_offset!=found->source_offset;
         const bool sourceChanged=oldSource!=found->source;
         const bool pitchChanged=oldPitch!=found->pitch;
+        const bool stretchChanged=clip.stretch!=found->stretch;
         clip=*found;
         const auto nextKey=clip.pitch?std::optional<mrs::PitchAnalysisKey>{clip.pitch->analysis}:std::nullopt;
         if(sourceChanged||nextKey!=oldKey){
@@ -1929,9 +1930,11 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         if(sourceRangeChanged){dragging=false;dragDelta=0;selectedNote=-1;updateSelectedControls();canvas.repaint();}
         setEnabled(true);
         analyze.setEnabled(!clip.stretch);
-        if(clip.stretch)statusLabel.setText("Reset native Time Stretch before enabling MR Pitch",juce::dontSendNotification);
-        else if(!clip.pitch)statusLabel.setText("Run MR Pitch analysis",juce::dontSendNotification);
-        else if(!analysis)statusLabel.setText("Verifying source identity...",juce::dontSendNotification);
+        if(pitchChanged||sourceChanged||nextKey!=oldKey||stretchChanged){
+            if(clip.stretch)statusLabel.setText("Reset native Time Stretch before enabling MR Pitch",juce::dontSendNotification);
+            else if(!clip.pitch)statusLabel.setText("Run MR Pitch analysis",juce::dontSendNotification);
+            else if(!analysis)statusLabel.setText("Verifying source identity...",juce::dontSendNotification);
+        }
         if(pitchChanged){
             if(clip.pitch){bypass.setToggleState(clip.pitch->bypass,juce::dontSendNotification);analyze.setButtonText("Re-analyze");}
             else{bypass.setToggleState(false,juce::dontSendNotification);analyze.setButtonText("Analyze");analysis.reset();analysisKey.reset();}
