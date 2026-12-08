@@ -16,11 +16,24 @@ FetchContent_Declare(mrs_pitchnet_upstream
   GIT_SUBMODULES third_party/r8brain-free-src
   GIT_SUBMODULES_RECURSE TRUE
 )
-FetchContent_GetProperties(mrs_pitchnet_upstream)
-if(NOT mrs_pitchnet_upstream_POPULATED)
-  FetchContent_Populate(mrs_pitchnet_upstream)
+# Windows Release prefetches the SDKs and deliberately disables general
+# FetchContent downloads. PitchNet is a separately pinned dependency.
+# Opt in to its fetch only, without changing the enclosing SDK policy.
+option(MRS_PITCHNET_ALLOW_PINNED_FETCH "Allow fetching pinned PitchNet source in disconnected configure" OFF)
+function(mrs_populate_pitchnet_source)
+  if(MRS_PITCHNET_ALLOW_PINNED_FETCH)
+    set(FETCHCONTENT_FULLY_DISCONNECTED OFF)
+  endif()
+  FetchContent_GetProperties(mrs_pitchnet_upstream)
+  if(NOT mrs_pitchnet_upstream_POPULATED)
+    FetchContent_Populate(mrs_pitchnet_upstream)
+  endif()
+  set(MRS_PITCHNET_SOURCE_DIR "${mrs_pitchnet_upstream_SOURCE_DIR}" PARENT_SCOPE)
+endfunction()
+mrs_populate_pitchnet_source()
+if(NOT EXISTS "${MRS_PITCHNET_SOURCE_DIR}/Source/Audio/NoteEdges.h")
+  message(FATAL_ERROR "Pinned PitchNet source is missing. Supply FETCHCONTENT_SOURCE_DIR_MRS_PITCHNET_UPSTREAM or explicitly allow its pinned fetch with MRS_PITCHNET_ALLOW_PINNED_FETCH.")
 endif()
-set(MRS_PITCHNET_SOURCE_DIR "${mrs_pitchnet_upstream_SOURCE_DIR}")
 
 # MSVC /WX compatibility for pinned NoteEdges.h: std::fill takes int 1
 # for a uint8_t vector, which triggers C4244 inside the standard library.
