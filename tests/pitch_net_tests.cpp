@@ -182,15 +182,23 @@ void desktop_contracts(const mrs::audio::AudioData& source) {
     wait_for(app,[&]{return app.stretch_status().message=="MR Pitch ready";});
     require(app.snapshot().project.clips.front().pitch==instance,"Unfreeze lost independent pitch edits");
 
-    // Render in Place uses the same prepared signal, without double correction.
+    // Exercise the existing stretch stage after PitchNet. The combined
+    // Render in Place result must be the same as the combined offline export.
+    mrs::stretch::Parameters stretch;stretch.duration_ratio=1.25;
+    app.set_clip_stretch(original.id,stretch);
+    wait_for(app,[&]{return app.stretch_status().message=="Time / pitch ready";});
+    const auto stretched=app.snapshot().project.clips.front();
+    require(stretched.length>original.length && stretched.pitch==instance,
+            "Time Stretch discarded PitchNet state or did not change duration");
+    const auto combined=export_clip(app,stretched.length);
     const std::array<mrs::Id,1> selected{original.id};
     auto plan=app.prepare_clip_render(selected);
     require(plan->render().completed,"PitchNet Render in Place failed");
     app.finish_clip_render(plan,true);
     const auto baked=app.snapshot().project.clips.front();
-    require(!baked.pitch && baked.length==original.length,"Render in Place kept active pitch edits or changed duration");
-    same_pcm(corrected,export_clip(app,original.length),"Render in Place differs from corrected export");
-    std::cout << "Studio PitchNet export, bypass/Undo, Freeze/Unfreeze and Render in Place contracts PASS\\n";
+    require(!baked.pitch && !baked.stretch && baked.length==stretched.length,"Render in Place kept active processing or changed duration");
+    same_pcm(combined,export_clip(app,stretched.length),"Render in Place differs from combined PitchNet/Time Stretch export");
+    std::cout << "Studio PitchNet export, bypass/Undo, Freeze/Unfreeze and Render in Place contracts PASS\n";
 }
 }
 
@@ -261,7 +269,8 @@ int main(int argc, char** argv) {
                 "Zero PitchNet edit unexpectedly rendered PCM");
         // Verify real model output passes the project analysis validation.
         mrs::pitch::AnalysisCache analysis_cache;
-        require(analysis_cache.publish(analysis)==analysis_cache.find(key),
+        const auto published=analysis_cache.publish(analysis);
+        require(published && published==analysis_cache.find(key),
                 "Project analysis cache rejected or lost actual PitchNet output");
 
         Directory dir;
@@ -293,7 +302,7 @@ int main(int argc, char** argv) {
         const auto cancelled_file=file.parent_path()/
             ("pitch-"+mrs::desktop::PitchNetProcessor::render_cache_key(changed,1)+".wav");
         require(!std::filesystem::exists(cancelled_file),"Cancelled PitchNet render published partial PCM");
-        std::cout << "PitchNet cache, bypass, source identity and cancellation contracts PASS\\n";
+        std::cout << "PitchNet cache, bypass, source identity and cancellation contracts PASS\n";
         desktop_contracts(*source);
 
 
