@@ -45,6 +45,33 @@ void pitch_model(){
     CHECK(legacy.starts_with("MRS_CORE_SNAPSHOT 32\n")&&deserialize(legacy)==p);
     PitchAnalysisKey key{std::string(64,'a'),std::string(64,'b'),48000,2000};
     PitchInstance instance{key,{{100,500,60.25,1.0},{600,1000,64,-0.5}},false};
+    // Native Time / Pitch and MR Pitch are mutually exclusive per clip.
+    {
+        ProjectStore exclusive(p);
+        stretch::Parameters duration;duration.duration_ratio=1.25;
+        exclusive.execute(SetAudioStretch{first.id,duration});
+        const auto stretched=exclusive.state().project;
+        rejects([&]{exclusive.execute(SetInstance{stretched->clips.front(),instance});});
+        CHECK(exclusive.state().project==stretched);
+        auto invalid=*stretched;invalid.clips.front().pitch=instance;
+        rejects([&]{invalid.validate();});
+        // Another clip on the same track remains eligible.
+        exclusive.execute(SetInstance{stretched->clips[1],instance});
+        const auto separate=exclusive.state().project;
+        CHECK(separate->clips[0].stretch&&separate->clips[1].pitch);
+        rejects([&]{exclusive.execute(SetAudioStretch{second.id,duration});});
+        CHECK(exclusive.state().project==separate);
+        exclusive.execute(SetAudioStretch{first.id,duration,true});
+        exclusive.execute(SetInstance{exclusive.state().project->clips.front(),instance});
+        CHECK(exclusive.state().project->clips.front().pitch==instance);
+        // A pitch-shift-only native edit must also reject MR Pitch.
+        ProjectStore shifted(p);stretch::Parameters pitch_shift;pitch_shift.semitones=3;
+        shifted.execute(SetAudioStretch{first.id,pitch_shift});
+        rejects([&]{shifted.execute(SetInstance{shifted.state().project->clips.front(),instance});});
+        pitch_shift.enabled=false;
+        shifted.execute(SetAudioStretch{first.id,pitch_shift});
+        rejects([&]{shifted.execute(SetInstance{shifted.state().project->clips.front(),instance});});
+    }
     ProjectStore store(p);
     store.execute(SetInstance{first,instance});
     store.execute(SetInstance{second,instance});

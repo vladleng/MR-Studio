@@ -138,7 +138,10 @@ void SetAudioStretch::apply(Project& p) const {
         if(end<=begin)throw std::invalid_argument("Source selection is shorter than one sample");
         c.source_offset+=begin;c.length=end-begin;c.stretch.reset();
         c.fade_in=std::min(c.fade_in,c.length);c.fade_out=std::min(c.fade_out,c.length);
-    }else stretch_audio_source(c,parameters_,anchor_);
+    }else{
+        if(c.pitch)throw std::invalid_argument("Render in Place or remove MR Pitch before applying native Time / Pitch");
+        stretch_audio_source(c,parameters_,anchor_);
+    }
 }
 void stretch_audio_source(Clip& c,stretch::Parameters parameters,StretchAnchor anchor) {
     const auto fixedEnd=c.start+c.length;

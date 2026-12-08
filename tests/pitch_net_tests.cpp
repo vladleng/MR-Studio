@@ -148,6 +148,7 @@ void desktop_contracts(const mrs::audio::AudioData& source) {
     instance.edits.push_back({44100/5,44100*9/5,57.0,12.0});
     app.set_pitch_instance(original.id,instance);
     wait_for(app,[&]{return app.stretch_status().message=="MR Pitch ready";});
+    std::cout << "Studio PitchNet prepared PCM ready\n";
     const auto corrected=export_clip(app,original.length);
     double difference{},energy{};
     for(std::size_t i=0;i<corrected.size();++i) {
@@ -168,6 +169,7 @@ void desktop_contracts(const mrs::audio::AudioData& source) {
     require(app.undo(),"PitchNet bypass Undo failed");
     wait_for(app,[&]{return app.stretch_status().message=="MR Pitch ready";});
     same_pcm(corrected,export_clip(app,original.length),"Undo did not recover corrected PCM");
+    std::cout << "Studio PitchNet bypass and Undo PASS\n";
 
     // Freeze must bake the same corrected signal, not the unprocessed source.
     const auto before=app.snapshot().project;
@@ -181,23 +183,55 @@ void desktop_contracts(const mrs::audio::AudioData& source) {
     app.unfreeze_instrument(original.track);
     wait_for(app,[&]{return app.stretch_status().message=="MR Pitch ready";});
     require(app.snapshot().project.clips.front().pitch==instance,"Unfreeze lost independent pitch edits");
+    std::cout << "Studio PitchNet Freeze / Unfreeze PASS\n";
 
-    // Exercise the existing stretch stage after PitchNet. The combined
-    // Render in Place result must be the same as the combined offline export.
+    // Each clip has exactly one processing mode. Bake PitchNet before
+    // applying native Time / Pitch; the rejected command must be atomic.
     mrs::stretch::Parameters stretch;stretch.duration_ratio=1.25;
-    app.set_clip_stretch(original.id,stretch);
-    wait_for(app,[&]{return app.stretch_status().message=="Time / pitch ready";});
-    const auto stretched=app.snapshot().project.clips.front();
-    require(stretched.length>original.length && stretched.pitch==instance,
-            "Time Stretch discarded PitchNet state or did not change duration");
-    const auto combined=export_clip(app,stretched.length);
+    const auto pitch_project=app.snapshot().project;
+    rejects([&]{app.set_clip_stretch(original.id,stretch);},"Time Stretch accepted an MR Pitch clip");
+    require(app.snapshot().project==pitch_project,"Rejected stretch changed MR Pitch clip");
     const std::array<mrs::Id,1> selected{original.id};
     auto plan=app.prepare_clip_render(selected);
     require(plan->render().completed,"PitchNet Render in Place failed");
     app.finish_clip_render(plan,true);
     const auto baked=app.snapshot().project.clips.front();
-    require(!baked.pitch && !baked.stretch && baked.length==stretched.length,"Render in Place kept active processing or changed duration");
-    same_pcm(combined,export_clip(app,stretched.length),"Render in Place differs from combined PitchNet/Time Stretch export");
+    require(!baked.pitch && !baked.stretch && baked.length==original.length,"PitchNet Render in Place kept processing or changed duration");
+    same_pcm(corrected,export_clip(app,baked.length),"PitchNet Render in Place differs from corrected export");
+    std::cout << "Studio PitchNet Render in Place PASS\n";
+
+    // A native pitch-shift-only clip is not eligible either.
+    mrs::stretch::Parameters native_shift;native_shift.semitones=3;
+    app.set_clip_stretch(baked.id,native_shift);
+    const auto shifted=app.snapshot().project;
+    rejects([&]{app.prepare_pitch(baked.id);},"PitchNet accepted a native Pitch Shift clip");
+    require(app.snapshot().project==shifted,"Rejected PitchNet analysis changed native Pitch Shift clip");
+    // Render an actual duration change before starting a fresh analysis.
+    app.set_clip_stretch(baked.id,stretch);
+    wait_for(app,[&]{return app.stretch_status().message=="Time / pitch ready";});
+    const auto stretched=app.snapshot().project.clips.front();
+    require(stretched.length>baked.length && !stretched.pitch && stretched.stretch,
+            "Native stretch did not preserve exclusive processing state");
+    const auto stretch_project=app.snapshot().project;
+    rejects([&]{app.prepare_pitch(baked.id);},"PitchNet accepted a Time Stretch clip");
+    rejects([&]{app.set_pitch_instance(baked.id,instance);},"Direct PitchNet edit accepted a Time Stretch clip");
+    require(app.snapshot().project==stretch_project,"Rejected PitchNet command changed stretched clip");
+    const auto stretch_pcm=export_clip(app,stretched.length);
+    const std::array<mrs::Id,1> stretched_selection{baked.id};
+    auto stretch_plan=app.prepare_clip_render(stretched_selection);
+    require(stretch_plan->render().completed,"Native Time Stretch Render in Place failed");
+    app.finish_clip_render(stretch_plan,true);
+    const auto new_source=app.snapshot().project.clips.front();
+    require(!new_source.stretch && !new_source.pitch && new_source.length==stretched.length,
+            "Native Render in Place kept processing state or changed duration");
+    same_pcm(stretch_pcm,export_clip(app,new_source.length),"Native Render in Place changed rendered PCM");
+    app.prepare_pitch(new_source.id);
+    wait_for(app,[&]{return static_cast<bool>(app.pitch_analysis(new_source.id));});
+    const auto new_analysis=app.pitch_analysis(new_source.id);
+    require(new_analysis && new_analysis->key!=analysis->key &&
+        new_analysis->key.source_frames==new_source.length,
+        "PitchNet did not analyze the new baked WAV independently");
+    std::cout << "Time Stretch / Pitch Shift exclusion and sequential Render in Place PASS\n";
     std::cout << "Studio PitchNet export, bypass/Undo, Freeze/Unfreeze and Render in Place contracts PASS\n";
 }
 }

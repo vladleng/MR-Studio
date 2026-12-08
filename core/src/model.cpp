@@ -339,6 +339,7 @@ void Project::validate() const {
         require(clip.source_offset >= 0 && clip.source_offset <= max_sample - audio_source_span(clip),
                 "invalid source offset");
         if(clip.pitch){
+            require(!clip.stretch,"Render in Place or reset native Time / Pitch before enabling MR Pitch");
             const auto& instance=*clip.pitch;
             const auto& key=instance.analysis;
             require(channels.at(clip.track.value)->kind==TrackKind::audio&&!clip.source.empty(),"MR Pitch requires an audio source");

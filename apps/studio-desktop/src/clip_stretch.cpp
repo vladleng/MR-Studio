@@ -67,6 +67,8 @@ void Application::set_clip_stretch(const Id& id, stretch::Parameters parameters,
     const auto clip = std::find_if(project->clips.begin(), project->clips.end(),
         [&](const auto& c) { return c.id == id; });
     if (clip == project->clips.end() || clip->midi) throw std::invalid_argument("Select an audio clip");
+    if (!reset && clip->pitch)
+        throw std::invalid_argument("Render in Place or remove MR Pitch before applying native Time / Pitch");
     if (!reset && !stretch::neutral(parameters)) {
         const auto source = asset(clip->source);
         if (source->channels > 2 || (source->sample_rate != 44100 && source->sample_rate != 48000 && source->sample_rate != 96000))
@@ -89,8 +91,7 @@ const audio::Waveform* Application::clip_waveform(const Clip& c) const {
         const auto key = pitch_key(c, pcm->channels);
         const auto entry = stretch_cache_.find(key);
         if (entry == stretch_cache_.end()) return nullptr;
-        pcm = entry->second->data;
-        if (!processed(c)) return &entry->second->waveform;
+        return &entry->second->waveform;
     }
 #endif
     if (!processed(c)) return waveform(c.source);
@@ -105,7 +106,7 @@ std::shared_ptr<const audio::AudioData> Application::clip_audio(
         const auto key = pitch_key(c, source->channels);
         const auto entry = stretch_cache_.find(key);
         if (entry == stretch_cache_.end() || !entry->second->source_current()) return nullptr;
-        source = entry->second->data;
+        return entry->second->data;
     }
 #endif
     if (!processed(c)) return source;
@@ -194,7 +195,7 @@ bool Application::stretch_ready(bool check_source, const Id* track) {
                     return false;
                 }
             }
-            source = pitchEntry->second->data;
+            continue;
         }
 #endif
         if (!processed(c)) continue;
@@ -256,8 +257,7 @@ void Application::poll_stretch() {
             }
             const bool needs_pcm = std::any_of(state.project->clips.begin(), state.project->clips.end(),
                 [](const auto& clip) { return !clip.midi && pitch_processed(clip); });
-            // The common preparation pass publishes the final graph only
-            // after both pitch PCM and any existing stretch PCM are ready.
+            // Publish the common graph after all independent clip caches are ready.
             if (needs_pcm && !entries.empty()) stretch_publication_failed_ = true;
             stretch_status_.message = needs_pcm ? "MR Pitch PCM ready" : "PitchNet analysis ready";
             stretch_status_.progress = 1.0f;
@@ -271,8 +271,9 @@ void Application::poll_stretch() {
             stretch_checked_revision_ = state.revision;
             return;
         }
-        // Re-enter once so the following pass can prepare Time Stretch from
-        // the immutable PitchNet PCM, rather than from the original source.
+        // Re-enter to publish the final graph and prepare any independent
+        // native Time / Pitch clips. Keep the operation busy until publication.
+        stretch_status_.busy = true;
         stretch_checked_revision_ = ~std::uint64_t{};
         return;
     }
@@ -449,15 +450,6 @@ void Application::poll_stretch() {
         for (const auto& c : state.project->clips) {
             if (c.midi || !processed(c)) continue;
             auto source = asset(c.source);
-#if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
-            if (pitch_processed(c)) {
-                const auto key = pitch_key(c, source->channels);
-                const auto pitchEntry = stretch_cache_.find(key);
-                if (pitchEntry == stretch_cache_.end() || !pitchEntry->second->source_current())
-                    throw std::runtime_error("PitchNet PCM is not ready for a clip with Time Stretch");
-                source = pitchEntry->second->data;
-            }
-#endif
             const auto backend = clip_stretch_backend(c);
             const auto key = audio::stretch_cache_key(*source, c, backend);
             if (!needed.insert(key).second) continue;
@@ -468,6 +460,7 @@ void Application::poll_stretch() {
         }
 
 #if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
+        const bool has_native_stretch = !needed.empty();
         needed.insert(neededPitch.begin(), neededPitch.end());
 #endif
 
@@ -505,7 +498,7 @@ void Application::poll_stretch() {
             }
             const auto message =
 #if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
-                needed.empty() && !neededPitch.empty() ? std::string{"MR Pitch ready"} :
+                !has_native_stretch && !neededPitch.empty() ? std::string{"MR Pitch ready"} :
 #endif
                 (needed.empty() ? (stretch_status_.message.empty() ? std::string{} : std::string{"Time / pitch inactive"})
                                 : std::string{"Time / pitch ready"});

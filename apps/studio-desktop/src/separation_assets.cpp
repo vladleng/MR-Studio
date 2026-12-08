@@ -49,6 +49,8 @@ void Application::prepare_pitch(const Id& id) {
     if (at == project->clips.end() || at->midi)
         throw std::invalid_argument("MR Pitch requires an existing audio clip");
 
+    if (at->stretch)
+        throw std::invalid_argument("Render in Place or reset native Time / Pitch before enabling MR Pitch");
     const auto key = make_pitch_analysis_key(pitch_source_file(id), PitchNetProcessor::analysis_recipe());
     std::optional<PitchInstance> next;
     if (at->pitch && at->pitch->analysis == key) next = *at->pitch;
@@ -68,6 +70,8 @@ void Application::set_pitch_instance(const Id& id, std::optional<PitchInstance> 
     if (at == project->clips.end() || at->midi)
         throw std::invalid_argument("MR Pitch requires an existing audio clip");
     if (next) {
+        if (at->stretch)
+            throw std::invalid_argument("Render in Place or reset native Time / Pitch before enabling MR Pitch");
         const auto current = make_pitch_analysis_key(pitch_source_file(id), PitchNetProcessor::analysis_recipe());
         if (next->analysis != current)
             throw std::runtime_error("MR Pitch source or analysis recipe changed; prepare the clip again");
