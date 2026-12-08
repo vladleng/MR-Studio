@@ -47,126 +47,6 @@ struct Application::PitchJob {
     using Entries = std::map<std::string, std::shared_ptr<const audio::StretchCache>>;
     std::future<Entries> result;
 };
-struct Application::PitchSetupJob {
-    std::stop_source stop;
-    std::atomic<float> progress{};
-    std::shared_ptr<IProjectStore> projects;
-    Clip expected;
-    std::future<PitchAnalysisKey> result;
-};
-#endif
-
-#if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
-PitchAnalysisKey make_pitch_analysis_key(const std::filesystem::path& path,
-                                         std::string recipe,
-                                         std::stop_token stop) {
-    if (stop.stop_requested()) throw std::runtime_error("MR Pitch source check cancelled");
-    if (recipe != PitchNetProcessor::analysis_recipe())
-        throw std::invalid_argument("PitchNet analysis recipe mismatch");
-    auto source = audio::open_wav(path);
-    const auto fingerprint = audio::fingerprint_stretch_source(source, stop);
-    if (stop.stop_requested()) throw std::runtime_error("MR Pitch source check cancelled");
-    return {fingerprint.digest, std::move(recipe), source.sample_rate, source.frames()};
-}
-bool pitch_analysis_source_matches(const std::filesystem::path& path,
-                                   const PitchAnalysisKey& expected,
-                                   std::stop_token stop) {
-    try {
-        return make_pitch_analysis_key(path, expected.recipe, stop) == expected;
-    } catch (const std::exception&) {
-        return false;
-    }
-}
-std::shared_ptr<const pitch::Analysis> find_current_pitch_analysis(
-    const std::shared_ptr<pitch::Session>& session,
-    const PitchInstance& instance,
-    const std::filesystem::path& path,
-    std::stop_token stop) {
-    if (!session || session->closed() || stop.stop_requested()) return {};
-    if (!pitch_analysis_source_matches(path, instance.analysis, stop)) return {};
-    return session->find_analysis(instance.analysis);
-}
-#endif
-
-#if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
-std::filesystem::path Application::pitch_source_file(const Id& id) const {
-    const auto project = services_.projects->state().project;
-    const auto clip = std::find_if(project->clips.begin(), project->clips.end(),
-        [&](const auto& value) { return value.id == id; });
-    if (clip == project->clips.end() || clip->midi)
-        throw std::invalid_argument("Select an audio clip for MR Pitch");
-    if (clip->source.empty() || clip->source == "mrs:demo-tone")
-        throw std::invalid_argument("MR Pitch requires a file-backed audio source");
-    auto path = std::filesystem::path(std::u8string(clip->source.begin(), clip->source.end()));
-    if (const auto owned = owned_media_.find(clip->source); owned != owned_media_.end())
-        path = owned->second;
-    else if (path.is_relative())
-        path = asset_root_ / path;
-    return path;
-}
-
-void Application::prepare_pitch(const Id& id) {
-    require_not_playing();
-    const auto project = services_.projects->state().project;
-    const auto clip = std::find_if(project->clips.begin(), project->clips.end(),
-        [&](const auto& value) { return value.id == id; });
-    if (clip == project->clips.end() || clip->midi)
-        throw std::invalid_argument("Select an audio clip for MR Pitch");
-
-    if (pitch_setup_job_) {
-        if (pitch_setup_job_->expected.id == id &&
-            pitch_setup_job_->expected.source == clip->source &&
-            pitch_setup_job_->expected.pitch == clip->pitch)
-            return;
-        pitch_setup_job_->stop.request_stop();
-        retired_pitch_setup_.push_back(std::move(pitch_setup_job_));
-    }
-
-    auto job = std::make_shared<PitchSetupJob>();
-    job->projects = services_.projects;
-    job->expected = *clip;
-    const auto source = pitch_source_file(id);
-    const auto recipe = PitchNetProcessor::analysis_recipe();
-    auto stop = job->stop;
-    auto* progress = &job->progress;
-    job->result = std::async(std::launch::async, [source, recipe, stop, progress] {
-        progress->store(0.05f);
-        auto key = make_pitch_analysis_key(source, recipe, stop);
-        progress->store(1.0f);
-        return key;
-    });
-    pitch_setup_job_ = std::move(job);
-    stretch_status_.busy = true;
-    stretch_status_.progress = 0.0f;
-    stretch_status_.message = "Checking MR Pitch source...";
-    ++stretch_status_.revision;
-}
-
-void Application::set_pitch_instance(const Id& id, std::optional<PitchInstance> instance) {
-    require_not_playing();
-    const auto project = services_.projects->state().project;
-    const auto clip = std::find_if(project->clips.begin(), project->clips.end(),
-        [&](const auto& value) { return value.id == id; });
-    if (clip == project->clips.end() || clip->midi)
-        throw std::invalid_argument("Select an audio clip for MR Pitch");
-    if (instance) {
-        if (!clip->pitch || instance->analysis != clip->pitch->analysis)
-            throw std::invalid_argument("MR Pitch analysis identity changed; analyze the clip again");
-        if (instance->edits.size() > max_pitch_notes_per_clip)
-            throw std::invalid_argument("Too many MR Pitch note edits");
-    }
-    edit(pitch::SetInstance{*clip, std::move(instance)}, {}, true);
-    retry_stretch();
-}
-
-std::shared_ptr<const pitch::Analysis> Application::pitch_analysis(const Id& id) const {
-    const auto session = pitch_session_;
-    if (!session || session->closed()) return {};
-    const auto clip = session->find(id);
-    if (!clip || !clip->pitch) return {};
-    // The caller must first use find_current_pitch_analysis() on a worker.
-    return session->find_analysis(clip->pitch->analysis);
-}
 #endif
 
 stretch::Backend Application::clip_stretch_backend(const Clip& c) const {
@@ -237,12 +117,6 @@ std::shared_ptr<const audio::AudioData> Application::clip_audio(
 Application::StretchStatus Application::stretch_status() const {
     auto result = stretch_status_;
 #if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
-    if (pitch_setup_job_) {
-        result.busy = true;
-        result.progress = pitch_setup_job_->progress.load();
-        result.message = "Checking MR Pitch source";
-        return result;
-    }
     if (pitch_job_) {
         result.progress = pitch_job_->progress.load();
         result.message = "Preparing PitchNet analysis / PCM";
@@ -260,10 +134,6 @@ Application::StretchStatus Application::stretch_status() const {
 
 void Application::cancel_stretch() {
 #if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
-    if (pitch_setup_job_) {
-        pitch_setup_job_->stop.request_stop();
-        retired_pitch_setup_.push_back(std::move(pitch_setup_job_));
-    }
     if (pitch_job_) {
         pitch_job_->stop.request_stop();
         retired_pitch_.push_back(std::move(pitch_job_));
@@ -353,11 +223,6 @@ void Application::poll_stretch() {
         try { (void)job->result.get(); } catch (const std::exception&) {}
         return true;
     });
-    std::erase_if(retired_pitch_setup_, [](auto& job) {
-        if (job->result.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return false;
-        try { (void)job->result.get(); } catch (const std::exception&) {}
-        return true;
-    });
 #endif
 
     // A callback may be publishing a coherent transport snapshot. Retry on
@@ -367,53 +232,6 @@ void Application::poll_stretch() {
     const auto state = services_.projects->state();
 
 #if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
-    if (pitch_setup_job_) {
-        const auto current = std::find_if(state.project->clips.begin(), state.project->clips.end(),
-            [&](const auto& clip) { return clip.id == pitch_setup_job_->expected.id; });
-        if (pitch_setup_job_->projects != services_.projects || current == state.project->clips.end() ||
-            current->source != pitch_setup_job_->expected.source || current->midi ||
-            current->pitch != pitch_setup_job_->expected.pitch) {
-            pitch_setup_job_->stop.request_stop();
-            retired_pitch_setup_.push_back(std::move(pitch_setup_job_));
-        } else if (pitch_setup_job_->result.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
-            auto job = std::move(pitch_setup_job_);
-            try {
-                const auto key = job->result.get();
-                const auto latest = services_.projects->state().project;
-                const auto clip = std::find_if(latest->clips.begin(), latest->clips.end(),
-                    [&](const auto& value) { return value.id == job->expected.id; });
-                if (clip == latest->clips.end() || clip->midi || clip->source != job->expected.source ||
-                    clip->pitch != job->expected.pitch)
-                    throw std::runtime_error("MR Pitch target changed during source check; analyze again");
-                if (!clip->pitch || clip->pitch->analysis != key) {
-                    if (clip->pitch && !clip->pitch->edits.empty())
-                        throw std::runtime_error("Source audio changed. Reset existing MR Pitch edits before re-analysis.");
-                    PitchInstance instance;
-                    instance.analysis = key;
-                    edit(pitch::SetInstance{*clip, std::move(instance)}, {}, true);
-                    stretch_checked_revision_ = ~std::uint64_t{};
-                    stretch_status_.busy = true;
-                    stretch_status_.progress = 0.0f;
-                    stretch_status_.message = "Starting MR Pitch analysis...";
-                    ++stretch_status_.revision;
-                    return;
-                }
-                stretch_checked_revision_ = ~std::uint64_t{};
-                stretch_status_.busy = false;
-                stretch_status_.progress = 0.0f;
-                stretch_status_.message = "MR Pitch analysis queued";
-                ++stretch_status_.revision;
-            } catch (const std::exception& e) {
-                stretch_status_.busy = false;
-                stretch_status_.message = std::string("MR Pitch source check failed: ") + e.what();
-                stretch_checked_revision_ = services_.projects->state().revision;
-                ++stretch_status_.revision;
-                return;
-            }
-        } else {
-            return;
-        }
-    }
     if (pitch_job_ && (pitch_job_->projects != services_.projects || pitch_job_->revision != state.revision)) {
         pitch_job_->stop.request_stop();
         retired_pitch_.push_back(std::move(pitch_job_));
@@ -802,16 +620,12 @@ void Application::poll_stretch() {
 
 void Application::stop_stretch() {
 #if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
-    if (pitch_setup_job_) pitch_setup_job_->stop.request_stop();
-    for (auto& job : retired_pitch_setup_) job->stop.request_stop();
     if (pitch_job_) pitch_job_->stop.request_stop();
     for (auto& job : retired_pitch_) job->stop.request_stop();
 #endif
     if (stretch_job_) stretch_job_->stop.request_stop();
     for (auto& job : retired_stretch_) job->stop.request_stop();
 #if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
-    if (pitch_setup_job_ && pitch_setup_job_->result.valid()) pitch_setup_job_->result.wait();
-    for (auto& job : retired_pitch_setup_) if (job->result.valid()) job->result.wait();
     if (pitch_job_ && pitch_job_->result.valid()) pitch_job_->result.wait();
     for (auto& job : retired_pitch_) if (job->result.valid()) job->result.wait();
 #endif
@@ -820,8 +634,6 @@ void Application::stop_stretch() {
     stretch_job_.reset();
     retired_stretch_.clear();
 #if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
-    pitch_setup_job_.reset();
-    retired_pitch_setup_.clear();
     pitch_job_.reset();
     retired_pitch_.clear();
 #endif
