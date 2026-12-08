@@ -1689,7 +1689,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
     mrs::Clip clip;
     Canvas canvas;
     juce::Viewport viewport;
-    kit::MRButton analyze{"Analyze"},bypass{"Bypass"},reset{"Reset"},attach{"Detach"},zoomOut{"−"},zoomIn{"+"},cancel{"Cancel"};
+    kit::MRButton analyze{"Analyze"},bypass{"Bypass"},reset{"Reset"},attach{"Detach"},zoomOut{"−"},zoomIn{"+"},snap{"Snap"},cancel{"Cancel"};
     kit::MRValueField pitchShift{pitchShiftSpec()};
     juce::Label selectedLabel,statusLabel;
     double progressValue{};
@@ -1708,15 +1708,34 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
     int selectedNote{-1};
     int pitchMin{36},pitchMax{84};
     float beatWidth{72.f},rowHeight{20.f};
+    std::map<mrs::Sample,double> editShifts;
     bool dragging{};
     float dragStartY{};
     double dragStartShift{},dragDelta{};
 
+    void rebuildEditShiftCache(){
+        editShifts.clear();
+        if(clip.pitch)for(const auto& edit:clip.pitch->edits)editShifts[edit.begin]=edit.semitones;
+    }
     double shiftFor(const mrs::pitch::AnalysisNote& note) const {
-        if(!clip.pitch)return 0.0;
-        const auto found=std::find_if(clip.pitch->edits.begin(),clip.pitch->edits.end(),
-            [&](const auto& edit){return edit.begin==note.begin&&edit.end==note.end;});
-        return found==clip.pitch->edits.end()?0.0:found->semitones;
+        const auto found=editShifts.find(note.begin);
+        return found==editShifts.end()?0.0:found->second;
+    }
+    void fitPitchRangeToAnalysis(){
+        if(!analysis||analysis->notes.empty())return;
+        double low=127.0,high=0.0;
+        for(const auto& note:analysis->notes){
+            const auto pitch=note.midi_pitch+shiftFor(note);
+            low=std::min(low,pitch);high=std::max(high,pitch);
+        }
+        int nextMin=juce::jlimit(0,127,static_cast<int>(std::floor(low))-5);
+        int nextMax=juce::jlimit(0,127,static_cast<int>(std::ceil(high))+5);
+        if(nextMax-nextMin<24){
+            const int centre=(nextMin+nextMax)/2;
+            nextMin=std::max(0,centre-12);nextMax=std::min(127,nextMin+24);
+            nextMin=std::max(0,nextMax-24);
+        }
+        pitchMin=nextMin;pitchMax=nextMax;
     }
     double selectedShift() const {
         if(!analysis||selectedNote<0||selectedNote>=static_cast<int>(analysis->notes.size()))return 0.0;
@@ -1777,7 +1796,8 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
     }
     void dragGesture(float y,bool fine){
         if(!dragging)return;
-        dragDelta=(static_cast<double>(dragStartY-y)/static_cast<double>(rowHeight))*(fine?.1:1.0);
+        const double raw=static_cast<double>(dragStartY-y)/static_cast<double>(rowHeight);
+        dragDelta=fine?raw*.1:(owner.view.pitchSnapToSemitone?std::round(raw):raw);
         canvas.repaint();updateSelectedControls();
     }
     void endGesture(){
@@ -1815,13 +1835,14 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
             if(analysisLookup){analysisLookup->stop.request_stop();retiredAnalysisLookups.push_back(std::move(analysisLookup));}
             updateSelectedControls();canvas.repaint();
         }
+        if(pitchChanged||sourceChanged||nextKey!=oldKey)rebuildEditShiftCache();
         setEnabled(true);
         if(pitchChanged){
             if(clip.pitch){bypass.setToggleState(clip.pitch->bypass,juce::dontSendNotification);analyze.setButtonText("Re-analyze");}
             else{bypass.setToggleState(false,juce::dontSendNotification);analyze.setButtonText("Analyze");analysis.reset();analysisKey.reset();}
             bypass.setEnabled(clip.pitch.has_value());
             reset.setEnabled(clip.pitch.has_value()&&(!clip.pitch->edits.empty()||clip.pitch->bypass));
-            updateSelectedControls();canvas.repaint();
+            updateSelectedControls();fitPitchRangeToAnalysis();canvas.repaint();
         }
         if(geometry)layoutCanvas();
     }
@@ -1839,7 +1860,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
             analysis=std::move(verified);
         else analysis.reset();
         if(analysis){
-            selectedNote=-1;updateSelectedControls();layoutCanvas();
+            selectedNote=-1;updateSelectedControls();fitPitchRangeToAnalysis();layoutCanvas();
             statusLabel.setText("Analysis ready · "+juce::String(static_cast<int>(analysis->notes.size()))+" notes",juce::dontSendNotification);
         }else{
             statusLabel.setText("Analysis unavailable or source changed · Analyze again",juce::dontSendNotification);
@@ -1871,10 +1892,13 @@ public:
         setLookAndFeel(&owner.theme);setName("MR Pitch");setComponentID("mr-pitch-editor");
         getProperties().set("mrs-pitch-editor",true);
         addAndMakeVisible(viewport);viewport.setViewedComponent(&canvas,false);viewport.setScrollBarsShown(true,true);
-        for(auto* c:std::array<juce::Component*,9>{&analyze,&bypass,&reset,&attach,&zoomOut,&zoomIn,&cancel,&pitchShift,&selectedLabel})addAndMakeVisible(c);
+        for(auto* c:std::array<juce::Component*,10>{&analyze,&bypass,&reset,&attach,&zoomOut,&zoomIn,&snap,&cancel,&pitchShift,&selectedLabel})addAndMakeVisible(c);
         addAndMakeVisible(statusLabel);addAndMakeVisible(progress);
         configureStudioProgressBar(progress);
         pitchShift.onCommit=[this](double value){commitShift(value);};
+        snap.setClickingTogglesState(true);snap.setToggleState(owner.view.pitchSnapToSemitone,juce::dontSendNotification);
+        snap.setTooltip("Snap note drags to semitones; hold Shift for fine adjustment");
+        snap.onClick=[this]{owner.view.pitchSnapToSemitone=snap.getToggleState();owner.saveSettings();};
         analyze.onClick=[this]{owner.run([this]{owner.app.prepare_pitch(id);});};
         bypass.setClickingTogglesState(true);bypass.onClick=[this]{if(!clip.pitch)return;owner.run([this]{auto next=*clip.pitch;next.bypass=bypass.getToggleState();owner.app.set_pitch_instance(id,std::move(next));});};
         reset.onClick=[this]{if(!clip.pitch)return;owner.run([this]{auto next=*clip.pitch;next.edits.clear();next.bypass=false;owner.app.set_pitch_instance(id,std::move(next));});};
@@ -1901,7 +1925,7 @@ public:
         const int y=8;int x=10;
         analyze.setBounds(x,y,86,26);x+=92;bypass.setBounds(x,y,76,26);x+=82;reset.setBounds(x,y,72,26);x+=78;
         attach.setBounds(x,y,82,26);x+=88;zoomOut.setBounds(x,y,34,26);x+=38;zoomIn.setBounds(x,y,34,26);x+=42;
-        pitchShift.setBounds(x,y,126,26);x+=132;
+        snap.setBounds(x,y,54,26);x+=60;pitchShift.setBounds(x,y,126,26);x+=132;
         cancel.setBounds(getWidth()-82,y,72,26);
         selectedLabel.setBounds(x,y,std::max(0,getWidth()-92-x-8),26);
         statusLabel.setBounds(12,38,getWidth()-24,20);

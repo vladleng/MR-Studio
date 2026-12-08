@@ -48,6 +48,7 @@ struct ViewSettings {
     // Piano roll / drum grid snap grid: note value divisor, shape and swing
     // percentage. A view preference only; it never enters the project.
     int midiGridDivisor{16}, midiGridShape{}, midiGridSwing{}; bool midiGridSnap{true};
+    bool pitchSnapToSemitone{}; // MR Pitch note-drag preference; UI-only, never project audio state.
     int browserWidth{260},trackHeight{128},mixerHeight{365},editorHeight{500};
     juce::StringArray fileBrowserBookmarks;
     bool channelInspector{};int channelInspectorWidth{288}; // UI-only dock for the selected channel.
@@ -91,6 +92,7 @@ struct ViewSettings {
         object->setProperty("midiVelocityHeight",midiVelocityHeight); object->setProperty("midiControllerHeight",midiControllerHeight);
         object->setProperty("midiGridDivisor",midiGridDivisor); object->setProperty("midiGridShape",midiGridShape);
         object->setProperty("midiGridSwing",midiGridSwing); object->setProperty("midiGridSnap",midiGridSnap);
+        object->setProperty("pitchSnapToSemitone",pitchSnapToSemitone);
         object->setProperty("transcriptionCpuThreads",transcriptionCpuThreads);object->setProperty("transcriptionBackend",1);object->setProperty("transcriptionCompatibility",transcriptionCompatibility);
         object->setProperty("transcriptionQuantize",transcriptionQuantize);object->setProperty("transcriptionGrid",transcriptionGrid);object->setProperty("transcriptionStrength",transcriptionStrength);object->setProperty("transcriptionVelocity",transcriptionVelocity);
         object->setProperty("timePitchWorkers",timePitchWorkers);
@@ -154,6 +156,7 @@ struct ViewSettings {
         if(value["midiGridShape"].isInt())result.midiGridShape=juce::jlimit(0,4,static_cast<int>(value["midiGridShape"]));
         if(value["midiGridSwing"].isInt())result.midiGridSwing=juce::jlimit(0,100,static_cast<int>(value["midiGridSwing"]));
         if(value["midiGridSnap"].isBool())result.midiGridSnap=static_cast<bool>(value["midiGridSnap"]);
+        if(value["pitchSnapToSemitone"].isBool())result.pitchSnapToSemitone=static_cast<bool>(value["pitchSnapToSemitone"]);
         if(value.hasProperty("musicalLanes")){const auto mask=value["musicalLanes"];if(!mask.isInt()||static_cast<int>(mask)<0||static_cast<int>(mask)>31)throw std::runtime_error("Invalid musical lane visibility");result.musicalLanes=static_cast<int>(mask);}
         if(value.hasProperty("sectionTemplates")){const auto* entries=value["sectionTemplates"].getArray();if(!entries||entries->size()>64)throw std::runtime_error("Invalid section templates");for(const auto& entry:*entries){const auto name=entry["name"].toString();const auto color=entry["color"];if(!entry.isObject()||name.trim().isEmpty()||name.length()>128||!color.isInt()||static_cast<int>(color)<0||static_cast<int>(color)>0xFFFFFF)throw std::runtime_error("Invalid section template");result.sectionTemplates.push_back({name,static_cast<std::uint32_t>(static_cast<int>(color))});}}
         for (const auto& key : {"liveUiZoom", "liveMenuOpacity", "liveWindowOpacity"}) {
