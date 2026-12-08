@@ -1,0 +1,58 @@
+name: MR Pitch Windows runtime contracts
+on:
+  pull_request:
+    paths:
+      - 'apps/studio-desktop/**'
+      - 'core/**'
+      - 'cmake/PitchNet.cmake'
+      - 'cmake/Juce.cmake'
+      - 'CMakeLists.txt'
+      - 'tests/pitch_net_tests.cpp'
+      - 'tools/mr-pitch-prototype/**'
+      - 'tools/ci/Prepare-Sdks.ps1'
+      - 'tools/ci/sdk-lock.json'
+      - '.github/workflows/mr-pitch-runtime.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: mr-pitch-runtime-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  runtime:
+    name: Build and execute actual Studio PitchNet adapter (no application package)
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Verify pinned public JUCE/VST3 SDKs
+        shell: pwsh
+        run: ./tools/ci/Prepare-Sdks.ps1 -Root build/sdk -PublicGuiOnly
+      - name: Configure isolated Studio runtime contracts
+        shell: pwsh
+        run: |
+          cmake -S . -B build/pitch-runtime -G "Visual Studio 17 2022" -A x64 -DBUILD_TESTING=ON -DMRS_BUILD_DESKTOP=OFF -DMRS_BUILD_LIVE=OFF -DMRS_BUILD_ASIO=OFF -DMRS_BUILD_ARA=OFF -DMRS_BUILD_JUCE_UI=ON -DMRS_BUILD_VST3=ON -DMRS_ENABLE_PITCHNET=ON "-DMRS_JUCE_SDK_ROOT=$pwd/build/sdk/juce" "-DMRS_VST3_SDK_ROOT=$pwd/build/sdk/vst3"
+          if($LASTEXITCODE){throw 'PitchNet runtime configure failed'}
+      - name: Compile and link targeted runtime test only
+        shell: pwsh
+        run: |
+          cmake --build build/pitch-runtime --config Release --parallel 2 --target mrs_pitch_net_tests
+          if($LASTEXITCODE){throw 'PitchNet runtime build failed'}
+      - name: Execute SwiftF0 GAME PSOLA and cache contracts
+        shell: pwsh
+        run: |
+          ctest --test-dir build/pitch-runtime -C Release --verbose --no-tests=error -R '^pitchnet_runtime$' --output-junit "$pwd/build/pitch-runtime/pitch-runtime.xml"
+          if($LASTEXITCODE){throw 'PitchNet runtime test failed'}
+      - name: Upload runtime evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: pitch-runtime-${{ github.event.pull_request.head.sha || github.sha }}
+          path: |
+            build/pitch-runtime/pitch-runtime.xml
+            build/pitch-runtime/Testing/Temporary/
+          if-no-files-found: warn
+          retention-days: 7
