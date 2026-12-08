@@ -509,13 +509,14 @@ void source_mutation_contract(const mrs::audio::AudioData& source) {
     std::cout << "PitchNet source mutation during worker / stale publication rejection PASS\n";
 }
 
-void desktop_contracts(const mrs::audio::AudioData& source) {
+void desktop_contracts(const mrs::audio::AudioData& source, bool persistent = false) {
     Directory dir;
     const auto wav=dir.path/"source.wav";
     write_source(wav,source);
     mrs::desktop::Application app;
     app.new_project(44100);
     app.import_wav(wav);
+    if(persistent) app.save_project(dir.path/"pitch.mrsproject");
     app.connect(std::make_unique<ManualDevice>(),{0,44100,128,{}, {0,1}});
     const auto original=app.snapshot().project.clips.front();
     const auto dry=export_clip(app,original.length);
@@ -540,6 +541,15 @@ void desktop_contracts(const mrs::audio::AudioData& source) {
     require(graph.voices.size()==1 && graph.voices.front().asset &&
             graph.voices.front().asset->frames()==original.length,
             "Studio playback graph does not contain prepared PitchNet PCM");
+    if(persistent) {
+        const auto& voice=graph.voices.front();
+        require(voice.asset->file && voice.asset->samples.empty() && voice.stream,
+                "Saved-project pitch playback is not using file-backed ReadAhead");
+        const auto expected=std::filesystem::canonical(dir.path/"Cache"/"TimePitch");
+        require(std::filesystem::canonical(voice.asset->file->path).parent_path()==expected &&
+                voice.asset->file->path.filename().string().starts_with("pitch-"),
+                "Playback graph is not using the saved project's prepared pitch WAV");
+    }
 
     // Exercise the AudioEngine callback with only immutable prepared PCM.
     std::array<float,256> realtime{};
@@ -575,15 +585,44 @@ void desktop_contracts(const mrs::audio::AudioData& source) {
         measured_process();
         require(realtime==loop_first,"Prepared PCM changed during RT loop stress");
     }
+    if(persistent) {
+        app.pause();
+        measured_process();
+        app.services().transport->set_loop({});
+        // Cross a real 8192-frame disk page boundary, not just a warm loop.
+        // Compare every callback sample to the same offline master export.
+        constexpr mrs::Sample first=8192-64;
+        app.seek(first);
+        app.play();
+        for(int block=0;block<300;++block) {
+            measured_process();
+            const auto offset=static_cast<std::size_t>(first+block*128)*2;
+            for(std::size_t i=0;i<realtime.size();++i)
+                require(std::isfinite(realtime[i]) &&
+                        std::abs(realtime[i]-corrected[offset+i])<1.0e-5f,
+                        "File-backed PitchNet callback differs from offline PCM");
+            // Give the real ReadAhead worker time to service sequential reads.
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        // Control-side seek primes a distant page before the next callback.
+        app.seek(original.length-256);
+        measured_process();
+        const auto offset=static_cast<std::size_t>(original.length-256)*2;
+        for(std::size_t i=0;i<realtime.size();++i)
+            require(std::abs(realtime[i]-corrected[offset+i])<1.0e-5f,
+                    "File-backed PitchNet seek differs from offline PCM");
+    }
     const auto timing=engine->metrics();
-    std::cout<<"PitchNet callback timing (manual device, 44.1 kHz/128): callbacks="
+    std::cout<<"PitchNet callback timing ("<<(persistent?"file-backed":"memory")
+        <<", manual device, 44.1 kHz/128): callbacks="
         <<timing.measured_callbacks<<" max_ns="<<timing.max_callback_ns
         <<" p99_load_percent="<<timing.p99_load_percent<<" deadline_misses="<<timing.deadline_misses
         <<" disk_underruns="<<timing.disk_underruns<<" ahead_underruns="<<timing.ahead_underruns
         <<" disk_errors="<<timing.disk_errors<<" C++ alloc/free=0/0\n";
     require(timing.measured_callbacks>=256 && timing.disk_underruns==0 &&
             timing.disk_errors==0 && timing.ahead_underruns==0 &&
-            timing.p99_load_percent<100.0,"PitchNet prepared PCM callback timing/underrun gate failed");
+            timing.deadline_misses==0 && timing.p99_load_percent<100.0,
+            "PitchNet prepared PCM callback timing/underrun gate failed");
     app.pause();
     measured_process();
     app.services().transport->set_loop({});
@@ -597,6 +636,14 @@ void desktop_contracts(const mrs::audio::AudioData& source) {
     app.stop();
     measured_process();
     std::cout << "PitchNet playback start/stop/seek/loop/boundary callback PASS\n";
+    if(persistent) {
+        const auto final_timing=engine->metrics();
+        require(final_timing.disk_underruns==0 && final_timing.disk_errors==0 &&
+                final_timing.ahead_underruns==0,
+                "File-backed PitchNet boundary or stop underrun");
+        std::cout << "PitchNet saved-project file-backed ReadAhead RT contract PASS\n";
+        return;
+    }
 
     // Bypass must recover the dry source, and Undo must recover the same edit.
     auto bypass=instance;bypass.bypass=true;
@@ -798,6 +845,7 @@ int main(int argc, char** argv) {
         require(!std::filesystem::exists(cancelled_file),"Cancelled PitchNet render published partial PCM");
         std::cout << "PitchNet cache, bypass, source identity and cancellation contracts PASS\n";
         desktop_contracts(*source);
+        desktop_contracts(*source,true);
         project_replacement_contract(*source);
         source_mutation_contract(*source);
 
