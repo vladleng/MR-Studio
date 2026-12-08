@@ -2076,6 +2076,9 @@ void j3Smoke(Desktop& d){
     chordTrackSmoke();
     controllerScrollSmoke();
     noteEditorLayoutSmoke();
+#if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
+    pitchEditorSmoke();
+#endif
     trackRenameSmoke();
     mixerSendsSmoke();
     {

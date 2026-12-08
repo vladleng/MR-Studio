@@ -1973,7 +1973,12 @@ public:
         :owner(d),id(std::move(clipId)),canvas(*this){
         setLookAndFeel(&owner.theme);setName("MR Pitch");setComponentID("mr-pitch-editor");setWantsKeyboardFocus(true);
         getProperties().set("mrs-pitch-editor",true);
-        addAndMakeVisible(viewport);viewport.setViewedComponent(&canvas,false);viewport.setScrollBarsShown(true,true);
+        viewport.setComponentID("mr-pitch-viewport");addAndMakeVisible(viewport);viewport.setViewedComponent(&canvas,false);viewport.setScrollBarsShown(true,true);
+        analyze.setComponentID("mr-pitch-analyze");bypass.setComponentID("mr-pitch-bypass");reset.setComponentID("mr-pitch-reset");
+        attach.setComponentID("mr-pitch-attach");zoomOut.setComponentID("mr-pitch-zoom-out");zoomIn.setComponentID("mr-pitch-zoom-in");
+        follow.setComponentID("mr-pitch-follow");snap.setComponentID("mr-pitch-snap");cancel.setComponentID("mr-pitch-cancel");
+        pitchShift.setComponentID("mr-pitch-shift");selectedLabel.setComponentID("mr-pitch-selection");
+        statusLabel.setComponentID("mr-pitch-status");progress.setComponentID("mr-pitch-progress");
         for(auto* c:std::array<juce::Component*,11>{&analyze,&bypass,&reset,&attach,&zoomOut,&zoomIn,&follow,&snap,&cancel,&pitchShift,&selectedLabel})addAndMakeVisible(c);
         addAndMakeVisible(statusLabel);addAndMakeVisible(progress);
         configureStudioProgressBar(progress);
@@ -2046,6 +2051,41 @@ private:
         progress.repaint();
     }
 };
+void pitchEditorSmoke(){
+    const auto check=[](bool ok,const char* text){if(!ok)throw std::runtime_error(text);};
+    Desktop d(true);d.app.demo();d.refresh(true);
+    const auto project=d.project();
+    const auto clip=std::find_if(project->clips.begin(),project->clips.end(),
+        [](const auto& value){return !value.midi&&!value.stretch&&!value.pitch;});
+    check(clip!=project->clips.end(),"MR Pitch smoke audio clip");
+    PitchClipPanel editor(d,clip->id);editor.setSize(720,420);editor.resized();
+    const auto child=[&](const juce::String& id)->juce::Component*{
+        for(int i=0;i<editor.getNumChildComponents();++i)
+            if(auto* value=editor.getChildComponent(i);value&&value->getComponentID()==id)return value;
+        return nullptr;
+    };
+    auto* analyze=dynamic_cast<juce::Button*>(child("mr-pitch-analyze"));
+    auto* bypass=dynamic_cast<juce::Button*>(child("mr-pitch-bypass"));
+    auto* reset=dynamic_cast<juce::Button*>(child("mr-pitch-reset"));
+    auto* snap=dynamic_cast<juce::Button*>(child("mr-pitch-snap"));
+    auto* follow=dynamic_cast<juce::Button*>(child("mr-pitch-follow"));
+    auto* zoomIn=dynamic_cast<juce::Button*>(child("mr-pitch-zoom-in"));
+    auto* viewport=dynamic_cast<juce::Viewport*>(child("mr-pitch-viewport"));
+    auto* status=dynamic_cast<juce::Label*>(child("mr-pitch-status"));
+    check(analyze&&bypass&&reset&&snap&&follow&&zoomIn&&viewport&&status,"MR Pitch toolbar roles");
+    check(analyze->isEnabled()&&!bypass->isEnabled()&&!reset->isEnabled(),"MR Pitch controls reflect unanalyzed clip");
+    check(status->getText().contains("analysis"),"MR Pitch analysis state is visible");
+    auto* canvas=viewport->getViewedComponent();
+    check(canvas&&viewport->getWidth()>0&&viewport->getHeight()>0&&canvas->getHeight()>viewport->getHeight(),
+        "MR Pitch viewport supports vertical scrolling");
+    const auto oldWidth=canvas->getWidth(),oldHeight=canvas->getHeight();
+    zoomIn->triggerClick();
+    check(canvas->getWidth()>oldWidth&&canvas->getHeight()>oldHeight,"MR Pitch zoom updates canvas geometry");
+    const bool oldSnap=d.view.pitchSnapToSemitone; snap->triggerClick();
+    check(d.view.pitchSnapToSemitone!=oldSnap,"MR Pitch semitone snap toggle is bound");
+    const bool oldFollow=d.view.midiFollowPlayhead; follow->triggerClick();
+    check(d.view.midiFollowPlayhead!=oldFollow,"MR Pitch follow-playback toggle is bound");
+}
 #endif
 
 void Desktop::syncMidiEditorTools(){

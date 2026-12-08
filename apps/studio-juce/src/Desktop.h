@@ -1006,6 +1006,9 @@ void dawprojectPreviewSmoke(const juce::File& screenshot);
 void liveInterfaceSmoke(const juce::File&);
 void controllerScrollSmoke();
 void noteEditorLayoutSmoke();
+#if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
+void pitchEditorSmoke();
+#endif
 void midi4aSmoke(Desktop&,const juce::File&);
 void midi4bSmoke(Desktop&,const juce::File&);
 void pianoAuditionSmoke(const juce::File&);
