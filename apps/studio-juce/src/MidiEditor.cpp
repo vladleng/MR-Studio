@@ -1709,8 +1709,8 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
             if(panel.analysis){
                 if(const auto* wave=panel.owner.app.waveform(panel.clip.source)){
                     const auto& notes=panel.analysis->notes;
-                    const auto visibleFirst=std::max<double>(panel.clip.source_offset,sourceForX(static_cast<float>(visible.getX())));
-                    const auto visibleLast=std::min<double>(panel.clip.source_offset+panel.clip.length,sourceForX(static_cast<float>(visible.getRight())));
+                    const auto visibleFirst=std::max(static_cast<double>(panel.clip.source_offset),sourceForX(static_cast<float>(visible.getX())));
+                    const auto visibleLast=std::min(static_cast<double>(panel.clip.source_offset+panel.clip.length),sourceForX(static_cast<float>(visible.getRight())));
                     const auto firstSample=static_cast<mrs::Sample>(std::max(0.0,std::floor(visibleFirst)));
                     const auto lastSample=static_cast<mrs::Sample>(std::max(0.0,std::ceil(visibleLast)));
                     auto first=std::lower_bound(notes.begin(),notes.end(),firstSample,
@@ -2182,6 +2182,7 @@ void Desktop::openPitchEditor(mrs::Id id){
     window->setOwner(*this);window->onClose=[this]{setWorkspace(mrs::desktop::Workspace::arrange);};
     windows.push_back(std::move(window));setWorkspace(mrs::desktop::Workspace::edit);
 }
+#endif
 
 void Desktop::openSelectedEditor(){const auto p=project();if(!selectedClip){const auto head=app.engine()->state().sample;const mrs::Timeline time(p->time,p->sample_rate);for(const auto& c:p->clips)if((!selectedTrack||c.track==*selectedTrack)&&mrs::clip_start(c,time)<=head&&mrs::clip_end(c,time)>head){selectedClip=c.id;break;}}if(!selectedClip)throw std::runtime_error("Select an audio or MIDI clip, then press Edit");setWorkspace(mrs::desktop::Workspace::edit);openClipEditor(*selectedClip);}
 void Desktop::attachClipEditor(juce::Component* content,mrs::Id id,bool attach,bool persist){
