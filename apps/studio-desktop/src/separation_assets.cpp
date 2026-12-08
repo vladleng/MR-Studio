@@ -72,14 +72,9 @@ void Application::set_pitch_instance(const Id& id, std::optional<PitchInstance> 
     if (next) {
         if (at->stretch)
             throw std::invalid_argument("Render in Place or reset native Time / Pitch before enabling MR Pitch");
-        // A note drag/bypass/reset keeps the immutable analysis identity.
-        // The worker revalidates the source before preparing PCM; do not hash a
-        // potentially long WAV again on the UI thread after every edit gesture.
-        if (!at->pitch || next->analysis != at->pitch->analysis) {
-            const auto current = make_pitch_analysis_key(pitch_source_file(id), PitchNetProcessor::analysis_recipe());
-            if (next->analysis != current)
-                throw std::runtime_error("MR Pitch source or analysis recipe changed; prepare the clip again");
-        }
+        const auto current = make_pitch_analysis_key(pitch_source_file(id), PitchNetProcessor::analysis_recipe());
+        if (next->analysis != current)
+            throw std::runtime_error("MR Pitch source or analysis recipe changed; prepare the clip again");
     }
     edit_clip_command(pitch::SetInstance{*at, std::move(next)});
     stretch_publication_failed_ = true;
