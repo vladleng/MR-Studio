@@ -700,8 +700,11 @@ private:
     std::shared_ptr<StretchJob> stretch_job_;
 #if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
     struct PitchJob;
+    struct PitchSetupJob;
     std::shared_ptr<PitchJob> pitch_job_;
     std::vector<std::shared_ptr<PitchJob>> retired_pitch_;
+    std::shared_ptr<PitchSetupJob> pitch_setup_job_;
+    std::vector<std::shared_ptr<PitchSetupJob>> retired_pitch_setup_;
 #endif
     std::vector<std::shared_ptr<StretchJob>> retired_stretch_;
     std::map<std::string,std::shared_ptr<const audio::StretchCache>> stretch_cache_;
