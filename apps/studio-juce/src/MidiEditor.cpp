@@ -1621,6 +1621,8 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
             const int x0=std::max(left,visible.getX()),x1=std::min(right,visible.getRight());
             if(x1<=x0)return;
             const float centre=yForPitch(pitch);
+            if(centre+panel.rowHeight*.5f<static_cast<float>(visible.getY())||
+               centre-panel.rowHeight*.5f>static_cast<float>(visible.getBottom()))return;
             std::vector<juce::Point<float>> upper,lower;
             upper.reserve(static_cast<std::size_t>(x1-x0+1));lower.reserve(upper.capacity());
             for(int x=x0;x<=x1;++x){
