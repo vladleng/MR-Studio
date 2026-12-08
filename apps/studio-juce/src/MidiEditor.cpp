@@ -1679,7 +1679,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
                 g.drawText("Run PitchNet analysis to display notes and pitch curve",railWidth+16,rulerHeight+16,getWidth()-railWidth-32,28,juce::Justification::centred);
             }
         }
-        void mouseDown(const juce::MouseEvent& e) override {panel.beginGesture(e.position);}
+        void mouseDown(const juce::MouseEvent& e) override {if(e.mods.isLeftButtonDown())panel.beginGesture(e.position);}
         void mouseDrag(const juce::MouseEvent& e) override {panel.dragGesture(e.position.y,e.mods.isShiftDown());}
         void mouseUp(const juce::MouseEvent&) override {panel.endGesture();}
     };
@@ -1836,7 +1836,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         std::shared_ptr<const mrs::pitch::Analysis> verified;
         try{verified=job->result.get();}catch(const std::exception&){}
         if(clip.pitch&&clip.pitch->analysis==job->key&&verified)
-            analysis=owner.app.pitch_analysis(id);
+            analysis=std::move(verified);
         else analysis.reset();
         if(analysis){
             selectedNote=-1;updateSelectedControls();layoutCanvas();
@@ -1918,9 +1918,10 @@ private:
         const bool pitchBusy=state.busy&&(state.message.find("Pitch")!=std::string::npos||state.message.find("pitch")!=std::string::npos);
         progressValue=pitchBusy?std::clamp(static_cast<double>(state.progress),0.0,1.0):0.0;
         progress.setVisible(pitchBusy);cancel.setVisible(pitchBusy);
-        analyze.setEnabled(!pitchBusy);
+        analyze.setEnabled(!pitchBusy&&!clip.stretch);
         pollAnalysisLookups();
         if(clip.pitch)refreshAnalysis(state);
+        else if(clip.stretch)statusLabel.setText("Reset native Time Stretch before enabling MR Pitch",juce::dontSendNotification);
         else if(pitchBusy)statusLabel.setText(juce::String::fromUTF8(state.message.c_str()),juce::dontSendNotification);
         const bool waveformReady=owner.app.waveform(clip.source)!=nullptr;
         if(waveformReady!=waveformWasReady){waveformWasReady=waveformReady;canvas.repaint();}
