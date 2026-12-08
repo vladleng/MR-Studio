@@ -1526,22 +1526,30 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
             midi=juce::jlimit(0,127,midi);
             return juce::String(names[midi%12])+juce::String(midi/12-1);
         }
-        mrs::Timeline timeline() const {
+        mrs::Tick startTick() const {
             const auto project=panel.owner.project();
-            return mrs::Timeline(project->time,project->sample_rate);
+            return mrs::Timeline(project->time,project->sample_rate).to_ticks(panel.clip.start);
         }
-        mrs::Tick startTick() const {return timeline().to_ticks(panel.clip.start);}
-        mrs::Tick endTick() const {return timeline().to_ticks(panel.clip.start+panel.clip.length);}
+        mrs::Tick endTick() const {
+            const auto project=panel.owner.project();
+            return mrs::Timeline(project->time,project->sample_rate).to_ticks(panel.clip.start+panel.clip.length);
+        }
         float xForSource(double sourceSample) const {
+            const auto project=panel.owner.project();
+            const mrs::Timeline map(project->time,project->sample_rate);
+            const auto first=map.to_ticks(panel.clip.start);
             const auto sample=static_cast<mrs::Sample>(std::llround(
                 static_cast<double>(panel.clip.start)+sourceSample-static_cast<double>(panel.clip.source_offset)));
-            const auto tick=timeline().to_ticks(sample);
-            return static_cast<float>(railWidth)+static_cast<float>(tick-startTick())/static_cast<float>(mrs::ppq)*panel.beatWidth;
+            const auto tick=map.to_ticks(sample);
+            return static_cast<float>(railWidth)+static_cast<float>(tick-first)/static_cast<float>(mrs::ppq)*panel.beatWidth;
         }
         double sourceForX(float x) const {
-            const auto tick=startTick()+static_cast<mrs::Tick>(std::llround(
+            const auto project=panel.owner.project();
+            const mrs::Timeline map(project->time,project->sample_rate);
+            const auto first=map.to_ticks(panel.clip.start);
+            const auto tick=first+static_cast<mrs::Tick>(std::llround(
                 static_cast<double>(x-railWidth)/panel.beatWidth*static_cast<double>(mrs::ppq)));
-            const auto sample=timeline().to_samples(tick);
+            const auto sample=map.to_samples(tick);
             return static_cast<double>(panel.clip.source_offset)+(static_cast<double>(sample)-panel.clip.start);
         }
         float yForPitch(double pitch) const {
@@ -1713,7 +1721,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
     std::optional<mrs::PitchAnalysisKey> analysisKey;
     std::shared_ptr<AnalysisLookup> analysisLookup;
     std::vector<std::shared_ptr<AnalysisLookup>> retiredAnalysisLookups;
-    std::uint64_t statusRevision{~std::uint64_t{}};
+    std::uint64_t statusRevision{~std::uint64_t{}},uiStatusRevision{~std::uint64_t{}};
     bool waveformWasReady{};
     int selectedNote{-1};
     int pitchMin{36},pitchMax{84};
@@ -1825,7 +1833,9 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         const auto project=owner.project();
         const mrs::Timeline timeline(project->time,project->sample_rate);
         const auto first=timeline.to_ticks(clip.start);
+        const auto last=timeline.to_ticks(clip.start+clip.length);
         const auto tick=static_cast<mrs::Tick>(std::llround(owner.visualTick()));
+        if(tick<first||tick>=last||viewport.getWidth()<=0)return;
         const int x=railWidth+static_cast<int>(std::lround(static_cast<double>(tick-first)/mrs::ppq*beatWidth));
         const int left=viewport.getViewPositionX(),right=left+viewport.getWidth();
         if(x<left+32||x>right-32)
@@ -1969,6 +1979,14 @@ private:
         progressValue=pitchBusy?std::clamp(static_cast<double>(state.progress),0.0,1.0):0.0;
         progress.setVisible(pitchBusy);cancel.setVisible(pitchBusy);
         analyze.setEnabled(!pitchBusy&&!clip.stretch);
+        if(state.revision!=uiStatusRevision){
+            uiStatusRevision=state.revision;
+            if(!state.busy&&(state.message.find("failed:")!=std::string::npos||
+                state.message.find("changed")!=std::string::npos||
+                state.message.find("unavailable")!=std::string::npos||
+                state.message.find("cancelled")!=std::string::npos))
+                statusLabel.setText(juce::String::fromUTF8(state.message.c_str()),juce::dontSendNotification);
+        }
         pollAnalysisLookups();
         if(clip.pitch)refreshAnalysis(state);
         else if(clip.stretch)statusLabel.setText("Reset native Time Stretch before enabling MR Pitch",juce::dontSendNotification);
