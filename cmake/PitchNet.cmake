@@ -93,13 +93,13 @@ add_library(mrs_pitchnet_core STATIC
   "${MRS_PITCHNET_SOURCE_DIR}/Source/Audio/Synthesis/PsolaSynthesizer.cpp"
   "${MRS_PITCHNET_SOURCE_DIR}/Source/Utils/AudioResampler.cpp"
 )
-target_include_directories(mrs_pitchnet_core PRIVATE
+target_include_directories(mrs_pitchnet_core PUBLIC
   "${MRS_PITCHNET_SOURCE_DIR}/Source"
   "${MRS_PITCHNET_SOURCE_DIR}/third_party/r8brain-free-src"
   "${MRS_PITCHNET_ORT_ROOT}/include"
 )
 target_compile_features(mrs_pitchnet_core PUBLIC cxx_std_20)
-target_compile_definitions(mrs_pitchnet_core PRIVATE
+target_compile_definitions(mrs_pitchnet_core PUBLIC
   HAVE_ONNXRUNTIME=1
   PITCHNET_LOGGING_ENABLED=0
   JUCE_WEB_BROWSER=0
