@@ -143,6 +143,27 @@
       "roles": [
         "RigPanel"
       ]
+    },
+    {
+      "id": "studio.pitchEditor",
+      "name": "MR Pitch Editor",
+      "status": "native",
+      "source": "apps/studio-juce/src/MidiEditor.cpp",
+      "symbol": "PitchClipPanel::resized",
+      "detail": "Нативный монодический редактор: реальная амплитудная огибающая нот, Pitch Curve, музыкальная сетка, транспорт, Zoom/Scroll и ручная коррекция. Использует MR UDS Theme и общие controls; отдельный JSON layout adapter пока не реализован.",
+      "roles": [
+        "Analyze / progress / cancel",
+        "Bypass",
+        "Reset",
+        "Pitch shift value",
+        "Waveform note silhouette",
+        "Pitch curve",
+        "Pitch/time grid",
+        "Playhead",
+        "Zoom / Scroll",
+        "Note selection / drag",
+        "Attach / Detach"
+      ]
     }
   ]
 }

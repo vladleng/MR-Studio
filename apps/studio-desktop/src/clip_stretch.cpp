@@ -388,8 +388,8 @@ void Application::poll_stretch() {
                 if (clip == latest->clips.end() || clip->midi || clip->source != job->expected.source ||
                     clip->pitch != job->expected.pitch)
                     throw std::runtime_error("MR Pitch target changed during source check; analyze again");
-                if (clip->pitch && clip->pitch->analysis != key) {
-                    if (!clip->pitch->edits.empty())
+                if (!clip->pitch || clip->pitch->analysis != key) {
+                    if (clip->pitch && !clip->pitch->edits.empty())
                         throw std::runtime_error("Source audio changed. Reset existing MR Pitch edits before re-analysis.");
                     PitchInstance instance;
                     instance.analysis = key;
