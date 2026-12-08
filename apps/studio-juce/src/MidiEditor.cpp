@@ -6,7 +6,13 @@
 #include "ChordTrack.h"
 #include "MarkerTrack.h"
 #include <sstream>
+#include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <future>
+#include <map>
+#include <stop_token>
+#include <vector>
 #include <mrs/vst3.hpp>
 namespace ui {
 class MidiClipPanel final : public juce::Component {
