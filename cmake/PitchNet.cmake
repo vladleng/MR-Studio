@@ -115,6 +115,7 @@ endforeach()
 add_library(mrs_pitchnet_core STATIC
   "${MRS_PITCHNET_SOURCE_DIR}/Source/Audio/SwiftF0PitchDetector.cpp"
   "${MRS_PITCHNET_SOURCE_DIR}/Source/Audio/GAMEDetector.cpp"
+  "${MRS_PITCHNET_SOURCE_DIR}/Source/Audio/BreathSibilanceDetector.cpp"
   "${MRS_PITCHNET_SOURCE_DIR}/Source/Audio/Synthesis/PsolaSynthesizer.cpp"
   "${MRS_PITCHNET_SOURCE_DIR}/Source/Utils/AudioResampler.cpp"
 )

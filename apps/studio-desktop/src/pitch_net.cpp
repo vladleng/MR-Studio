@@ -4,6 +4,8 @@
 
 #include <Audio/SwiftF0PitchDetector.h>
 #include <Audio/GAMEDetector.h>
+#include <Audio/NoteEdges.h>
+#include <Utils/AudioResampler.h>
 #include <Audio/Synthesis/PsolaSynthesizer.h>
 #include <JuceHeader.h>
 
@@ -153,6 +155,97 @@ std::filesystem::path pitch_cache_directory(const std::filesystem::path& root) {
             throw std::runtime_error("Invalid PitchNet cache directory");
     }
     return path;
+}
+
+// Adapt the pinned PitchNet EditorController::segmentIntoNotesImpl note-edge
+// path to MR Studio's sample coordinates. Use the actual upstream DSP/helpers,
+// not a new segmentation heuristic. All work happens on the analysis worker.
+void refine_game_notes(std::vector<GAMEDetector::NoteEvent>& notes,
+                       const std::vector<GAMEDetector::ChunkRange>& chunks,
+                       const std::vector<float>& mono,
+                       const std::vector<float>& f0,
+                       int sample_rate, std::stop_token stop) {
+    if (notes.empty() || f0.empty()) return;
+    if (stop.stop_requested()) throw std::runtime_error("PitchNet analysis cancelled");
+    const float* waveform = mono.data();
+    int samples = static_cast<int>(mono.size());
+    juce::AudioBuffer<float> resampled;
+    if (sample_rate != game_sample_rate) {
+        // Upstream's note-edge analysis runs on the 44.1 kHz / 512-hop grid.
+        // Resample only the mask input, not the source PCM or render geometry.
+        juce::AudioBuffer<float> input(1, samples);
+        input.copyFrom(0, 0, waveform, samples);
+        resampled = AudioResampler::resample(input, sample_rate, game_sample_rate);
+        samples = resampled.getNumSamples();
+        if (samples <= 0) throw std::runtime_error("PitchNet note-edge resampling failed");
+        waveform = resampled.getReadPointer(0);
+    }
+    // Same centered mel frame count and nearest-neighbour U/V mapping as
+    // PitchNet EditorController::analyzeAudioImpl. F0 octave repair does not
+    // change the positive/zero voicing decision used for note edges.
+    const int frames = samples / game_hop_size + 1;
+    std::vector<bool> voiced(static_cast<std::size_t>(frames), false);
+    std::vector<bool> vad(static_cast<std::size_t>(frames), false);
+    for (int i = 0; i < frames; ++i) {
+        if ((i & 255) == 0 && stop.stop_requested())
+            throw std::runtime_error("PitchNet analysis cancelled");
+        const auto nearest = std::min<std::size_t>(f0.size() - 1,
+            static_cast<std::size_t>(std::llround(
+                static_cast<double>(i) * game_hop_size / game_sample_rate /
+                SwiftF0PitchDetector::FRAME_TIME)));
+        voiced[static_cast<std::size_t>(i)] = f0[nearest] > 0.0f;
+        const int first = i * game_hop_size;
+        const int end = first + std::min(game_hop_size, samples - first);
+        if (end > first) {
+            float sum{};
+            for (int j = first; j < end; ++j) sum += waveform[j] * waveform[j];
+            vad[static_cast<std::size_t>(i)] = std::sqrt(sum / static_cast<float>(end - first)) > 0.008f;
+        }
+    }
+    const auto labels = breathsibilance::detect(waveform, samples, game_sample_rate,
+                                               game_hop_size, frames, voiced);
+    if (stop.stop_requested()) throw std::runtime_error("PitchNet analysis cancelled");
+    std::vector<std::pair<int,int>> regions;
+    for (const auto& chunk : chunks) {
+        const auto start = std::clamp(chunk.startSample / game_hop_size, 0, frames);
+        const auto end = std::clamp(static_cast<int>(
+            (static_cast<std::int64_t>(chunk.endSample) + game_hop_size - 1) / game_hop_size),
+            start, frames);
+        regions.emplace_back(start, end);
+    }
+    if (regions.empty()) regions.emplace_back(0, frames);
+
+    std::vector<GAMEDetector::NoteEvent> kept;
+    for (auto note : notes) {
+        if (note.isRest || !std::isfinite(note.midiNote)) continue;
+        note.startFrame = std::clamp(note.startFrame, 0, frames - 1);
+        note.endFrame = std::clamp(note.endFrame, note.startFrame + 1, frames);
+        if (note.endFrame - note.startFrame >= 3) kept.push_back(note);
+    }
+    std::sort(kept.begin(), kept.end(), [](const auto& a, const auto& b) {
+        return a.startFrame < b.startFrame;
+    });
+    std::vector<noteedges::Span> spans;
+    for (const auto& note : kept) spans.push_back({note.startFrame, note.endFrame});
+    spans = noteedges::attachConsonants(std::move(spans), voiced, vad, labels, frames);
+    const auto merged = noteedges::mergeSibilantOnly(spans, voiced, labels, regions);
+    notes.clear();
+    for (std::size_t i = 0; i < kept.size(); ++i) {
+        if (!merged.kept[i]) continue;
+        auto note = kept[i];
+        note.startFrame = std::clamp(merged.spans[i].start, 0, frames - 1);
+        note.endFrame = std::clamp(merged.spans[i].end, note.startFrame + 1, frames);
+        bool has_voiced{};
+        int breath_frames{};
+        for (int frame = note.startFrame; frame < note.endFrame; ++frame) {
+            has_voiced = has_voiced || voiced[static_cast<std::size_t>(frame)];
+            breath_frames += breathsibilance::labelAt(labels, frame) == breathsibilance::Breath ? 1 : 0;
+        }
+        // Original PitchNet drops unvoiced notes dominated by breath.
+        if (!has_voiced && breath_frames * 3 >= note.endFrame - note.startFrame) continue;
+        notes.push_back(note);
+    }
+    if (stop.stop_requested()) throw std::runtime_error("PitchNet analysis cancelled");
 }
 
 struct PitchGrid {
@@ -360,7 +453,7 @@ std::string PitchNetProcessor::analysis_recipe() {
         "|SwiftF0:swift_f0.onnx|SwiftF0:16000Hz/256hop/confidence0.5/fmin46.875/fmax2093.75"
         "|GAME:openvpi/GAME@v1.0.3-small-onnx:sha256=" +
         "00ba0c64115b6b874d9ea4afd3e6cf822abda2a04e52569233b0a044fd40e4e8"
-        "|GAME:44100Hz/512hop/D3PM-steps1");
+        "|GAME:44100Hz/512hop/D3PM-steps1|PitchNet:NoteEdges/BreathSibilance-v1");
     return digest;
 }
 
@@ -397,6 +490,7 @@ pitch::Analysis PitchNetProcessor::analyze(
     std::vector<float> f0;
     std::vector<float> confidence;
     std::vector<GAMEDetector::NoteEvent> notes;
+    std::vector<GAMEDetector::ChunkRange> chunks;
     {
         std::lock_guard lock(impl_->mutex);
         impl_->ensure_loaded();
@@ -412,11 +506,14 @@ pitch::Analysis PitchNetProcessor::analyze(
             [&](double value) {
                 if (progress) progress(0.45f + 0.45f * static_cast<float>(std::clamp(value, 0.0, 1.0)));
             });
+        chunks = impl_->game.getLastChunkRanges();
         const auto error = impl_->game.getLastError();
         if (error.isNotEmpty())
             throw std::runtime_error("PitchNet GAME analysis failed: " + error.toStdString());
     }
     if (stop.stop_requested()) throw std::runtime_error("PitchNet analysis cancelled");
+
+    refine_game_notes(notes, chunks, mono, f0, static_cast<int>(source->sample_rate), stop);
 
     pitch::Analysis result;
     result.key = key;

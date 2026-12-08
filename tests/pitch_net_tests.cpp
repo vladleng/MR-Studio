@@ -1,5 +1,7 @@
 #include <mrs/pitch_net.hpp>
 #include <Audio/GAMEDetector.h>
+#include <Audio/NoteEdges.h>
+#include <Audio/SwiftF0PitchDetector.h>
 #include <mrs/desktop.hpp>
 #include <mrs/wav_resample.hpp>
 #include <mrs/sha256.hpp>
@@ -150,6 +152,69 @@ double report_game_score(const char* label, const std::vector<ScoredNote>& predi
     return f1;
 }
 
+// Reference path from the pinned upstream EditorController on its native
+// 44.1 kHz grid. Use an independent raw SwiftF0/GAME call, then the original
+// noteedges/breathsibilance helpers. Compare actual production output below.
+std::vector<ScoredNote> upstream_refined_notes(
+        const std::vector<GAMEDetector::NoteEvent>& events,
+        const std::vector<GAMEDetector::ChunkRange>& chunks,
+        const std::vector<float>& samples,
+        const std::vector<float>& f0) {
+    constexpr int hop=GAMEDetector::HOP_SIZE;
+    constexpr int rate=GAMEDetector::SAMPLE_RATE;
+    require(!f0.empty(),"Upstream SwiftF0 returned no frames");
+    const int frames=static_cast<int>(samples.size())/hop+1;
+    std::vector<bool> voiced(frames),vad(frames);
+    for(int i=0;i<frames;++i) {
+        const int nearest=std::clamp(static_cast<int>(std::llround(
+            i*(static_cast<double>(hop)/rate)/SwiftF0PitchDetector::FRAME_TIME)),
+            0,static_cast<int>(f0.size())-1);
+        voiced[i]=f0[nearest]>0.0f;
+        const int first=i*hop;
+        const int end=std::min(first+hop,static_cast<int>(samples.size()));
+        float sum{};
+        for(int j=first;j<end;++j) sum+=samples[j]*samples[j];
+        vad[i]=end>first && std::sqrt(sum/static_cast<float>(end-first))>0.008f;
+    }
+    const auto labels=breathsibilance::detect(samples.data(),static_cast<int>(samples.size()),
+                                              rate,hop,frames,voiced);
+    std::vector<std::pair<int,int>> regions;
+    for(const auto& chunk:chunks) {
+        const auto first=std::clamp(chunk.startSample/hop,0,frames);
+        regions.emplace_back(first,std::clamp((chunk.endSample+hop-1)/hop,first,frames));
+    }
+    if(regions.empty()) regions.emplace_back(0,frames);
+    std::vector<GAMEDetector::NoteEvent> notes;
+    for(auto e:events) {
+        if(e.isRest) continue;
+        e.startFrame=std::clamp(e.startFrame,0,frames-1);
+        e.endFrame=std::clamp(e.endFrame,e.startFrame+1,frames);
+        if(e.endFrame-e.startFrame>=3) notes.push_back(e);
+    }
+    std::sort(notes.begin(),notes.end(),[](auto a,auto b){return a.startFrame<b.startFrame;});
+    std::vector<noteedges::Span> spans;
+    for(const auto& n:notes) spans.push_back({n.startFrame,n.endFrame});
+    const auto merged=noteedges::mergeSibilantOnly(
+        noteedges::attachConsonants(std::move(spans),voiced,vad,labels,frames),
+        voiced,labels,regions);
+    std::vector<ScoredNote> result;
+    for(std::size_t i=0;i<notes.size();++i) if(merged.kept[i]) {
+        const int first=std::clamp(merged.spans[i].start,0,frames-1);
+        const int last=std::clamp(merged.spans[i].end,first+1,frames);
+        bool is_voiced=false; int breaths=0;
+        for(int f=first;f<last;++f) {
+            if(voiced[f]) is_voiced=true;
+            breaths+=breathsibilance::labelAt(labels,f)==breathsibilance::Breath;
+        }
+        if(!is_voiced && breaths*3>=last-first) continue;
+        const auto begin=std::min(static_cast<std::size_t>(first)*hop,samples.size());
+        const auto end=std::min(static_cast<std::size_t>(last)*hop,samples.size());
+        if(end>begin) result.push_back({static_cast<double>(begin)/rate,
+            static_cast<double>(end)/rate,notes[i].midiNote});
+    }
+    return result;
+}
+
 void game_real_voice(const std::filesystem::path& models,
                      const std::filesystem::path& wav,
                      const std::filesystem::path& csv,
@@ -216,21 +281,27 @@ void game_real_voice(const std::filesystem::path& models,
     };
     const auto upstream=detect(1);
     score("raw upstream steps1",upstream);
-    bool same=upstream.size()==predicted.size();
-    for(std::size_t n=0;same&&n<upstream.size();++n) {
-        same=std::abs(upstream[n].begin-predicted[n].begin)<1e-8 &&
-             std::abs(upstream[n].end-predicted[n].end)<1e-8 &&
-             std::abs(upstream[n].midi-predicted[n].midi)<1e-5;
+    const auto raw_events=raw.detectNotes(source->samples.data(),static_cast<int>(source->frames()),
+                                          static_cast<int>(source->sample_rate));
+    require(raw.getLastError().isEmpty(),"Raw upstream GAME inference failed");
+    SwiftF0PitchDetector swift;
+    const auto swift_path=(models/"swift_f0.onnx").u8string();
+    require(swift.loadModel(juce::File(juce::String::fromUTF8(
+        reinterpret_cast<const char*>(swift_path.data()),static_cast<int>(swift_path.size())))),
+        "Raw upstream SwiftF0 load failed");
+    const auto f0=swift.extractF0(source->samples.data(),static_cast<int>(source->frames()),
+                                  static_cast<int>(source->sample_rate));
+    require(swift.getLastError().isEmpty(),"Raw upstream SwiftF0 inference failed");
+    const auto refined=upstream_refined_notes(raw_events,raw.getLastChunkRanges(),source->samples,f0);
+    score("upstream refined steps1",refined);
+    bool same=refined.size()==predicted.size();
+    for(std::size_t n=0;same&&n<refined.size();++n) {
+        same=std::abs(refined[n].begin-predicted[n].begin)<1e-8 &&
+             std::abs(refined[n].end-predicted[n].end)<1e-8 &&
+             std::abs(refined[n].midi-predicted[n].midi)<1e-5;
     }
-    std::cout<<"GAME adapter/raw default parity: "<<(same?"PASS":"FAIL")<<"\n";
-    // Multi-step GAME is stochastic upstream. These three diagnostic runs
-    // are not used to select a result or to alter the production recipe.
-    for(int run=1;run<=3;++run) {
-        const auto notes=detect(8);
-        const auto label="raw upstream steps8 run"+std::to_string(run);
-        score(label.c_str(),notes);
-    }
-    require(same,"MR Studio adapter differs from pinned raw GAME");
+    std::cout<<"GAME adapter/upstream refined parity: "<<(same?"PASS":"FAIL")<<"\n";
+    require(same,"MR Studio adapter differs from pinned GAME + note-edge processing");
     const double f1=report_game_score("adapter strict gate A1",predicted,reference,true,true);
     require(f1>=0.5,"GAME real-vocal segmentation below initial integration gate");
     std::cout<<"GAME real-vocal segmentation PASS\n";
