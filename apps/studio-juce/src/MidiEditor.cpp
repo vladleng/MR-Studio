@@ -1928,6 +1928,10 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         if(pitchChanged||sourceChanged||nextKey!=oldKey)rebuildEditShiftCache();
         if(sourceRangeChanged){dragging=false;dragDelta=0;selectedNote=-1;updateSelectedControls();canvas.repaint();}
         setEnabled(true);
+        analyze.setEnabled(!clip.stretch);
+        if(clip.stretch)statusLabel.setText("Reset native Time Stretch before enabling MR Pitch",juce::dontSendNotification);
+        else if(!clip.pitch)statusLabel.setText("Run MR Pitch analysis",juce::dontSendNotification);
+        else if(!analysis)statusLabel.setText("Verifying source identity...",juce::dontSendNotification);
         if(pitchChanged){
             if(clip.pitch){bypass.setToggleState(clip.pitch->bypass,juce::dontSendNotification);analyze.setButtonText("Re-analyze");}
             else{bypass.setToggleState(false,juce::dontSendNotification);analyze.setButtonText("Analyze");analysis.reset();analysisKey.reset();}
