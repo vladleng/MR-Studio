@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "sourceRevision": "7939b407b549d092c0023429bf1d4c0b38784a3d",
+  "sourceRevision": "dd2dc17614686b57a9533f989a11150db9ac575d",
   "components": [
     {
       "id": "arrangement.trackHeader",
@@ -150,18 +150,20 @@
       "status": "native",
       "source": "apps/studio-juce/src/MidiEditor.cpp",
       "symbol": "PitchClipPanel::resized",
-      "detail": "Нативный монодический редактор: реальная амплитудная огибающая нот, Pitch Curve, музыкальная сетка, транспорт, Zoom/Scroll и ручная коррекция. Использует MR UDS Theme и общие controls; отдельный JSON layout adapter пока не реализован.",
+      "detail": "Нативный JUCE-редактор монодического pitch; использует существующие MR UDS Theme и controls. Зарегистрирован в Design Lab inventory; layout adapter пока не подключён, редактор остаётся native.",
       "roles": [
-        "Analyze / progress / cancel",
-        "Bypass",
-        "Reset",
+        "Analyze / Re-analyze",
+        "Analysis progress / Cancel / Error",
+        "Bypass / Reset",
+        "Snap to semitone",
         "Pitch shift value",
-        "Waveform note silhouette",
+        "Waveform note silhouettes",
         "Pitch curve",
-        "Pitch/time grid",
-        "Playhead",
-        "Zoom / Scroll",
-        "Note selection / drag",
+        "Single-note selection / drag",
+        "Horizontal and vertical zoom",
+        "Horizontal and vertical scroll",
+        "Transport playhead",
+        "Follow playback",
         "Attach / Detach"
       ]
     }
