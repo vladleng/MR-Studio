@@ -164,11 +164,8 @@ std::shared_ptr<const pitch::Analysis> Application::pitch_analysis(const Id& id)
     if (!session || session->closed()) return {};
     const auto clip = session->find(id);
     if (!clip || !clip->pitch) return {};
-    try {
-        return find_current_pitch_analysis(session, *clip->pitch, pitch_source_file(id), session->stop_token());
-    } catch (const std::exception&) {
-        return {};
-    }
+    // The caller must first use find_current_pitch_analysis() on a worker.
+    return session->find_analysis(clip->pitch->analysis);
 }
 #endif
 

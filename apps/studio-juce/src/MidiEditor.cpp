@@ -1533,7 +1533,6 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         mrs::Tick startTick() const {return timeline().to_ticks(panel.clip.start);}
         mrs::Tick endTick() const {return timeline().to_ticks(panel.clip.start+panel.clip.length);}
         float xForSource(double sourceSample) const {
-            const auto project=panel.owner.project();
             const auto sample=static_cast<mrs::Sample>(std::llround(
                 static_cast<double>(panel.clip.start)+sourceSample-static_cast<double>(panel.clip.source_offset)));
             const auto tick=timeline().to_ticks(sample);
@@ -1548,9 +1547,6 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         float yForPitch(double pitch) const {
             return static_cast<float>(rulerHeight)+(static_cast<float>(panel.pitchMax)-static_cast<float>(pitch)+.5f)*panel.rowHeight;
         }
-        double pitchForY(float y) const {
-            return static_cast<double>(panel.pitchMax)-((y-rulerHeight)/panel.rowHeight);
-        }
         void drawGrid(juce::Graphics& g,const juce::Rectangle<int>& visible) {
             const auto plot=juce::Rectangle<int>{railWidth,rulerHeight,getWidth()-railWidth,getHeight()-rulerHeight};
             g.setColour(juce::Colour(surface));g.fillRect(plot);
@@ -1559,7 +1555,6 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
                 const bool octave=pitch%12==0;
                 g.setColour(juce::Colour(outline).withAlpha(octave?.85f:.38f));
                 g.drawHorizontalLine(static_cast<int>(std::lround(y)),static_cast<float>(railWidth),static_cast<float>(getWidth()));
-                g.setColour(juce::Colour(ui::panel)); // shared MR UDS surface
                 g.setColour(juce::Colour(secondaryText));
                 g.setFont(panel.owner.theme.font(10));
                 g.drawText(noteName(pitch),2,static_cast<int>(y-panel.rowHeight*.5f),railWidth-8,static_cast<int>(panel.rowHeight),juce::Justification::centredRight);
@@ -1631,12 +1626,19 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
             const double visibleLast=sourceForX(static_cast<float>(visible.getRight()));
             const auto& frames=panel.analysis->frames;
             const auto& notes=panel.analysis->notes;
-            std::size_t noteIndex{};
+            const auto first=std::lower_bound(frames.begin(),frames.end(),visibleFirst-1.0,
+                [](const auto& frame,double sample){return static_cast<double>(frame.source_sample)<sample;});
+            const auto last=std::upper_bound(first,frames.end(),visibleLast+1.0,
+                [](double sample,const auto& frame){return sample<static_cast<double>(frame.source_sample);});
+            std::size_t noteIndex=static_cast<std::size_t>(std::lower_bound(notes.begin(),notes.end(),
+                static_cast<mrs::Sample>(std::max(0.0,visibleFirst)),
+                [](const auto& note,mrs::Sample sample){return note.end<=sample;})-notes.begin());
             juce::Path curve;bool open=false;
-            for(const auto& frame:frames){
+            for(auto at=first;at!=last;++at){
+                const auto& frame=*at;
                 const auto sample=static_cast<double>(frame.source_sample);
                 if(sample<panel.clip.source_offset||sample>=panel.clip.source_offset+panel.clip.length||
-                   sample<visibleFirst-1||sample>visibleLast+1||frame.hz<=0.f||frame.confidence<.5f){
+                   frame.hz<=0.f||frame.confidence<.5f){
                     open=false;continue;
                 }
                 while(noteIndex<notes.size()&&notes[noteIndex].end<=frame.source_sample)++noteIndex;
@@ -1692,9 +1694,17 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
     juce::Label selectedLabel,statusLabel;
     double progressValue{};
     juce::ProgressBar progress{progressValue};
+    struct AnalysisLookup {
+        std::stop_source stop;
+        mrs::PitchAnalysisKey key;
+        std::future<std::shared_ptr<const mrs::pitch::Analysis>> result;
+    };
     std::shared_ptr<const mrs::pitch::Analysis> analysis;
     std::optional<mrs::PitchAnalysisKey> analysisKey;
+    std::shared_ptr<AnalysisLookup> analysisLookup;
+    std::vector<std::shared_ptr<AnalysisLookup>> retiredAnalysisLookups;
     std::uint64_t statusRevision{~std::uint64_t{}};
+    bool waveformWasReady{};
     int selectedNote{-1};
     int pitchMin{36},pitchMax{84};
     float beatWidth{72.f},rowHeight{20.f};
@@ -1761,7 +1771,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         const mrs::Timeline timeline(project->time,project->sample_rate);
         const auto first=timeline.to_ticks(clip.start);
         const auto tick=first+static_cast<mrs::Tick>(std::llround(
-            static_cast<double>(x-62.f)/beatWidth*static_cast<double>(mrs::ppq)));
+            static_cast<double>(x-railWidth)/beatWidth*static_cast<double>(mrs::ppq)));
         const auto sample=timeline.to_samples(tick);
         return static_cast<double>(clip.source_offset)+(static_cast<double>(sample)-clip.start);
     }
@@ -1800,32 +1810,60 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         const bool pitchChanged=oldPitch!=found->pitch;
         clip=*found;
         const auto nextKey=clip.pitch?std::optional<mrs::PitchAnalysisKey>{clip.pitch->analysis}:std::nullopt;
-        if(sourceChanged||nextKey!=oldKey){analysis.reset();analysisKey=nextKey;selectedNote=-1;statusRevision=~std::uint64_t{};}
+        if(sourceChanged||nextKey!=oldKey){
+            analysis.reset();analysisKey=nextKey;selectedNote=-1;statusRevision=~std::uint64_t{};
+            if(analysisLookup){analysisLookup->stop.request_stop();retiredAnalysisLookups.push_back(std::move(analysisLookup));}
+            updateSelectedControls();canvas.repaint();
+        }
+        setEnabled(true);
         if(pitchChanged){
             if(clip.pitch){bypass.setToggleState(clip.pitch->bypass,juce::dontSendNotification);analyze.setButtonText("Re-analyze");}
             else{bypass.setToggleState(false,juce::dontSendNotification);analyze.setButtonText("Analyze");analysis.reset();analysisKey.reset();}
             bypass.setEnabled(clip.pitch.has_value());
             reset.setEnabled(clip.pitch.has_value()&&(!clip.pitch->edits.empty()||clip.pitch->bypass));
-            updateSelectedControls();
+            updateSelectedControls();canvas.repaint();
         }
         if(geometry)layoutCanvas();
     }
-    void refreshAnalysis(const mrs::desktop::Application::StretchStatus& state){
-        if(!clip.pitch)return;
-        if(analysis&&analysisKey&&*analysisKey==clip.pitch->analysis)return;
-        if(statusRevision==state.revision&&analysisKey&&*analysisKey==clip.pitch->analysis)return;
-        statusRevision=state.revision;
-        analysis=owner.app.pitch_analysis(id);
-        analysisKey=clip.pitch->analysis;
+    void pollAnalysisLookups(){
+        std::erase_if(retiredAnalysisLookups,[](auto& job){
+            if(job->result.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return false;
+            try{(void)job->result.get();}catch(const std::exception&){}
+            return true;
+        });
+        if(!analysisLookup||analysisLookup->result.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
+        auto job=std::move(analysisLookup);
+        std::shared_ptr<const mrs::pitch::Analysis> verified;
+        try{verified=job->result.get();}catch(const std::exception&){}
+        if(clip.pitch&&clip.pitch->analysis==job->key&&verified)
+            analysis=owner.app.pitch_analysis(id);
+        else analysis.reset();
         if(analysis){
             selectedNote=-1;updateSelectedControls();layoutCanvas();
             statusLabel.setText("Analysis ready · "+juce::String(static_cast<int>(analysis->notes.size()))+" notes",juce::dontSendNotification);
-        }else if(state.busy){
-            statusLabel.setText(juce::String::fromUTF8(state.message.c_str()),juce::dontSendNotification);
         }else{
             statusLabel.setText("Analysis unavailable or source changed · Analyze again",juce::dontSendNotification);
         }
         canvas.repaint();
+    }
+    void refreshAnalysis(const mrs::desktop::Application::StretchStatus& state){
+        if(!clip.pitch||analysis||analysisLookup)return;
+        if(statusRevision==state.revision&&analysisKey&&*analysisKey==clip.pitch->analysis)return;
+        statusRevision=state.revision;
+        try{
+            const auto session=owner.app.pitch_session();
+            const auto instance=*clip.pitch;
+            const auto path=owner.app.pitch_source_file(id);
+            auto job=std::make_shared<AnalysisLookup>();job->key=instance.analysis;
+            const auto stop=job->stop;
+            job->result=std::async(std::launch::async,[session,instance,path,stop]{
+                return mrs::desktop::find_current_pitch_analysis(session,instance,path,stop.get_token());
+            });
+            analysisLookup=std::move(job);
+            statusLabel.setText("Verifying source identity...",juce::dontSendNotification);
+        }catch(const std::exception&){
+            statusLabel.setText("Source WAV unavailable · Analyze again",juce::dontSendNotification);
+        }
     }
 public:
     explicit PitchClipPanel(Desktop& d,mrs::Id clipId)
@@ -1840,13 +1878,21 @@ public:
         analyze.onClick=[this]{owner.run([this]{owner.app.prepare_pitch(id);});};
         bypass.setClickingTogglesState(true);bypass.onClick=[this]{if(!clip.pitch)return;owner.run([this]{auto next=*clip.pitch;next.bypass=bypass.getToggleState();owner.app.set_pitch_instance(id,std::move(next));});};
         reset.onClick=[this]{if(!clip.pitch)return;owner.run([this]{auto next=*clip.pitch;next.edits.clear();next.bypass=false;owner.app.set_pitch_instance(id,std::move(next));});};
-        attach.onClick=[this]{juce::Component::SafePointer<PitchClipPanel> safe(this);juce::MessageManager::callAsync([safe]{if(safe)safe->owner.attachClipEditor(safe,safe->id,!static_cast<bool>(safe->getProperties()["mrs-attached"]));});};
+        attach.onClick=[this]{juce::Component::SafePointer<PitchClipPanel> safe(this);juce::MessageManager::callAsync([safe]{if(safe){const bool next=!static_cast<bool>(safe->getProperties()["mrs-attached"]);safe->owner.attachClipEditor(safe,safe->id,next);safe->attach.setButtonText(next?"Detach":"Attach");}});};
         zoomOut.onClick=[this]{beatWidth=std::max(36.f,beatWidth*.8f);rowHeight=std::max(12.f,rowHeight*.9f);layoutCanvas();};
         zoomIn.onClick=[this]{beatWidth=std::min(240.f,beatWidth*1.25f);rowHeight=std::min(36.f,rowHeight*1.1f);layoutCanvas();};
         cancel.setTooltip("Cancel current project Time / Pitch preparation");cancel.onClick=[this]{owner.run([this]{owner.app.cancel_stretch();});};
+        bypass.setEnabled(false);reset.setEnabled(false);pitchShift.setEnabled(false);
+        progress.setVisible(false);cancel.setVisible(false);
         setSize(1100,700);reloadClip();layoutCanvas();startTimerHz(10);
     }
-    ~PitchClipPanel() override {viewport.setViewedComponent(nullptr,false);setLookAndFeel(nullptr);}
+    ~PitchClipPanel() override {
+        if(analysisLookup)analysisLookup->stop.request_stop();
+        for(auto& job:retiredAnalysisLookups)job->stop.request_stop();
+        if(analysisLookup&&analysisLookup->result.valid())analysisLookup->result.wait();
+        for(auto& job:retiredAnalysisLookups)if(job->result.valid())job->result.wait();
+        viewport.setViewedComponent(nullptr,false);setLookAndFeel(nullptr);
+    }
     bool keyPressed(const juce::KeyPress& key) override {
         if(key==juce::KeyPress::escapeKey&&dragging){dragging=false;dragDelta=0;updateSelectedControls();canvas.repaint();return true;}
         return owner.workspaceShortcut(key);
@@ -1855,8 +1901,9 @@ public:
         const int y=8;int x=10;
         analyze.setBounds(x,y,86,26);x+=92;bypass.setBounds(x,y,76,26);x+=82;reset.setBounds(x,y,72,26);x+=78;
         attach.setBounds(x,y,82,26);x+=88;zoomOut.setBounds(x,y,34,26);x+=38;zoomIn.setBounds(x,y,34,26);x+=42;
-        pitchShift.setBounds(x,y,126,26);x+=132;selectedLabel.setBounds(x,y,160,26);
-        cancel.setBounds(std::max(x+160,getWidth()-82),y,72,26);
+        pitchShift.setBounds(x,y,126,26);x+=132;
+        cancel.setBounds(getWidth()-82,y,72,26);
+        selectedLabel.setBounds(x,y,std::max(0,getWidth()-92-x-8),26);
         statusLabel.setBounds(12,38,getWidth()-24,20);
         progress.setBounds(12,59,getWidth()-24,5);
         viewport.setBounds(0,68,getWidth(),std::max(0,getHeight()-68));
@@ -1872,9 +1919,13 @@ private:
         progressValue=pitchBusy?std::clamp(static_cast<double>(state.progress),0.0,1.0):0.0;
         progress.setVisible(pitchBusy);cancel.setVisible(pitchBusy);
         analyze.setEnabled(!pitchBusy);
+        pollAnalysisLookups();
         if(clip.pitch)refreshAnalysis(state);
         else if(pitchBusy)statusLabel.setText(juce::String::fromUTF8(state.message.c_str()),juce::dontSendNotification);
-        canvas.refreshPlayhead();canvas.repaint();
+        const bool waveformReady=owner.app.waveform(clip.source)!=nullptr;
+        if(waveformReady!=waveformWasReady){waveformWasReady=waveformReady;canvas.repaint();}
+        canvas.refreshPlayhead();
+        progress.repaint();
     }
 };
 #endif
