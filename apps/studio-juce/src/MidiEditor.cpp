@@ -2092,6 +2092,10 @@ void pitchEditorSmoke(){
     check(d.view.pitchSnapToSemitone!=oldSnap,"MR Pitch semitone snap toggle is bound");snap->triggerClick();
     const bool oldFollow=d.view.midiFollowPlayhead;follow->triggerClick();
     check(d.view.midiFollowPlayhead!=oldFollow,"MR Pitch follow-playback toggle is bound");follow->triggerClick();
+    d.openPitchEditor(clip->id);
+    check(d.clipEditorOpen(),"MR Pitch opens through the existing clip-editor workspace");
+    d.toggleEditor();
+    check(!d.clipEditorOpen(),"MR Pitch closes through the existing clip-editor workspace");
 }
 #endif
 
