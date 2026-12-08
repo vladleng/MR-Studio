@@ -315,8 +315,8 @@ std::shared_ptr<const audio::StretchCache> load_persistent_cache(
     std::uintmax_t bytes,
     std::stop_token stop) {
     const auto info = audio::inspect_wav(path);
-    if (!info || info->sample_rate != source->sample_rate || info->channels != source->channels ||
-        info->frame_count != source->frames() || info->format != 3 || info->bits != 32 ||
+    if (info.sample_rate != source->sample_rate || info.channels != source->channels ||
+        info.frame_count != source->frames() || info.format != 3 || info.bits != 32 ||
         std::filesystem::file_size(path) != bytes + 44)
         throw std::invalid_argument("Invalid generated PitchNet cache WAV");
     auto data = std::make_shared<audio::AudioData>(audio::open_wav(path, 0));
