@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "sourceRevision": "dd2dc17614686b57a9533f989a11150db9ac575d",
+  "sourceRevision": "97d72259a1abf0cc57b31b41077bd30776f91a8f",
   "components": [
     {
       "id": "arrangement.trackHeader",
@@ -149,7 +149,7 @@
       "name": "MR Pitch Editor",
       "status": "native",
       "source": "apps/studio-juce/src/MidiEditor.cpp",
-      "symbol": "PitchClipPanel::resized",
+      "symbol": "class PitchClipPanel final",
       "detail": "Нативный JUCE-редактор монодического pitch; использует существующие MR UDS Theme и controls. Зарегистрирован в Design Lab inventory; layout adapter пока не подключён, редактор остаётся native.",
       "roles": [
         "Analyze / Re-analyze",
