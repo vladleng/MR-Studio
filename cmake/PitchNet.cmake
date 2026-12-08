@@ -37,6 +37,31 @@ if(NOT MRS_PITCHNET_RUNTIME_DLLS)
   message(FATAL_ERROR "PitchNet ONNX Runtime CPU DLLs are missing")
 endif()
 
+# Preserve the notices from the exact NuGet package that supplies the CPU DLLs.
+# Upstream's pinned NuGet helper retains the extracted package under _deps/nuget.
+set(MRS_PITCHNET_NOTICE_DIR "${CMAKE_BINARY_DIR}/_deps/mrs-pitchnet-notices")
+set(_mrs_ort_package "${CMAKE_BINARY_DIR}/_deps/nuget/Microsoft.ML.OnnxRuntime.${MRS_PITCHNET_ORT_VERSION}")
+file(MAKE_DIRECTORY "${MRS_PITCHNET_NOTICE_DIR}")
+set(_mrs_ort_license "")
+foreach(_candidate LICENSE LICENSE.txt LICENSE.md)
+  if(EXISTS "${_mrs_ort_package}/${_candidate}")
+    set(_mrs_ort_license "${_mrs_ort_package}/${_candidate}")
+    break()
+  endif()
+endforeach()
+if(NOT _mrs_ort_license OR NOT EXISTS "${_mrs_ort_package}/ThirdPartyNotices.txt")
+  message(FATAL_ERROR "Pinned ONNX Runtime NuGet package license/third-party notices missing")
+endif()
+file(COPY_FILE "${_mrs_ort_license}" "${MRS_PITCHNET_NOTICE_DIR}/ONNXRuntime-LICENSE.txt" ONLY_IF_DIFFERENT)
+file(COPY_FILE "${_mrs_ort_package}/ThirdPartyNotices.txt" "${MRS_PITCHNET_NOTICE_DIR}/ONNXRuntime-ThirdPartyNotices.txt" ONLY_IF_DIFFERENT)
+file(WRITE "${MRS_PITCHNET_NOTICE_DIR}/UPSTREAM.txt"
+  "PitchNet: https://github.com/SessionLoops/PitchNet/tree/${MRS_PITCHNET_UPSTREAM_COMMIT}\n"
+  "SwiftF0 model and PSOLA source: pinned PitchNet revision above\n"
+  "GAME: ${MRS_PITCHNET_GAME_VERSION}, small ONNX archive SHA256=${MRS_PITCHNET_GAME_SHA256}\n"
+  "GAME archive: https://github.com/openvpi/GAME/releases/tag/${MRS_PITCHNET_GAME_VERSION}\n"
+  "ONNX Runtime CPU: Microsoft.ML.OnnxRuntime ${MRS_PITCHNET_ORT_VERSION} (NuGet)\n"
+  "This provenance file is not a corresponding-source distribution offer.\n")
+
 # SwiftF0 is pinned in the PitchNet source revision. GAME's compact CPU models
 # are pinned independently by the official release asset SHA-256.
 set(MRS_PITCHNET_MODEL_DIR "${CMAKE_BINARY_DIR}/_deps/mrs-pitchnet-models")
@@ -132,6 +157,7 @@ function(mrs_deploy_pitchnet_runtime target)
   add_custom_command(TARGET ${target} POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:${target}>/PitchNet/models"
     COMMAND ${CMAKE_COMMAND} -E copy_directory "${MRS_PITCHNET_MODEL_DIR}" "$<TARGET_FILE_DIR:${target}>/PitchNet/models"
+    COMMAND ${CMAKE_COMMAND} -E copy_directory "${MRS_PITCHNET_NOTICE_DIR}" "$<TARGET_FILE_DIR:${target}>/PitchNet"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${MRS_PITCHNET_SOURCE_DIR}/LICENSE" "$<TARGET_FILE_DIR:${target}>/PitchNet/LICENSE"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${PROJECT_SOURCE_DIR}/tools/mr-pitch-prototype/THIRD_PARTY_NOTICES.txt" "$<TARGET_FILE_DIR:${target}>/PitchNet/THIRD_PARTY_NOTICES.txt"
     VERBATIM

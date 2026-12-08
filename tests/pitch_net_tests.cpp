@@ -6,6 +6,10 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include <algorithm>
+#include <atomic>
+#include <cstdlib>
+#include <new>
+#include <sstream>
 #include <array>
 #include <chrono>
 #include <thread>
@@ -17,6 +21,31 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+
+// Same callback-thread C++ allocation probe used by tests/audio_tests.cpp.
+namespace pitch_rt_probe {
+thread_local bool enabled = false;
+std::atomic<std::uint64_t> allocations{}, frees{};
+}
+#ifdef _MSC_VER
+#define MRS_PITCH_TEST_NOINLINE __declspec(noinline)
+#else
+#define MRS_PITCH_TEST_NOINLINE __attribute__((noinline))
+#endif
+MRS_PITCH_TEST_NOINLINE void* operator new(std::size_t bytes) {
+    if (pitch_rt_probe::enabled) ++pitch_rt_probe::allocations;
+    if (auto* ptr = std::malloc(bytes ? bytes : 1)) return ptr;
+    throw std::bad_alloc();
+}
+MRS_PITCH_TEST_NOINLINE void* operator new[](std::size_t bytes) { return ::operator new(bytes); }
+MRS_PITCH_TEST_NOINLINE void operator delete(void* ptr) noexcept {
+    if (ptr && pitch_rt_probe::enabled) ++pitch_rt_probe::frees;
+    std::free(ptr);
+}
+MRS_PITCH_TEST_NOINLINE void operator delete[](void* ptr) noexcept { ::operator delete(ptr); }
+MRS_PITCH_TEST_NOINLINE void operator delete(void* ptr, std::size_t) noexcept { ::operator delete(ptr); }
+MRS_PITCH_TEST_NOINLINE void operator delete[](void* ptr, std::size_t) noexcept { ::operator delete(ptr); }
+#undef MRS_PITCH_TEST_NOINLINE
 
 namespace {
 std::vector<float> make_synthetic_voice(int sample_rate, int frames) {
@@ -50,6 +79,77 @@ float median_f0(const mrs::pitch::Analysis& analysis, mrs::Sample begin, mrs::Sa
 
 void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
+}
+
+// vocadito track 6, human annotator A1. The original, unchanged recording
+// and annotations are downloaded by CI (CC BY 4.0, Bittner et al., 2021,
+// DOI 10.5281/zenodo.5578807). Never include the fixture in a product package.
+void game_real_voice(const std::filesystem::path& models,
+                     const std::filesystem::path& wav,
+                     const std::filesystem::path& csv) {
+    auto source=std::make_shared<mrs::audio::AudioData>(mrs::audio::load_wav(wav));
+    source->validate();
+    require(source->channels==1 && source->sample_rate==44100, "Unexpected vocadito fixture geometry");
+    struct Reference { double begin, end, midi; };
+    std::vector<Reference> reference;
+    std::ifstream input(csv);
+    require(static_cast<bool>(input),"Cannot open vocadito note annotations");
+    std::string line;
+    while(std::getline(input,line)) {
+        if(line.empty()) continue;
+        std::replace(line.begin(),line.end(),',',' ');
+        std::istringstream row(line);
+        double start{},hz{},duration{};
+        require(static_cast<bool>(row>>start>>hz>>duration) && std::isfinite(start) &&
+                std::isfinite(hz) && std::isfinite(duration) && start>=0 &&
+                hz>0 && duration>0,"Invalid vocadito annotation row");
+        reference.push_back({start,start+duration,69.0+12.0*std::log2(hz/440.0)});
+    }
+    require(reference.size()>=3,"Vocadito fixture must contain multiple annotated notes");
+    const auto fingerprint=mrs::audio::fingerprint_stretch_source(*source);
+    mrs::PitchAnalysisKey key{fingerprint.digest,mrs::desktop::PitchNetProcessor::analysis_recipe(),
+        source->sample_rate,source->frames()};
+    mrs::desktop::PitchNetProcessor processor(models);
+    const auto analysis=processor.analyze(source,key);
+    std::vector<bool> used(reference.size(),false);
+    std::size_t matched{};
+    double onset_sum{},offset_sum{},pitch_sum{};
+    for(const auto& note:analysis.notes) {
+        const double begin=static_cast<double>(note.begin)/source->sample_rate;
+        const double end=static_cast<double>(note.end)/source->sample_rate;
+        require(note.begin>=0 && note.end>note.begin && note.end<=source->frames() &&
+            std::isfinite(note.midi_pitch),"Invalid GAME note geometry or pitch");
+        std::cout<<"GAME note: start="<<begin<<" end="<<end<<" midi="<<note.midi_pitch<<"\n";
+        std::size_t best=reference.size();
+        double best_cost=1.0e9;
+        for(std::size_t i=0;i<reference.size();++i) {
+            if(used[i]) continue;
+            const auto& ref=reference[i];
+            const double onset=std::abs(begin-ref.begin);
+            const double offset=std::abs(end-ref.end);
+            const double cents=100.0*std::abs(note.midi_pitch-ref.midi);
+            const double offset_limit=std::max(0.05,0.2*(ref.end-ref.begin));
+            if(onset>0.05 || offset>offset_limit || cents>50.0) continue;
+            const double cost=onset/0.05+offset/offset_limit+cents/50.0;
+            if(cost<best_cost) {best_cost=cost;best=i;}
+        }
+        if(best!=reference.size()) {
+            used[best]=true; ++matched;
+            onset_sum+=std::abs(begin-reference[best].begin);
+            offset_sum+=std::abs(end-reference[best].end);
+            pitch_sum+=100.0*std::abs(note.midi_pitch-reference[best].midi);
+        }
+    }
+    const double precision=analysis.notes.empty()?0.0:static_cast<double>(matched)/analysis.notes.size();
+    const double recall=static_cast<double>(matched)/reference.size();
+    const double f1=(precision+recall)>0.0?2.0*precision*recall/(precision+recall):0.0;
+    std::cout<<"GAME vocadito_6 A1: reference="<<reference.size()<<" predicted="<<analysis.notes.size()
+             <<" matched="<<matched<<" precision="<<precision<<" recall="<<recall<<" F1="<<f1<<"\n";
+    if(matched) std::cout<<"GAME matched MAE: onset_ms="<<1000.0*onset_sum/matched
+             <<" offset_ms="<<1000.0*offset_sum/matched<<" pitch_cents="<<pitch_sum/matched<<"\n";
+    // Initial integration smoke gate, not a population-wide quality claim.
+    require(matched>=3 && f1>=0.5,"GAME real-vocal segmentation below initial integration gate");
+    std::cout<<"GAME real-vocal segmentation PASS\n";
 }
 
 template<class F> void rejects(F run, const char* message) {
@@ -269,32 +369,59 @@ void desktop_contracts(const mrs::audio::AudioData& source) {
 
     // Exercise the AudioEngine callback with only immutable prepared PCM.
     std::array<float,256> realtime{};
+    const auto engine=app.engine();
+    const auto measured_process=[&] {
+        const auto allocations=pitch_rt_probe::allocations.load();
+        const auto frees=pitch_rt_probe::frees.load();
+        const auto start=std::chrono::steady_clock::now();
+        pitch_rt_probe::enabled=true;
+        engine->process(nullptr,realtime.data(),128);
+        pitch_rt_probe::enabled=false;
+        const auto ns=std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now()-start).count();
+        require(pitch_rt_probe::allocations.load()==allocations &&
+                pitch_rt_probe::frees.load()==frees,"PitchNet PCM callback allocated/freed C++ memory");
+        engine->observe(static_cast<std::uint64_t>(ns),128,0);
+    };
     app.play();
-    app.engine()->process(nullptr,realtime.data(),128);
+    measured_process();
     double realtime_energy{};
     for(const auto value:realtime) realtime_energy+=static_cast<double>(value)*value;
     require(realtime_energy>1.0,"PitchNet prepared PCM was not audible through the AudioEngine callback");
     app.pause();
-    app.engine()->process(nullptr,realtime.data(),128);
+    measured_process();
     app.seek(1024);
     app.services().transport->set_loop(mrs::LoopRange{1024,1152});
     app.play();
-    app.engine()->process(nullptr,realtime.data(),128);
+    measured_process();
     const auto loop_first=realtime;
-    app.engine()->process(nullptr,realtime.data(),128);
+    measured_process();
     require(realtime==loop_first,"PitchNet playback changed across an identical loop iteration");
+    for(int i=0;i<256;++i) {
+        measured_process();
+        require(realtime==loop_first,"Prepared PCM changed during RT loop stress");
+    }
+    const auto timing=engine->metrics();
+    std::cout<<"PitchNet callback timing (manual device, 44.1 kHz/128): callbacks="
+        <<timing.measured_callbacks<<" max_ns="<<timing.max_callback_ns
+        <<" p99_load_percent="<<timing.p99_load_percent<<" deadline_misses="<<timing.deadline_misses
+        <<" disk_underruns="<<timing.disk_underruns<<" ahead_underruns="<<timing.ahead_underruns
+        <<" disk_errors="<<timing.disk_errors<<" C++ alloc/free=0/0\n";
+    require(timing.measured_callbacks>=256 && timing.disk_underruns==0 &&
+            timing.disk_errors==0 && timing.ahead_underruns==0 &&
+            timing.p99_load_percent<100.0,"PitchNet prepared PCM callback timing/underrun gate failed");
     app.pause();
-    app.engine()->process(nullptr,realtime.data(),128);
+    measured_process();
     app.services().transport->set_loop({});
     app.seek(original.length-128);
     app.play();
-    app.engine()->process(nullptr,realtime.data(),128);
+    measured_process();
     require(app.engine()->state().sample==original.length,"PitchNet playback did not reach clip boundary");
-    app.engine()->process(nullptr,realtime.data(),128);
+    measured_process();
     require(std::all_of(realtime.begin(),realtime.end(),[](float value){return value==0.0f;}),
         "PitchNet emitted audio beyond the clip boundary");
     app.stop();
-    app.engine()->process(nullptr,realtime.data(),128);
+    measured_process();
     std::cout << "PitchNet playback start/stop/seek/loop/boundary callback PASS\n";
 
     // Bypass must recover the dry source, and Undo must recover the same edit.
@@ -375,6 +502,11 @@ void desktop_contracts(const mrs::audio::AudioData& source) {
 int main(int argc, char** argv) {
     juce::ScopedJuceInitialiser_GUI juce_initialiser;
     try {
+        if (argc==4) {
+            game_real_voice(std::filesystem::path(argv[1]),std::filesystem::path(argv[2]),
+                std::filesystem::path(argv[3]));
+            return 0;
+        }
         if (argc != 2) throw std::runtime_error("Expected PitchNet model directory argument");
         const auto models = std::filesystem::path(argv[1]);
         auto source = std::make_shared<mrs::audio::AudioData>();

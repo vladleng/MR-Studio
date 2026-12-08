@@ -5,6 +5,8 @@ on:
       - '.github/workflows/packaging-contracts.yml'
       - '.github/workflows/audio-engine.yml'
       - 'tools/ci/Package-*.ps1'
+      - 'tools/ci/Verify-Package.ps1'
+      - 'cmake/PitchNet.cmake'
       - 'tools/ci/verify_package_versions.py'
       - 'tests/test_package_*.py'
       - 'tests/test_package_*.ps1'
