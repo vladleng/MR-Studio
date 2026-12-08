@@ -1,9 +1,14 @@
 #include <mrs/pitch_net.hpp>
+#include <mrs/desktop.hpp>
+#include <mrs/wav_resample.hpp>
 #include <mrs/sha256.hpp>
 #include <mrs/stretch_cache.hpp>
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include <algorithm>
+#include <array>
+#include <chrono>
+#include <thread>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
@@ -44,6 +49,148 @@ float median_f0(const mrs::pitch::Analysis& analysis, mrs::Sample begin, mrs::Sa
 
 void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
+}
+
+template<class F> void rejects(F run, const char* message) {
+    bool rejected{};
+    try { run(); } catch (const std::exception&) { rejected = true; }
+    require(rejected, message);
+}
+
+struct Directory {
+    std::filesystem::path path = std::filesystem::temp_directory_path() /
+        ("mrs-pitchnet-test-" + mrs::new_id().value);
+    Directory() { std::filesystem::create_directory(path); }
+    ~Directory() {
+        std::error_code error;
+        std::filesystem::remove_all(path, error);
+    }
+};
+
+class ManualDevice final : public mrs::audio::IAudioDevice {
+public:
+    std::vector<mrs::audio::DeviceInfo> enumerate() override {
+        return {{0,"Manual PitchNet test",{}, {"L","R"},32,2048,128,-1}};
+    }
+    void control_panel(int) override {}
+    void open(const mrs::audio::DeviceConfig&,std::shared_ptr<mrs::audio::AudioEngine>) override {
+        phase_ = mrs::audio::DevicePhase::open;
+    }
+    void start() override { phase_ = mrs::audio::DevicePhase::running; }
+    void stop() override { phase_ = mrs::audio::DevicePhase::stopped; }
+    void close() noexcept override { phase_ = mrs::audio::DevicePhase::closed; }
+    mrs::audio::DeviceStatus status() override { return {phase_,44100,0,0,0,{}}; }
+private:
+    mrs::audio::DevicePhase phase_{mrs::audio::DevicePhase::closed};
+};
+
+void write_source(const std::filesystem::path& path, const mrs::audio::AudioData& source) {
+    std::vector<float> stereo;
+    stereo.reserve(source.samples.size()*2);
+    for (float x : source.samples) { stereo.push_back(x); stereo.push_back(x); }
+    const auto result = mrs::audio::export_native_float_wav(path, source.sample_rate, source.frames(),
+        [&](const mrs::audio::OfflineRenderCallbacks& callbacks) {
+            if (callbacks.write_stereo) callbacks.write_stereo(stereo);
+            return mrs::audio::OfflineRenderResult{true,source.frames(),0.5f};
+        },{},1);
+    require(result.completed && result.frames == source.frames(), "Fixture WAV export failed");
+}
+
+template<class F> void wait_for(mrs::desktop::Application& app, F done) {
+    const auto deadline = std::chrono::steady_clock::now()+std::chrono::seconds(90);
+    do {
+        try {
+            app.poll();
+            const auto status=app.stretch_status();
+            if (status.message.find("failed:")!=std::string::npos)
+                throw std::runtime_error(status.message);
+            if (!status.busy && done()) return;
+        } catch (const std::runtime_error& e) {
+            if (std::string_view(e.what())!="audio state busy; poll again") throw;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    } while (std::chrono::steady_clock::now()<deadline);
+    throw std::runtime_error("PitchNet Studio preparation timed out: "+app.stretch_status().message);
+}
+
+std::vector<float> export_clip(mrs::desktop::Application& app, mrs::Sample length) {
+    std::vector<float> output;
+    const auto result = app.export_master(0,length,{[&](std::span<const float> block){
+        output.insert(output.end(),block.begin(),block.end());
+    }});
+    require(result.completed && result.frames_written==length &&
+        output.size()==static_cast<std::size_t>(length)*2, "PitchNet Studio export geometry mismatch");
+    return output;
+}
+
+void same_pcm(const std::vector<float>& a, const std::vector<float>& b, const char* message) {
+    require(a.size()==b.size(),message);
+    for (std::size_t i=0;i<a.size();++i)
+        require(std::isfinite(a[i]) && std::isfinite(b[i]) && std::abs(a[i]-b[i])<1.0e-5f,message);
+}
+
+void desktop_contracts(const mrs::audio::AudioData& source) {
+    Directory dir;
+    const auto wav=dir.path/"source.wav";
+    write_source(wav,source);
+    mrs::desktop::Application app;
+    app.new_project(44100);
+    app.import_wav(wav);
+    app.connect(std::make_unique<ManualDevice>(),{0,44100,128,{}, {0,1}});
+    const auto original=app.snapshot().project.clips.front();
+    const auto dry=export_clip(app,original.length);
+    app.prepare_pitch(original.id);
+    wait_for(app,[&]{return static_cast<bool>(app.pitch_analysis(original.id));});
+    const auto analysis=app.pitch_analysis(original.id);
+    require(analysis && analysis->frames.size()>20,"Studio did not publish PitchNet analysis");
+    require(app.pitch_session()->cache()->find(analysis->key)==analysis,"Studio did not use project AnalysisCache");
+    auto instance=*app.pitch_session()->find(original.id)->pitch;
+    instance.edits.push_back({44100/5,44100*9/5,57.0,12.0});
+    app.set_pitch_instance(original.id,instance);
+    wait_for(app,[&]{return app.stretch_status().message=="MR Pitch ready";});
+    const auto corrected=export_clip(app,original.length);
+    double difference{},energy{};
+    for(std::size_t i=0;i<corrected.size();++i) {
+        const auto delta=corrected[i]-dry[i];
+        difference+=delta*delta;energy+=corrected[i]*corrected[i];
+    }
+    require(energy>1.0 && difference>1.0,"Studio export did not use corrected PCM");
+    const auto graph=app.engine()->stopped_graph();
+    require(graph.voices.size()==1 && graph.voices.front().asset &&
+            graph.voices.front().asset->frames()==original.length,
+            "Studio playback graph does not contain prepared PitchNet PCM");
+
+    // Bypass must recover the dry source, and Undo must recover the same edit.
+    auto bypass=instance;bypass.bypass=true;
+    app.set_pitch_instance(original.id,bypass);
+    wait_for(app,[&]{return true;});
+    same_pcm(dry,export_clip(app,original.length),"PitchNet bypass changed dry export");
+    require(app.undo(),"PitchNet bypass Undo failed");
+    wait_for(app,[&]{return app.stretch_status().message=="MR Pitch ready";});
+    same_pcm(corrected,export_clip(app,original.length),"Undo did not recover corrected PCM");
+
+    // Freeze must bake the same corrected signal, not the unprocessed source.
+    const auto before=app.snapshot().project;
+    auto cancelled=app.prepare_instrument_freeze(original.track,mrs::FreezeMode::with_inserts);
+    app.finish_instrument_freeze(cancelled,false);
+    require(app.snapshot().project==before,"Cancelled PitchNet Freeze changed project");
+    auto freeze=app.prepare_instrument_freeze(original.track,mrs::FreezeMode::with_inserts);
+    require(freeze->render().completed,"PitchNet Freeze render failed");
+    app.finish_instrument_freeze(freeze,true);
+    same_pcm(corrected,export_clip(app,original.length),"Freeze differs from corrected export");
+    app.unfreeze_instrument(original.track);
+    wait_for(app,[&]{return app.stretch_status().message=="MR Pitch ready";});
+    require(app.snapshot().project.clips.front().pitch==instance,"Unfreeze lost independent pitch edits");
+
+    // Render in Place uses the same prepared signal, without double correction.
+    const std::array<mrs::Id,1> selected{original.id};
+    auto plan=app.prepare_clip_render(selected);
+    require(plan->render().completed,"PitchNet Render in Place failed");
+    app.finish_clip_render(plan,true);
+    const auto baked=app.snapshot().project.clips.front();
+    require(!baked.pitch && baked.length==original.length,"Render in Place kept active pitch edits or changed duration");
+    same_pcm(corrected,export_clip(app,original.length),"Render in Place differs from corrected export");
+    std::cout << "Studio PitchNet export, bypass/Undo, Freeze/Unfreeze and Render in Place contracts PASS\\n";
 }
 }
 
@@ -105,6 +252,50 @@ int main(int argc, char** argv) {
         bypass.bypass = true;
         require(!processor.prepare_cache(source, bypass, analysis),
                 "PitchNet bypass unexpectedly rendered PCM");
+
+        auto neutral=instance;neutral.edits.clear();
+        require(!processor.prepare_cache(source, neutral, analysis),
+                "Empty PitchNet edits unexpectedly rendered PCM");
+        auto zero=instance;zero.edits.front().semitones=0.0;
+        require(!processor.prepare_cache(source, zero, analysis),
+                "Zero PitchNet edit unexpectedly rendered PCM");
+        // Verify real model output passes the project analysis validation.
+        mrs::pitch::AnalysisCache analysis_cache;
+        require(analysis_cache.publish(analysis)==analysis_cache.find(key),
+                "Project analysis cache rejected or lost actual PitchNet output");
+
+        Directory dir;
+        const auto first=processor.prepare_cache(source,instance,analysis,dir.path);
+        require(first && first->data->file && first->data->samples.empty(),
+                "Saved-project PitchNet PCM is not file-backed");
+        const auto file=first->data->file->path;
+        const auto stamp=std::filesystem::last_write_time(file);
+        bool rendered_again=false;
+        const auto hit=processor.prepare_cache(source,instance,analysis,dir.path,{},
+            [&](float value){if(value<1.0f)rendered_again=true;});
+        require(hit && hit->data->file && hit->data->file->path==file &&
+                !rendered_again && std::filesystem::last_write_time(file)==stamp,
+                "Same PitchNet source and edits did not reuse disk cache");
+        require(mrs::audio::load_wav(file).samples==rendered->data->samples,
+                "Disk cache changed the prepared PCM");
+
+        auto mutated=std::make_shared<mrs::audio::AudioData>(*source);
+        mutated->samples.front()+=0.1f;
+        rejects([&]{(void)processor.prepare_cache(mutated,instance,analysis,dir.path);},
+                "PitchNet accepted stale source identity");
+        std::stop_source stop;stop.request_stop();
+        rejects([&]{(void)processor.prepare_cache(source,changed,analysis,dir.path,stop.get_token());},
+                "PitchNet ignored pre-cancelled render");
+        std::stop_source mid;
+        rejects([&]{(void)processor.prepare_cache(source,changed,analysis,dir.path,mid.get_token(),
+            [&](float value){if(value<1.0f)mid.request_stop();});},
+            "PitchNet ignored cancellation during render");
+        const auto cancelled_file=file.parent_path()/
+            ("pitch-"+mrs::desktop::PitchNetProcessor::render_cache_key(changed,1)+".wav");
+        require(!std::filesystem::exists(cancelled_file),"Cancelled PitchNet render published partial PCM");
+        std::cout << "PitchNet cache, bypass, source identity and cancellation contracts PASS\\n";
+        desktop_contracts(*source);
+
 
         std::cout << "PitchNet integration PASS: source=" << source_median
                   << " Hz, shifted=" << shifted_median << " Hz, notes="
