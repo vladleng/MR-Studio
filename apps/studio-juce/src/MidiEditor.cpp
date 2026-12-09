@@ -1526,8 +1526,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
             const auto project=panel.owner.project();
             if(!project||panel.clip.length<=0)return {};
             const mrs::Timeline timeline(project->time,project->sample_rate);
-            const auto first=timeline.to_ticks(panel.clip.start);
-            const auto last=timeline.to_ticks(panel.clip.start+panel.clip.length);
+            const auto first=startTick(),last=endTick();
             const auto tick=static_cast<mrs::Tick>(std::llround(panel.owner.visualTick()));
             if(tick<first||tick>=last)return {};
             const float x=static_cast<float>(railWidth)+static_cast<float>(tick-first)/static_cast<float>(mrs::ppq)*panel.beatWidth;
@@ -1543,16 +1542,16 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         }
         mrs::Tick startTick() const {
             const auto project=panel.owner.project();
-            return mrs::Timeline(project->time,project->sample_rate).to_ticks(panel.clip.start);
+            return mrs::Timeline(project->time,project->sample_rate).to_ticks(panel.rangeStart());
         }
         mrs::Tick endTick() const {
             const auto project=panel.owner.project();
-            return mrs::Timeline(project->time,project->sample_rate).to_ticks(panel.clip.start+panel.clip.length);
+            return mrs::Timeline(project->time,project->sample_rate).to_ticks(panel.rangeEnd());
         }
         float xForSource(double sourceSample) const {
             const auto project=panel.owner.project();
             const mrs::Timeline map(project->time,project->sample_rate);
-            const auto first=map.to_ticks(panel.clip.start);
+            const auto first=startTick();
             const auto sample=static_cast<mrs::Sample>(std::llround(
                 static_cast<double>(panel.clip.start)+sourceSample-static_cast<double>(panel.clip.source_offset)));
             const auto tick=map.to_ticks(sample);
@@ -1561,7 +1560,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         double sourceForX(float x) const {
             const auto project=panel.owner.project();
             const mrs::Timeline map(project->time,project->sample_rate);
-            const auto first=map.to_ticks(panel.clip.start);
+            const auto first=startTick();
             const auto tick=first+static_cast<mrs::Tick>(std::llround(
                 static_cast<double>(x-railWidth)/panel.beatWidth*static_cast<double>(mrs::ppq)));
             const auto sample=map.to_samples(tick);
@@ -1657,6 +1656,71 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
             g.drawVerticalLine(keyRight-1,static_cast<float>(top),static_cast<float>(view.getBottom()));
             g.drawHorizontalLine(rulerBottom-1,static_cast<float>(left),static_cast<float>(view.getRight()));
         }
+        float xForTick(mrs::Tick tick) const {
+            return static_cast<float>(railWidth)+static_cast<float>(tick-startTick())/
+                static_cast<float>(mrs::ppq)*panel.beatWidth;
+        }
+        void drawReferences(juce::Graphics& g,const juce::Rectangle<int>& visible) {
+            const auto project=panel.owner.project();
+            const mrs::Timeline map(project->time,project->sample_rate);
+            const auto first=startTick(),last=endTick();
+            // The common project tick origin is shared by vocal and MIDI
+            // guides. Clip source offsets are applied before tempo mapping.
+            juce::Graphics::ScopedSaveState save(g);
+            g.reduceClipRegion(visible.getIntersection({railWidth,rulerHeight,
+                getWidth()-railWidth,getHeight()-rulerHeight}));
+            for(const auto& item:panel.extraClips){
+                if(!item.analysis||!item.clip.pitch)continue;
+                const auto& c=item.clip;
+                const bool reference=c.track!=panel.clip.track;
+                const auto track=std::find_if(project->tracks.begin(),project->tracks.end(),
+                    [&](const auto& t){return t.id==c.track;});
+                const auto tint=track!=project->tracks.end()&&track->color?
+                    juce::Colour(0xff000000u|*track->color):juce::Colour(reference?secondaryText:accent);
+                const auto beginTick=map.to_ticks(c.start),endTick=map.to_ticks(c.start+c.length);
+                if(endTick<=first||beginTick>=last)continue;
+                const auto x0=xForTick(std::max(first,beginTick)),x1=xForTick(std::min(last,endTick));
+                if(x1<visible.getX()||x0>visible.getRight())continue;
+                if(!reference){
+                    g.setColour(tint.withAlpha(.12f));
+                    g.drawVerticalLine(static_cast<int>(x0),rulerHeight,static_cast<float>(getHeight()));
+                    g.drawVerticalLine(static_cast<int>(x1),rulerHeight,static_cast<float>(getHeight()));
+                }
+                const auto& notes=item.analysis->notes;
+                const auto sourceFirst=c.source_offset+std::max<mrs::Sample>(0,
+                    map.to_samples(first+static_cast<mrs::Tick>(std::floor(
+                        std::max(0,visible.getX()-railWidth)/panel.beatWidth*mrs::ppq)))-c.start);
+                auto at=std::lower_bound(notes.begin(),notes.end(),sourceFirst,
+                    [](const auto& note,mrs::Sample sample){return note.end<=sample;});
+                for(;at!=notes.end();++at){
+                    const auto begin=std::max(at->begin,c.source_offset);
+                    const auto end=std::min(at->end,c.source_offset+c.length);
+                    if(begin>=c.source_offset+c.length)break;
+                    if(end<=begin)continue;
+                    const auto a=std::max(first,map.to_ticks(c.start+begin-c.source_offset));
+                    const auto b=std::min(last,map.to_ticks(c.start+end-c.source_offset));
+                    if(b<=a)continue;
+                    const auto left=xForTick(a),right=xForTick(b);
+                    if(left>visible.getRight())break;
+                    if(right<visible.getX())continue;
+                    const auto pitch=at->midi_pitch+panel.shiftForClip(c,*at);
+                    if(pitch<panel.pitchMin-.5||pitch>panel.pitchMax+.5)continue;
+                    const auto height=panel.rowHeight*(reference?.38f:.65f);
+                    const juce::Rectangle<float> bounds(left,yForPitch(pitch)-height*.5f,
+                        std::max(1.f,right-left),height);
+                    g.setColour(tint.withAlpha(reference?.22f:.58f));g.fillRoundedRectangle(bounds,2.f);
+                    g.setColour(tint.withAlpha(reference?.45f:.9f));g.drawRoundedRectangle(bounds,2.f,.8f);
+                }
+            }
+            if(panel.midiVisible)for(const auto& note:panel.midiNotes){
+                if(note.end_tick<=first||note.begin_tick>=last||note.pitch<panel.pitchMin||note.pitch>panel.pitchMax)continue;
+                const auto left=xForTick(std::max(first,note.begin_tick)),right=xForTick(std::min(last,note.end_tick));
+                if(right<visible.getX()||left>visible.getRight())continue;
+                const auto height=std::max(2.f,panel.rowHeight*.22f);
+                g.setColour(juce::Colour(0xffffd17c).withAlpha(.68f));
+                g.drawRoundedRectangle({left,yForPitch(note.pitch)-height*.5f,std::max(1.f,right-left),height},1.f,1.f);
+            }
+        }
         void drawNoteEnvelope(juce::Graphics& g,const mrs::pitch::AnalysisNote& note,std::size_t index,
                               const mrs::audio::Waveform& wave,const juce::Rectangle<int>& visible) {
             const auto first=std::max(note.begin,panel.clip.source_offset);
@@ -1705,7 +1769,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
             const double visibleLast=sourceForX(static_cast<float>(visible.getRight()));
             const auto project=panel.owner.project();
             const mrs::Timeline map(project->time,project->sample_rate);
-            const auto clipFirstTick=map.to_ticks(panel.clip.start);
+            const auto clipFirstTick=startTick();
             const auto xForSample=[&](double sourceSample){
                 const auto sample=static_cast<mrs::Sample>(std::llround(
                     static_cast<double>(panel.clip.start)+sourceSample-static_cast<double>(panel.clip.source_offset)));
@@ -1756,6 +1820,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
             g.fillAll(juce::Colour(background));
             const auto visible=g.getClipBounds();
             drawGrid(g,visible);
+            drawReferences(g,visible);
             if(panel.analysis){
                 if(const auto* wave=panel.owner.app.waveform(panel.clip.source)){
                     const auto& notes=panel.analysis->notes;
@@ -1812,7 +1877,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
     };
 
     Desktop& owner;
-    mrs::Id id;
+    mrs::Id id,hostId;
     mrs::Clip clip;
     Canvas canvas;
     class PitchViewport final : public juce::Viewport {
@@ -1822,7 +1887,33 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
     };
     PitchViewport viewport;
     kit::MRButton analyze{"Analyze"},bypass{"Bypass"},reset{"Reset"},attach{"Detach"},zoomOut{"-"},zoomIn{"+"},follow{"Follow"},snap{"Snap"},cancel{"Cancel"};
+    kit::MRButton clipTrack{"Clip"},tracks{"Tracks"},references{"References"},midiGuide{"MIDI ref"};
     kit::MRValueField pitchShift{pitchShiftSpec()};
+    juce::Label tracksLabel;
+    bool trackView{},midiVisible{};
+    std::vector<mrs::Id> pinnedTracks;
+    std::optional<mrs::Id> midiSource;
+    bool midiEntireTrack{};
+    std::vector<mrs::pitch::MidiReferenceNote> midiNotes;
+    struct ExtraClip {
+        mrs::Clip clip;
+        std::shared_ptr<const mrs::pitch::Analysis> analysis;
+        std::uint64_t attempted{~std::uint64_t{}};
+    };
+    struct ExtraLookup {
+        std::stop_source stop;
+        std::shared_ptr<mrs::pitch::Session> session;
+        mrs::Id clip;
+        std::string source;
+        mrs::PitchAnalysisKey key;
+        std::future<std::shared_ptr<const mrs::pitch::Analysis>> result;
+    };
+    std::vector<ExtraClip> extraClips;
+    std::shared_ptr<ExtraLookup> extraLookup;
+    std::shared_ptr<mrs::pitch::Session> projectionSession;
+    std::uint64_t projectionRevision{~std::uint64_t{}};
+    mrs::Sample displayStart{},displayEnd{};
+    bool projectionDirty{true};
     juce::Label selectedLabel,statusLabel;
     double progressValue{};
     juce::ProgressBar progress{progressValue};
@@ -1845,6 +1936,189 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
     float dragStartY{};
     double dragStartShift{},dragDelta{};
 
+    mrs::Sample rangeStart() const {return trackView&&displayEnd>displayStart?displayStart:clip.start;}
+    mrs::Sample rangeEnd() const {return trackView&&displayEnd>displayStart?displayEnd:clip.start+clip.length;}
+    bool pinned(const mrs::Id& track) const {
+        return std::find(pinnedTracks.begin(),pinnedTracks.end(),track)!=pinnedTracks.end();
+    }
+    static double shiftForClip(const mrs::Clip& c,const mrs::pitch::AnalysisNote& note){
+        if(!c.pitch)return 0.0;
+        const auto& edits=c.pitch->edits;
+        const auto at=std::lower_bound(edits.begin(),edits.end(),note.begin,
+            [](const auto& e,mrs::Sample sample){return e.begin<sample;});
+        return at!=edits.end()&&at->begin==note.begin&&at->end==note.end?at->semitones:0.0;
+    }
+    void updateProjection(const mrs::desktop::Application::StretchStatus& state){
+        const auto session=owner.app.pitch_session();
+        const auto projectState=owner.app.services().projects->state();
+        const auto& project=*projectState.project;
+        if(session!=projectionSession){
+            if(extraLookup)extraLookup->stop.request_stop();
+            projectionSession=session;extraClips.clear();midiNotes.clear();
+            pinnedTracks.clear();midiSource.reset();midiVisible=false;projectionDirty=true;
+        }
+        if(projectionDirty||projectionRevision!=projectState.revision){
+            projectionDirty=false;projectionRevision=projectState.revision;
+            auto previous=std::move(extraClips);extraClips.clear();
+            displayStart=clip.start;displayEnd=clip.start+clip.length;
+            std::erase_if(pinnedTracks,[&](const auto& track){
+                return std::none_of(project.tracks.begin(),project.tracks.end(),
+                    [&](const auto& t){return t.id==track;});
+            });
+            if(session&&!session->closed()){
+                for(const auto& v:session->instances(clip.track)){
+                    if(v.clip==id||(!pinned(v.track)&&!(trackView&&v.track==clip.track)))continue;
+                    const auto c=session->find(v.clip);
+                    if(!c||!c->pitch)continue;
+                    if(trackView&&c->track==clip.track){
+                        displayStart=std::min(displayStart,c->start);
+                        displayEnd=std::max(displayEnd,c->start+c->length);
+                    }
+                    ExtraClip item{*c};
+                    const auto old=std::find_if(previous.begin(),previous.end(),[&](const auto& entry){
+                        return entry.clip.id==c->id&&entry.clip.source==c->source&&entry.clip.pitch&&
+                            entry.clip.pitch->analysis==c->pitch->analysis;
+                    });
+                    if(old!=previous.end()){item.analysis=old->analysis;item.attempted=old->attempted;}
+                    if(!item.analysis&&analysis&&clip.pitch&&c->source==clip.source&&
+                        c->pitch->analysis==clip.pitch->analysis)item.analysis=analysis;
+                    extraClips.push_back(std::move(item));
+                }
+                midiNotes=midiSource?session->midi_reference(*midiSource,midiEntireTrack):
+                    std::vector<mrs::pitch::MidiReferenceNote>{};
+            }
+            if(extraLookup&&std::none_of(extraClips.begin(),extraClips.end(),[&](const auto& item){
+                return item.clip.id==extraLookup->clip&&item.clip.source==extraLookup->source&&item.clip.pitch&&
+                    item.clip.pitch->analysis==extraLookup->key&&extraLookup->session==session;
+            }))extraLookup->stop.request_stop();
+            const auto t=std::find_if(project.tracks.begin(),project.tracks.end(),[&](const auto& track){return track.id==clip.track;});
+            const auto name=t==project.tracks.end()?juce::String("No track"):juce::String::fromUTF8(t->name.c_str());
+            tracksLabel.setText("Active: "+name+"  |  "+juce::String(static_cast<int>(pinnedTracks.size()))+" pinned",
+                juce::dontSendNotification);
+            midiGuide.setButtonText(midiVisible&&midiSource?"MIDI on":"MIDI ref");
+            fitPitchRangeToAnalysis();layoutCanvas();
+        }
+        if(extraLookup&&extraLookup->result.wait_for(std::chrono::seconds(0))==std::future_status::ready){
+            auto job=std::move(extraLookup);
+            std::shared_ptr<const mrs::pitch::Analysis> verified;
+            try{verified=job->result.get();}catch(const std::exception&){}
+            if(verified&&job->session==session&&!job->stop.stop_requested())
+                for(auto& item:extraClips)if(item.clip.id==job->clip&&item.clip.source==job->source&&
+                    item.clip.pitch&&item.clip.pitch->analysis==job->key){
+                    item.analysis=verified;fitPitchRangeToAnalysis();layoutCanvas();break;
+                }
+        }
+        if(extraLookup||!session||session->closed())return;
+        // At most one extra source-verification worker per editor. No
+        // inference or hashing in paint, and no retry loop on stale media.
+        for(auto& item:extraClips){
+            if(item.analysis||!item.clip.pitch||item.attempted==state.revision)continue;
+            item.attempted=state.revision;
+            const auto instance=*item.clip.pitch;
+            if(analysis&&clip.pitch&&item.clip.source==clip.source&&instance.analysis==clip.pitch->analysis){
+                item.analysis=analysis;fitPitchRangeToAnalysis();layoutCanvas();continue;
+            }
+            if(!session->find_analysis(instance.analysis))continue;
+            try{
+                const auto path=owner.app.pitch_source_file(item.clip.id);
+                auto job=std::make_shared<ExtraLookup>();job->session=session;job->clip=item.clip.id;
+                job->source=item.clip.source;job->key=instance.analysis;
+                const auto stop=job->stop;
+                job->result=std::async(std::launch::async,[session,instance,path,stop]{
+                    return mrs::desktop::find_current_pitch_analysis(session,instance,path,stop.get_token());
+                });
+                extraLookup=std::move(job);
+            }catch(const std::exception&){}
+            break;
+        }
+    }
+    void activatePitchClip(const mrs::Id& next){
+        if(next==id)return;
+        const auto session=owner.app.pitch_session();
+        if(!session||!session->find(next))return;
+        id=next;selectedNote=-1;dragging=false;dragDelta=0;seekingRuler=false;
+        if(analysisLookup){analysisLookup->stop.request_stop();retiredAnalysisLookups.push_back(std::move(analysisLookup));}
+        analysis.reset();analysisKey.reset();statusRevision=~std::uint64_t{};
+        projectionDirty=true;
+        reloadClip();updateSelectedControls();updateProjection(owner.app.stretch_status());
+        viewport.setViewPosition(0,viewport.getViewPositionY());canvas.repaint();
+    }
+    void showTracks(){
+        const auto session=owner.app.pitch_session();
+        const auto p=owner.project();
+        juce::PopupMenu menu;menu.setLookAndFeel(&owner.theme);
+        std::vector<mrs::Id> choices;
+        for(const auto& track:p->tracks){
+            juce::PopupMenu clips;clips.setLookAndFeel(&owner.theme);
+            bool prepared=false;
+            for(const auto& c:p->clips)if(c.track==track.id&&c.pitch&&!c.midi){
+                choices.push_back(c.id);prepared=true;
+                clips.addItem(static_cast<int>(choices.size()),juce::String::fromUTF8(c.name.c_str()),true,c.id==id);
+            }
+            if(prepared)menu.addSubMenu(juce::String::fromUTF8(track.name.c_str()),clips,true,{},track.id==clip.track);
+        }
+        if(choices.empty())menu.addItem(1,"No prepared audio clips",false);
+        auto safe=juce::Component::SafePointer<PitchClipPanel>(this);
+        menu.showMenuAsync(studioPopupOptions(&tracks),[safe,session,choices=std::move(choices)](int choice){
+            if(safe&&session==safe->owner.app.pitch_session()&&choice>0&&choice<=static_cast<int>(choices.size()))
+                safe->activatePitchClip(choices[static_cast<std::size_t>(choice-1)]);
+        });
+    }
+    void showReferences(){
+        const auto session=owner.app.pitch_session();const auto p=owner.project();
+        juce::PopupMenu menu;menu.setLookAndFeel(&owner.theme);
+        std::vector<mrs::Id> choices;
+        menu.addItem(1,"Clear pinned tracks",!pinnedTracks.empty());
+        for(const auto& track:p->tracks){
+            if(track.id==clip.track||std::none_of(p->clips.begin(),p->clips.end(),[&](const auto& c){
+                return c.track==track.id&&c.pitch.has_value();
+            }))continue;
+            choices.push_back(track.id);
+            menu.addItem(static_cast<int>(choices.size()+1),juce::String::fromUTF8(track.name.c_str()),true,pinned(track.id));
+        }
+        auto safe=juce::Component::SafePointer<PitchClipPanel>(this);
+        menu.showMenuAsync(studioPopupOptions(&references),[safe,session,choices=std::move(choices)](int choice){
+            if(!safe||!choice||session!=safe->owner.app.pitch_session())return;
+            if(choice==1)safe->pinnedTracks.clear();
+            else if(choice<=static_cast<int>(choices.size()+1)){
+                const auto track=choices[static_cast<std::size_t>(choice-2)];
+                if(safe->pinned(track))std::erase(safe->pinnedTracks,track);
+                else safe->pinnedTracks.push_back(track);
+            }
+            safe->projectionDirty=true;safe->updateProjection(safe->owner.app.stretch_status());
+        });
+    }
+    void showMidiGuide(){
+        const auto session=owner.app.pitch_session();const auto p=owner.project();
+        juce::PopupMenu menu;menu.setLookAndFeel(&owner.theme);
+        menu.addItem(1,"Show MIDI reference",midiSource.has_value(),midiVisible);
+        menu.addItem(2,"Clear MIDI reference",midiSource.has_value());
+        struct Choice{mrs::Id id;bool track;};
+        std::vector<Choice> choices;
+        for(const auto& track:p->tracks){
+            juce::PopupMenu clips;clips.setLookAndFeel(&owner.theme);
+            if(std::none_of(p->clips.begin(),p->clips.end(),[&](const auto& c){return c.track==track.id&&c.midi;}))continue;
+            choices.push_back({track.id,true});
+            clips.addItem(static_cast<int>(choices.size()+2),"Entire track",true,midiSource&&*midiSource==track.id&&midiEntireTrack);
+            for(const auto& c:p->clips)if(c.track==track.id&&c.midi){
+                choices.push_back({c.id,false});
+                clips.addItem(static_cast<int>(choices.size()+2),juce::String::fromUTF8(c.name.c_str()),true,
+                    midiSource&&*midiSource==c.id&&!midiEntireTrack);
+            }
+            menu.addSubMenu(juce::String::fromUTF8(track.name.c_str()),clips);
+        }
+        auto safe=juce::Component::SafePointer<PitchClipPanel>(this);
+        menu.showMenuAsync(studioPopupOptions(&midiGuide),[safe,session,choices=std::move(choices)](int choice){
+            if(!safe||!choice||session!=safe->owner.app.pitch_session())return;
+            if(choice==1)safe->midiVisible=!safe->midiVisible;
+            else if(choice==2){safe->midiSource.reset();safe->midiVisible=false;}
+            else if(choice<=static_cast<int>(choices.size()+2)){
+                const auto entry=choices[static_cast<std::size_t>(choice-3)];
+                safe->midiSource=entry.id;safe->midiEntireTrack=entry.track;safe->midiVisible=true;
+            }
+            safe->projectionDirty=true;safe->updateProjection(safe->owner.app.stretch_status());
+        });
+    }
     void rebuildEditShiftCache(){
         editShifts.clear();
         if(clip.pitch)for(const auto& edit:clip.pitch->edits)editShifts[edit.begin]=edit.semitones;
@@ -1854,18 +2128,25 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         return found==editShifts.end()?0.0:found->second;
     }
     void fitPitchRangeToAnalysis(){
-        if(!analysis)return;
         double low=127.0,high=0.0;bool found=false;
-        for(const auto& note:analysis->notes){
+        if(analysis)for(const auto& note:analysis->notes){
             const auto pitch=note.midi_pitch+shiftFor(note);
             if(!std::isfinite(pitch))continue;
             low=std::min(low,pitch);high=std::max(high,pitch);found=true;
         }
-        for(const auto& frame:analysis->frames)if(frame.hz>0.f&&std::isfinite(frame.hz)&&
+        if(analysis)for(const auto& frame:analysis->frames)if(frame.hz>0.f&&std::isfinite(frame.hz)&&
             frame.confidence>0.f&&std::isfinite(frame.confidence)){
             const auto pitch=69.0+12.0*std::log2(static_cast<double>(frame.hz)/440.0);
             if(!std::isfinite(pitch))continue;
             low=std::min(low,pitch);high=std::max(high,pitch);found=true;
+        }
+        for(const auto& item:extraClips)if(item.analysis)for(const auto& note:item.analysis->notes){
+            if(note.end<=item.clip.source_offset||note.begin>=item.clip.source_offset+item.clip.length)continue;
+            const auto pitch=note.midi_pitch+shiftForClip(item.clip,note);
+            low=std::min(low,pitch);high=std::max(high,pitch);found=true;
+        }
+        if(midiVisible)for(const auto& note:midiNotes){
+            low=std::min(low,static_cast<double>(note.pitch));high=std::max(high,static_cast<double>(note.pitch));found=true;
         }
         if(!found)return;
         int nextMin=juce::jlimit(0,127,static_cast<int>(std::floor(low))-5);
@@ -1917,8 +2198,8 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         const auto view=viewport.getViewArea();
         if(!project||clip.length<=0||view.getWidth()<=railWidth)return;
         const mrs::Timeline timeline(project->time,project->sample_rate);
-        const auto first=timeline.to_ticks(clip.start);
-        const auto last=timeline.to_ticks(clip.start+clip.length);
+        const auto first=timeline.to_ticks(rangeStart());
+        const auto last=timeline.to_ticks(rangeEnd());
         const auto visibleX=std::clamp(x,static_cast<float>(view.getX()+railWidth),
             static_cast<float>(view.getRight()-1));
         const auto raw=first+static_cast<mrs::Tick>(std::llround(
@@ -1930,11 +2211,12 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
     void beginGesture(juce::Point<float> point){
         dragging=false;dragDelta=0;
         const auto view=viewport.getViewArea();
-        if(!analysis||!clip.pitch||point.x<static_cast<float>(view.getX()+railWidth)||point.y<static_cast<float>(view.getY()+rulerHeight)){selectedNote=-1;updateSelectedControls();canvas.repaint();return;}
+        if(point.x<static_cast<float>(view.getX()+railWidth)||point.y<static_cast<float>(view.getY()+rulerHeight)){selectedNote=-1;updateSelectedControls();canvas.repaint();return;}
         const auto sample=sourceAt(point.x);
         const auto sourceSample=static_cast<mrs::Sample>(std::max(0.0,std::floor(sample)));
         const auto pitch=static_cast<double>(pitchMax)+.5-((point.y-rulerHeight)/rowHeight);
         selectedNote=-1;
+        if(analysis&&clip.pitch&&sourceSample>=clip.source_offset&&sourceSample<clip.source_offset+clip.length){
         const auto& notes=analysis->notes;
         auto at=std::upper_bound(notes.begin(),notes.end(),sourceSample,
             [](mrs::Sample value,const auto& note){return value<note.begin;});
@@ -1944,6 +2226,22 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
                std::abs(pitch-(at->midi_pitch+shiftFor(*at)))<=.8)
                 selectedNote=static_cast<int>(std::distance(notes.begin(),at));
         }
+        }
+        if(selectedNote<0&&trackView){
+            const auto projectSample=clip.start+static_cast<mrs::Sample>(std::llround(sample))-clip.source_offset;
+            for(const auto& item:extraClips){
+                if(item.clip.track!=clip.track||!item.analysis||projectSample<item.clip.start||
+                   projectSample>=item.clip.start+item.clip.length)continue;
+                const auto local=item.clip.source_offset+projectSample-item.clip.start;
+                const auto& notes=item.analysis->notes;
+                auto hit=std::upper_bound(notes.begin(),notes.end(),local,
+                    [](mrs::Sample value,const auto& note){return value<note.begin;});
+                if(hit!=notes.begin()&&(--hit)->end>local&&
+                    std::abs(pitch-(hit->midi_pitch+shiftForClip(item.clip,*hit)))<=.8){
+                    const auto target=item.clip.id;activatePitchClip(target);return;
+                }
+            }
+        }
         updateSelectedControls();
         if(selectedNote>=0){
             dragging=true;dragStartY=point.y;dragStartShift=selectedShift();canvas.repaint();
@@ -1952,7 +2250,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
     double sourceAt(float x) const {
         const auto project=owner.project();
         const mrs::Timeline timeline(project->time,project->sample_rate);
-        const auto first=timeline.to_ticks(clip.start);
+        const auto first=timeline.to_ticks(rangeStart());
         const auto tick=first+static_cast<mrs::Tick>(std::llround(
             static_cast<double>(x-railWidth)/beatWidth*static_cast<double>(mrs::ppq)));
         const auto sample=timeline.to_samples(tick);
@@ -1978,8 +2276,8 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         if(seekingRuler||!owner.view.midiFollowPlayhead||clip.length<=0)return;
         const auto project=owner.project();
         const mrs::Timeline timeline(project->time,project->sample_rate);
-        const auto first=timeline.to_ticks(clip.start);
-        const auto last=timeline.to_ticks(clip.start+clip.length);
+        const auto first=timeline.to_ticks(rangeStart());
+        const auto last=timeline.to_ticks(rangeEnd());
         const auto tick=static_cast<mrs::Tick>(std::llround(owner.visualTick()));
         if(tick<first||tick>=last||viewport.getWidth()<=0)return;
         const int x=railWidth+static_cast<int>(std::lround(static_cast<double>(tick-first)/mrs::ppq*beatWidth));
@@ -1990,7 +2288,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
     void layoutCanvas(){
         const auto project=owner.project();
         const mrs::Timeline timeline(project->time,project->sample_rate);
-        const auto first=timeline.to_ticks(clip.start),last=timeline.to_ticks(clip.start+clip.length);
+        const auto first=timeline.to_ticks(rangeStart()),last=timeline.to_ticks(rangeEnd());
         const auto beats=std::max<double>(1.0,static_cast<double>(last-first)/mrs::ppq);
         const auto width=static_cast<int>(std::ceil(railWidth+beats*beatWidth+32.0));
         const auto height=rulerHeight+static_cast<int>(std::ceil((pitchMax-pitchMin+1)*rowHeight));
@@ -2032,7 +2330,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
             reset.setEnabled(clip.pitch.has_value()&&(!clip.pitch->edits.empty()||clip.pitch->bypass));
             updateSelectedControls();fitPitchRangeToAnalysis();layoutCanvas();canvas.repaint();
         }
-        if(geometry)layoutCanvas();
+        if(geometry){projectionDirty=true;layoutCanvas();}
     }
     void pollAnalysisLookups(){
         std::erase_if(retiredAnalysisLookups,[](auto& job){
@@ -2076,7 +2374,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
     }
 public:
     explicit PitchClipPanel(Desktop& d,mrs::Id clipId)
-        :owner(d),id(std::move(clipId)),canvas(*this){
+        :owner(d),id(clipId),hostId(std::move(clipId)),canvas(*this){
         setLookAndFeel(&owner.theme);setName("MR Pitch");setComponentID("mr-pitch-editor");setWantsKeyboardFocus(true);
         getProperties().set("mrs-pitch-editor",true);
         viewport.setComponentID("mr-pitch-viewport");addAndMakeVisible(viewport);viewport.setViewedComponent(&canvas,false);viewport.setScrollBarsShown(true,true);
@@ -2088,6 +2386,21 @@ public:
         statusLabel.setComponentID("mr-pitch-status");progress.setComponentID("mr-pitch-progress");
         for(auto* c:std::array<juce::Component*,11>{&analyze,&bypass,&reset,&attach,&zoomOut,&zoomIn,&follow,&snap,&cancel,&pitchShift,&selectedLabel})addAndMakeVisible(c);
         addAndMakeVisible(statusLabel);addAndMakeVisible(progress);
+        clipTrack.setComponentID("mr-pitch-clip-track");tracks.setComponentID("mr-pitch-tracks");
+        references.setComponentID("mr-pitch-references");midiGuide.setComponentID("mr-pitch-midi-reference");
+        tracksLabel.setComponentID("mr-pitch-active-track");
+        for(auto* control:std::array<juce::Component*,5>{&clipTrack,&tracks,&references,&midiGuide,&tracksLabel})
+            addAndMakeVisible(control);
+        clipTrack.setTooltip("Clip: selected clip only; Track: all prepared clips on the active track");
+        clipTrack.onClick=[this]{
+            trackView=!trackView;clipTrack.setButtonText(trackView?"Track":"Clip");
+            dragging=false;dragDelta=0;selectedNote=-1;projectionDirty=true;
+            updateSelectedControls();updateProjection(owner.app.stretch_status());viewport.setViewPosition(0,viewport.getViewPositionY());
+        };
+        tracks.setTooltip("Choose the active prepared vocal track and clip");tracks.onClick=[this]{showTracks();};
+        references.setTooltip("Pin other prepared vocal tracks as read-only guides");references.onClick=[this]{showReferences();};
+        midiGuide.setTooltip("Choose an existing MIDI clip or track as a read-only guide");midiGuide.onClick=[this]{showMidiGuide();};
+        projectionSession=owner.app.pitch_session();
         configureStudioProgressBar(progress);
         pitchShift.onCommit=[this](double value){commitShift(value);};
         follow.setClickingTogglesState(true);follow.setToggleState(owner.view.midiFollowPlayhead,juce::dontSendNotification);
@@ -2098,7 +2411,7 @@ public:
         analyze.onClick=[this]{owner.run([this]{owner.app.prepare_pitch(id);});};
         bypass.setClickingTogglesState(true);bypass.onClick=[this]{if(!clip.pitch)return;owner.run([this]{auto next=*clip.pitch;next.bypass=bypass.getToggleState();owner.app.set_pitch_instance(id,std::move(next));});reloadClip();updateSelectedControls();};
         reset.onClick=[this]{if(!clip.pitch)return;owner.run([this]{auto next=*clip.pitch;next.edits.clear();next.bypass=false;owner.app.set_pitch_instance(id,std::move(next));});reloadClip();updateSelectedControls();};
-        attach.onClick=[this]{juce::Component::SafePointer<PitchClipPanel> safe(this);juce::MessageManager::callAsync([safe]{if(safe){const bool next=!static_cast<bool>(safe->getProperties()["mrs-attached"]);safe->owner.attachClipEditor(safe,safe->id,next);safe->attach.setButtonText(next?"Detach":"Attach");}});};
+        attach.onClick=[this]{juce::Component::SafePointer<PitchClipPanel> safe(this);juce::MessageManager::callAsync([safe]{if(safe){const bool next=!static_cast<bool>(safe->getProperties()["mrs-attached"]);safe->owner.attachClipEditor(safe,safe->hostId,next);safe->attach.setButtonText(next?"Detach":"Attach");}});};
         zoomOut.setTooltip("Zoom out both axes; Ctrl+wheel: horizontal, Alt+wheel: vertical");
         zoomIn.setTooltip("Zoom in both axes; Ctrl+wheel: horizontal, Alt+wheel: vertical");
         zoomOut.onClick=[this]{zoomHorizontal(.8f);zoomVertical(.9f);};
@@ -2106,9 +2419,10 @@ public:
         cancel.setTooltip("Cancel current project Time / Pitch preparation");cancel.onClick=[this]{owner.run([this]{owner.app.cancel_stretch();});};
         bypass.setEnabled(false);reset.setEnabled(false);pitchShift.setEnabled(false);
         progress.setVisible(false);cancel.setVisible(false);
-        setSize(1100,700);reloadClip();layoutCanvas();startTimerHz(10);
+        setSize(1100,700);reloadClip();updateProjection(owner.app.stretch_status());layoutCanvas();startTimerHz(10);
     }
     ~PitchClipPanel() override {
+        if(extraLookup){extraLookup->stop.request_stop();if(extraLookup->result.valid())extraLookup->result.wait();}
         if(analysisLookup)analysisLookup->stop.request_stop();
         for(auto& job:retiredAnalysisLookups)job->stop.request_stop();
         if(analysisLookup&&analysisLookup->result.valid())analysisLookup->result.wait();
@@ -2127,7 +2441,10 @@ public:
         selectedLabel.setBounds(x,y,std::max(0,getWidth()-10-x),26);
         statusLabel.setBounds(12,38,getWidth()-110,20);cancel.setBounds(getWidth()-88,37,76,22);
         progress.setBounds(12,59,getWidth()-24,5);
-        viewport.setBounds(0,68,getWidth(),std::max(0,getHeight()-68));
+        clipTrack.setBounds(10,68,64,26);tracks.setBounds(80,68,82,26);
+        references.setBounds(168,68,100,26);midiGuide.setBounds(274,68,86,26);
+        tracksLabel.setBounds(370,68,std::max(0,getWidth()-380),26);
+        viewport.setBounds(0,100,getWidth(),std::max(0,getHeight()-100));
         layoutCanvas();
         attach.setButtonText(static_cast<bool>(getProperties()["mrs-attached"])?"Detach":"Attach");
     }
@@ -2149,6 +2466,7 @@ private:
                 statusLabel.setText(juce::String::fromUTF8(state.message.c_str()),juce::dontSendNotification);
         }
         pollAnalysisLookups();
+        updateProjection(state);
         if(clip.pitch)refreshAnalysis(state);
         else if(clip.stretch)statusLabel.setText("Reset native Time Stretch before enabling MR Pitch",juce::dontSendNotification);
         else if(pitchBusy)statusLabel.setText(juce::String::fromUTF8(state.message.c_str()),juce::dontSendNotification);
@@ -2180,6 +2498,18 @@ void pitchEditorSmoke(){
     auto* viewport=dynamic_cast<juce::Viewport*>(child("mr-pitch-viewport"));
     auto* status=dynamic_cast<juce::Label*>(child("mr-pitch-status"));
     check(analyze&&bypass&&reset&&snap&&follow&&zoomIn&&viewport&&status,"MR Pitch toolbar roles");
+    auto* mode=dynamic_cast<juce::Button*>(child("mr-pitch-clip-track"));
+    auto* tracks=dynamic_cast<juce::Button*>(child("mr-pitch-tracks"));
+    auto* refs=dynamic_cast<juce::Button*>(child("mr-pitch-references"));
+    auto* midi=dynamic_cast<juce::Button*>(child("mr-pitch-midi-reference"));
+    check(mode&&tracks&&refs&&midi&&child("mr-pitch-active-track"),"MR Pitch tracks panel roles");
+    const auto projectionRevision=d.app.services().projects->state().revision;
+    mode->onClick();
+    check(editor.trackView&&mode->getButtonText()=="Track"&&editor.rangeStart()==clip->start&&
+        editor.rangeEnd()==clip->start+clip->length,"MR Pitch track view unprepared clip fallback");
+    mode->onClick();
+    check(!editor.trackView&&mode->getButtonText()=="Clip"&&
+        d.app.services().projects->state().revision==projectionRevision,"MR Pitch mode switch is read-only");
     check(analyze->isEnabled()==!clip->stretch.has_value()&&!bypass->isEnabled()&&!reset->isEnabled(),
         "MR Pitch controls reflect native Time Stretch exclusion and unanalyzed state");
     check(status->getText().contains(clip->stretch?"Time Stretch":"analysis"),"MR Pitch analysis/exclusion state is visible");
