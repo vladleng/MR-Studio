@@ -1528,10 +1528,25 @@ void pitch_session_lifecycle(){
     CHECK(reopened->find(original.id)->pitch==left_pitch);
     CHECK(reopened->find(right)->pitch==independent);
     CHECK(reopened->find(copied[0])->pitch->analysis==key&&reopened->find(copied[1])->pitch->analysis==key);
-    CHECK(!reopened->cache()->find(key)); // immutable analysis is runtime-cached, edits/key persist in the project
+    // The persisted analysis must be hydrated into a new project-owned cache,
+    // with independent edits sharing the same immutable analysis after Open.
+    const auto reopened_analysis=reopened->cache()->find(key);
+    CHECK(reopened_analysis&&*reopened_analysis==analysis&&reopened_analysis!=shared);
+    CHECK(reopened->cache()!=cache);
     const auto reopened_source=app.pitch_source_file(original.id);
-    const auto reopened_analysis=reopened->cache()->publish(analysis);
     CHECK(find_current_pitch_analysis(reopened,*left_pitch,reopened_source)==reopened_analysis);
+    CHECK(find_current_pitch_analysis(reopened,independent,reopened_source)==reopened_analysis);
+    for(const auto& id:copied)
+        CHECK(find_current_pitch_analysis(reopened,*reopened->find(id)->pitch,app.pitch_source_file(id))==reopened_analysis);
+    // Legacy archives without PANA must still open and keep note edits; the
+    // analysis is then populated on demand, not borrowed from another session.
+    auto legacy=app.snapshot();
+    std::erase_if(legacy.extensions,[](const auto& extension){return extension.tag=="PANA";});
+    const auto legacyFile=dir.path/"LegacyPitch.mrsproject";
+    persistence::save_project(legacyFile,legacy);
+    Application legacyApp;legacyApp.open_project(legacyFile);
+    CHECK(legacyApp.pitch_session()->find(right)->pitch==independent);
+    CHECK(!legacyApp.pitch_session()->cache()->find(key));
     wav(reopened_source,1,48000); // same path and WAV geometry, replaced content
     CHECK(!pitch_analysis_source_matches(reopened_source,key));
     CHECK(!find_current_pitch_analysis(reopened,*left_pitch,reopened_source));
