@@ -98,6 +98,53 @@ void pitch_model(){
     auto other_source=key;other_source.source_sha256=std::string(64,'d');
     CHECK(!cache.find(other_source));
     cache.clear();CHECK(!cache.find(key)&&shared->notes.size()==2);
+    // Stage 5: explicit group targets, same source but independent instances,
+    // a reference-only clip, and a single atomic history transaction.
+    {
+        ProjectStore grouped(*prepared);
+        const std::vector<NoteSelection> targets{
+            {prepared->clips[0],shared,{0}},
+            {prepared->clips[2],shared,{1}}
+        };
+        grouped.execute(EditSelectedNotes{targets,1.25});
+        const auto shifted=grouped.state().project;
+        CHECK(shifted->clips[0].pitch->edits[0].semitones==2.25);
+        CHECK(shifted->clips[0].pitch->edits[1]==instance.edits[1]);
+        CHECK(shifted->clips[1]==prepared->clips[1]);
+        CHECK(shifted->clips[2].pitch->edits[0]==instance.edits[0]);
+        CHECK(shifted->clips[2].pitch->edits[1].semitones==0.75);
+        CHECK(grouped.undo()&&*grouped.state().project==*prepared&&!grouped.state().can_undo);
+        CHECK(grouped.redo()&&*grouped.state().project==*shifted);
+        CHECK(deserialize(serialize(*shifted))==*shifted);
+        // The first target is current but the last is stale: no partial
+        // publication or history entry is allowed.
+        const auto revision=grouped.state().revision;
+        rejects([&]{grouped.execute(EditSelectedNotes{{
+            {shifted->clips[0],shared,{0}},
+            {prepared->clips[2],shared,{1}}},1.0});});
+        CHECK(grouped.state().project==shifted&&grouped.state().revision==revision);
+        rejects([&]{grouped.execute(EditSelectedNotes{{
+            {shifted->clips[0],shared,{0,0}}},1.0});});
+        rejects([&]{grouped.execute(EditSelectedNotes{{
+            {shifted->clips[0],shared,{0}},
+            {shifted->clips[2],shared,{1}}},100.0});});
+        CHECK(grouped.state().project==shifted&&grouped.state().revision==revision);
+        grouped.execute(EditSelectedNotes{{
+            {shifted->clips[0],shared,{0}},
+            {shifted->clips[2],shared,{1}}},std::nullopt});
+        const auto restored=grouped.state().project;
+        CHECK(restored->clips[0].pitch->edits==std::vector<PitchNoteEdit>{instance.edits[1]});
+        CHECK(restored->clips[2].pitch->edits==std::vector<PitchNoteEdit>{instance.edits[0]});
+        CHECK(restored->clips[1]==prepared->clips[1]);
+        CHECK(grouped.undo()&&*grouped.state().project==*shifted);
+
+        auto trimmed=*prepared;trimmed.clips[0].length=100;
+        ProjectStore hidden(std::move(trimmed));
+        const auto before=hidden.state().project;
+        rejects([&]{hidden.execute(EditSelectedNotes{{
+            {before->clips[0],shared,{1}}},1.0});});
+        CHECK(hidden.state().project==before&&!hidden.state().can_undo);
+    }
     auto changed=instance;changed.edits[0].semitones=2;
     store.execute(SetInstance{*session.find(first.id),changed});
     CHECK(store.state().project->clips[1].pitch==instance&&session.find(first.id)->pitch==instance);

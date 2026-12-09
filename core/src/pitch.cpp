@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <map>
+#include <set>
 
 namespace mrs::pitch {
 namespace {
@@ -105,5 +107,51 @@ void SetInstance::apply(Project& project) const{
     if(next_&&at->stretch)
         throw std::invalid_argument("Render in Place or reset native Time / Pitch before enabling MR Pitch");
     at->pitch=next_;
+}
+void EditSelectedNotes::apply(Project& project) const{
+    if(selection_.empty()||(relative_semitones_&&!std::isfinite(*relative_semitones_)))
+        throw std::invalid_argument("Invalid MR Pitch group selection or shift");
+    std::set<std::string> clips;
+    for(const auto& group:selection_){
+        const auto& clip=group.expected;
+        if(!clips.insert(clip.id.value).second||!clip.pitch||clip.midi||clip.stretch||
+           !group.analysis||group.analysis->key!=clip.pitch->analysis||group.notes.empty())
+            throw std::invalid_argument("Invalid MR Pitch group target");
+        auto next=*clip.pitch;
+        std::map<Sample,PitchNoteEdit> edits;
+        for(const auto& edit:next.edits)edits.emplace(edit.begin,edit);
+        std::set<std::size_t> selected;
+        for(const auto index:group.notes){
+            if(index>=group.analysis->notes.size()||!selected.insert(index).second)
+                throw std::invalid_argument("Invalid MR Pitch selected note");
+            const auto& note=group.analysis->notes[index];
+            if(note.begin<0||note.end<=note.begin||note.end>next.analysis.source_frames||
+               !std::isfinite(note.midi_pitch)||note.midi_pitch<0||note.midi_pitch>127||
+               note.end<=clip.source_offset||note.begin-clip.source_offset>=clip.length)
+                throw std::invalid_argument("MR Pitch selected note is outside the visible clip");
+            const auto at=edits.find(note.begin);
+            if(at!=edits.end()&&(at->second.end!=note.end||at->second.original_pitch!=note.midi_pitch))
+                throw std::invalid_argument("MR Pitch selected note changed; retry edit");
+            if(!relative_semitones_){
+                if(at!=edits.end())edits.erase(at);
+                continue;
+            }
+            const auto previous=at==edits.end()?0.0:at->second.semitones;
+            const auto shift=previous+*relative_semitones_;
+            if(!std::isfinite(shift)||shift< -48||shift>48||
+               note.midi_pitch+shift<0||note.midi_pitch+shift>127)
+                throw std::invalid_argument("MR Pitch group shift exceeds note range");
+            if(shift==0.0){
+                if(at!=edits.end())edits.erase(at);
+            }else edits.insert_or_assign(note.begin,PitchNoteEdit{note.begin,note.end,note.midi_pitch,shift});
+        }
+        next.edits.clear();
+        next.edits.reserve(edits.size());
+        for(const auto& entry:edits)next.edits.push_back(entry.second);
+        // Reuse the single-instance baseline/eligibility contract. ProjectStore
+        // applies all groups to a private candidate before one validation and
+        // publication, so a stale later target cannot commit a partial edit.
+        SetInstance{clip,std::move(next)}.apply(project);
+    }
 }
 } // namespace mrs::pitch
