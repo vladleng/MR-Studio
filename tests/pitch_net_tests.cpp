@@ -412,6 +412,21 @@ void game_real_voice(const std::filesystem::path& models,
     require(diskUpdate.synthesized_frames>0&&diskUpdate.synthesized_frames<diskSource->frames()&&
         diskUpdate.wav_frames_written==diskSource->frames(),
         "Saved-project regional render or full WAV publication diagnostic mismatch");
+    require(diskInitial.waveform_from_prepared_pcm&&diskUpdate.waveform_from_prepared_pcm&&
+        diskUpdate.fingerprint_checks>=2,
+        "Fresh saved-project PCM did not reuse prepared samples for waveform or validate source");
+    mrs::desktop::PitchRenderStats diskHit{};
+    const auto reopened=diskProcessor.prepare_cache(diskSource,diskEdit,diskAnalysis,project.path,{}, {},&diskHit);
+    require(reopened&&reopened->data->file&&diskHit.cache_hit&&!diskHit.waveform_from_prepared_pcm&&
+        diskHit.wav_frames_written==0,
+        "Persistent cache hit did not use validated file-backed reload");
+    for(mrs::Sample begin=0;begin<diskSource->frames();begin+=2048){
+        const auto end=std::min(diskSource->frames(),begin+2048);
+        const auto fast=diskChanged->waveform.range(begin,end,0);
+        const auto fromDisk=reopened->waveform.range(begin,end,0);
+        require(fast.minimum==fromDisk.minimum&&fast.maximum==fromDisk.maximum,
+            "Prepared PCM waveform differs from persistent WAV waveform");
+    }
     const auto diskPcm=mrs::audio::load_wav(diskChanged->data->file->path);
     require(diskPcm.samples.size()==changed->data->samples.size(),"Saved-project PCM size mismatch");
     for(std::size_t i=0;i<diskPcm.samples.size();++i)
@@ -423,7 +438,9 @@ void game_real_voice(const std::filesystem::path& models,
             <<" pcm_build_ms="<<s.pcm_build_ms<<" source_copy_ms="<<s.source_copy_ms
             <<" regional_synthesis_ms="<<s.region_render_ms<<" wav_write_ms="<<s.wav_write_ms
             <<" reopen_waveform_ms="<<s.cache_load_ms<<" synthesized_frames="<<s.synthesized_frames
-            <<" wav_frames_written="<<s.wav_frames_written<<"\n";
+            <<" wav_frames_written="<<s.wav_frames_written
+            <<" fingerprint_checks="<<s.fingerprint_checks
+            <<" waveform_from_prepared_pcm="<<s.waveform_from_prepared_pcm<<"\n";
     };
     report("initial",diskInitialMs,diskInitial);
     report("update",diskUpdateMs,diskUpdate);

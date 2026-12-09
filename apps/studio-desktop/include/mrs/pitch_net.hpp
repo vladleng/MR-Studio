@@ -23,6 +23,8 @@ struct PitchRenderStats {
     double fingerprint_ms{}, pcm_build_ms{}, source_copy_ms{}, region_render_ms{};
     double wav_write_ms{}, cache_load_ms{};
     Sample wav_frames_written{};
+    std::size_t fingerprint_checks{};
+    bool waveform_from_prepared_pcm{};
 };
 
 class PitchNetProcessor {

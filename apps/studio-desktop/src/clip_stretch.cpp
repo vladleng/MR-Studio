@@ -390,27 +390,37 @@ void Application::poll_stretch() {
                                 input.file = std::move(file);
                             }
                             auto source = std::make_shared<const audio::AudioData>(std::move(input));
-                            if (make_pitch_analysis_key(request.source_path, request.clip.pitch->analysis.recipe, token)
-                                != request.clip.pitch->analysis)
-                                throw std::runtime_error("PitchNet source changed; re-analyze the clip");
                             auto analysis = analysisCache->find(request.clip.pitch->analysis);
+                            const bool needsAnalysis = !analysis;
+                            const bool needsRender = request.render && !entries.contains(request.render_key);
+                            // With cached analysis and a pending render, prepare_cache validates
+                            // the same full file-content key before synthesis and again before
+                            // publication. Do not hash the entire file a redundant time here.
+                            // Keep explicit validation when no render will perform it.
+                            if ((needsAnalysis || !needsRender) &&
+                                make_pitch_analysis_key(request.source_path, request.clip.pitch->analysis.recipe, token)
+                                    != request.clip.pitch->analysis)
+                                throw std::runtime_error("PitchNet source changed; re-analyze the clip");
+                            const float analysisFraction = needsAnalysis ? (needsRender ? 0.65f : 1.0f) : 0.0f;
                             if (!analysis) {
                                 analysis = analysisCache->publish(processor->analyze(
                                     source, request.clip.pitch->analysis, token,
                                     [&, i](float value) {
                                         const auto part = std::clamp(value, 0.0f, 1.0f);
-                                        progress->store((static_cast<float>(i) + part * 0.65f) /
+                                        progress->store((static_cast<float>(i) + part * analysisFraction) /
                                                         static_cast<float>(requests.size()));
                                     }));
                                 if (!analysis)
                                     throw std::runtime_error("MR Pitch project session closed before analysis publication");
                             }
-                            if (request.render && !entries.contains(request.render_key)) {
+                            if (needsRender) {
                                 auto entry = processor->prepare_cache(
                                     source, *request.clip.pitch, *analysis, cacheRoot, token,
                                     [&, i](float value) {
                                         const auto part = std::clamp(value, 0.0f, 1.0f);
-                                        progress->store((static_cast<float>(i) + 0.65f + part * 0.35f) /
+                                        // A cached analysis consumes no artificial 65% of progress.
+                                        progress->store((static_cast<float>(i) + analysisFraction +
+                                                        part * (1.0f - analysisFraction)) /
                                                         static_cast<float>(requests.size()));
                                     });
                                 if (!entry) throw std::runtime_error("PitchNet did not produce the requested PCM cache");

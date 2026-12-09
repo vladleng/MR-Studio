@@ -636,10 +636,17 @@ std::shared_ptr<const audio::StretchCache> make_cache_entry(
     std::shared_ptr<const audio::AudioData> data,
     const audio::StretchSourceFingerprint& fingerprint,
     std::uintmax_t bytes,
-    std::stop_token stop) {
+    std::stop_token stop,
+    const audio::AudioData* prepared_pcm = nullptr) {
     auto cancelled = std::make_shared<std::atomic<bool>>(false);
     std::stop_callback callback(stop, [cancelled] { cancelled->store(true, std::memory_order_release); });
-    audio::Waveform waveform(*data, cancelled);
+    // Fresh native float WAV is bit-preserving. Build the peaks from the
+    // already rendered samples rather than decoding the entire file again.
+    // The published AudioData remains file-backed and immutable.
+    if (prepared_pcm && (prepared_pcm->frames() != data->frames() ||
+        prepared_pcm->sample_rate != data->sample_rate || prepared_pcm->channels != data->channels))
+        throw std::invalid_argument("Prepared PitchNet waveform geometry mismatch");
+    audio::Waveform waveform(prepared_pcm ? *prepared_pcm : *data, cancelled);
     if (stop.stop_requested()) throw std::runtime_error("PitchNet cache preparation cancelled");
     return std::make_shared<audio::StretchCache>(audio::StretchCache{
         std::move(source), std::move(data), std::move(waveform), bytes,
@@ -652,14 +659,15 @@ std::shared_ptr<const audio::StretchCache> load_persistent_cache(
     std::shared_ptr<const audio::AudioData> source,
     const audio::StretchSourceFingerprint& fingerprint,
     std::uintmax_t bytes,
-    std::stop_token stop) {
+    std::stop_token stop,
+    const audio::AudioData* prepared_pcm = nullptr) {
     const auto info = audio::inspect_wav(path);
     if (info.sample_rate != source->sample_rate || info.channels != source->channels ||
         info.frame_count != source->frames() || info.format != 3 || info.bits != 32 ||
         std::filesystem::file_size(path) != bytes + 44)
         throw std::invalid_argument("Invalid generated PitchNet cache WAV");
     auto data = std::make_shared<audio::AudioData>(audio::open_wav(path, 0));
-    return make_cache_entry(std::move(source), std::move(data), fingerprint, bytes, stop);
+    return make_cache_entry(std::move(source), std::move(data), fingerprint, bytes, stop, prepared_pcm);
 }
 
 } // namespace
@@ -836,7 +844,10 @@ std::shared_ptr<const audio::StretchCache> PitchNetProcessor::prepare_cache(
     const auto fingerprint_source = [&] {
         const auto start = stats ? DiagnosticClock::now() : DiagnosticClock::time_point{};
         auto value = audio::fingerprint_stretch_source(*source, stop);
-        if (stats) stats->fingerprint_ms += diagnostic_elapsed_ms(start);
+        if (stats) {
+            stats->fingerprint_ms += diagnostic_elapsed_ms(start);
+            ++stats->fingerprint_checks;
+        }
         return value;
     };
     const auto fingerprint = fingerprint_source();
@@ -851,10 +862,13 @@ std::shared_ptr<const audio::StretchCache> PitchNetProcessor::prepare_cache(
     auto labels = previous.labels;
     if (stats) stats->source_frames = frames;
 
-    auto load = [&](const std::filesystem::path& path) {
+    auto load = [&](const std::filesystem::path& path, const audio::AudioData* prepared_pcm = nullptr) {
         const auto start = stats ? DiagnosticClock::now() : DiagnosticClock::time_point{};
-        auto entry = load_persistent_cache(path, source, fingerprint, bytes, stop);
-        if (stats) stats->cache_load_ms += diagnostic_elapsed_ms(start);
+        auto entry = load_persistent_cache(path, source, fingerprint, bytes, stop, prepared_pcm);
+        if (stats) {
+            stats->cache_load_ms += diagnostic_elapsed_ms(start);
+            stats->waveform_from_prepared_pcm = prepared_pcm != nullptr;
+        }
         const auto after = fingerprint_source();
         if (after.digest != fingerprint.digest || after.time != fingerprint.time || after.bytes != fingerprint.bytes)
             throw std::runtime_error("PitchNet source changed while opening its cache");
@@ -955,7 +969,10 @@ std::shared_ptr<const audio::StretchCache> PitchNetProcessor::prepare_cache(
     if (!exported.completed || exported.frames != frames || stop.stop_requested())
         throw std::runtime_error("PitchNet cache publication cancelled or incomplete");
 
-    auto entry = load(persistent);
+    // Keep ownership of the full PCM only until peak construction completes;
+    // no second persistent in-memory copy or mutable playback buffer.
+    audio::AudioData prepared_pcm{source->sample_rate, channels, std::move(output)};
+    auto entry = load(persistent, &prepared_pcm);
     impl_->remember(instance, channels, entry, labels);
     if (progress) progress(1.0f);
     return entry;
