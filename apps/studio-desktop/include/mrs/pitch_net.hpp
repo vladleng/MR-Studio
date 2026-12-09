@@ -25,6 +25,8 @@ struct PitchRenderStats {
     Sample wav_frames_written{};
     std::size_t fingerprint_checks{};
     bool waveform_from_prepared_pcm{};
+    bool regional_waveform_update{};
+    std::size_t shared_regions{};
 };
 
 class PitchNetProcessor {

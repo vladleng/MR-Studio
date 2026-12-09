@@ -78,6 +78,8 @@ std::string semantic_key(const AudioData& source,const Clip& clip,stretch::Backe
 }
 StretchSourceFingerprint fingerprint_stretch_source(const AudioData& source,std::stop_token stop){
     source.validate();
+    if(source.file&&!source.file->replacements.empty())
+        throw std::invalid_argument("Regional playback PCM is not an original WAV source");
     const auto before=stamp(source);
     if(stop.stop_requested())throw std::runtime_error("Time / pitch preparation cancelled");
     std::string digest;

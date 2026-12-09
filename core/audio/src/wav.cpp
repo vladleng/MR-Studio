@@ -120,6 +120,19 @@ void WavFile::read(Sample first, std::span<float> output) const {
         } else sample = static_cast<float>(std::bit_cast<std::int32_t>(u32(word))) / 2147483648.0F;
         if (!std::isfinite(sample)) throw std::invalid_argument("non-finite WAV sample");
     }
+    const auto end = first + static_cast<Sample>(output.size()/channels);
+    for (const auto& region : replacements) {
+        const auto region_end = region->first + static_cast<Sample>(region->samples.size()/channels);
+        if (region_end <= first) continue;
+        if (region->first >= end) break;
+        const auto begin = std::max(first,region->first);
+        const auto finish = std::min(end,region_end);
+        const auto src = static_cast<std::size_t>(begin-region->first)*channels;
+        const auto dst = static_cast<std::size_t>(begin-first)*channels;
+        const auto count = static_cast<std::size_t>(finish-begin)*channels;
+        std::copy_n(region->samples.begin()+static_cast<std::ptrdiff_t>(src),count,
+                    output.begin()+static_cast<std::ptrdiff_t>(dst));
+    }
 }
 AudioData load_wav(const std::filesystem::path& path, std::size_t max_decoded_bytes) {
     const auto file = inspect_wav(path);

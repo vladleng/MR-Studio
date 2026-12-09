@@ -42,6 +42,14 @@ void AudioData::validate() const {
         if (!samples.empty() || file->sample_rate != sample_rate || file->channels != channels ||
             sample_rate < 8000 || sample_rate > 768000 || !channels || channels > max_channels || frames() <= 0 || frames() > max_sample)
             throw std::invalid_argument("invalid disk audio asset");
+        Sample previous_end{};
+        for (const auto& region : file->replacements) {
+            if (!region || region->first < previous_end || region->first >= frames() ||
+                region->samples.empty() || region->samples.size()%channels ||
+                region->samples.size()/channels > static_cast<std::size_t>(frames()-region->first))
+                throw std::invalid_argument("invalid regional PCM asset");
+            previous_end=region->first+static_cast<Sample>(region->samples.size()/channels);
+        }
         return;
     }
     if (sample_rate < 8000 || sample_rate > 768000 || channels == 0 || channels > max_channels ||
