@@ -658,6 +658,9 @@ private:
     friend void interface212Smoke();
     friend void channel213Smoke();
     friend void pianoRoll214Smoke();
+#if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
+    friend void pitchEditorSmoke();
+#endif
     void layoutShell();
     void refreshShell();
     void paintShell(juce::Graphics&);

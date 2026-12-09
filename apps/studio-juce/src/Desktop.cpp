@@ -1427,7 +1427,9 @@ void Desktop::resized(){if(homeVisible&&home){for(auto* child:getChildren())if(c
     const bool instrumentChannels=std::any_of(project()->tracks.begin(),project()->tracks.end(),[](const auto& track){return track.kind==mrs::TrackKind::instrument;});
     const int footerHeight=getWidth()<1500?58:42;
     const bool araDock=showEdit&&static_cast<bool>(dockedEditor->getProperties()["mrs-ara-editor"]);
-    const bool fullHeightEditor=araDock||(showEdit&&!standaloneLive&&static_cast<bool>(dockedEditor->getProperties()["mrs-midi-editor"]));
+    const bool fullHeightEditor=araDock||(showEdit&&!standaloneLive&&
+        (static_cast<bool>(dockedEditor->getProperties()["mrs-midi-editor"])||
+         static_cast<bool>(dockedEditor->getProperties()["mrs-pitch-editor"])));
     const int maxHeight=fullHeightEditor?juce::jmax(0,getHeight()-94-footerHeight):juce::jmax(instrumentChannels?436+(showMix?mixerNameExtra:0):260,getHeight()-292);
     const int insertHeight=mixerInsertHeight();
     // mixerHeight remains the legacy base height, not the total dock height.
@@ -1500,7 +1502,9 @@ void Desktop::resizeMixer(int height){
     const auto previousHeight=app.workspace()==mrs::desktop::Workspace::edit?view.editorHeight:view.mixerHeight;
     if(app.workspace()==mrs::desktop::Workspace::edit){
         const bool araDock=dockedEditor&&static_cast<bool>(dockedEditor->getProperties()["mrs-ara-editor"]);
-        const bool fullHeightEditor=araDock||(!standaloneLive&&dockedEditor&&static_cast<bool>(dockedEditor->getProperties()["mrs-midi-editor"]));
+        const bool fullHeightEditor=araDock||(!standaloneLive&&dockedEditor&&
+            (static_cast<bool>(dockedEditor->getProperties()["mrs-midi-editor"])||
+             static_cast<bool>(dockedEditor->getProperties()["mrs-pitch-editor"])));
         const int maximum=fullHeightEditor?juce::jmax(0,getHeight()-94-(getWidth()<1500?58:42)):juce::jmax(500,getHeight()-290);
         view.editorHeight=juce::jlimit(juce::jmin(500,maximum),maximum,height);
     }
