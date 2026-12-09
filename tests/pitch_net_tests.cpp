@@ -574,15 +574,14 @@ void real_vocal_persistence_contract(const std::filesystem::path& wav) {
     app.save_project(projectFile);
     instance.edits.front().semitones=-3.0;
     app.set_pitch_instance(clip.id,instance);
-    wait_for(app,[&]{return app.stretch_status().message=="MR Pitch ready";});
-    const auto changed=export_clip(app,clip.length); // before Save
+    require(!app.pitch_export_ready(),"Immediate-export fixture did not enter pending PCM state");
+    const auto changed=export_clip(app,clip.length); // immediately, before Save or UI poll
+    require(app.pitch_export_ready(),"Export did not finish current PCM preparation");
     require(first!=changed,"Real vocal second edit did not change export");
     require(app.undo(),"Real vocal Undo failed");
-    wait_for(app,[&]{return app.stretch_status().message=="MR Pitch ready";});
-    same_pcm(first,export_clip(app,clip.length),"Real vocal Undo PCM changed");
+    same_pcm(first,export_clip(app,clip.length),"Immediate export after Undo changed PCM");
     require(app.redo(),"Real vocal Redo failed");
-    wait_for(app,[&]{return app.stretch_status().message=="MR Pitch ready";});
-    same_pcm(changed,export_clip(app,clip.length),"Real vocal Redo PCM changed");
+    same_pcm(changed,export_clip(app,clip.length),"Immediate export after Redo changed PCM");
     const auto noPitchWav=[&]{
         const auto cache=dir.path/"Cache"/"TimePitch";
         if(std::filesystem::exists(cache))
@@ -616,7 +615,7 @@ void real_vocal_persistence_contract(const std::filesystem::path& wav) {
     same_pcm(first,export_clip(app,clip.length),"Reopened real vocal not editable");
     noPitchWav();
     require(mrs::sha256_file(originalFile)==mrs::sha256_file(wav),"Original fixture was modified");
-    std::cout<<"Real vocal Save/AutoSave/Open/Undo/Redo/export-before-Save no generated WAV PASS\n";
+    std::cout<<"Real vocal Save/AutoSave/Open/Undo/Redo/immediate-export-before-Save no generated WAV PASS\n";
 }
 
 void regional_render_contract() {

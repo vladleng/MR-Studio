@@ -211,6 +211,45 @@ bool Application::stretch_ready(bool check_source, const Id* track) {
     return true;
 }
 
+bool Application::pitch_export_ready() {
+    require_ai_owner();
+    require_not_playing();
+#if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
+    const auto state=services_.projects->state();
+    const auto ready=[&]{
+        bool has_pitch=false;
+        for(const auto& clip:state.project->clips){
+            if(clip.midi||!pitch_processed(clip))continue;
+            has_pitch=true;
+            const auto source=asset(clip.source);
+            const auto entry=stretch_cache_.find(pitch_key(clip,source->channels));
+            if(entry==stretch_cache_.end()||!entry->second->source_current())return false;
+        }
+        return !has_pitch||!stretch_publication_failed_;
+    };
+    if(ready())return true;
+    poll_stretch();
+    if(ready())return true;
+    if(stretch_checked_revision_==state.revision&&!stretch_status_.busy)
+        throw std::runtime_error(stretch_status_.message.empty()?
+            "MR Pitch export preparation failed":stretch_status_.message);
+    return false;
+#else
+    return true;
+#endif
+}
+void Application::await_pitch_export() {
+    // Synchronous API callers use the same worker as the editor. The GUI
+    // waits asynchronously in its existing modal progress timer instead.
+    // No application event loop or unrelated command processing is pumped.
+    const auto deadline=std::chrono::steady_clock::now()+std::chrono::minutes(5);
+    while(!pitch_export_ready()){
+        if(std::chrono::steady_clock::now()>=deadline)
+            throw std::runtime_error("MR Pitch preparation timed out before export");
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+}
+
 void Application::poll_stretch() {
     std::erase_if(retired_stretch_, [](auto& job) {
         if (job->result.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return false;

@@ -3618,6 +3618,8 @@ std::shared_ptr<Application::PreparedMasterExport> Application::prepare_audio_ex
     require(workspace_!=Workspace::live&&!performance_plan_,"Audio export is Studio-only");
     require(begin>=0&&end>begin&&end<=max_sample,"Invalid export range");
     require(!preparing_project_&&!pending_live_insert_switch_.transition&&!staged_insert_target_&&staged_insert_graphs_.empty()&&retained_insert_keys_.empty(),"Wait for pending graph changes before export");
+    await_pitch_export();
+    // Keep the existing source-identity and native Time / Pitch gate.
     require(stretch_ready(true),"Wait for current time / pitch preparation before export");
     std::vector<std::size_t> stem_indices;
     if(!stem_tracks.empty()) {
