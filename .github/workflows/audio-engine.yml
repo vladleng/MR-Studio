@@ -80,7 +80,7 @@ jobs:
       group: windows-build-${{ needs.plan.outputs.ref }}
       cancel-in-progress: false
     runs-on: windows-2022
-    timeout-minutes: 60
+    timeout-minutes: 90
     outputs:
       scope: ${{ steps.live_scope.outputs.scope }}
       ara: ${{ steps.live_scope.outputs.ara }}
