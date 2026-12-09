@@ -7,6 +7,8 @@
 #include <mrs_pitchnet_note_edges.hpp>
 #include <Utils/AudioResampler.h>
 #include <Audio/Synthesis/PsolaSynthesizer.h>
+#include <Utils/BasePitchCurve.h>
+#include "pitch_net_incremental.hpp"
 #include <JuceHeader.h>
 
 #include <algorithm>
@@ -38,12 +40,12 @@
 namespace mrs::desktop {
 namespace {
 constexpr std::string_view pitchnet_commit = "bf41c3b81a2b7abd74813a0638db26d22682ac6c";
-constexpr std::string_view psola_revision = "pitchnet-psola-v1";
+constexpr std::string_view psola_revision = "pitchnet-psola-regional-v2";
 constexpr std::uint32_t swift_sample_rate = 16000;
 constexpr int swift_hop_size = 256;
 constexpr int game_sample_rate = 44100;
 constexpr int game_hop_size = 512;
-constexpr int psola_hop_size = 512;
+constexpr int psola_hop_size = 512; // upstream grid at 44.1 kHz
 constexpr float swift_confidence_threshold = 0.5f;
 constexpr std::uintmax_t max_cache_bytes = 512ull * 1024 * 1024;
 constexpr std::uintmax_t max_working_bytes = 512ull * 1024 * 1024;
@@ -98,19 +100,23 @@ std::vector<float> read_mono(const audio::AudioData& source, std::stop_token sto
 }
 
 std::vector<float> read_channel(const audio::AudioData& source, std::uint32_t channel,
-                                std::stop_token stop) {
-    std::vector<float> samples(static_cast<std::size_t>(source.frames()));
+                                std::stop_token stop, Sample begin = 0, Sample end = -1) {
+    if (end < 0) end = source.frames();
+    if (begin < 0 || end < begin || end > source.frames() || channel >= source.channels)
+        throw std::invalid_argument("Invalid PitchNet PCM slice");
+    std::vector<float> samples(static_cast<std::size_t>(end - begin));
     std::vector<float> block(static_cast<std::size_t>(4096) * source.channels);
-    for (Sample first = 0; first < source.frames();) {
+    for (Sample first = begin; first < end;) {
         if (stop.stop_requested()) throw std::runtime_error("PitchNet render cancelled");
-        const auto count = std::min<Sample>(4096, source.frames() - first);
+        const auto count = std::min<Sample>(4096, end - first);
         auto chunk = std::span<float>(block).first(static_cast<std::size_t>(count) * source.channels);
         if (source.file) source.file->read(first, chunk);
         else std::copy_n(source.samples.begin() + static_cast<std::ptrdiff_t>(first * source.channels),
                          chunk.size(), chunk.begin());
-        for (Sample i = 0; i < count; ++i)
-            samples[static_cast<std::size_t>(first + i)] =
+        for (Sample i = 0; i < count; ++i) {
+            samples[static_cast<std::size_t>(first - begin + i)] =
                 chunk[static_cast<std::size_t>(i) * source.channels + channel];
+        }
         first += count;
     }
     return samples;
@@ -249,6 +255,7 @@ void refine_game_notes(std::vector<GAMEDetector::NoteEvent>& notes,
 }
 
 struct PitchGrid {
+    int hop{};
     std::vector<float> f0;
     std::vector<std::uint8_t> voiced;
     std::vector<float> ratios;
@@ -274,19 +281,26 @@ float interpolate_frame(const std::vector<pitch::PitchFrame>& frames, double sam
     return a + (b - a) * amount;
 }
 
+int scale_44100(int samples, std::uint32_t rate) {
+    return std::max(1, static_cast<int>(std::lround(static_cast<double>(samples) * rate / game_sample_rate)));
+}
+
 PitchGrid make_pitch_grid(const audio::AudioData& source, const pitch::Analysis& analysis,
                           const PitchInstance& instance) {
     if (analysis.frames.empty()) throw std::runtime_error("PitchNet analysis has no F0 frames");
-    const auto frame_count = static_cast<int>((source.frames() + psola_hop_size - 1) / psola_hop_size);
     PitchGrid grid;
+    // Keep the upstream frame duration when rendering native-rate PCM.
+    // 44.1 kHz uses exactly the upstream 512-sample grid.
+    grid.hop = scale_44100(psola_hop_size, source.sample_rate);
+    const int hop = grid.hop;
+    const auto frame_count = static_cast<int>((source.frames() + hop - 1) / hop);
     grid.f0.resize(static_cast<std::size_t>(frame_count));
     grid.voiced.resize(static_cast<std::size_t>(frame_count));
     grid.ratios.assign(static_cast<std::size_t>(frame_count), 1.0f);
 
     std::size_t voiced_count{};
     for (int frame = 0; frame < frame_count; ++frame) {
-        const auto sample = std::min<Sample>(static_cast<Sample>(frame) * psola_hop_size,
-                                             source.frames() - 1);
+        const auto sample = std::min<Sample>(static_cast<Sample>(frame) * hop, source.frames() - 1);
         const auto hz = interpolate_frame(analysis.frames, static_cast<double>(sample), false);
         const auto confidence = interpolate_frame(analysis.frames, static_cast<double>(sample), true);
         if (std::isfinite(hz) && hz > 0.0f && confidence >= swift_confidence_threshold) {
@@ -298,88 +312,311 @@ PitchGrid make_pitch_grid(const audio::AudioData& source, const pitch::Analysis&
     if (voiced_count == 0)
         throw std::runtime_error("PitchNet found no voiced frames for the edited source");
 
-    // PSOLA expects dense F0 even where the voiced mask is false. Fill gaps
-    // with the nearest valid period; the voiced mask still prevents pitch-
-    // synchronous grains from crossing unvoiced regions.
+    // PitchCurveProcessor::interpolateWithUvMask: log-F0 interpolation
+    // across unvoiced gaps, with the original voicing mask kept separately.
     int previous = -1;
     for (int i = 0; i < frame_count; ++i) {
-        if (grid.voiced[static_cast<std::size_t>(i)]) previous = i;
-        else if (previous >= 0) grid.f0[static_cast<std::size_t>(i)] = grid.f0[static_cast<std::size_t>(previous)];
+        if (!grid.voiced[static_cast<std::size_t>(i)]) continue;
+        const float right = grid.f0[static_cast<std::size_t>(i)];
+        if (previous < 0) {
+            std::fill(grid.f0.begin(), grid.f0.begin() + i, right);
+        } else {
+            const float left = grid.f0[static_cast<std::size_t>(previous)];
+            for (int j = previous + 1; j < i; ++j) {
+                const float t = static_cast<float>(j - previous) / static_cast<float>(i - previous);
+                grid.f0[static_cast<std::size_t>(j)] = std::exp(std::log(left) * (1.0f - t) + std::log(right) * t);
+            }
+        }
+        previous = i;
     }
-    int next = -1;
-    for (int i = frame_count - 1; i >= 0; --i) {
-        if (grid.voiced[static_cast<std::size_t>(i)]) next = i;
-        else if (next >= 0 && grid.f0[static_cast<std::size_t>(i)] <= 0.0f) grid.f0[static_cast<std::size_t>(i)] = grid.f0[static_cast<std::size_t>(next)];
-    }
-    if (grid.f0.front() <= 0.0f) {
-        const auto first = std::find_if(grid.f0.begin(), grid.f0.end(), [](float value) { return value > 0.0f; });
-        if (first != grid.f0.end()) std::fill(grid.f0.begin(), first, *first);
-    }
-    for (auto& hz : grid.f0) if (!(hz > 0.0f)) hz = 220.0f;
+    std::fill(grid.f0.begin() + previous + 1, grid.f0.end(), grid.f0[static_cast<std::size_t>(previous)]);
+
+    // In pitch-only mode the source delta contour is unchanged. The new
+    // base minus the old base is the pitch shift. BasePitchCurve is linear,
+    // so smoothing the note shifts directly is equivalent, and also avoids
+    // a second full base curve. Gaps keep the analysed pitch.
+    std::vector<std::uint8_t> covered(static_cast<std::size_t>(frame_count), std::uint8_t{0});
+    std::vector<float> shifts(static_cast<std::size_t>(frame_count), 0.0f);
+    const auto visit = [&](Sample begin, Sample end, auto&& fn) {
+        const auto first = std::max<Sample>(0, begin / hop);
+        const auto last = std::min<Sample>(frame_count, (end + hop - 1) / hop);
+        for (Sample frame = first; frame < last; ++frame) {
+            const auto center = std::min(source.frames() - 1, frame * hop + hop / 2);
+            if (center >= begin && center < end) fn(static_cast<std::size_t>(frame));
+        }
+    };
+    for (const auto& note : analysis.notes)
+        visit(note.begin, note.end, [&](std::size_t i) { covered[i] = std::uint8_t{1}; });
 
     auto edits = instance.edits;
     std::sort(edits.begin(), edits.end(), [](const auto& a, const auto& b) { return a.begin < b.begin; });
     Sample previous_end{};
     for (const auto& edit : edits) {
-        if (edit.begin >= edit.end || edit.end > source.frames() ||
+        if (edit.begin < 0 || edit.begin >= edit.end || edit.end > source.frames() ||
             !std::isfinite(edit.semitones) || !std::isfinite(edit.original_pitch))
             throw std::invalid_argument("Invalid MR Pitch note edit");
         if (edit.begin < previous_end)
             throw std::invalid_argument("Overlapping MR Pitch note edits are not supported by this render pass");
         previous_end = edit.end;
         if (std::abs(edit.semitones) <= 1.0e-9) continue;
-        const auto ratio = static_cast<float>(std::pow(2.0, edit.semitones / 12.0));
-        const auto first = std::max<Sample>(0, edit.begin / psola_hop_size);
-        const auto last = std::min<Sample>(frame_count, (edit.end + psola_hop_size - 1) / psola_hop_size);
         bool has_voiced{};
-        for (Sample frame = first; frame < last; ++frame) {
-            const auto center = frame * psola_hop_size + psola_hop_size / 2;
-            if (center < edit.begin || center >= edit.end) continue;
-            grid.ratios[static_cast<std::size_t>(frame)] = ratio;
-            has_voiced = has_voiced || grid.voiced[static_cast<std::size_t>(frame)] != 0;
-        }
+        visit(edit.begin, edit.end, [&](std::size_t i) {
+            covered[i] = std::uint8_t{1};
+            shifts[i] = static_cast<float>(edit.semitones);
+            has_voiced = has_voiced || grid.voiced[i] != 0;
+        });
         if (!has_voiced)
             throw std::runtime_error("PitchNet found no voiced frames inside an edited note");
     }
+    std::vector<BasePitchCurve::NoteSegment> segments;
+    for (int i = 0; i < frame_count;) {
+        const auto index = static_cast<std::size_t>(i);
+        if (!covered[index]) { ++i; continue; }
+        const int first = i++;
+        while (i < frame_count && covered[static_cast<std::size_t>(i)] &&
+               shifts[static_cast<std::size_t>(i)] == shifts[index]) ++i;
+        segments.push_back({first, i, shifts[index]});
+    }
+    const auto curve = BasePitchCurve::generateForNotes(segments, frame_count);
+    if (curve.size() != grid.ratios.size())
+        throw std::runtime_error("PitchNet base pitch curve generation failed");
+    for (std::size_t i = 0; i < grid.ratios.size(); ++i)
+        if (covered[i]) grid.ratios[i] = std::pow(2.0f, curve[i] / 12.0f);
     return grid;
+}
+
+struct FrameRange {
+    int start{}, end{};
+    bool operator==(const FrameRange&) const = default;
+};
+struct RenderRegion {
+    FrameRange context;
+    std::vector<FrameRange> commits;
+    bool operator==(const RenderRegion&) const = default;
+};
+
+// PitchNet separates the render context from the committed waveform. For
+// immutable edit-state keys we form deterministic connected render regions
+// from all active edits, then reuse only exactly unchanged regions. This
+// prevents edit ordering or cache history from changing a project's sound.
+std::vector<RenderRegion> render_regions(const PitchInstance& instance, const PitchGrid& grid) {
+    constexpr int transition_reach = 5; // upstream kPitchTransitionReachFrames
+    const int total = static_cast<int>(grid.voiced.size());
+    std::vector<RenderRegion> result;
+    for (const auto& edit : instance.edits) {
+        if (std::abs(edit.semitones) <= 1.0e-9) continue;
+        const int dirtyStart = static_cast<int>(edit.begin / grid.hop);
+        const int dirtyEnd = static_cast<int>((edit.end + grid.hop - 1) / grid.hop);
+        FrameRange commit{std::max(0, dirtyStart - transition_reach),
+                          std::min(total, dirtyEnd + transition_reach)};
+        // PSOLA's phase drift after a shifted note ends at the voiced-run
+        // boundary, not the note boundary (upstream collectCommitFrameRanges).
+        while (commit.end < total && grid.voiced[static_cast<std::size_t>(commit.end)]) ++commit.end;
+        const auto [start, end] = pitch_incremental::synthesis_range(grid.voiced, commit.start, commit.end);
+        result.push_back({{start, end}, {commit}});
+    }
+    std::sort(result.begin(), result.end(), [](const auto& a, const auto& b) {
+        return a.context.start < b.context.start;
+    });
+    std::vector<RenderRegion> merged;
+    for (auto& region : result) {
+        if (merged.empty() || region.context.start > merged.back().context.end) {
+            merged.push_back(std::move(region));
+        } else {
+            auto& tail = merged.back();
+            tail.context.end = std::max(tail.context.end, region.context.end);
+            tail.commits.insert(tail.commits.end(), region.commits.begin(), region.commits.end());
+        }
+    }
+    for (auto& region : merged) {
+        std::sort(region.commits.begin(), region.commits.end(), [](auto a, auto b) { return a.start < b.start; });
+        std::vector<FrameRange> commits;
+        for (const auto& range : region.commits) {
+            if (commits.empty() || range.start > commits.back().end) commits.push_back(range);
+            else commits.back().end = std::max(commits.back().end, range.end);
+        }
+        region.commits = std::move(commits);
+    }
+    return merged;
+}
+
+struct PreviousPitchRender {
+    PitchInstance instance;
+    std::shared_ptr<const audio::StretchCache> cache;
+    std::shared_ptr<const std::vector<std::uint8_t>> labels;
+};
+
+bool reusable_region(const RenderRegion& region, const PitchGrid& grid,
+                     const std::vector<RenderRegion>& old, const PitchGrid& oldGrid) {
+    if (grid.hop != oldGrid.hop || grid.ratios.size() != oldGrid.ratios.size()) return false;
+    const auto found = std::find(old.begin(), old.end(), region);
+    return found != old.end() && std::equal(grid.ratios.begin() + region.context.start,
+        grid.ratios.begin() + region.context.end, oldGrid.ratios.begin() + region.context.start);
+}
+
+void render_region(const audio::AudioData& source, const PitchGrid& grid, const RenderRegion& region,
+                   const std::vector<std::uint8_t>& labels, const std::vector<float>& original,
+                   std::vector<float>& output, std::uint32_t channel,
+                   const std::shared_ptr<std::atomic<bool>>& cancel) {
+    const int hop = grid.hop;
+    const int totalSamples = static_cast<int>(source.frames());
+    const int startSample = region.context.start * hop;
+    const int renderFrames = region.context.end - region.context.start;
+    const int count = std::min(renderFrames * hop, totalSamples - startSample);
+    if (count <= 0) return;
+    const int context = scale_44100(4096, source.sample_rate);
+    const int sourceStart = std::max(0, startSample - context);
+    const int sourceEnd = std::min(totalSamples, region.context.end * hop + context);
+    DspSynthesisRequest request;
+    request.source.assign(original.begin() + sourceStart, original.begin() + sourceEnd);
+    request.sourceStartSample = sourceStart;
+    request.sourceFrame.resize(static_cast<std::size_t>(renderFrames));
+    for (int i = 0; i < renderFrames; ++i)
+        request.sourceFrame[static_cast<std::size_t>(i)] = static_cast<double>(region.context.start + i);
+    request.pitchRatio.assign(grid.ratios.begin() + region.context.start, grid.ratios.begin() + region.context.end);
+    request.sourceF0 = grid.f0;
+    request.sourceVoiced = grid.voiced;
+    request.hopSize = hop;
+    request.numOutputFrames = renderFrames;
+    request.sampleRate = static_cast<int>(source.sample_rate);
+    request.preserveFormants = true;
+    const auto rendered = PsolaSynthesizer::render(request, cancel);
+    if (cancel->load(std::memory_order_acquire)) throw std::runtime_error("PitchNet render cancelled");
+    if (rendered.size() < static_cast<std::size_t>(count))
+        throw std::runtime_error("PitchNet PSOLA returned an incomplete regional render");
+
+    const auto mask = pitch_incremental::blend_mask(grid.voiced, labels, region.context.start,
+        region.context.end, hop, scale_44100(256, source.sample_rate));
+    const auto* existing = original.data() + startSample;
+    std::vector<float> target(static_cast<std::size_t>(count));
+    for (int s = 0; s < count; ++s) {
+        const auto i = static_cast<std::size_t>(s);
+        const float b = mask[i];
+        target[i] = b * rendered[i] + (1.0f - b) * existing[s];
+    }
+
+    // Adapt upstream commit: align only voiced joins, choose the splice
+    // centre using the full overlap, combine overlapping commit masks.
+    const int nominalFade = scale_44100(512, source.sample_rate);
+    const int nominalSearch = scale_44100(128, source.sample_rate);
+    const int maxLag = scale_44100(commitphase::kMaxLagSamples, source.sample_rate);
+    std::vector<float> commitMask(static_cast<std::size_t>(count), 0.0f);
+    auto aligned = target;
+    const auto smoothstep = [](float t) {
+        t = std::clamp(t, 0.0f, 1.0f); return t * t * (3.0f - 2.0f * t);
+    };
+    const auto voicedJoin = [&](int frame) {
+        return frame > 0 && frame < static_cast<int>(grid.voiced.size()) &&
+               grid.voiced[static_cast<std::size_t>(frame-1)] && grid.voiced[static_cast<std::size_t>(frame)];
+    };
+    for (const auto& range : region.commits) {
+        if (cancel->load(std::memory_order_acquire)) throw std::runtime_error("PitchNet render cancelled");
+        const int bodyStart = (range.start - region.context.start) * hop;
+        const int bodyEnd = std::min(count, (range.end - region.context.start) * hop);
+        const int body = bodyEnd - bodyStart;
+        if (body <= 0) continue;
+        const int fadeHalf = std::min(nominalFade, std::max(1, body / 4));
+        const int search = std::min(nominalSearch, std::max(0, body / 2 - fadeHalf));
+        const bool fadeLeft = range.start > 0;
+        const bool fadeRight = range.end * hop < totalSamples;
+        const auto alignment = commitphase::findAlignment(existing, target.data(), count,
+            fadeLeft && voicedJoin(range.start) ? bodyStart : -1,
+            fadeRight && voicedJoin(range.end) ? bodyEnd : -1, fadeHalf, maxLag);
+        auto rangeRender = target;
+        if (!alignment.isIdentity())
+            commitphase::writeAligned(target, alignment, bodyStart, bodyEnd,
+                bodyStart - fadeHalf - search, bodyEnd + fadeHalf + search, rangeRender);
+        const int left = fadeLeft ? pitch_incremental::findBestCommitSpliceCenter(existing,
+            rangeRender, bodyStart, search, fadeHalf) : bodyStart;
+        const int right = fadeRight ? pitch_incremental::findBestCommitSpliceCenter(existing,
+            rangeRender, bodyEnd, search, fadeHalf) : bodyEnd;
+        const int first = std::max(0, fadeLeft ? left - fadeHalf : bodyStart);
+        const int last = std::min(count, fadeRight ? right + fadeHalf : bodyEnd);
+        for (int s = first; s < last; ++s) {
+            const float l = fadeLeft && s < left + fadeHalf
+                ? smoothstep(static_cast<float>(s - left + fadeHalf) / static_cast<float>(2 * fadeHalf)) : 1.0f;
+            const float r = fadeRight && s >= right - fadeHalf
+                ? smoothstep(static_cast<float>(right + fadeHalf - s) / static_cast<float>(2 * fadeHalf)) : 1.0f;
+            const float blend = std::min(l, r);
+            const auto i = static_cast<std::size_t>(s);
+            if (blend > commitMask[i]) aligned[i] = rangeRender[i];
+            commitMask[i] = std::max(commitMask[i], blend);
+        }
+    }
+    for (int s = 0; s < count; ++s) {
+        const auto i = static_cast<std::size_t>(s);
+        if (commitMask[i] <= 0.0f) continue;
+        output[static_cast<std::size_t>(startSample + s) * source.channels + channel] =
+            existing[s] + commitMask[i] * (aligned[i] - existing[s]);
+    }
 }
 
 std::vector<float> render_pitch_pcm(const audio::AudioData& source,
                                     const PitchInstance& instance,
                                     const pitch::Analysis& analysis,
+                                    const PreviousPitchRender* previous,
+                                    std::shared_ptr<const std::vector<std::uint8_t>>& labels,
+                                    PitchRenderStats* stats,
                                     std::stop_token stop,
                                     std::function<void(float)> progress) {
     const auto grid = make_pitch_grid(source, analysis, instance);
+    const auto regions = render_regions(instance, grid);
     const auto frames = source.frames();
-    const auto output_size = static_cast<std::size_t>(frames) * source.channels;
-    std::vector<float> output(output_size);
+    std::vector<bool> reuse(regions.size(), false);
+    if (previous && previous->cache && previous->cache->source_current() &&
+        previous->instance.analysis == instance.analysis &&
+        previous->cache->data->channels == source.channels &&
+        previous->cache->data->sample_rate == source.sample_rate &&
+        previous->cache->data->frames() == frames) {
+        const auto oldGrid = make_pitch_grid(source, analysis, previous->instance);
+        const auto old = render_regions(previous->instance, oldGrid);
+        for (std::size_t i = 0; i < regions.size(); ++i)
+            reuse[i] = reusable_region(regions[i], grid, old, oldGrid);
+    }
+    if (!labels || labels->size() != grid.voiced.size()) {
+        const auto mono = read_mono(source, stop);
+        const std::vector<bool> voiced(grid.voiced.begin(), grid.voiced.end());
+        labels = std::make_shared<const std::vector<std::uint8_t>>(breathsibilance::detect(
+            mono.data(), static_cast<int>(mono.size()), source.sample_rate, grid.hop,
+            static_cast<int>(grid.voiced.size()), voiced));
+    }
+    if (stop.stop_requested()) throw std::runtime_error("PitchNet render cancelled");
+
+    if (stats) {
+        stats->source_frames = frames;
+        for (std::size_t i = 0; i < regions.size(); ++i) {
+            const auto& r = regions[i].context;
+            const auto count = std::min(frames, static_cast<Sample>(r.end) * grid.hop)
+                - static_cast<Sample>(r.start) * grid.hop;
+            if (reuse[i]) { stats->reused_frames += count; ++stats->reused_regions; }
+            else { stats->synthesized_frames += count; ++stats->synthesized_regions; }
+        }
+    }
+    std::vector<float> output(static_cast<std::size_t>(frames) * source.channels);
     auto cancel = std::make_shared<std::atomic<bool>>(false);
     std::stop_callback stop_callback(stop, [cancel] { cancel->store(true, std::memory_order_release); });
-
     for (std::uint32_t channel = 0; channel < source.channels; ++channel) {
         if (stop.stop_requested()) throw std::runtime_error("PitchNet render cancelled");
-        DspSynthesisRequest request;
-        request.source = read_channel(source, channel, stop);
-        request.sourceStartSample = 0;
-        request.sourceFrame.resize(grid.ratios.size());
-        for (std::size_t i = 0; i < request.sourceFrame.size(); ++i)
-            request.sourceFrame[i] = static_cast<double>(i);
-        request.pitchRatio = grid.ratios;
-        request.sourceF0 = grid.f0;
-        request.sourceVoiced = grid.voiced;
-        request.hopSize = psola_hop_size;
-        request.numOutputFrames = static_cast<int>(grid.ratios.size());
-        request.sampleRate = static_cast<int>(source.sample_rate);
-        request.preserveFormants = true;
-
-        auto rendered = PsolaSynthesizer::render(request, cancel);
-        if (stop.stop_requested() || cancel->load(std::memory_order_acquire))
-            throw std::runtime_error("PitchNet render cancelled");
-        if (rendered.size() < static_cast<std::size_t>(frames))
-            throw std::runtime_error("PitchNet PSOLA returned an incomplete render");
+        const auto original = read_channel(source, channel, stop);
+        // Restore pristine source by construction. Only current commits
+        // replace it, so removed isolated edits are restored exactly.
         for (Sample frame = 0; frame < frames; ++frame)
-            output[static_cast<std::size_t>(frame) * source.channels + channel] =
-                rendered[static_cast<std::size_t>(frame)];
+            output[static_cast<std::size_t>(frame) * source.channels + channel] = original[static_cast<std::size_t>(frame)];
+        for (std::size_t i = 0; i < regions.size(); ++i) {
+            if (stop.stop_requested()) throw std::runtime_error("PitchNet render cancelled");
+            const auto& region = regions[i];
+            if (reuse[i]) {
+                const auto begin = static_cast<Sample>(region.context.start) * grid.hop;
+                const auto end = std::min(frames, static_cast<Sample>(region.context.end) * grid.hop);
+                const auto unchanged = read_channel(*previous->cache->data, channel, stop, begin, end);
+                for (Sample frame = begin; frame < end; ++frame)
+                    output[static_cast<std::size_t>(frame) * source.channels + channel] = unchanged[static_cast<std::size_t>(frame - begin)];
+            } else {
+                render_region(source, grid, region, *labels, original, output, channel, cancel);
+            }
+            if (progress) progress((static_cast<float>(channel) + static_cast<float>(i + 1) /
+                static_cast<float>(regions.size())) / static_cast<float>(source.channels));
+        }
         if (progress) progress(static_cast<float>(channel + 1) / static_cast<float>(source.channels));
     }
     return output;
@@ -434,6 +671,34 @@ struct PitchNetProcessor::Impl {
             throw std::runtime_error("PitchNet GAME model load failed: " + game.getLastError().toStdString());
         game.setNumD3PMSteps(1);
         loaded = true;
+    }
+
+    struct Memo {
+        PitchInstance instance;
+        std::uint32_t channels{};
+        std::weak_ptr<const audio::StretchCache> cache;
+        std::shared_ptr<const std::vector<std::uint8_t>> labels;
+    };
+    // Weak references: do not retain PCM outside the existing session cache.
+    std::mutex memo_mutex;
+    std::vector<Memo> memo;
+    PreviousPitchRender previous(const PitchAnalysisKey& key, std::uint32_t channels) {
+        std::lock_guard lock(memo_mutex);
+        const auto it = std::find_if(memo.begin(), memo.end(), [&](const auto& entry) {
+            return entry.instance.analysis == key && entry.channels == channels;
+        });
+        if (it == memo.end()) return {};
+        return {it->instance, it->cache.lock(), it->labels};
+    }
+    void remember(const PitchInstance& instance, std::uint32_t channels,
+                  const std::shared_ptr<const audio::StretchCache>& cache,
+                  std::shared_ptr<const std::vector<std::uint8_t>> labels) {
+        std::lock_guard lock(memo_mutex);
+        std::erase_if(memo, [&](const auto& entry) {
+            return entry.instance.analysis == instance.analysis && entry.channels == channels;
+        });
+        memo.push_back({instance, channels, cache, std::move(labels)});
+        if (memo.size() > 8) memo.erase(memo.begin());
     }
 
     std::filesystem::path models_directory;
@@ -550,7 +815,9 @@ std::shared_ptr<const audio::StretchCache> PitchNetProcessor::prepare_cache(
     const pitch::Analysis& analysis,
     const std::filesystem::path& project_root,
     std::stop_token stop,
-    std::function<void(float)> progress) {
+    std::function<void(float)> progress,
+    PitchRenderStats* stats) {
+    if (stats) *stats = {};
     if (!source) throw std::invalid_argument("Missing PitchNet render source");
     validate_source(*source);
     if (!has_effective_edits(instance)) return {};
@@ -564,6 +831,10 @@ std::shared_ptr<const audio::StretchCache> PitchNetProcessor::prepare_cache(
     if (bytes > max_cache_bytes)
         throw std::invalid_argument("PitchNet cache exceeds 512 MiB; split the source region first");
     const auto key = render_cache_key(instance, source->channels);
+    const auto channels = source->channels;
+    auto previous = impl_->previous(instance.analysis, channels);
+    auto labels = previous.labels;
+    if (stats) stats->source_frames = frames;
 
     auto load = [&](const std::filesystem::path& path) {
         auto entry = load_persistent_cache(path, source, fingerprint, bytes, stop);
@@ -583,7 +854,10 @@ std::shared_ptr<const audio::StretchCache> PitchNetProcessor::prepare_cache(
             if (!std::filesystem::is_regular_file(persistent))
                 throw std::runtime_error("Invalid PitchNet cache path");
             try {
-                return load(persistent);
+                auto entry = load(persistent);
+                impl_->remember(instance, channels, entry, labels);
+                if (stats) stats->cache_hit = true;
+                return entry;
             } catch (const std::exception&) {
                 if (stop.stop_requested()) throw;
                 const auto after = audio::fingerprint_stretch_source(*source, stop);
@@ -596,7 +870,7 @@ std::shared_ptr<const audio::StretchCache> PitchNetProcessor::prepare_cache(
     }
 
     if (progress) progress(0.0f);
-    auto output = render_pitch_pcm(*source, instance, analysis, stop,
+    auto output = render_pitch_pcm(*source, instance, analysis, &previous, labels, stats, stop,
         [&](float value) { if (progress) progress(0.1f + value * 0.75f); });
     if (stop.stop_requested()) throw std::runtime_error("PitchNet render cancelled");
     const auto after = audio::fingerprint_stretch_source(*source, stop);
@@ -609,6 +883,7 @@ std::shared_ptr<const audio::StretchCache> PitchNetProcessor::prepare_cache(
         data->channels = source->channels;
         data->samples = std::move(output);
         auto entry = make_cache_entry(std::move(source), std::move(data), fingerprint, bytes, stop);
+        impl_->remember(instance, channels, entry, labels);
         if (progress) progress(1.0f);
         return entry;
     }
@@ -655,6 +930,7 @@ std::shared_ptr<const audio::StretchCache> PitchNetProcessor::prepare_cache(
         throw std::runtime_error("PitchNet cache publication cancelled or incomplete");
 
     auto entry = load(persistent);
+    impl_->remember(instance, channels, entry, labels);
     if (progress) progress(1.0f);
     return entry;
 }

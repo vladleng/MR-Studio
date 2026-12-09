@@ -432,6 +432,87 @@ void same_pcm(const std::vector<float>& a, const std::vector<float>& b, const ch
         require(std::isfinite(a[i]) && std::isfinite(b[i]) && std::abs(a[i]-b[i])<1.0e-5f,message);
 }
 
+void regional_render_contract() {
+    constexpr int rate = 44100;
+    constexpr int hop = 512;
+    constexpr int total = 640;
+    auto source = std::make_shared<mrs::audio::AudioData>();
+    source->sample_rate = rate;
+    source->channels = 1;
+    source->samples.resize(total * hop);
+    const auto voice = make_synthetic_voice(rate, total * hop);
+    const auto inPhrase = [](int frame) { return (frame >= 64 && frame < 128) || (frame >= 448 && frame < 512); };
+    for (int s = 0; s < total * hop; ++s) {
+        if (inPhrase(s / hop)) {
+            const int local = s / hop < 128 ? s - 64 * hop : s - 448 * hop;
+            const int remaining = 64 * hop - local - 1;
+            const float ramp = std::clamp(static_cast<float>(std::min(local, remaining)) / 512.0f, 0.0f, 1.0f);
+            source->samples[static_cast<std::size_t>(s)] = ramp * voice[static_cast<std::size_t>(s)];
+        } else {
+            // Nonzero unedited signal: exact copy must preserve it.
+            source->samples[static_cast<std::size_t>(s)] = .003f * std::sin(static_cast<float>(s) * .17f);
+        }
+    }
+    source->validate();
+    const auto fingerprint = mrs::audio::fingerprint_stretch_source(*source);
+    mrs::PitchAnalysisKey key{fingerprint.digest, mrs::desktop::PitchNetProcessor::analysis_recipe(),
+        source->sample_rate, source->frames()};
+    mrs::pitch::Analysis analysis;
+    analysis.key = key;
+    analysis.notes = {{64 * hop,128 * hop,57.0},{448 * hop,512 * hop,57.0}};
+    for (int f = 0; f < total; ++f)
+        analysis.frames.push_back({f * hop,inPhrase(f)?220.0f:0.0f,inPhrase(f)?1.0f:0.0f});
+    mrs::PitchInstance first{key,{{64*hop,128*hop,57.0,3.0},{448*hop,512*hop,57.0,-3.0}},false};
+    mrs::desktop::PitchNetProcessor processor;
+    mrs::desktop::PitchRenderStats initial{}, update{}, restored{};
+    const auto start = std::chrono::steady_clock::now();
+    const auto a = processor.prepare_cache(source,first,analysis,{}, {}, {}, &initial);
+    const auto initialMs = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+    require(a && initial.synthesized_regions == 2 && initial.synthesized_frames < source->frames(),
+        "PitchNet cold render did not limit synthesis to affected regions");
+    const auto& dry = source->samples;
+    const auto& pcm = a->data->samples;
+    for (int i = 200 * hop; i < 350 * hop; ++i)
+        require(pcm[static_cast<std::size_t>(i)] == dry[static_cast<std::size_t>(i)],
+            "PitchNet modified unedited audio outside commit regions");
+    auto next = first;
+    next.edits.front().semitones = 7.0;
+    const auto updateStart = std::chrono::steady_clock::now();
+    const auto b = processor.prepare_cache(source,next,analysis,{}, {}, {}, &update);
+    const auto updateMs = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-updateStart).count();
+    require(b && update.synthesized_regions == 1 && update.reused_regions == 1 &&
+        update.synthesized_frames < initial.synthesized_frames,
+        "PitchNet single-note update rendered unchanged region");
+    mrs::desktop::PitchNetProcessor cold;
+    const auto reference = cold.prepare_cache(source,next,analysis);
+    same_pcm(b->data->samples,reference->data->samples,"Regional warm/cold PCM differs");
+    for (int i = 400 * hop; i < total * hop; ++i)
+        require(b->data->samples[static_cast<std::size_t>(i)] == pcm[static_cast<std::size_t>(i)],
+            "Updating a note changed the independent phrase");
+    // Removing an isolated edit must restore the pristine source, retaining
+    // the still-edited phrase without running PSOLA again.
+    next.edits.erase(next.edits.begin());
+    const auto c = processor.prepare_cache(source,next,analysis,{}, {}, {}, &restored);
+    require(c && restored.synthesized_regions == 0 && restored.reused_regions == 1,
+        "PitchNet reset re-synthesized the unchanged phrase");
+    for (int i = 0; i < 200 * hop; ++i)
+        require(c->data->samples[static_cast<std::size_t>(i)] == dry[static_cast<std::size_t>(i)],
+            "PitchNet reset did not restore original PCM");
+    // Keep a generous bound on sample jumps in the synthetic voice, with
+    // explicit inspection at both nominal commit joins (not just the note).
+    for (const int join : {59 * hop,133 * hop,443 * hop,517 * hop})
+        for (int s = join - 700; s < join + 700; ++s) {
+            const auto i = static_cast<std::size_t>(s);
+            require(std::isfinite(b->data->samples[i]) &&
+                std::abs(b->data->samples[i]-b->data->samples[i-1]) < .2f,
+                "PitchNet regional commit introduced a sample discontinuity");
+        }
+    std::cout << "PitchNet regional warm/cold and reset PASS: initial=" << initialMs
+              << "ms / " << initial.synthesized_frames << " samples; one note="
+              << updateMs << "ms / " << update.synthesized_frames << " samples; reused="
+              << update.reused_frames << " samples\n";
+}
+
 void processor_format_matrix(mrs::desktop::PitchNetProcessor& processor) {
     for(const auto rate:{44100,48000,96000}) for(const auto channels:{1,2}) {
         if(rate==44100&&channels==1) continue;
@@ -795,6 +876,7 @@ int main(int argc, char** argv) {
             "PitchNet did not preserve separate multi-note pitch targets");
         std::cout << "PitchNet multiple independent note edits PASS\n";
 
+        regional_render_contract();
         processor_format_matrix(processor);
 
         auto bypass = instance;

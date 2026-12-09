@@ -89,7 +89,8 @@ file(COPY_FILE "${_mrs_ort_license}" "${MRS_PITCHNET_NOTICE_DIR}/ONNXRuntime-LIC
 file(COPY_FILE "${_mrs_ort_package}/ThirdPartyNotices.txt" "${MRS_PITCHNET_NOTICE_DIR}/ONNXRuntime-ThirdPartyNotices.txt" ONLY_IF_DIFFERENT)
 file(WRITE "${MRS_PITCHNET_NOTICE_DIR}/UPSTREAM.txt"
   "PitchNet: https://github.com/SessionLoops/PitchNet/tree/${MRS_PITCHNET_UPSTREAM_COMMIT}\n"
-  "SwiftF0 model and PSOLA source: pinned PitchNet revision above\n"
+  "SwiftF0 model, PSOLA and BasePitchCurve source: pinned PitchNet revision above\n"
+  "Pitch-only regional render: adaptation of IncrementalSynthesizer.cpp and BreathSibilanceProtection.h; CommitPhaseAlign.h used directly. See apps/studio-desktop/src/pitch_net_incremental.hpp.\n"
   "NoteEdges.h: build-local explicit uint8_t fill value and include-path adaptation; see cmake/PitchNet.cmake in MR Studio corresponding source. No algorithm change.\n"
   "GAME: ${MRS_PITCHNET_GAME_VERSION}, small ONNX archive SHA256=${MRS_PITCHNET_GAME_SHA256}\n"
   "GAME archive: https://github.com/openvpi/GAME/releases/tag/${MRS_PITCHNET_GAME_VERSION}\n"
@@ -152,6 +153,7 @@ add_library(mrs_pitchnet_core STATIC
   "${MRS_PITCHNET_SOURCE_DIR}/Source/Audio/BreathSibilanceDetector.cpp"
   "${MRS_PITCHNET_SOURCE_DIR}/Source/Audio/Synthesis/PsolaSynthesizer.cpp"
   "${MRS_PITCHNET_SOURCE_DIR}/Source/Utils/AudioResampler.cpp"
+  "${MRS_PITCHNET_SOURCE_DIR}/Source/Utils/BasePitchCurve.cpp"
 )
 target_include_directories(mrs_pitchnet_core PUBLIC
   "${MRS_PITCHNET_SOURCE_DIR}/Source"

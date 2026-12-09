@@ -14,6 +14,12 @@ namespace mrs::desktop {
 
 // Adapter over the pinned PitchNet algorithms. Model inference and PSOLA are
 // worker-only; the audio callback only ever sees the prepared AudioData.
+struct PitchRenderStats {
+    Sample source_frames{}, synthesized_frames{}, reused_frames{};
+    std::size_t synthesized_regions{}, reused_regions{};
+    bool cache_hit{};
+};
+
 class PitchNetProcessor {
 public:
     explicit PitchNetProcessor(std::filesystem::path models_directory = {});
@@ -36,7 +42,8 @@ public:
         const pitch::Analysis& analysis,
         const std::filesystem::path& project_root = {},
         std::stop_token stop = {},
-        std::function<void(float)> progress = {});
+        std::function<void(float)> progress = {},
+        PitchRenderStats* stats = nullptr);
 
 private:
     struct Impl;
