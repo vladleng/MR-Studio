@@ -230,7 +230,12 @@ void game_real_voice(const std::filesystem::path& models,
     mrs::PitchAnalysisKey key{fingerprint.digest,mrs::desktop::PitchNetProcessor::analysis_recipe(),
         source->sample_rate,source->frames()};
     mrs::desktop::PitchNetProcessor processor(models);
+    const auto analysisStart=std::chrono::steady_clock::now();
     const auto analysis=processor.analyze(source,key);
+    std::cout<<"PitchNet real-vocal analysis elapsed_ms="
+             <<std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-analysisStart).count()
+             <<" source_seconds="<<static_cast<double>(source->frames())/source->sample_rate
+             <<" logical_cores="<<std::thread::hardware_concurrency()<<"\n";
     std::vector<ScoredNote> predicted;
     for(const auto& note:analysis.notes) {
         const double begin=static_cast<double>(note.begin)/source->sample_rate;
@@ -324,6 +329,51 @@ void game_real_voice(const std::filesystem::path& models,
             "GAME failed to recover multiple reference notes with strict timing and pitch");
     std::cout<<"GAME absolute F1 is diagnostic; integration parity and real-note contracts PASS\n";
     std::cout<<"GAME real-vocal segmentation PASS\n";
+
+    // Exercise the new regional PSOLA on the licensed real-vocal fixture,
+    // not only the synthetic two-region test. Pick a sufficiently voiced
+    // note with known analysis, then check cold/warm consistency and cost.
+    const auto chosen=std::find_if(analysis.notes.begin(),analysis.notes.end(),[&](const auto& note){
+        if(note.end-note.begin<static_cast<mrs::Sample>(source->sample_rate/4))return false;
+        return std::count_if(analysis.frames.begin(),analysis.frames.end(),[&](const auto& frame){
+            return frame.source_sample>=note.begin&&frame.source_sample<note.end&&
+                frame.hz>0.0f&&frame.confidence>=0.5f;
+        })>=12;
+    });
+    require(chosen!=analysis.notes.end(),"Real-vocal fixture has no suitable voiced note");
+    mrs::PitchInstance edit{key,{{chosen->begin,chosen->end,chosen->midi_pitch,3.0}},false};
+    mrs::desktop::PitchRenderStats initial{}, updated{};
+    const auto firstStart=std::chrono::steady_clock::now();
+    const auto first=processor.prepare_cache(source,edit,analysis,{}, {}, {}, &initial);
+    const auto firstMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-firstStart).count();
+    require(first&&first->data->frames()==source->frames()&&
+        first->data->sample_rate==source->sample_rate&&first->data->channels==source->channels,
+        "Real-vocal pitch render changed PCM geometry");
+    edit.edits.front().semitones=-3.0;
+    const auto updateStart=std::chrono::steady_clock::now();
+    const auto changed=processor.prepare_cache(source,edit,analysis,{}, {}, {}, &updated);
+    const auto updateMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-updateStart).count();
+    mrs::desktop::PitchNetProcessor cold(models);
+    const auto referencePCM=cold.prepare_cache(source,edit,analysis);
+    require(changed&&referencePCM&&changed->data->samples.size()==source->samples.size()&&
+        changed->data->samples.size()==referencePCM->data->samples.size(),
+        "Real-vocal regional render returned incomplete PCM");
+    double editDifference{};
+    for(std::size_t i=0;i<changed->data->samples.size();++i){
+        const auto actual=changed->data->samples[i];
+        require(std::isfinite(actual)&&std::abs(actual-referencePCM->data->samples[i])<1.0e-5f,
+            "Real-vocal regional warm/cold PCM differs");
+        const auto frame=static_cast<mrs::Sample>(i/source->channels);
+        if(frame>=chosen->begin&&frame<chosen->end)
+            editDifference+=std::abs(static_cast<double>(actual)-first->data->samples[i]);
+    }
+    require(editDifference>0.01,"Real-vocal note change did not alter PCM");
+    require(initial.synthesized_frames>0&&updated.synthesized_frames>0&&
+        initial.synthesized_frames<source->frames()&&updated.synthesized_frames<source->frames(),
+        "Real-vocal single-note edit re-synthesized the complete source");
+    std::cout<<"PitchNet real-vocal regional PCM PASS: initial="<<firstMs<<"ms / "
+             <<initial.synthesized_frames<<" samples; update="<<updateMs<<"ms / "
+             <<updated.synthesized_frames<<" samples; source="<<source->frames()<<" samples\n";
 }
 
 template<class F> void rejects(F run, const char* message) {
