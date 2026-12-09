@@ -46,6 +46,14 @@ struct InstanceView {
     double source_begin{}, source_end{}, time_ratio{1};
     bool editable{};
 };
+// Read-only MIDI guide projected on the same project timeline as the vocal
+// clips. Ticks are authoritative; samples follow the current tempo map.
+struct MidiReferenceNote {
+    Id clip,track,note;
+    Tick begin_tick{},end_tick{};
+    Sample begin_sample{},end_sample{};
+    int pitch{};
+};
 class Session {
 public:
     // Session and its project projection are owned/updated by the application
@@ -59,6 +67,12 @@ public:
     bool closed() const noexcept { return closed_; }
     const Id& project_id() const noexcept { return project_id_; }
     std::vector<InstanceView> instances(const Id& active_track) const;
+    // Stage 5: only explicitly allowed clip IDs are writable. The remaining
+    // projections are reference-only even when sharing the active track.
+    std::vector<InstanceView> instances_for_edit(const std::vector<Id>& editable_clips) const;
+    // Select either a MIDI clip ID or an entire MIDI/instrument track ID.
+    // No notes or edits are written to the project or analysis cache.
+    std::vector<MidiReferenceNote> midi_reference(const Id& source,bool entire_track) const;
     // Aliasing ownership keeps the immutable project snapshot alive across updates.
     std::shared_ptr<const Clip> find(const Id&) const noexcept;
     std::shared_ptr<AnalysisCache> cache() const noexcept { return cache_; }

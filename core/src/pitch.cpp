@@ -97,6 +97,36 @@ std::vector<InstanceView> Session::instances(const Id& active_track) const{
     }
     return result;
 }
+std::vector<InstanceView> Session::instances_for_edit(const std::vector<Id>& editable_clips) const{
+    auto result=instances(Id{});
+    std::set<std::string> allowed;
+    for(const auto& id:editable_clips)allowed.insert(id.value);
+    for(auto& view:result)view.editable=allowed.contains(view.clip.value);
+    return result;
+}
+std::vector<MidiReferenceNote> Session::midi_reference(const Id& source,bool entire_track) const{
+    std::vector<MidiReferenceNote> result;
+    if(closed_||!project_)return result;
+    const Timeline timeline(project_->time,project_->sample_rate);
+    for(const auto& clip:project_->clips){
+        if(!clip.midi||(entire_track?clip.track!=source:clip.id!=source))continue;
+        const auto& midi=*clip.midi;
+        for(const auto& note:midi.notes){
+            // Identical half-open source-window clipping to MergeMidiClips.
+            const auto first=std::max(note.start,midi.source_offset);
+            const auto last=std::min(note.start+note.length,midi.source_offset+midi.length);
+            if(first>=last)continue;
+            const auto begin=midi.start+(first-midi.source_offset);
+            const auto end=midi.start+(last-midi.source_offset);
+            result.push_back({clip.id,clip.track,note.id,begin,end,
+                timeline.to_samples(begin),timeline.to_samples(end),note.pitch});
+        }
+    }
+    std::stable_sort(result.begin(),result.end(),[](const auto& a,const auto& b){
+        return a.begin_tick<b.begin_tick;
+    });
+    return result;
+}
 std::shared_ptr<const Analysis> Session::find_analysis(const PitchAnalysisKey& key) const{
     return cache_->find(key);
 }

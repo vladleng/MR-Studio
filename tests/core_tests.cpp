@@ -81,6 +81,47 @@ void pitch_model(){
     CHECK(views.size()==3&&views[0].editable&&views[1].editable&&!views[2].editable);
     CHECK(views[0].source_begin==100&&views[0].source_end==1100);
     CHECK(session.find(first.id)->pitch==instance);
+    const auto explicit_views=session.instances_for_edit({first.id,third.id});
+    CHECK(explicit_views.size()==3&&explicit_views[0].editable&&
+        !explicit_views[1].editable&&explicit_views[2].editable);
+    CHECK(session.instances_for_edit({}).size()==3);
+    CHECK(!session.instances_for_edit({})[0].editable);
+    // MIDI guides are clip/track projections, not pitch instances. Trim both
+    // ends in source ticks and map endpoints across a real tempo change.
+    {
+        auto guide_project=*prepared;
+        guide_project.sample_rate=48000;
+        guide_project.time.tempos={{0,120.0},{ppq+ppq/4,60.0}};
+        Track guide_track{new_id(),"Guide",TrackKind::instrument,{}};
+        guide_project.tracks.push_back(guide_track);
+        Clip guide;guide.id=new_id();guide.track=guide_track.id;guide.name="Guide A";
+        const auto note_a=new_id(),note_b=new_id(),note_hidden=new_id();
+        guide.midi=MidiClip{ppq,ppq,ppq/2,{{note_a,0,ppq,60,90,0},
+            {note_b,ppq,ppq,64,90,0},{note_hidden,2*ppq,ppq,67,90,0}}};
+        Clip guide_next;guide_next.id=new_id();guide_next.track=guide_track.id;guide_next.name="Guide B";
+        guide_next.midi=MidiClip{3*ppq,ppq,0,{{new_id(),0,ppq,69,90,0}}};
+        guide_project.clips.push_back(guide);guide_project.clips.push_back(guide_next);
+        ProjectStore guides(guide_project);
+        const auto before=guides.state().project;
+        Session guide_session(before);
+        const auto clip_guide=guide_session.midi_reference(guide.id,false);
+        CHECK(clip_guide.size()==2);
+        CHECK(clip_guide[0].note==note_a&&clip_guide[0].pitch==60&&
+            clip_guide[0].begin_tick==ppq&&clip_guide[0].end_tick==ppq+ppq/2&&
+            clip_guide[0].begin_sample==24000&&clip_guide[0].end_sample==42000);
+        CHECK(clip_guide[1].note==note_b&&clip_guide[1].pitch==64&&
+            clip_guide[1].begin_sample==42000&&clip_guide[1].end_sample==66000);
+        const auto track_guide=guide_session.midi_reference(guide_track.id,true);
+        CHECK(track_guide.size()==3&&track_guide[2].clip==guide_next.id&&
+            track_guide[2].begin_tick==3*ppq&&track_guide[2].begin_sample==114000);
+        CHECK(guide_session.midi_reference(first.id,false).empty());
+        auto changed_tempo=guide_project;changed_tempo.time.tempos={{0,120.0}};
+        guide_session.update(std::make_shared<const Project>(changed_tempo));
+        const auto updated_guide=guide_session.midi_reference(guide.id,false);
+        CHECK(updated_guide[0].end_tick==clip_guide[0].end_tick&&updated_guide[0].end_sample==36000);
+        CHECK(*guides.state().project==guide_project&&!guides.state().can_undo);
+        guide_session.close();CHECK(guide_session.midi_reference(guide.id,false).empty());
+    }
     AnalysisCache cache;
     Analysis analysis{key,{{100,500,60.25},{600,1000,64}},{{100,261.6f,.95f},{600,329.6f,.9f}}};
     const auto shared=cache.publish(analysis);
