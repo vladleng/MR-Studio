@@ -614,8 +614,40 @@ void real_vocal_persistence_contract(const std::filesystem::path& wav) {
     wait_for(app,[&]{return app.stretch_status().message=="MR Pitch ready";});
     same_pcm(first,export_clip(app,clip.length),"Reopened real vocal not editable");
     noPitchWav();
+    // Ready regions must survive Save As without synthesis or dependence on
+    // the old project's Media directory. Drop the old file after relocation.
+    const auto oldBacking=app.pitch_source_file(clip.id);
+    const auto beforeMove=app.engine()->stopped_graph().voices.front().asset->file;
+    require(beforeMove&&!beforeMove->replacements.empty(),"Missing regions before Save As");
+    const auto relocated=dir.path/"Relocated";
+    std::filesystem::create_directory(relocated);
+    const auto relocatedFile=relocated/"voice.mrsproject";
+    app.save_project(relocatedFile);
+    const auto newBacking=app.pitch_source_file(clip.id);
+    require(newBacking!=oldBacking&&std::filesystem::exists(newBacking),"Save As did not relocate media");
+    const auto afterMove=app.engine()->stopped_graph().voices.front().asset->file;
+    require(afterMove&&std::filesystem::equivalent(afterMove->path,newBacking)&&
+        beforeMove->replacements==afterMove->replacements,
+        "Save As did not rebind the same immutable PCM regions");
+    require(std::filesystem::remove(oldBacking),"Could not remove previous project media in test");
+    same_pcm(first,export_clip(app,clip.length),"Save As depended on previous media or changed corrected PCM");
+    // A cancelled pending preparation must not export stale audio or leave a
+    // partial output. Retry the edit and compare the latest result.
+    instance.edits.front().semitones=-5.0;
+    app.set_pitch_instance(clip.id,instance);
+    app.cancel_stretch();
+    rejects([&]{(void)export_clip(app,clip.length);},"Cancelled pending pitch exported stale PCM");
+    app.retry_stretch();
+    const auto retried=export_clip(app,clip.length);
+    require(retried!=first,"Retry exported the previous note correction");
+    const auto cache=relocated/"Cache"/"TimePitch";
+    if(std::filesystem::exists(cache))
+        for(const auto& entry:std::filesystem::directory_iterator(cache))
+            require(!entry.path().filename().string().starts_with("pitch-"),"Save As generated pitch WAV");
+    noPitchWav();
     require(mrs::sha256_file(originalFile)==mrs::sha256_file(wav),"Original fixture was modified");
     std::cout<<"Real vocal Save/AutoSave/Open/Undo/Redo/immediate-export-before-Save no generated WAV PASS\n";
+    std::cout<<"Real vocal Save As immutable PCM rebind and cancelled-export retry PASS\n";
 }
 
 void regional_render_contract() {
@@ -693,6 +725,45 @@ void regional_render_contract() {
                 std::abs(b->data->samples[i]-b->data->samples[i-1]) < .2f,
                 "PitchNet regional commit introduced a sample discontinuity");
         }
+    // Exercise actual file-backed overlay sharing, not merely the synthetic
+    // contiguous-memory compatibility path above.
+    Directory diskDir;
+    const auto diskWav=diskDir.path/"two-phrases.wav";
+    write_source(diskWav,*source);
+    auto diskSource=std::make_shared<const mrs::audio::AudioData>(mrs::audio::open_wav(diskWav,0));
+    auto diskAnalysis=analysis;
+    diskAnalysis.key.source_sha256=mrs::audio::fingerprint_stretch_source(*diskSource).digest;
+    auto diskFirst=first;diskFirst.analysis=diskAnalysis.key;
+    auto diskNext=diskFirst;diskNext.edits.front().semitones=7.0;
+    mrs::desktop::PitchNetProcessor diskProcessor;
+    const auto da=diskProcessor.prepare_cache(diskSource,diskFirst,diskAnalysis);
+    mrs::desktop::PitchRenderStats ds{};
+    const auto db=diskProcessor.prepare_cache(diskSource,diskNext,diskAnalysis,{}, {}, {}, &ds);
+    require(da&&db&&da->data->file&&db->data->file&&
+        da->data->file->replacements.size()==2&&db->data->file->replacements.size()==2,
+        "File-backed regional overlay fixture geometry mismatch");
+    require(ds.shared_regions==1&&ds.synthesized_regions==1&&
+        da->data->file->replacements[0]!=db->data->file->replacements[0]&&
+        da->data->file->replacements[1]==db->data->file->replacements[1],
+        "Unchanged region was not shared by immutable pointer");
+    std::vector<float> diskSamples(source->samples.size());
+    db->data->file->read(0,diskSamples);
+    same_pcm(diskSamples,b->data->samples,"File-backed shared regions differ from warm reference");
+    diskNext.edits.erase(diskNext.edits.begin());
+    const auto dc=diskProcessor.prepare_cache(diskSource,diskNext,diskAnalysis);
+    require(dc&&dc->data->file->replacements.size()==1&&
+        dc->data->file->replacements.front()==db->data->file->replacements[1],
+        "Reset failed to share untouched region");
+    dc->data->file->read(0,diskSamples);
+    same_pcm(diskSamples,c->data->samples,"File-backed reset differs from dry/edited reference");
+    const mrs::audio::Waveform fullWave(*dc->data);
+    for(mrs::Sample begin=0;begin<source->frames();begin+=2048){
+        const auto end=std::min(source->frames(),begin+2048);
+        const auto warm=dc->waveform.range(begin,end,0),full=fullWave.range(begin,end,0);
+        require(warm.minimum==full.minimum&&warm.maximum==full.maximum,
+            "Reset left stale waveform extrema");
+    }
+    std::cout<<"File-backed immutable PCM sharing and regional reset PASS\n";
     std::cout << "PitchNet regional warm/cold and reset PASS: initial=" << initialMs
               << "ms / " << initial.synthesized_frames << " samples; one note="
               << updateMs << "ms / " << update.synthesized_frames << " samples; reused="
@@ -773,6 +844,7 @@ void source_mutation_contract(const mrs::audio::AudioData& source) {
     wait_for_pitch_failure(app);
     require(!app.pitch_analysis(id),"PitchNet exposed analysis after the source WAV changed");
     rejects([&]{app.play();},"Studio allowed playback with stale PitchNet source/PCM");
+    rejects([&]{(void)export_clip(app,source.frames());},"Studio exported stale PitchNet source/PCM");
     std::cout << "PitchNet source mutation during worker / stale publication rejection PASS\n";
 }
 

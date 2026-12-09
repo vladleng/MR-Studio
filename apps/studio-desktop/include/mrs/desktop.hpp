@@ -721,6 +721,9 @@ private:
     void stop_stretch();
     bool stretch_ready(bool check_source=false,const Id* track=nullptr);
     void await_pitch_export();
+    // Control-owner Save As: rebind immutable pitch regions to the relocated
+    // original media; never synthesize or generate audio inside Save.
+    bool relocate_pitch_sources(const std::map<std::string,std::filesystem::path>&);
     std::shared_ptr<const audio::AudioData> clip_audio(const Clip&,std::shared_ptr<const audio::AudioData>);
     // Runtime source aliases preserve ProjectStore Undo while archives use Media/... paths.
     std::map<std::string,std::filesystem::path> owned_media_;

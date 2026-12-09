@@ -700,6 +700,11 @@ void Application::save_project(const std::filesystem::path& requested) {
         if(original!=bindings.end()){if(original->source=="mrs:demo-tone"){b.source=original->source;continue;}const auto at=owned.find(original->source);b.source=at!=owned.end()?media_ref(at->second.lexically_relative(root)):utf8(resolve(original->source));}}
     document.validate();
     if (copies.copied()) require_not_playing();
+    std::map<std::string,std::filesystem::path> old_pitch_paths;
+    for(const auto& clip:source_project->clips)
+        if(!clip.midi&&clip.pitch)
+            old_pitch_paths.try_emplace(clip.source,
+                std::filesystem::absolute(resolve(clip.source)).lexically_normal());
     persistence::save_project(path,document); copies.commit();
     path_ = path; asset_root_ = root; owned_media_ = std::move(owned);
     // Runtime keys/Undo are stable; move only their physical disk backing.
@@ -715,6 +720,9 @@ void Application::save_project(const std::filesystem::path& requested) {
 #endif
             if (!cached.peaks) cached.pending = std::async(std::launch::async,[data=cached.data,cancel=cached.cancel] { return audio::Waveform(*data,cancel); });
         }
+    }
+    const bool pitch_relocated=relocate_pitch_sources(old_pitch_paths);
+    if(copies.copied()||pitch_relocated){
         const bool retain=insert_runtime_.contains(std::string{})&&std::all_of(document.project.tracks.begin(),document.project.tracks.end(),[&](const auto& t){return t.kind==TrackKind::midi||insert_runtime_.contains(t.id.value);});
         rebuild_audio(retain); // retain prepared processors; bootstrap an empty offline graph if needed
     }
