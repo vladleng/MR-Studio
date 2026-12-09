@@ -18,6 +18,11 @@ struct PitchRenderStats {
     Sample source_frames{}, synthesized_frames{}, reused_frames{};
     std::size_t synthesized_regions{}, reused_regions{};
     bool cache_hit{};
+    // Worker-side timings, populated only for diagnostic callers. PCM build
+    // includes source reads/copies and regional synthesis; sub-times overlap it.
+    double fingerprint_ms{}, pcm_build_ms{}, source_copy_ms{}, region_render_ms{};
+    double wav_write_ms{}, cache_load_ms{};
+    Sample wav_frames_written{};
 };
 
 class PitchNetProcessor {

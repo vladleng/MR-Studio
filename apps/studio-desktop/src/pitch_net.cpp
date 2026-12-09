@@ -18,6 +18,7 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <chrono>
 #include <cstdint>
 #include <limits>
 #include <locale>
@@ -49,6 +50,10 @@ constexpr int psola_hop_size = 512; // upstream grid at 44.1 kHz
 constexpr float swift_confidence_threshold = 0.5f;
 constexpr std::uintmax_t max_cache_bytes = 512ull * 1024 * 1024;
 constexpr std::uintmax_t max_working_bytes = 512ull * 1024 * 1024;
+using DiagnosticClock = std::chrono::steady_clock;
+double diagnostic_elapsed_ms(DiagnosticClock::time_point begin) {
+    return std::chrono::duration<double, std::milli>(DiagnosticClock::now() - begin).count();
+}
 
 bool has_effective_edits(const PitchInstance& instance) {
     return !instance.bypass && std::any_of(instance.edits.begin(), instance.edits.end(),
@@ -597,11 +602,13 @@ std::vector<float> render_pitch_pcm(const audio::AudioData& source,
     std::stop_callback stop_callback(stop, [cancel] { cancel->store(true, std::memory_order_release); });
     for (std::uint32_t channel = 0; channel < source.channels; ++channel) {
         if (stop.stop_requested()) throw std::runtime_error("PitchNet render cancelled");
+        const auto copyStart = stats ? DiagnosticClock::now() : DiagnosticClock::time_point{};
         const auto original = read_channel(source, channel, stop);
         // Restore pristine source by construction. Only current commits
         // replace it, so removed isolated edits are restored exactly.
         for (Sample frame = 0; frame < frames; ++frame)
             output[static_cast<std::size_t>(frame) * source.channels + channel] = original[static_cast<std::size_t>(frame)];
+        if (stats) stats->source_copy_ms += diagnostic_elapsed_ms(copyStart);
         for (std::size_t i = 0; i < regions.size(); ++i) {
             if (stop.stop_requested()) throw std::runtime_error("PitchNet render cancelled");
             const auto& region = regions[i];
@@ -612,7 +619,9 @@ std::vector<float> render_pitch_pcm(const audio::AudioData& source,
                 for (Sample frame = begin; frame < end; ++frame)
                     output[static_cast<std::size_t>(frame) * source.channels + channel] = unchanged[static_cast<std::size_t>(frame - begin)];
             } else {
+                const auto regionStart = stats ? DiagnosticClock::now() : DiagnosticClock::time_point{};
                 render_region(source, grid, region, *labels, original, output, channel, cancel);
+                if (stats) stats->region_render_ms += diagnostic_elapsed_ms(regionStart);
             }
             if (progress) progress((static_cast<float>(channel) + static_cast<float>(i + 1) /
                 static_cast<float>(regions.size())) / static_cast<float>(source.channels));
@@ -824,7 +833,13 @@ std::shared_ptr<const audio::StretchCache> PitchNetProcessor::prepare_cache(
     if (instance.analysis != analysis.key || analysis.key.recipe != analysis_recipe())
         throw std::invalid_argument("PitchNet render analysis does not match the clip instance");
 
-    const auto fingerprint = audio::fingerprint_stretch_source(*source, stop);
+    const auto fingerprint_source = [&] {
+        const auto start = stats ? DiagnosticClock::now() : DiagnosticClock::time_point{};
+        auto value = audio::fingerprint_stretch_source(*source, stop);
+        if (stats) stats->fingerprint_ms += diagnostic_elapsed_ms(start);
+        return value;
+    };
+    const auto fingerprint = fingerprint_source();
     validate_key(*source, instance.analysis, fingerprint);
     const auto frames = source->frames();
     const auto bytes = static_cast<std::uintmax_t>(frames) * source->channels * sizeof(float);
@@ -837,8 +852,10 @@ std::shared_ptr<const audio::StretchCache> PitchNetProcessor::prepare_cache(
     if (stats) stats->source_frames = frames;
 
     auto load = [&](const std::filesystem::path& path) {
+        const auto start = stats ? DiagnosticClock::now() : DiagnosticClock::time_point{};
         auto entry = load_persistent_cache(path, source, fingerprint, bytes, stop);
-        const auto after = audio::fingerprint_stretch_source(*source, stop);
+        if (stats) stats->cache_load_ms += diagnostic_elapsed_ms(start);
+        const auto after = fingerprint_source();
         if (after.digest != fingerprint.digest || after.time != fingerprint.time || after.bytes != fingerprint.bytes)
             throw std::runtime_error("PitchNet source changed while opening its cache");
         if (progress) progress(1.0f);
@@ -860,7 +877,7 @@ std::shared_ptr<const audio::StretchCache> PitchNetProcessor::prepare_cache(
                 return entry;
             } catch (const std::exception&) {
                 if (stop.stop_requested()) throw;
-                const auto after = audio::fingerprint_stretch_source(*source, stop);
+                const auto after = fingerprint_source();
                 if (after.digest != fingerprint.digest || after.time != fingerprint.time || after.bytes != fingerprint.bytes)
                     throw;
                 std::filesystem::remove(persistent);
@@ -870,10 +887,12 @@ std::shared_ptr<const audio::StretchCache> PitchNetProcessor::prepare_cache(
     }
 
     if (progress) progress(0.0f);
+    const auto pcmStart = stats ? DiagnosticClock::now() : DiagnosticClock::time_point{};
     auto output = render_pitch_pcm(*source, instance, analysis, &previous, labels, stats, stop,
         [&](float value) { if (progress) progress(0.1f + value * 0.75f); });
+    if (stats) stats->pcm_build_ms += diagnostic_elapsed_ms(pcmStart);
     if (stop.stop_requested()) throw std::runtime_error("PitchNet render cancelled");
-    const auto after = audio::fingerprint_stretch_source(*source, stop);
+    const auto after = fingerprint_source();
     if (after.digest != fingerprint.digest || after.time != fingerprint.time || after.bytes != fingerprint.bytes)
         throw std::runtime_error("PitchNet source changed during render");
 
@@ -882,7 +901,9 @@ std::shared_ptr<const audio::StretchCache> PitchNetProcessor::prepare_cache(
         data->sample_rate = source->sample_rate;
         data->channels = source->channels;
         data->samples = std::move(output);
+        const auto start = stats ? DiagnosticClock::now() : DiagnosticClock::time_point{};
         auto entry = make_cache_entry(std::move(source), std::move(data), fingerprint, bytes, stop);
+        if (stats) stats->cache_load_ms += diagnostic_elapsed_ms(start);
         impl_->remember(instance, channels, entry, labels);
         if (progress) progress(1.0f);
         return entry;
@@ -924,8 +945,13 @@ std::shared_ptr<const audio::StretchCache> PitchNetProcessor::prepare_cache(
         return !stop.stop_requested();
     };
     callbacks.continue_conversion = [&](float) { return !stop.stop_requested(); };
+    const auto writeStart = stats ? DiagnosticClock::now() : DiagnosticClock::time_point{};
     const auto exported = audio::export_native_float_wav(
         persistent, source->sample_rate, frames, render_source, callbacks, source->channels);
+    if (stats) {
+        stats->wav_write_ms += diagnostic_elapsed_ms(writeStart);
+        stats->wav_frames_written = exported.frames;
+    }
     if (!exported.completed || exported.frames != frames || stop.stop_requested())
         throw std::runtime_error("PitchNet cache publication cancelled or incomplete");
 

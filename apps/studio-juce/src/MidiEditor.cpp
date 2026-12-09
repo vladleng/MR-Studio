@@ -1514,6 +1514,7 @@ private:
 };
 #if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
 class PitchClipPanel final : public juce::Component, private juce::Timer {
+    friend void pitchEditorSmoke();
     static constexpr int rulerHeight=32,railWidth=62;
     static kit::ParameterSpec pitchShiftSpec(){
         return {"pitch-shift","Shift (st)",kit::Unit::none,-24.0,24.0,0.0,0.01,kit::Mapping::linear,2,false};
@@ -1779,9 +1780,25 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
             }
             drawAxes(g);
         }
-        void mouseDown(const juce::MouseEvent& e) override {if(e.mods.isLeftButtonDown())panel.beginGesture(e.position);}
-        void mouseDrag(const juce::MouseEvent& e) override {panel.dragGesture(e.position.y,e.mods.isShiftDown());}
-        void mouseUp(const juce::MouseEvent&) override {panel.endGesture();}
+        void mouseDown(const juce::MouseEvent& e) override {
+            if(!e.mods.isLeftButtonDown())return;
+            const auto view=panel.viewport.getViewArea();
+            panel.seekingRuler=e.x>=view.getX()+railWidth&&e.x<view.getRight()&&
+                e.y>=view.getY()&&e.y<view.getY()+rulerHeight;
+            if(panel.seekingRuler){panel.seekRuler(e.position.x);return;}
+            panel.beginGesture(e.position);
+        }
+        void mouseDrag(const juce::MouseEvent& e) override {
+            if(panel.seekingRuler){
+                if(e.mods.isLeftButtonDown())panel.seekRuler(e.position.x);
+                return;
+            }
+            panel.dragGesture(e.position.y,e.mods.isShiftDown());
+        }
+        void mouseUp(const juce::MouseEvent&) override {
+            if(panel.seekingRuler){panel.seekingRuler=false;return;}
+            panel.endGesture();
+        }
         void mouseWheelMove(const juce::MouseEvent& e,const juce::MouseWheelDetails& wheel) override {
             const float factor=wheel.deltaY>0.f?1.12f:.89f;
             if(e.mods.isCtrlDown()){panel.zoomHorizontal(factor);return;}
@@ -1824,7 +1841,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
     int pitchMin{36},pitchMax{84};
     float beatWidth{72.f},rowHeight{20.f};
     std::map<mrs::Sample,double> editShifts;
-    bool dragging{};
+    bool dragging{},seekingRuler{};
     float dragStartY{};
     double dragStartShift{},dragDelta{};
 
@@ -1895,6 +1912,21 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         });
         reloadClip();updateSelectedControls();canvas.repaint();
     }
+    void seekRuler(float x){
+        const auto project=owner.project();
+        const auto view=viewport.getViewArea();
+        if(!project||clip.length<=0||view.getWidth()<=railWidth)return;
+        const mrs::Timeline timeline(project->time,project->sample_rate);
+        const auto first=timeline.to_ticks(clip.start);
+        const auto last=timeline.to_ticks(clip.start+clip.length);
+        const auto visibleX=std::clamp(x,static_cast<float>(view.getX()+railWidth),
+            static_cast<float>(view.getRight()-1));
+        const auto raw=first+static_cast<mrs::Tick>(std::llround(
+            static_cast<double>(visibleX-railWidth)/beatWidth*static_cast<double>(mrs::ppq)));
+        const auto tick=std::clamp(raw,first,std::max(first,last-1));
+        owner.run([&]{owner.app.seek(timeline.to_samples(tick));});
+        canvas.refreshPlayhead();
+    }
     void beginGesture(juce::Point<float> point){
         dragging=false;dragDelta=0;
         const auto view=viewport.getViewArea();
@@ -1943,7 +1975,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
     void zoomHorizontal(float factor){beatWidth=juce::jlimit(36.f,240.f,beatWidth*factor);layoutCanvas();}
     void zoomVertical(float factor){rowHeight=juce::jlimit(12.f,36.f,rowHeight*factor);layoutCanvas();}
     void followPlayheadIfNeeded(){
-        if(!owner.view.midiFollowPlayhead||clip.length<=0)return;
+        if(seekingRuler||!owner.view.midiFollowPlayhead||clip.length<=0)return;
         const auto project=owner.project();
         const mrs::Timeline timeline(project->time,project->sample_rate);
         const auto first=timeline.to_ticks(clip.start);
@@ -2154,6 +2186,50 @@ void pitchEditorSmoke(){
     auto* canvas=viewport->getViewedComponent();
     check(canvas&&viewport->getWidth()>0&&viewport->getHeight()>0&&canvas->getHeight()>viewport->getHeight(),
         "MR Pitch viewport supports vertical scrolling");
+    // Use real pointer events and the common transport, including the sticky
+    // ruler after vertical scrolling. A note-area gesture must not seek.
+    struct PitchRulerClock final:mrs::audio::IAudioDevice{
+        std::vector<mrs::audio::DeviceInfo> enumerate()override{return {{0,"MR Pitch ruler fixture",{}, {"L","R"},16,8192,128,1}};}
+        void control_panel(int)override{}
+        void open(const mrs::audio::DeviceConfig&,std::shared_ptr<mrs::audio::AudioEngine>)override{}
+        void start()override{}void stop()override{}void close()noexcept override{}
+        mrs::audio::DeviceStatus status()override{return {mrs::audio::DevicePhase::running,48000};}
+    };
+    d.app.connect(std::make_unique<PitchRulerClock>(),{0,48000,128,{}, {0,1}});
+    std::array<float,256> rulerAudio{};
+    const auto render=[&]{d.app.engine()->process(nullptr,rulerAudio.data(),128);};
+    const mrs::Timeline timeline(project->time,project->sample_rate);
+    const auto firstTick=timeline.to_ticks(clip->start);
+    const auto lastTick=timeline.to_ticks(clip->start+clip->length);
+    check(lastTick>firstTick+2,"MR Pitch ruler fixture clip duration");
+    viewport->setViewPosition(0,40);
+    const auto view=viewport->getViewArea();
+    check(view.getY()>0,"MR Pitch ruler fixture scroll");
+    const auto maxVisibleTick=firstTick+static_cast<mrs::Tick>(
+        (view.getWidth()-PitchClipPanel::railWidth-8)/editor.beatWidth*mrs::ppq);
+    const auto endTick=std::min(lastTick-1,maxVisibleTick);
+    check(endTick>firstTick+2,"MR Pitch ruler fixture visible timeline");
+    const auto tick1=firstTick+(endTick-firstTick)/3;
+    const auto tick2=firstTick+2*(endTick-firstTick)/3;
+    const auto xAt=[&](mrs::Tick tick){return static_cast<float>(PitchClipPanel::railWidth)+
+        static_cast<float>(tick-firstTick)/mrs::ppq*editor.beatWidth;};
+    const auto eventAt=[&](juce::Point<float> point){
+        return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),point,
+            juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier),1,0,0,0,0,canvas,canvas,
+            juce::Time::getCurrentTime(),point,juce::Time::getCurrentTime(),1,true);
+    };
+    const auto revision=d.app.services().projects->state().revision;
+    const auto down=eventAt({xAt(tick1),static_cast<float>(view.getY())+8.f});
+    canvas->mouseDown(down);render();
+    check(d.message.isEmpty()&&d.app.engine()->state().sample==timeline.to_samples(tick1),
+        "MR Pitch sticky ruler seeks global transport");
+    const auto drag=eventAt({xAt(tick2),static_cast<float>(view.getY())+40.f});
+    canvas->mouseDrag(drag);render();canvas->mouseUp(drag);
+    check(d.app.engine()->state().sample==timeline.to_samples(tick2),"MR Pitch ruler drag seeks transport");
+    const auto grid=eventAt({xAt(tick1),static_cast<float>(view.getY())+60.f});
+    canvas->mouseDown(grid);canvas->mouseDrag(grid);canvas->mouseUp(grid);render();
+    check(d.app.engine()->state().sample==timeline.to_samples(tick2),"MR Pitch grid does not seek transport");
+    check(d.app.services().projects->state().revision==revision,"MR Pitch ruler seek is not a project edit");
     const auto oldHeight=canvas->getHeight();
     zoomIn->onClick();
     check(canvas->getHeight()>oldHeight,"MR Pitch vertical zoom updates canvas geometry");

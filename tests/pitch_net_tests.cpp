@@ -215,6 +215,16 @@ std::vector<ScoredNote> upstream_refined_notes(
     return result;
 }
 
+struct Directory {
+    std::filesystem::path path = std::filesystem::temp_directory_path() /
+        ("mrs-pitchnet-test-" + mrs::new_id().value);
+    Directory() { std::filesystem::create_directory(path); }
+    ~Directory() {
+        std::error_code error;
+        std::filesystem::remove_all(path, error);
+    }
+};
+
 void game_real_voice(const std::filesystem::path& models,
                      const std::filesystem::path& wav,
                      const std::filesystem::path& csv,
@@ -374,6 +384,49 @@ void game_real_voice(const std::filesystem::path& models,
     std::cout<<"PitchNet real-vocal regional PCM PASS: initial="<<firstMs<<"ms / "
              <<initial.synthesized_frames<<" samples; update="<<updateMs<<"ms / "
              <<updated.synthesized_frames<<" samples; source="<<source->frames()<<" samples\n";
+
+    // Match the saved-project worker: file-backed original, full WAV cache
+    // publication and waveform reopen. The earlier in-memory test excludes
+    // those costs. Analysis is shared from the exact same decoded fixture.
+    Directory project;
+    auto diskSource=std::make_shared<const mrs::audio::AudioData>(mrs::audio::open_wav(wav,0));
+    require(diskSource->file&&diskSource->frames()==source->frames()&&
+        diskSource->sample_rate==source->sample_rate&&diskSource->channels==source->channels,
+        "Real-vocal file-backed fixture geometry mismatch");
+    auto diskKey=key;
+    diskKey.source_sha256=mrs::audio::fingerprint_stretch_source(*diskSource).digest;
+    auto diskAnalysis=analysis;diskAnalysis.key=diskKey;
+    auto diskEdit=edit;diskEdit.analysis=diskKey;diskEdit.edits.front().semitones=3.0;
+    mrs::desktop::PitchNetProcessor diskProcessor(models);
+    mrs::desktop::PitchRenderStats diskInitial{},diskUpdate{};
+    const auto diskStart=std::chrono::steady_clock::now();
+    const auto diskFirst=diskProcessor.prepare_cache(diskSource,diskEdit,diskAnalysis,project.path,{}, {},&diskInitial);
+    const auto diskInitialMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-diskStart).count();
+    diskEdit.edits.front().semitones=-3.0;
+    const auto diskUpdateStart=std::chrono::steady_clock::now();
+    const auto diskChanged=diskProcessor.prepare_cache(diskSource,diskEdit,diskAnalysis,project.path,{}, {},&diskUpdate);
+    const auto diskUpdateMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-diskUpdateStart).count();
+    require(diskFirst&&diskChanged&&diskFirst->data->file&&diskChanged->data->file&&
+        diskFirst->data->file->path!=diskChanged->data->file->path,
+        "Real-vocal saved project did not publish independent immutable cache files");
+    require(diskUpdate.synthesized_frames>0&&diskUpdate.synthesized_frames<diskSource->frames()&&
+        diskUpdate.wav_frames_written==diskSource->frames(),
+        "Saved-project regional render or full WAV publication diagnostic mismatch");
+    const auto diskPcm=mrs::audio::load_wav(diskChanged->data->file->path);
+    require(diskPcm.samples.size()==changed->data->samples.size(),"Saved-project PCM size mismatch");
+    for(std::size_t i=0;i<diskPcm.samples.size();++i)
+        require(std::isfinite(diskPcm.samples[i])&&std::abs(diskPcm.samples[i]-changed->data->samples[i])<1.0e-5f,
+            "Saved-project regional PCM differs from in-memory reference");
+    const auto report=[&](const char* label,double total,const mrs::desktop::PitchRenderStats& s){
+        std::cout<<"PitchNet saved-project real-vocal "<<label
+            <<" total_ms="<<total<<" fingerprint_ms="<<s.fingerprint_ms
+            <<" pcm_build_ms="<<s.pcm_build_ms<<" source_copy_ms="<<s.source_copy_ms
+            <<" regional_synthesis_ms="<<s.region_render_ms<<" wav_write_ms="<<s.wav_write_ms
+            <<" reopen_waveform_ms="<<s.cache_load_ms<<" synthesized_frames="<<s.synthesized_frames
+            <<" wav_frames_written="<<s.wav_frames_written<<"\n";
+    };
+    report("initial",diskInitialMs,diskInitial);
+    report("update",diskUpdateMs,diskUpdate);
 }
 
 template<class F> void rejects(F run, const char* message) {
@@ -382,15 +435,6 @@ template<class F> void rejects(F run, const char* message) {
     require(rejected, message);
 }
 
-struct Directory {
-    std::filesystem::path path = std::filesystem::temp_directory_path() /
-        ("mrs-pitchnet-test-" + mrs::new_id().value);
-    Directory() { std::filesystem::create_directory(path); }
-    ~Directory() {
-        std::error_code error;
-        std::filesystem::remove_all(path, error);
-    }
-};
 
 class ManualDevice final : public mrs::audio::IAudioDevice {
 public:
