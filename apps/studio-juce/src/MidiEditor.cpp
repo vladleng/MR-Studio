@@ -1525,7 +1525,6 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         juce::Rectangle<float> playheadBounds() const {
             const auto project=panel.owner.project();
             if(!project||panel.clip.length<=0)return {};
-            const mrs::Timeline timeline(project->time,project->sample_rate);
             const auto first=startTick(),last=endTick();
             const auto tick=static_cast<mrs::Tick>(std::llround(panel.owner.visualTick()));
             if(tick<first||tick>=last)return {};
@@ -1713,7 +1712,8 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
                 }
             }
             if(panel.midiVisible)for(const auto& note:panel.midiNotes){
-                if(note.end_tick<=first||note.begin_tick>=last||note.pitch<panel.pitchMin||note.pitch>panel.pitchMax)continue;
+                if(note.begin_tick>=last||xForTick(note.begin_tick)>visible.getRight())break;
+                if(note.end_tick<=first||note.pitch<panel.pitchMin||note.pitch>panel.pitchMax)continue;
                 const auto left=xForTick(std::max(first,note.begin_tick)),right=xForTick(std::min(last,note.end_tick));
                 if(right<visible.getX()||left>visible.getRight())continue;
                 const auto height=std::max(2.f,panel.rowHeight*.22f);
@@ -1758,7 +1758,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
             for(auto i=lower.size();i-- >0;)silhouette.lineTo(lower[i]);
             silhouette.closeSubPath();
             const bool selected=panel.selectedNote==static_cast<int>(index);
-            const auto fill=selected?juce::Colour(accent):juce::Colour(0xff6d91ad);
+            const auto fill=selected?juce::Colour(accent):panel.activeTint;
             g.setColour(fill.withAlpha(selected?.86f:.72f));g.fillPath(silhouette);
             g.setColour((selected?juce::Colour(0xffb7dcff):juce::Colour(0xffa8bac9)).withAlpha(.95f));
             g.strokePath(silhouette,juce::PathStrokeType(selected?1.4f:.8f));
@@ -1931,6 +1931,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
     int selectedNote{-1};
     int pitchMin{36},pitchMax{84};
     float beatWidth{72.f},rowHeight{20.f};
+    juce::Colour activeTint{0xff6d91ad};
     std::map<mrs::Sample,double> editShifts;
     bool dragging{},seekingRuler{};
     float dragStartY{};
@@ -1967,7 +1968,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
             });
             if(session&&!session->closed()){
                 for(const auto& v:session->instances(clip.track)){
-                    if(v.clip==id||(!pinned(v.track)&&!(trackView&&v.track==clip.track)))continue;
+                    if(v.clip==id||!(v.track==clip.track?trackView:pinned(v.track)))continue;
                     const auto c=session->find(v.clip);
                     if(!c||!c->pitch)continue;
                     if(trackView&&c->track==clip.track){
@@ -1993,7 +1994,9 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
             }))extraLookup->stop.request_stop();
             const auto t=std::find_if(project.tracks.begin(),project.tracks.end(),[&](const auto& track){return track.id==clip.track;});
             const auto name=t==project.tracks.end()?juce::String("No track"):juce::String::fromUTF8(t->name.c_str());
-            tracksLabel.setText("Active: "+name+"  |  "+juce::String(static_cast<int>(pinnedTracks.size()))+" pinned",
+            activeTint=t!=project.tracks.end()&&t->color?juce::Colour(0xff000000u|*t->color):juce::Colour(0xff6d91ad);
+            const auto count=std::count_if(pinnedTracks.begin(),pinnedTracks.end(),[&](const auto& track){return track!=clip.track;});
+            tracksLabel.setText("Active: "+name+"  |  "+juce::String(static_cast<int>(count))+" pinned",
                 juce::dontSendNotification);
             midiGuide.setButtonText(midiVisible&&midiSource?"MIDI on":"MIDI ref");
             fitPitchRangeToAnalysis();layoutCanvas();
@@ -2055,7 +2058,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
                 choices.push_back(c.id);prepared=true;
                 clips.addItem(static_cast<int>(choices.size()),juce::String::fromUTF8(c.name.c_str()),true,c.id==id);
             }
-            if(prepared)menu.addSubMenu(juce::String::fromUTF8(track.name.c_str()),clips,true,{},track.id==clip.track);
+            if(prepared)menu.addSubMenu(juce::String::fromUTF8(track.name.c_str())+(track.id==clip.track?" (active)":""),clips);
         }
         if(choices.empty())menu.addItem(1,"No prepared audio clips",false);
         auto safe=juce::Component::SafePointer<PitchClipPanel>(this);
