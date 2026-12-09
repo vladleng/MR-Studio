@@ -648,6 +648,86 @@ void real_vocal_persistence_contract(const std::filesystem::path& wav) {
     require(mrs::sha256_file(originalFile)==mrs::sha256_file(wav),"Original fixture was modified");
     std::cout<<"Real vocal Save/AutoSave/Open/Undo/Redo/immediate-export-before-Save no generated WAV PASS\n";
     std::cout<<"Real vocal Save As immutable PCM rebind and cancelled-export retry PASS\n";
+
+    // Stage 5: independent instances of one real source, two vocal tracks,
+    // an unselected reference, a single history entry and fresh export.
+    const auto secondTrack=app.add_audio_track("Backing vocal");
+    const auto second=app.copy_clips({clip.id},clip.length).front();
+    app.move_clip(second,secondTrack,clip.start+clip.length);
+    const auto reference=app.copy_clips({clip.id},2*clip.length).front();
+    auto session=app.pitch_session();
+    auto secondInstance=*session->find(second)->pitch;
+    secondInstance.edits.front().semitones=1.25;
+    app.set_pitch_instance(second,secondInstance);
+    wait_for(app,[&]{return app.stretch_status().message=="MR Pitch ready";});
+    const auto guide=app.pitch_analysis(clip.id);
+    const auto secondGuide=app.pitch_analysis(second);
+    require(guide&&secondGuide&&guide==secondGuide,
+        "Grouped same-source clips did not reuse the project analysis");
+    const auto selected=std::find_if(guide->notes.begin(),guide->notes.end(),[&](const auto& n){
+        return n.begin==instance.edits.front().begin&&n.end==instance.edits.front().end;
+    });
+    require(selected!=guide->notes.end(),"Group fixture lost the selected source note");
+    const auto index=static_cast<std::size_t>(selected-guide->notes.begin());
+    const std::vector<mrs::Id> allowed{clip.id,second};
+    const std::vector<mrs::pitch::NoteSelection> groups{
+        {*session->find(clip.id),guide,{index}},
+        {*session->find(second),secondGuide,{index}}
+    };
+    const auto before=app.services().projects->state();
+    const auto total=clip.start+3*clip.length;
+    const auto beforeAudio=export_clip(app,total);
+    rejects([&]{app.edit_pitch_notes(session,allowed,{{*session->find(reference),guide,{index}}},1.75);},
+        "Group edit accepted a reference-only clip");
+    require(app.services().projects->state().revision==before.revision,
+        "Rejected reference edit changed project history");
+    app.edit_pitch_notes(session,allowed,groups,1.75);
+    const auto grouped=app.services().projects->state();
+    require(grouped.revision==before.revision+1,"Group gesture created multiple project revisions");
+    require(session->find(clip.id)->pitch->edits.front().semitones==-3.25&&
+        session->find(second)->pitch->edits.front().semitones==3.0&&
+        *session->find(reference)->pitch==*groups.front().expected.pitch,
+        "Grouped shift lost independence or modified the reference");
+    rejects([&]{app.edit_pitch_notes(session,allowed,groups,1.0);},
+        "Stale grouped gesture was accepted");
+    require(app.services().projects->state().revision==grouped.revision,
+        "Stale grouped gesture changed history");
+    const auto groupedAudio=export_clip(app,total); // no Save or UI poll first
+    require(beforeAudio!=groupedAudio,"Group export retained the old PCM");
+    const auto referenceBegin=static_cast<std::size_t>(2*(clip.start+2*clip.length));
+    for(std::size_t i=referenceBegin;i<groupedAudio.size();++i)
+        require(std::abs(groupedAudio[i]-beforeAudio[i])<1.0e-5f,"Reference PCM changed after group edit");
+    require(app.undo()&&*app.services().projects->state().project==*before.project,
+        "One Undo did not restore all group targets");
+    same_pcm(beforeAudio,export_clip(app,total),"Group Undo exported stale PCM");
+    require(app.redo()&&*app.services().projects->state().project==*grouped.project,
+        "One Redo did not restore all group targets");
+    same_pcm(groupedAudio,export_clip(app,total),"Group Redo exported stale PCM");
+
+    // Restore only the selected note on one target; keep the other target
+    // and the independent reference untouched.
+    app.edit_pitch_notes(session,allowed,{{*session->find(second),secondGuide,{index}}},std::nullopt);
+    require(session->find(second)->pitch->edits.empty()&&
+        session->find(clip.id)->pitch->edits.front().semitones==-3.25&&
+        *session->find(reference)->pitch==*groups.front().expected.pitch,
+        "Restore selected changed an unselected instance");
+    require(app.undo()&&*app.services().projects->state().project==*grouped.project,
+        "Restore selected is not one Undo step");
+    app.save_project(relocatedFile);
+    const auto previousSession=session;
+    app.open_project(relocatedFile);
+    require(*app.services().projects->state().project==*grouped.project,
+        "Grouped edits did not survive Save/Open");
+    app.connect(std::make_unique<ManualDevice>(),{0,44100,128,{}, {0,1}});
+    wait_for(app,[&]{return app.stretch_status().message=="MR Pitch ready";});
+    same_pcm(groupedAudio,export_clip(app,total),"Reopened group export differed");
+    rejects([&]{app.edit_pitch_notes(previousSession,allowed,groups,1.0);},
+        "Closed project session was accepted for group edit");
+    if(std::filesystem::exists(cache))
+        for(const auto& entry:std::filesystem::directory_iterator(cache))
+            require(!entry.path().filename().string().starts_with("pitch-"),"Group edit generated a full pitch WAV");
+    require(mrs::sha256_file(originalFile)==mrs::sha256_file(wav),"Group edit modified the source WAV");
+    std::cout<<"Real vocal multi-clip group, reference, Undo/Redo, immediate export and reopen PASS\n";
 }
 
 void regional_render_contract() {
