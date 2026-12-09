@@ -3,6 +3,7 @@
 #include <bit>
 #include <cmath>
 #include <limits>
+#include <iterator>
 #include <set>
 #include <stdexcept>
 
@@ -158,7 +159,91 @@ Archive envelope(std::string_view bytes, std::uint32_t kind) {
     }
     r.end(); return a;
 }
+// Active clips and frozen originals both own editable pitch instances.
+std::vector<PitchAnalysisKey> referenced_pitch_keys(const Project& project) {
+    std::vector<PitchAnalysisKey> result;
+    const auto visit=[&](const Clip& clip){
+        if(clip.pitch&&std::find(result.begin(),result.end(),clip.pitch->analysis)==result.end())
+            result.push_back(clip.pitch->analysis);
+    };
+    for(const auto& clip:project.clips)visit(clip);
+    for(const auto& freeze:project.instrument_freezes)for(const auto& clip:freeze.originals)visit(clip);
+    return result;
+}
+Sample pitch_sample(Reader& r) {
+    const auto value=r.u64();
+    require(value<=static_cast<std::uint64_t>(max_sample),"invalid persisted pitch sample");
+    return static_cast<Sample>(value);
+}
 } // namespace
+void capture_pitch_analyses(ProjectDocument& document,const pitch::AnalysisCache& cache) {
+    std::vector<std::shared_ptr<const pitch::Analysis>> analyses;
+    for(const auto& key:referenced_pitch_keys(document.project))
+        if(auto analysis=cache.find(key))analyses.push_back(std::move(analysis));
+    Writer w;
+    if(!analyses.empty()){
+        w.u32(1);w.size(analyses.size());
+        for(const auto& analysis:analyses){
+            const auto& a=*analysis;
+            w.str(a.key.source_sha256);w.str(a.key.recipe);
+            w.u32(a.key.sample_rate);w.u64(static_cast<std::uint64_t>(a.key.source_frames));
+            w.size(a.notes.size());
+            for(const auto& note:a.notes){
+                w.u64(static_cast<std::uint64_t>(note.begin));w.u64(static_cast<std::uint64_t>(note.end));
+                w.u64(std::bit_cast<std::uint64_t>(note.midi_pitch));
+            }
+            require(a.frames.size()<=4000000,"too many persisted pitch frames");
+            w.u32(static_cast<std::uint32_t>(a.frames.size()));
+            for(const auto& frame:a.frames){
+                w.u64(static_cast<std::uint64_t>(frame.source_sample));w.number(frame.hz);w.number(frame.confidence);
+            }
+        }
+    }
+    std::erase_if(document.extensions,[](const auto& extension){return extension.tag=="PANA";});
+    if(!analyses.empty())document.extensions.push_back({"PANA",std::move(w.bytes)});
+}
+void restore_pitch_analyses(const ProjectDocument& document,pitch::AnalysisCache& cache) {
+    const auto keys=referenced_pitch_keys(document.project);
+    const auto first=std::find_if(document.extensions.begin(),document.extensions.end(),
+        [](const auto& extension){return extension.tag=="PANA";});
+    if(first==document.extensions.end())return; // older projects reanalyze when needed
+    require(std::none_of(std::next(first),document.extensions.end(),
+        [](const auto& extension){return extension.tag=="PANA";}),"duplicate pitch analysis extension");
+    Reader r{first->bytes};
+    require(r.u32()==1,"unsupported pitch analysis extension version");
+    const auto count=r.size();
+    std::vector<PitchAnalysisKey> seen;
+    // Decode and validate before publishing anything to the destination cache.
+    pitch::AnalysisCache validated;
+    for(std::size_t i=0;i<count;++i){
+        pitch::Analysis a;
+        a.key.source_sha256=r.str();a.key.recipe=r.str();
+        a.key.sample_rate=r.u32();a.key.source_frames=pitch_sample(r);
+        require(std::find(seen.begin(),seen.end(),a.key)==seen.end(),"duplicate persisted pitch analysis");
+        seen.push_back(a.key);
+        const auto notes=r.size();
+        require(notes<=max_pitch_notes_per_clip&&notes<=(r.bytes.size()-r.cursor)/24,
+            "invalid persisted pitch note count");
+        a.notes.reserve(notes);
+        for(std::size_t n=0;n<notes;++n){
+            const auto begin=pitch_sample(r),end=pitch_sample(r);
+            a.notes.push_back({begin,end,std::bit_cast<double>(r.u64())});
+        }
+        const auto frames=r.u32();
+        require(frames<=4000000&&frames<=(r.bytes.size()-r.cursor)/16,
+            "invalid persisted pitch frame count");
+        a.frames.reserve(frames);
+        for(std::uint32_t f=0;f<frames;++f){
+            const auto sample=pitch_sample(r);const auto hz=r.number(),confidence=r.number();
+            a.frames.push_back({sample,hz,confidence});
+        }
+        (void)validated.publish(std::move(a));
+    }
+    r.end();
+    // Stale opaque data preserved by an older reader is not attached to
+    // unrelated clips. Source hash/recipe are verified again by Studio.
+    for(const auto& key:keys)if(const auto analysis=validated.find(key))(void)cache.publish(*analysis);
+}
 void ProjectDocument::validate() const {
     project.validate(); graph.validate(); text_ok(live_notes); extensions_ok(extensions,false);
     text_ok(project.title); text_ok(project.artist);

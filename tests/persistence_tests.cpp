@@ -376,6 +376,41 @@ void autosave() {
     }
     CHECK(recover_project(path).document == d);
 }
+void pitch_analysis_archive() {
+    auto d=fixture();
+    auto clip=std::find_if(d.project.clips.begin(),d.project.clips.end(),[](const auto& c){return !c.midi;});
+    CHECK(clip!=d.project.clips.end());
+    const auto source_frames=std::max<Sample>(clip->source_offset+clip->length,1024);
+    PitchAnalysisKey key{std::string(64,'a'),std::string(64,'b'),d.project.sample_rate,source_frames};
+    clip->pitch=PitchInstance{key,{{0,512,57.0,2.0}},false};
+    pitch::Analysis analysis{key,{{0,512,57.0}},{{0,220.f,0.9f},{256,221.f,0.95f}}};
+    pitch::AnalysisCache cache;
+    (void)cache.publish(analysis);
+    auto unused=analysis;unused.key.source_sha256=std::string(64,'c');
+    (void)cache.publish(unused);
+    const auto opaque=d.extensions;
+    capture_pitch_analyses(d,cache);
+    CHECK(d.extensions.size()==opaque.size()+1&&d.extensions.back().tag=="PANA");
+    auto decoded=decode_project(encode(d));
+    CHECK(decoded==d);
+    pitch::AnalysisCache reopened;
+    restore_pitch_analyses(decoded,reopened);
+    CHECK(reopened.find(key)&&*reopened.find(key)==analysis&&!reopened.find(unused.key));
+    auto bad=decoded;bad.extensions.back().bytes.pop_back();
+    pitch::AnalysisCache empty;
+    rejects([&]{restore_pitch_analyses(bad,empty);});
+    CHECK(!empty.find(key));
+    bad=decoded;bad.extensions.push_back(bad.extensions.back());
+    rejects([&]{restore_pitch_analyses(bad,empty);});
+    // A project edited by an older reader can retain an opaque obsolete
+    // analysis. Do not bind it to a new source or preserve it on next Save.
+    for(auto& c:decoded.project.clips)c.pitch.reset();
+    restore_pitch_analyses(decoded,empty);
+    CHECK(!empty.find(key));
+    capture_pitch_analyses(decoded,reopened);
+    CHECK(decoded.extensions==opaque);
+    std::cout<<"Pitch analysis archive roundtrip, bounds and stale-key rejection PASS\n";
+}
 void session() {
     auto d = fixture(); SharedSession session(d);
     auto arrange = session.services(), live = session.services();
@@ -397,7 +432,7 @@ int main(int argc, char** argv) {
     try {
         if (argc != 2) throw std::runtime_error("expected suite");
         const std::string name = argv[1];
-        if (name == "drum_maps") { drum_maps(); drum_map_exchange(); } else if (name == "model") model(); else if (name == "roundtrip") roundtrip();
+        if (name == "drum_maps") { drum_maps(); drum_map_exchange(); } else if (name == "model") model(); else if (name == "roundtrip") { roundtrip(); pitch_analysis_archive(); }
         else if (name == "migrations") migrations(); else if (name == "compatibility") compatibility();
         else if (name == "show") show_refs(); else if (name == "atomic") atomic_files();
         else if (name == "recovery") recovery(); else if (name == "autosave") autosave();

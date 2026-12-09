@@ -546,6 +546,79 @@ void same_pcm(const std::vector<float>& a, const std::vector<float>& b, const ch
         require(std::isfinite(a[i]) && std::isfinite(b[i]) && std::abs(a[i]-b[i])<1.0e-5f,message);
 }
 
+void real_vocal_persistence_contract(const std::filesystem::path& wav) {
+    Directory dir;
+    // Copy the licensed fixture unchanged, so analysis identity is tested
+    // across real project media relocation as well as reopen.
+    const auto originalFile=dir.path/"voice.wav";
+    std::filesystem::copy_file(wav,originalFile);
+    const auto projectFile=dir.path/"voice.mrsproject";
+    mrs::desktop::Application app;
+    app.import_wav(originalFile);
+    app.save_project(projectFile);
+    app.connect(std::make_unique<ManualDevice>(),{0,44100,128,{}, {0,1}});
+    const auto clip=app.snapshot().project.clips.front();
+    app.prepare_pitch(clip.id);
+    wait_for(app,[&]{return static_cast<bool>(app.pitch_analysis(clip.id));});
+    const auto analysis=app.pitch_analysis(clip.id);
+    require(analysis&&!analysis->notes.empty(),"Real vocal analysis is empty");
+    const auto note=std::find_if(analysis->notes.begin(),analysis->notes.end(),[&](const auto& n){
+        return n.end-n.begin>=44100/4;
+    });
+    require(note!=analysis->notes.end(),"Real vocal persistence fixture lacks a usable note");
+    auto instance=*app.pitch_session()->find(clip.id)->pitch;
+    instance.edits={{note->begin,note->end,note->midi_pitch,3.0}};
+    app.set_pitch_instance(clip.id,instance);
+    wait_for(app,[&]{return app.stretch_status().message=="MR Pitch ready";});
+    const auto first=export_clip(app,clip.length);
+    app.save_project(projectFile);
+    instance.edits.front().semitones=-3.0;
+    app.set_pitch_instance(clip.id,instance);
+    wait_for(app,[&]{return app.stretch_status().message=="MR Pitch ready";});
+    const auto changed=export_clip(app,clip.length); // before Save
+    require(first!=changed,"Real vocal second edit did not change export");
+    require(app.undo(),"Real vocal Undo failed");
+    wait_for(app,[&]{return app.stretch_status().message=="MR Pitch ready";});
+    same_pcm(first,export_clip(app,clip.length),"Real vocal Undo PCM changed");
+    require(app.redo(),"Real vocal Redo failed");
+    wait_for(app,[&]{return app.stretch_status().message=="MR Pitch ready";});
+    same_pcm(changed,export_clip(app,clip.length),"Real vocal Redo PCM changed");
+    const auto noPitchWav=[&]{
+        const auto cache=dir.path/"Cache"/"TimePitch";
+        if(std::filesystem::exists(cache))
+            for(const auto& entry:std::filesystem::directory_iterator(cache))
+                require(!entry.path().filename().string().starts_with("pitch-"),
+                    "Real vocal edit or save wrote a pitch WAV");
+    };
+    noPitchWav();
+    const auto autosnapshot=app.snapshot();
+    mrs::persistence::save_autosave(projectFile,autosnapshot);
+    const auto recovery=mrs::persistence::recover_project(projectFile);
+    require(recovery.document.project.clips.front().pitch==instance,
+        "Autosave did not recover newest editable pitch state");
+    mrs::pitch::AnalysisCache recovered;
+    mrs::persistence::restore_pitch_analyses(recovery.document,recovered);
+    require(recovered.find(analysis->key)&&*recovered.find(analysis->key)==*analysis,
+        "Autosave did not preserve full pitch analysis");
+    app.save_project(projectFile);
+    noPitchWav();
+    app.open_project(projectFile);
+    // Cache is hydrated before starting any asynchronous model worker.
+    const auto restored=app.pitch_session()->cache()->find(analysis->key);
+    require(restored&&*restored==*analysis,"Open did not restore analysis without inference");
+    require(app.pitch_session()->find(clip.id)->pitch==instance,"Open lost editable note corrections");
+    app.connect(std::make_unique<ManualDevice>(),{0,44100,128,{}, {0,1}});
+    wait_for(app,[&]{return app.stretch_status().message=="MR Pitch ready";});
+    same_pcm(changed,export_clip(app,clip.length),"Reopened real vocal PCM changed");
+    instance.edits.front().semitones=3.0;
+    app.set_pitch_instance(clip.id,instance);
+    wait_for(app,[&]{return app.stretch_status().message=="MR Pitch ready";});
+    same_pcm(first,export_clip(app,clip.length),"Reopened real vocal not editable");
+    noPitchWav();
+    require(mrs::sha256_file(originalFile)==mrs::sha256_file(wav),"Original fixture was modified");
+    std::cout<<"Real vocal Save/AutoSave/Open/Undo/Redo/export-before-Save no generated WAV PASS\n";
+}
+
 void regional_render_contract() {
     constexpr int rate = 44100;
     constexpr int hop = 512;
@@ -925,6 +998,7 @@ int main(int argc, char** argv) {
         if (argc==5) {
             game_real_voice(std::filesystem::path(argv[1]),std::filesystem::path(argv[2]),
                 std::filesystem::path(argv[3]),std::filesystem::path(argv[4]));
+            real_vocal_persistence_contract(std::filesystem::path(argv[2]));
             return 0;
         }
         if (argc != 2) throw std::runtime_error("Expected PitchNet model directory argument");

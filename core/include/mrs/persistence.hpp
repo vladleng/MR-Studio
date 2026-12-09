@@ -1,5 +1,6 @@
 #pragma once
 #include <mrs/processing.hpp>
+#include <mrs/pitch.hpp>
 #include <filesystem>
 #include <thread>
 #include <mutex>
@@ -74,6 +75,11 @@ std::string encode(const ShowDocument&);
 ProjectDocument decode_project(std::string_view); // also migrates core snapshot v1/v2
 ShowDocument decode_show(std::string_view);
 ProjectDocument demo_document();
+// Optional versioned PANA extension within the existing archive. Contains
+// analysis metadata only, never generated audio; older readers retain it
+// as an opaque extension. Capture only keys referenced by this project.
+void capture_pitch_analyses(ProjectDocument&, const pitch::AnalysisCache&);
+void restore_pitch_analyses(const ProjectDocument&, pitch::AnalysisCache&);
 
 // Control/quiescent thread only. These operations never run in an audio callback.
 // One writer per path. Temporary files live beside the destination.

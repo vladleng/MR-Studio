@@ -286,6 +286,9 @@ void Application::replace(persistence::ProjectDocument next) {
     {std::vector<Id> tracks;for(const auto& t:next.project.tracks)if(t.kind!=TrackKind::midi)tracks.push_back(t.id);(void)audio::compile_midi_clips(next.project,tracks);(void)audio::compile_midi_events(next.project,tracks);}
     auto projects = std::make_shared<ProjectStore>(next.project);
     auto pitchBinding = bind_pitch_session(projects);
+    // Hydrate only validated, referenced analysis before retiring the old
+    // project. No model inference, render or generated WAV on archive load.
+    persistence::restore_pitch_analyses(next,*pitchBinding.session->cache());
     auto graphs = std::make_shared<processing::GraphStore>(next.graph);
     const auto ai_session = new_id();
     if(ai_worker_)ai_worker_->cancel_all();
@@ -408,6 +411,7 @@ persistence::ProjectDocument Application::snapshot() const {
         if(original!=p.project->clips.end())binding.source=result.project.clips[static_cast<std::size_t>(original-p.project->clips.begin())].source;
         else if(const auto owned=owned_media_.find(binding.source);owned!=owned_media_.end())binding.source=media_ref(owned->second.lexically_relative(asset_root_));
     }
+    if(pitch_session_)persistence::capture_pitch_analyses(result,*pitch_session_->cache());
     result.validate(); return result;
 }
 void Application::require_ai_owner() const {
