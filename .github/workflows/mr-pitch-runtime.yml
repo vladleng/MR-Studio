@@ -57,7 +57,7 @@ jobs:
       - name: Configure isolated Studio runtime contracts
         shell: pwsh
         run: |
-          cmake -S . -B build/pitch-runtime -G "Visual Studio 17 2022" -A x64 -DBUILD_TESTING=ON -DMRS_BUILD_DESKTOP=OFF -DMRS_BUILD_LIVE=OFF -DMRS_BUILD_ASIO=OFF -DMRS_BUILD_ARA=OFF -DMRS_BUILD_JUCE_UI=ON -DMRS_BUILD_VST3=ON -DMRS_ENABLE_PITCHNET=ON "-DMRS_PITCHNET_REAL_VOICE_FIXTURE_DIR=$pwd/build/pitch-fixtures" "-DMRS_JUCE_SDK_ROOT=$pwd/build/sdk/juce" "-DMRS_VST3_SDK_ROOT=$pwd/build/sdk/vst3"
+          cmake -S . -B build/pitch-runtime -G "Visual Studio 17 2022" -A x64 -DBUILD_TESTING=ON -DMRS_BUILD_DESKTOP=OFF -DMRS_BUILD_LIVE=OFF -DMRS_BUILD_ASIO=OFF -DMRS_BUILD_ARA=OFF -DMRS_BUILD_JUCE_UI=ON -DMRS_BUILD_VST3=ON -DMRS_ENABLE_PITCHNET=ON -DFETCHCONTENT_FULLY_DISCONNECTED=ON -DMRS_PITCHNET_ALLOW_PINNED_FETCH=ON "-DMRS_PITCHNET_REAL_VOICE_FIXTURE_DIR=$pwd/build/pitch-fixtures" "-DMRS_JUCE_SDK_ROOT=$pwd/build/sdk/juce" "-DMRS_VST3_SDK_ROOT=$pwd/build/sdk/vst3"
           if($LASTEXITCODE){throw 'PitchNet runtime configure failed'}
       - name: Compile and link targeted runtime test only
         shell: pwsh

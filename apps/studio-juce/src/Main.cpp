@@ -223,7 +223,14 @@ public:
             quit();return;
         }
         if(args.contains("--note-grid-smoke")){
-            try{ui::noteGridSmoke();setApplicationReturnValue(0);}
+            try{
+                ui::noteGridSmoke();
+#if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
+                // The Studio candidate executes note_grid, not the broad j3
+                // suite. Exercise the native Pitch dock in that same profile.
+                ui::pitchEditorSmoke();
+#endif
+                setApplicationReturnValue(0);}
             catch(const std::exception& e){juce::File::getCurrentWorkingDirectory().getChildFile("note-grid-failure.txt").replaceWithText(juce::String::fromUTF8(e.what()));setApplicationReturnValue(1);}
             quit();return;
         }

@@ -16,11 +16,24 @@ FetchContent_Declare(mrs_pitchnet_upstream
   GIT_SUBMODULES third_party/r8brain-free-src
   GIT_SUBMODULES_RECURSE TRUE
 )
-FetchContent_GetProperties(mrs_pitchnet_upstream)
-if(NOT mrs_pitchnet_upstream_POPULATED)
-  FetchContent_Populate(mrs_pitchnet_upstream)
+# Windows Release prefetches the SDKs and deliberately disables general
+# FetchContent downloads. PitchNet is a separately pinned dependency.
+# Opt in to its fetch only, without changing the enclosing SDK policy.
+option(MRS_PITCHNET_ALLOW_PINNED_FETCH "Allow fetching pinned PitchNet source in disconnected configure" OFF)
+function(mrs_populate_pitchnet_source)
+  if(MRS_PITCHNET_ALLOW_PINNED_FETCH)
+    set(FETCHCONTENT_FULLY_DISCONNECTED OFF)
+  endif()
+  FetchContent_GetProperties(mrs_pitchnet_upstream)
+  if(NOT mrs_pitchnet_upstream_POPULATED)
+    FetchContent_Populate(mrs_pitchnet_upstream)
+  endif()
+  set(MRS_PITCHNET_SOURCE_DIR "${mrs_pitchnet_upstream_SOURCE_DIR}" PARENT_SCOPE)
+endfunction()
+mrs_populate_pitchnet_source()
+if(NOT EXISTS "${MRS_PITCHNET_SOURCE_DIR}/Source/Audio/NoteEdges.h")
+  message(FATAL_ERROR "Pinned PitchNet source is missing. Supply FETCHCONTENT_SOURCE_DIR_MRS_PITCHNET_UPSTREAM or explicitly allow its pinned fetch with MRS_PITCHNET_ALLOW_PINNED_FETCH.")
 endif()
-set(MRS_PITCHNET_SOURCE_DIR "${mrs_pitchnet_upstream_SOURCE_DIR}")
 
 # MSVC /WX compatibility for pinned NoteEdges.h: std::fill takes int 1
 # for a uint8_t vector, which triggers C4244 inside the standard library.
@@ -76,7 +89,8 @@ file(COPY_FILE "${_mrs_ort_license}" "${MRS_PITCHNET_NOTICE_DIR}/ONNXRuntime-LIC
 file(COPY_FILE "${_mrs_ort_package}/ThirdPartyNotices.txt" "${MRS_PITCHNET_NOTICE_DIR}/ONNXRuntime-ThirdPartyNotices.txt" ONLY_IF_DIFFERENT)
 file(WRITE "${MRS_PITCHNET_NOTICE_DIR}/UPSTREAM.txt"
   "PitchNet: https://github.com/SessionLoops/PitchNet/tree/${MRS_PITCHNET_UPSTREAM_COMMIT}\n"
-  "SwiftF0 model and PSOLA source: pinned PitchNet revision above\n"
+  "SwiftF0 model, PSOLA and BasePitchCurve source: pinned PitchNet revision above\n"
+  "Pitch-only regional render: adaptation of IncrementalSynthesizer.cpp and BreathSibilanceProtection.h; CommitPhaseAlign.h used directly. See apps/studio-desktop/src/pitch_net_incremental.hpp.\n"
   "NoteEdges.h: build-local explicit uint8_t fill value and include-path adaptation; see cmake/PitchNet.cmake in MR Studio corresponding source. No algorithm change.\n"
   "GAME: ${MRS_PITCHNET_GAME_VERSION}, small ONNX archive SHA256=${MRS_PITCHNET_GAME_SHA256}\n"
   "GAME archive: https://github.com/openvpi/GAME/releases/tag/${MRS_PITCHNET_GAME_VERSION}\n"
@@ -139,6 +153,7 @@ add_library(mrs_pitchnet_core STATIC
   "${MRS_PITCHNET_SOURCE_DIR}/Source/Audio/BreathSibilanceDetector.cpp"
   "${MRS_PITCHNET_SOURCE_DIR}/Source/Audio/Synthesis/PsolaSynthesizer.cpp"
   "${MRS_PITCHNET_SOURCE_DIR}/Source/Utils/AudioResampler.cpp"
+  "${MRS_PITCHNET_SOURCE_DIR}/Source/Utils/BasePitchCurve.cpp"
 )
 target_include_directories(mrs_pitchnet_core PUBLIC
   "${MRS_PITCHNET_SOURCE_DIR}/Source"

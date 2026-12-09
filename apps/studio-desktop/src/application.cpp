@@ -286,6 +286,9 @@ void Application::replace(persistence::ProjectDocument next) {
     {std::vector<Id> tracks;for(const auto& t:next.project.tracks)if(t.kind!=TrackKind::midi)tracks.push_back(t.id);(void)audio::compile_midi_clips(next.project,tracks);(void)audio::compile_midi_events(next.project,tracks);}
     auto projects = std::make_shared<ProjectStore>(next.project);
     auto pitchBinding = bind_pitch_session(projects);
+    // Hydrate only validated, referenced analysis before retiring the old
+    // project. No model inference, render or generated WAV on archive load.
+    persistence::restore_pitch_analyses(next,*pitchBinding.session->cache());
     auto graphs = std::make_shared<processing::GraphStore>(next.graph);
     const auto ai_session = new_id();
     if(ai_worker_)ai_worker_->cancel_all();
@@ -408,6 +411,7 @@ persistence::ProjectDocument Application::snapshot() const {
         if(original!=p.project->clips.end())binding.source=result.project.clips[static_cast<std::size_t>(original-p.project->clips.begin())].source;
         else if(const auto owned=owned_media_.find(binding.source);owned!=owned_media_.end())binding.source=media_ref(owned->second.lexically_relative(asset_root_));
     }
+    if(pitch_session_)persistence::capture_pitch_analyses(result,*pitch_session_->cache());
     result.validate(); return result;
 }
 void Application::require_ai_owner() const {
@@ -696,6 +700,11 @@ void Application::save_project(const std::filesystem::path& requested) {
         if(original!=bindings.end()){if(original->source=="mrs:demo-tone"){b.source=original->source;continue;}const auto at=owned.find(original->source);b.source=at!=owned.end()?media_ref(at->second.lexically_relative(root)):utf8(resolve(original->source));}}
     document.validate();
     if (copies.copied()) require_not_playing();
+    std::map<std::string,std::filesystem::path> old_pitch_paths;
+    for(const auto& clip:source_project->clips)
+        if(!clip.midi&&clip.pitch)
+            old_pitch_paths.try_emplace(clip.source,
+                std::filesystem::absolute(resolve(clip.source)).lexically_normal());
     persistence::save_project(path,document); copies.commit();
     path_ = path; asset_root_ = root; owned_media_ = std::move(owned);
     // Runtime keys/Undo are stable; move only their physical disk backing.
@@ -711,6 +720,9 @@ void Application::save_project(const std::filesystem::path& requested) {
 #endif
             if (!cached.peaks) cached.pending = std::async(std::launch::async,[data=cached.data,cancel=cached.cancel] { return audio::Waveform(*data,cancel); });
         }
+    }
+    const bool pitch_relocated=relocate_pitch_sources(old_pitch_paths);
+    if(copies.copied()||pitch_relocated){
         const bool retain=insert_runtime_.contains(std::string{})&&std::all_of(document.project.tracks.begin(),document.project.tracks.end(),[&](const auto& t){return t.kind==TrackKind::midi||insert_runtime_.contains(t.id.value);});
         rebuild_audio(retain); // retain prepared processors; bootstrap an empty offline graph if needed
     }
@@ -3614,6 +3626,8 @@ std::shared_ptr<Application::PreparedMasterExport> Application::prepare_audio_ex
     require(workspace_!=Workspace::live&&!performance_plan_,"Audio export is Studio-only");
     require(begin>=0&&end>begin&&end<=max_sample,"Invalid export range");
     require(!preparing_project_&&!pending_live_insert_switch_.transition&&!staged_insert_target_&&staged_insert_graphs_.empty()&&retained_insert_keys_.empty(),"Wait for pending graph changes before export");
+    await_pitch_export();
+    // Keep the existing source-identity and native Time / Pitch gate.
     require(stretch_ready(true),"Wait for current time / pitch preparation before export");
     std::vector<std::size_t> stem_indices;
     if(!stem_tracks.empty()) {

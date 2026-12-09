@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "sourceRevision": "7939b407b549d092c0023429bf1d4c0b38784a3d",
+  "sourceRevision": "97d72259a1abf0cc57b31b41077bd30776f91a8f",
   "components": [
     {
       "id": "arrangement.trackHeader",
@@ -142,6 +142,29 @@
       "detail": "FxPanel создаёт RigPanel; пока нет браузерного layout adapter.",
       "roles": [
         "RigPanel"
+      ]
+    },
+    {
+      "id": "studio.pitchEditor",
+      "name": "MR Pitch Editor",
+      "status": "native",
+      "source": "apps/studio-juce/src/MidiEditor.cpp",
+      "symbol": "class PitchClipPanel final",
+      "detail": "Нативный JUCE-редактор монодического pitch; использует существующие MR UDS Theme и controls. Зарегистрирован в Design Lab inventory; layout adapter пока не подключён, редактор остаётся native.",
+      "roles": [
+        "Analyze / Re-analyze",
+        "Analysis progress / Cancel / Error",
+        "Bypass / Reset",
+        "Snap to semitone",
+        "Pitch shift value",
+        "Waveform note silhouettes",
+        "Pitch curve",
+        "Single-note selection / drag",
+        "Horizontal and vertical zoom",
+        "Horizontal and vertical scroll",
+        "Transport playhead",
+        "Follow playback",
+        "Attach / Detach"
       ]
     }
   ]

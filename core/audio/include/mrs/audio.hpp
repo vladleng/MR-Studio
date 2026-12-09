@@ -38,12 +38,22 @@ struct MixerMeters {
     std::array<StereoPeak,max_mixer_tracks> tracks{};
     StereoPeak master{};
 };
+// Immutable worker-prepared replacement PCM. Frame coordinates belong to
+// the original source. Shared region objects can survive multiple edit states.
+struct PcmRegion {
+    Sample first{};
+    std::vector<float> samples;
+};
 struct WavFile {
     std::filesystem::path path;
     std::uint32_t sample_rate{}, channels{}, bits{}, format{};
     std::uint64_t data_offset{};
     Sample frame_count{};
     std::shared_ptr<const void> lifetime; // optional backing-file owner, retired outside callbacks
+    // Optional virtual PCM: path always names the unmodified backing WAV.
+    // Sorted, disjoint, immutable replacements are applied only by read()
+    // on worker/control threads, never by the real-time callback.
+    std::vector<std::shared_ptr<const PcmRegion>> replacements{};
     // Worker/control only: bounded block decode, independent file handle.
     void read(Sample first, std::span<float> interleaved) const;
 };

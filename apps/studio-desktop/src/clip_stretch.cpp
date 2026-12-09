@@ -22,7 +22,10 @@ bool pitch_processed(const Clip& c) {
 }
 std::string pitch_key(const Clip& c, std::uint32_t channels) {
     if (!c.pitch) return {};
-    return "mr-pitch:" + PitchNetProcessor::render_cache_key(*c.pitch, channels);
+    // Equal content can live in independent source files. A virtual PCM
+    // overlay must retain the actual source backing this clip, not another
+    // file which happens to have the same digest.
+    return "mr-pitch:" + PitchNetProcessor::render_cache_key(*c.pitch, channels) + "|" + c.source;
 }
 #endif
 }
@@ -211,6 +214,109 @@ bool Application::stretch_ready(bool check_source, const Id* track) {
     return true;
 }
 
+bool Application::pitch_export_ready() {
+    require_ai_owner();
+    require_not_playing();
+#if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
+    const auto state=services_.projects->state();
+    const auto ready=[&]{
+        bool has_pitch=false;
+        for(const auto& clip:state.project->clips){
+            if(clip.midi||!pitch_processed(clip))continue;
+            has_pitch=true;
+            const auto source=asset(clip.source);
+            const auto entry=stretch_cache_.find(pitch_key(clip,source->channels));
+            if(entry==stretch_cache_.end()||!entry->second->source_current())return false;
+        }
+        return !has_pitch||!stretch_publication_failed_;
+    };
+    if(ready())return true;
+    poll_stretch();
+    if(ready())return true;
+    if(stretch_checked_revision_==state.revision&&!stretch_status_.busy)
+        throw std::runtime_error(stretch_status_.message.empty()?
+            "MR Pitch export preparation failed":stretch_status_.message);
+    return false;
+#else
+    return true;
+#endif
+}
+void Application::await_pitch_export() {
+    // Synchronous API callers use the same worker as the editor. The GUI
+    // waits asynchronously in its existing modal progress timer instead.
+    // No application event loop or unrelated command processing is pumped.
+    const auto deadline=std::chrono::steady_clock::now()+std::chrono::minutes(5);
+    while(!pitch_export_ready()){
+        if(std::chrono::steady_clock::now()>=deadline)
+            throw std::runtime_error("MR Pitch preparation timed out before export");
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+}
+
+bool Application::relocate_pitch_sources(
+    const std::map<std::string,std::filesystem::path>& old_paths) {
+#if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
+    const auto project=services_.projects->state().project;
+    std::set<std::string> moved;
+    for(const auto& [source,old]:old_paths)
+        if(std::filesystem::absolute(source_file(source)).lexically_normal()!=old)
+            moved.insert(source);
+    if(moved.empty())return false;
+    // A worker captured the old source path. Never accept its result after
+    // Save As, even if the ProjectStore revision itself did not change.
+    if(pitch_job_){
+        pitch_job_->stop.request_stop();
+        retired_pitch_.push_back(std::move(pitch_job_));
+    }
+    std::set<std::string> active;
+    bool missing=false;
+    for(const auto& clip:project->clips){
+        if(clip.midi||!pitch_processed(clip))continue;
+        const auto key=pitch_key(clip,asset(clip.source)->channels);
+        if(!active.insert(key).second)continue;
+        auto at=stretch_cache_.find(key);
+        if(at==stretch_cache_.end()){missing=true;continue;}
+        if(!moved.contains(clip.source))continue;
+        try{
+            const auto prior=at->second;
+            if(!prior->data->file)throw std::runtime_error("Missing regional PCM backing");
+            auto input=audio::open_wav(pitch_source_file(clip.id),0);
+            const auto fp=audio::fingerprint_stretch_source(input);
+            if(!input.file||fp.digest!=clip.pitch->analysis.source_sha256||
+                input.frames()!=prior->data->frames()||input.channels!=prior->data->channels||
+                input.sample_rate!=prior->data->sample_rate)
+                throw std::runtime_error("Relocated MR Pitch source identity mismatch");
+            auto original=std::make_shared<const audio::AudioData>(std::move(input));
+            auto overlay=std::make_shared<audio::AudioData>(*original);
+            auto file=std::make_shared<audio::WavFile>(*original->file);
+            file->replacements=prior->data->file->replacements;
+            overlay->file=std::move(file);
+            overlay->validate();
+            at->second=std::make_shared<const audio::StretchCache>(audio::StretchCache{
+                std::move(original),std::move(overlay),prior->waveform,prior->bytes,fp.time,fp.bytes});
+        }catch(const std::exception&){
+            // The archive is already safely saved. Fail closed rather than
+            // using a stale backing path; normal preparation can retry later.
+            stretch_cache_.erase(at);stretch_cache_used_.erase(key);missing=true;
+        }
+    }
+    // Warm Undo entries may reference the previous media directory. Retire
+    // them on relocation; active ready regions above share the same PCM.
+    std::erase_if(stretch_cache_,[&](const auto& entry){
+        return entry.first.starts_with("mr-pitch:")&&!active.contains(entry.first);
+    });
+    std::erase_if(stretch_cache_used_,[&](const auto& entry){
+        return entry.first.starts_with("mr-pitch:")&&!stretch_cache_.contains(entry.first);
+    });
+    if(missing)stretch_publication_failed_=true;
+    stretch_checked_revision_=~std::uint64_t{};
+    return true;
+#else
+    (void)old_paths;
+    return false;
+#endif
+}
+
 void Application::poll_stretch() {
     std::erase_if(retired_stretch_, [](auto& job) {
         if (job->result.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return false;
@@ -390,27 +496,37 @@ void Application::poll_stretch() {
                                 input.file = std::move(file);
                             }
                             auto source = std::make_shared<const audio::AudioData>(std::move(input));
-                            if (make_pitch_analysis_key(request.source_path, request.clip.pitch->analysis.recipe, token)
-                                != request.clip.pitch->analysis)
-                                throw std::runtime_error("PitchNet source changed; re-analyze the clip");
                             auto analysis = analysisCache->find(request.clip.pitch->analysis);
+                            const bool needsAnalysis = !analysis;
+                            const bool needsRender = request.render && !entries.contains(request.render_key);
+                            // With cached analysis and a pending render, prepare_cache validates
+                            // the same full file-content key before synthesis and again before
+                            // publication. Do not hash the entire file a redundant time here.
+                            // Keep explicit validation when no render will perform it.
+                            if ((needsAnalysis || !needsRender) &&
+                                make_pitch_analysis_key(request.source_path, request.clip.pitch->analysis.recipe, token)
+                                    != request.clip.pitch->analysis)
+                                throw std::runtime_error("PitchNet source changed; re-analyze the clip");
+                            const float analysisFraction = needsAnalysis ? (needsRender ? 0.65f : 1.0f) : 0.0f;
                             if (!analysis) {
                                 analysis = analysisCache->publish(processor->analyze(
                                     source, request.clip.pitch->analysis, token,
                                     [&, i](float value) {
                                         const auto part = std::clamp(value, 0.0f, 1.0f);
-                                        progress->store((static_cast<float>(i) + part * 0.65f) /
+                                        progress->store((static_cast<float>(i) + part * analysisFraction) /
                                                         static_cast<float>(requests.size()));
                                     }));
                                 if (!analysis)
                                     throw std::runtime_error("MR Pitch project session closed before analysis publication");
                             }
-                            if (request.render && !entries.contains(request.render_key)) {
+                            if (needsRender) {
                                 auto entry = processor->prepare_cache(
                                     source, *request.clip.pitch, *analysis, cacheRoot, token,
                                     [&, i](float value) {
                                         const auto part = std::clamp(value, 0.0f, 1.0f);
-                                        progress->store((static_cast<float>(i) + 0.65f + part * 0.35f) /
+                                        // A cached analysis consumes no artificial 65% of progress.
+                                        progress->store((static_cast<float>(i) + analysisFraction +
+                                                        part * (1.0f - analysisFraction)) /
                                                         static_cast<float>(requests.size()));
                                     });
                                 if (!entry) throw std::runtime_error("PitchNet did not produce the requested PCM cache");

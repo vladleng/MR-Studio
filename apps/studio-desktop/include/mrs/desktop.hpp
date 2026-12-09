@@ -377,6 +377,9 @@ public:
     void set_clip_stretch(const Id&,stretch::Parameters,bool reset=false,StretchAnchor anchor=StretchAnchor::start);
     struct StretchStatus {bool busy{};float progress{};std::string message;std::uint64_t revision{};};
     StretchStatus stretch_status() const;
+    // Studio export readiness, control owner only. Nonblocking: advances
+    // existing preparation/publication without pumping UI events.
+    bool pitch_export_ready();
     // 0 = Auto; independent of real-time audio processing workers.
     void set_stretch_workers(unsigned workers);
     static unsigned stretch_worker_limit(unsigned requested,unsigned hardware) noexcept;
@@ -717,6 +720,10 @@ private:
     void poll_stretch();
     void stop_stretch();
     bool stretch_ready(bool check_source=false,const Id* track=nullptr);
+    void await_pitch_export();
+    // Control-owner Save As: rebind immutable pitch regions to the relocated
+    // original media; never synthesize or generate audio inside Save.
+    bool relocate_pitch_sources(const std::map<std::string,std::filesystem::path>&);
     std::shared_ptr<const audio::AudioData> clip_audio(const Clip&,std::shared_ptr<const audio::AudioData>);
     // Runtime source aliases preserve ProjectStore Undo while archives use Media/... paths.
     std::map<std::string,std::filesystem::path> owned_media_;

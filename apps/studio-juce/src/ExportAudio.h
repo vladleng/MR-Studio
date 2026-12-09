@@ -185,7 +185,9 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
     Clock::time_point started{};
     juce::File output;
     int format{1};
-    bool busy{},finished{};
+    bool busy{},finished{},waitingForPitch{};
+    std::shared_ptr<const mrs::Project> waitingProject;
+    std::uint64_t waitingRevision{};
     static juce::String timeText(double seconds){
         if(!std::isfinite(seconds)||seconds<0)return "--:--";
         const auto s=static_cast<juce::int64>(std::min(seconds,359999.));
@@ -280,6 +282,17 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
                 validateAssignment(*assignment,ids);
             }
             if(owner.app.recording()||owner.app.engine()->state().playback==mrs::PlaybackState::playing)throw std::runtime_error("Stop playback or recording before export");
+            if(!owner.app.pitch_export_ready()){
+                const auto snapshot=owner.app.services().projects->state();
+                waitingProject=snapshot.project;waitingRevision=snapshot.revision;
+                waitingForPitch=true;busy=true;finished=false;enableSettings(false);
+                reveal.setVisible(false);cancel.setEnabled(true);cancel.setButtonText("Cancel Export");
+                started=Clock::now();barValue=0.;
+                operation.setText("Preparing MR Pitch...",juce::dontSendNotification);
+                detail.setText("Waiting for the latest note corrections.",juce::dontSendNotification);
+                metrics.setText({},juce::dontSendNotification);
+                startTimerHz(10);return;
+            }
             const bool updating=updateMode();
             const auto targetItemId=selectedUpdateId();
             const auto previewDigest=assignment?showPreview->digest:updateDigest;
@@ -420,7 +433,30 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
             updateRange();detail.setText(reason,juce::dontSendNotification);
         }
     }
+    void finishPitchWait(){
+        stopTimer();waitingForPitch=false;waitingProject.reset();busy=false;
+        cancel.setEnabled(true);cancel.setButtonText("Close");enableSettings(true);
+    }
     void timerCallback()override{
+        if(waitingForPitch){
+            try{
+                const auto snapshot=owner.app.services().projects->state();
+                if(snapshot.project!=waitingProject||snapshot.revision!=waitingRevision)
+                    throw std::runtime_error("Project changed while preparing export. Start export again.");
+                if(Clock::now()-started>=std::chrono::minutes(5))
+                    throw std::runtime_error("MR Pitch preparation timed out before export");
+                if(owner.app.pitch_export_ready()){
+                    finishPitchWait();begin();return;
+                }
+                const auto status=owner.app.stretch_status();
+                barValue=std::clamp(static_cast<double>(status.progress),0.,.95);
+                bar.repaint();
+                return;
+            }catch(const std::exception& e){
+                finishPitchWait();operation.setText("Export failed",juce::dontSendNotification);
+                detail.setText(juce::String::fromUTF8(e.what()),juce::dontSendNotification);return;
+            }
+        }
         if(!busy||!work.valid())return;
         const auto elapsed=std::chrono::duration<double>(Clock::now()-started).count();
         const auto total=progress->total.load(),processed=progress->processed.load();
@@ -631,6 +667,13 @@ public:
     }
     bool keyPressed(const juce::KeyPress& key)override{if(key.getKeyCode()==juce::KeyPress::escapeKey){requestClose();return true;}return false;}
     void requestClose(){
+        if(waitingForPitch){
+            // Cancel this export request, not the editor's independent PCM
+            // preparation. No file or offline plan has been opened yet.
+            finishPitchWait();barValue=0.;bar.repaint();
+            operation.setText("Export cancelled",juce::dontSendNotification);
+            detail.setText("No output created.",juce::dontSendNotification);return;
+        }
         if(busy){if(progress)progress->stop.request_stop();cancel.setEnabled(false);return;}
         if(auto* window=findParentComponentOfClass<juce::DocumentWindow>()){window->exitModalState(0);window->setVisible(false);}
     }

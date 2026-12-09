@@ -1,11 +1,18 @@
 #include "PianoRoll.h"
+#include "MusicalGrid.h"
 #include "MusicalEdit.h"
 #include "ControllerEditor.h"
 #include "WaveformView.h"
 #include "ChordTrack.h"
 #include "MarkerTrack.h"
 #include <sstream>
+#include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <future>
+#include <map>
+#include <stop_token>
+#include <vector>
 #include <mrs/vst3.hpp>
 namespace ui {
 class MidiClipPanel final : public juce::Component {
@@ -1476,17 +1483,776 @@ void pianoRoll214Smoke(){
 }
 class AudioClipPanel final : public juce::Component, private juce::Timer {
 public:
-    AudioClipPanel(Desktop& d,mrs::Id clip):owner(d),id(std::move(clip)),wave(*this){setLookAndFeel(&owner.theme);setName("Audio editor");setComponentID("audio-clip-editor");for(auto* c:std::array<juce::Component*,6>{&wave,&attach,&start,&end,&apply,&hint})addAndMakeVisible(c);start.setTitle("Clip start (seconds)");start.setComponentID("audio-trim-start");end.setComponentID("audio-trim-end");end.setTitle("Clip end (seconds)");apply.setTitle("Apply audio trim");attach.setComponentID("editor-attach");apply.setComponentID("audio-trim-apply");attach.onClick=[this]{juce::Component::SafePointer<AudioClipPanel> safe(this);juce::MessageManager::callAsync([safe]{if(safe)safe->owner.attachClipEditor(safe,safe->id,!static_cast<bool>(safe->getProperties()["mrs-attached"]));});};apply.onClick=[this]{owner.run([&]{const auto p=owner.project();const auto parse=[](const juce::TextEditor& f){std::istringstream in(f.getText().toStdString());in.imbue(std::locale::classic());double n{};if(!(in>>n)||!std::isfinite(n)||n<0||n>static_cast<double>(mrs::max_sample)/192000)throw std::runtime_error("Enter valid trim seconds");in>>std::ws;if(!in.eof())throw std::runtime_error("Unexpected trim characters");return n;};owner.app.trim_clip(id,static_cast<mrs::Sample>(std::llround(parse(start)*p->sample_rate)),static_cast<mrs::Sample>(std::llround(parse(end)*p->sample_rate)));reload();});};setSize(1000,600);reload();startTimer(150);}
+    AudioClipPanel(Desktop& d,mrs::Id clip):owner(d),id(std::move(clip)),wave(*this){setLookAndFeel(&owner.theme);setName("Audio editor");setComponentID("audio-clip-editor");
+#if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
+        for(auto* c:std::array<juce::Component*,7>{&wave,&attach,&pitch,&start,&end,&apply,&hint})addAndMakeVisible(c);
+#else
+        for(auto* c:std::array<juce::Component*,6>{&wave,&attach,&start,&end,&apply,&hint})addAndMakeVisible(c);
+#endif
+#if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
+        pitch.setTitle("Open native MR Pitch editor");pitch.setComponentID("pitch-editor-open");
+        pitch.onClick=[this]{owner.run([this]{owner.openPitchEditor(id);});};
+#endif
+        start.setTitle("Clip start (seconds)");start.setComponentID("audio-trim-start");end.setComponentID("audio-trim-end");end.setTitle("Clip end (seconds)");apply.setTitle("Apply audio trim");attach.setComponentID("editor-attach");apply.setComponentID("audio-trim-apply");attach.onClick=[this]{juce::Component::SafePointer<AudioClipPanel> safe(this);juce::MessageManager::callAsync([safe]{if(safe)safe->owner.attachClipEditor(safe,safe->id,!static_cast<bool>(safe->getProperties()["mrs-attached"]));});};apply.onClick=[this]{owner.run([&]{const auto p=owner.project();const auto parse=[](const juce::TextEditor& f){std::istringstream in(f.getText().toStdString());in.imbue(std::locale::classic());double n{};if(!(in>>n)||!std::isfinite(n)||n<0||n>static_cast<double>(mrs::max_sample)/192000)throw std::runtime_error("Enter valid trim seconds");in>>std::ws;if(!in.eof())throw std::runtime_error("Unexpected trim characters");return n;};owner.app.trim_clip(id,static_cast<mrs::Sample>(std::llround(parse(start)*p->sample_rate)),static_cast<mrs::Sample>(std::llround(parse(end)*p->sample_rate)));reload();});};setSize(1000,600);reload();startTimer(150);}
     bool keyPressed(const juce::KeyPress& key) override{return owner.workspaceShortcut(key);}
     ~AudioClipPanel() override{setLookAndFeel(nullptr);}
-    void resized() override{attach.setBounds(getWidth()-130,8,114,26);attach.setButtonText(static_cast<bool>(getProperties()["mrs-attached"])?"Detach":"Attach");wave.setBounds(16,44,getWidth()-32,getHeight()-132);start.setBounds(16,getHeight()-76,150,26);end.setBounds(174,getHeight()-76,150,26);apply.setBounds(332,getHeight()-76,160,26);hint.setBounds(16,getHeight()-40,getWidth()-32,28);}
-    void paint(juce::Graphics& g) override{g.fillAll(juce::Colour(background));g.setColour(juce::Colours::white);g.drawText("Audio editor - "+juce::String::fromUTF8(clip.name.c_str()),16,8,getWidth()-160,26,juce::Justification::left);}
+    void resized() override{attach.setBounds(getWidth()-122,8,106,26);
+#if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
+        pitch.setBounds(getWidth()-236,8,106,26);pitch.setVisible(!owner.standaloneLive);
+#endif
+        attach.setButtonText(static_cast<bool>(getProperties()["mrs-attached"])?"Detach":"Attach");wave.setBounds(16,44,getWidth()-32,getHeight()-132);start.setBounds(16,getHeight()-76,150,26);end.setBounds(174,getHeight()-76,150,26);apply.setBounds(332,getHeight()-76,160,26);hint.setBounds(16,getHeight()-40,getWidth()-32,28);}
+    void paint(juce::Graphics& g) override{g.fillAll(juce::Colour(background));g.setColour(juce::Colour(primaryText));g.drawText("Audio editor - "+juce::String::fromUTF8(clip.name.c_str()),16,8,getWidth()-250,26,juce::Justification::left);}
 private:
     struct Wave final:juce::Component {AudioClipPanel& owner;explicit Wave(AudioClipPanel& p):owner(p){}void paint(juce::Graphics& g) override{g.fillAll(juce::Colour(surface));if(const auto* waveform=owner.owner.app.waveform(owner.clip.source)){g.setColour(juce::Colours::skyblue);drawWaveform(g,*waveform,getLocalBounds().toFloat(),static_cast<double>(owner.clip.source_offset),static_cast<double>(owner.clip.length)/juce::jmax(1,getWidth()));}else{g.setColour(juce::Colours::lightgrey);g.drawText("Waveform unavailable",getLocalBounds(),juce::Justification::centred);}}};
-    Desktop& owner;mrs::Id id;mrs::Clip clip;Wave wave;juce::TextButton attach{"Attach"},apply{"Apply trim"};juce::TextEditor start,end;juce::Label hint;
+    Desktop& owner;mrs::Id id;mrs::Clip clip;Wave wave;juce::TextButton attach{"Attach"},apply{"Apply trim"};
+#if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
+    juce::TextButton pitch{"MR Pitch"};
+#endif
+    juce::TextEditor start,end;juce::Label hint;
     void reload(){const auto p=owner.project();const auto it=std::find_if(p->clips.begin(),p->clips.end(),[&](const auto& c){return c.id==id;});if(it==p->clips.end()||it->midi){setEnabled(false);return;}clip=*it;start.setText(juce::String(static_cast<double>(clip.start)/p->sample_rate,6));end.setText(juce::String(static_cast<double>(clip.start+clip.length)/p->sample_rate,6));hint.setText("Start / end in project seconds. Apply trim: one Undo. Ctrl+Z/Y in main window.",juce::dontSendNotification);wave.repaint();}
     void timerCallback() override{const auto p=owner.project();const auto it=std::find_if(p->clips.begin(),p->clips.end(),[&](const auto& c){return c.id==id;});if(it==p->clips.end()){setEnabled(false);return;}if(it->start!=clip.start||it->length!=clip.length||it->source_offset!=clip.source_offset)reload();wave.repaint();}
 };
+#if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
+class PitchClipPanel final : public juce::Component, private juce::Timer {
+    friend void pitchEditorSmoke();
+    static constexpr int rulerHeight=32,railWidth=62;
+    static kit::ParameterSpec pitchShiftSpec(){
+        return {"pitch-shift","Shift (st)",kit::Unit::none,-24.0,24.0,0.0,0.01,kit::Mapping::linear,2,false};
+    }
+    class Canvas final : public juce::Component {
+        PitchClipPanel& panel;
+        PlayheadLine playhead;
+        juce::Rectangle<float> playheadBounds() const {
+            const auto project=panel.owner.project();
+            if(!project||panel.clip.length<=0)return {};
+            const mrs::Timeline timeline(project->time,project->sample_rate);
+            const auto first=timeline.to_ticks(panel.clip.start);
+            const auto last=timeline.to_ticks(panel.clip.start+panel.clip.length);
+            const auto tick=static_cast<mrs::Tick>(std::llround(panel.owner.visualTick()));
+            if(tick<first||tick>=last)return {};
+            const float x=static_cast<float>(railWidth)+static_cast<float>(tick-first)/static_cast<float>(mrs::ppq)*panel.beatWidth;
+            const auto view=panel.viewport.getViewArea();
+            const int top=view.getY()+rulerHeight;
+            if(x<static_cast<float>(view.getX()+railWidth)||x>=static_cast<float>(view.getRight()))return {};
+            return {x,static_cast<float>(top),1.f,static_cast<float>(juce::jmax(0,view.getBottom()-top))};
+        }
+        static juce::String noteName(int midi){
+            static constexpr const char* names[]{"C","C#","D","D#","E","F","F#","G","G#","A","A#","B"};
+            midi=juce::jlimit(0,127,midi);
+            return juce::String(names[midi%12])+juce::String(midi/12-1);
+        }
+        mrs::Tick startTick() const {
+            const auto project=panel.owner.project();
+            return mrs::Timeline(project->time,project->sample_rate).to_ticks(panel.clip.start);
+        }
+        mrs::Tick endTick() const {
+            const auto project=panel.owner.project();
+            return mrs::Timeline(project->time,project->sample_rate).to_ticks(panel.clip.start+panel.clip.length);
+        }
+        float xForSource(double sourceSample) const {
+            const auto project=panel.owner.project();
+            const mrs::Timeline map(project->time,project->sample_rate);
+            const auto first=map.to_ticks(panel.clip.start);
+            const auto sample=static_cast<mrs::Sample>(std::llround(
+                static_cast<double>(panel.clip.start)+sourceSample-static_cast<double>(panel.clip.source_offset)));
+            const auto tick=map.to_ticks(sample);
+            return static_cast<float>(railWidth)+static_cast<float>(tick-first)/static_cast<float>(mrs::ppq)*panel.beatWidth;
+        }
+        double sourceForX(float x) const {
+            const auto project=panel.owner.project();
+            const mrs::Timeline map(project->time,project->sample_rate);
+            const auto first=map.to_ticks(panel.clip.start);
+            const auto tick=first+static_cast<mrs::Tick>(std::llround(
+                static_cast<double>(x-railWidth)/panel.beatWidth*static_cast<double>(mrs::ppq)));
+            const auto sample=map.to_samples(tick);
+            return static_cast<double>(panel.clip.source_offset)+(static_cast<double>(sample)-panel.clip.start);
+        }
+        float yForPitch(double pitch) const {
+            return static_cast<float>(rulerHeight)+(static_cast<float>(panel.pitchMax)-static_cast<float>(pitch)+.5f)*panel.rowHeight;
+        }
+        void drawGrid(juce::Graphics& g,const juce::Rectangle<int>& visible) {
+            g.setColour(juce::Colour(surface));
+            g.fillRect(railWidth,rulerHeight,getWidth()-railWidth,getHeight()-rulerHeight);
+            for(int pitch=panel.pitchMin;pitch<=panel.pitchMax;++pitch){
+                const float y=yForPitch(pitch)-panel.rowHeight*.5f;
+                const bool octave=pitch%12==0;
+                const int pc=pitch%12;
+                if(pc==1||pc==3||pc==6||pc==8||pc==10){
+                    g.setColour(juce::Colour(background).withAlpha(.35f));
+                    g.fillRect(static_cast<float>(railWidth),y,static_cast<float>(getWidth()-railWidth),panel.rowHeight);
+                }
+                g.setColour(juce::Colour(outline).withAlpha(octave?.85f:.38f));
+                g.drawHorizontalLine(static_cast<int>(std::lround(y)),static_cast<float>(railWidth),static_cast<float>(getWidth()));
+            }
+            const auto project=panel.owner.project();
+            const auto first=startTick(),last=endTick();
+            const auto visibleFirst=first+static_cast<mrs::Tick>(std::floor(
+                std::max(0,visible.getX()-railWidth)/panel.beatWidth*static_cast<double>(mrs::ppq)));
+            const auto visibleLast=first+static_cast<mrs::Tick>(std::ceil(
+                std::max(0,visible.getRight()-railWidth)/panel.beatWidth*static_cast<double>(mrs::ppq)));
+            visitDisplayGrid(project->time,std::max(first,visibleFirst),std::min(last,visibleLast),mrs::ppq/4,
+                [&](mrs::Tick tick,const mrs::MusicalPosition& position){
+                    const float x=static_cast<float>(railWidth)+static_cast<float>(tick-first)/static_cast<float>(mrs::ppq)*panel.beatWidth;
+                    const bool bar=position.beat==1&&position.tick==0;
+                    const bool beat=position.tick==0;
+                    g.setColour(juce::Colour(outline).withAlpha(bar?.95f:beat?.58f:.22f));
+                    g.drawVerticalLine(static_cast<int>(std::lround(x)),static_cast<float>(rulerHeight),static_cast<float>(getHeight()));
+                });
+        }
+        // Like PitchNet's independent keys and ruler, keep both axes in the
+        // visible viewport while the note canvas scrolls underneath them.
+        void drawAxes(juce::Graphics& g) {
+            const auto view=panel.viewport.getViewArea();
+            if(view.getWidth()<=railWidth||view.getHeight()<=rulerHeight)return;
+            const int left=view.getX(),top=view.getY();
+            const int keyRight=left+railWidth,rulerBottom=top+rulerHeight;
+            const juce::Rectangle<int> keys(left,rulerBottom,railWidth,view.getHeight()-rulerHeight);
+            const juce::Rectangle<int> ruler(keyRight,top,view.getWidth()-railWidth,rulerHeight);
+            {
+                juce::Graphics::ScopedSaveState save(g);
+                g.reduceClipRegion(keys);
+                g.setColour(juce::Colour(ui::panel));g.fillRect(keys);
+                g.setFont(panel.owner.theme.font(11));
+                for(int pitch=panel.pitchMin;pitch<=panel.pitchMax;++pitch){
+                    const float y=yForPitch(pitch)-panel.rowHeight*.5f;
+                    if(y+panel.rowHeight<=static_cast<float>(rulerBottom)||y>=static_cast<float>(view.getBottom()))continue;
+                    const int pc=pitch%12;
+                    const bool dark=pc==1||pc==3||pc==6||pc==8||pc==10;
+                    g.setColour(juce::Colour(dark?background:surface));
+                    g.fillRect(static_cast<float>(left),y,static_cast<float>(railWidth-1),panel.rowHeight);
+                    g.setColour(juce::Colour(outline));
+                    g.drawHorizontalLine(static_cast<int>(std::lround(y)),static_cast<float>(left),static_cast<float>(keyRight));
+                    g.setColour(juce::Colour(pitch%12==0?primaryText:secondaryText));
+                    g.drawText(noteName(pitch),left+3,static_cast<int>(std::lround(y)),railWidth-9,
+                               static_cast<int>(panel.rowHeight),juce::Justification::centredRight);
+                }
+            }
+            {
+                juce::Graphics::ScopedSaveState save(g);
+                g.reduceClipRegion(ruler);
+                g.setColour(juce::Colour(ui::panel));g.fillRect(ruler);
+                g.setFont(panel.owner.theme.font(11));
+                const auto project=panel.owner.project();
+                const auto first=startTick(),last=endTick();
+                const auto visibleFirst=first+static_cast<mrs::Tick>(std::floor(
+                    std::max(0,keyRight-railWidth)/panel.beatWidth*static_cast<double>(mrs::ppq)));
+                const auto visibleLast=first+static_cast<mrs::Tick>(std::ceil(
+                    std::max(0,view.getRight()-railWidth)/panel.beatWidth*static_cast<double>(mrs::ppq)));
+                visitDisplayGrid(project->time,std::max(first,visibleFirst),std::min(last,visibleLast),mrs::ppq/4,
+                    [&](mrs::Tick tick,const mrs::MusicalPosition& position){
+                        if(position.tick!=0)return;
+                        const float x=static_cast<float>(railWidth)+static_cast<float>(tick-first)/static_cast<float>(mrs::ppq)*panel.beatWidth;
+                        const bool bar=position.beat==1;
+                        g.setColour(juce::Colour(outline).withAlpha(bar?1.f:.65f));
+                        g.drawVerticalLine(static_cast<int>(std::lround(x)),static_cast<float>(rulerBottom-(bar?10:5)),static_cast<float>(rulerBottom));
+                        g.setColour(juce::Colour(primaryText).withAlpha(bar?1.f:.65f));
+                        g.drawText(juce::String(position.bar)+"."+juce::String(position.beat),
+                            static_cast<int>(x+3),top+1,static_cast<int>(panel.beatWidth)-4,rulerHeight-9,juce::Justification::centredLeft);
+                    });
+            }
+            g.setColour(juce::Colour(ui::panel));g.fillRect(left,top,railWidth,rulerHeight);
+            g.setFont(panel.owner.theme.font(10));g.setColour(juce::Colour(primaryText));
+            g.drawText("BAR / BEAT",left+3,top,railWidth-6,rulerHeight,juce::Justification::centred);
+            g.setColour(juce::Colour(outline));
+            g.drawVerticalLine(keyRight-1,static_cast<float>(top),static_cast<float>(view.getBottom()));
+            g.drawHorizontalLine(rulerBottom-1,static_cast<float>(left),static_cast<float>(view.getRight()));
+        }
+        void drawNoteEnvelope(juce::Graphics& g,const mrs::pitch::AnalysisNote& note,std::size_t index,
+                              const mrs::audio::Waveform& wave,const juce::Rectangle<int>& visible) {
+            const auto first=std::max(note.begin,panel.clip.source_offset);
+            const auto last=std::min(note.end,panel.clip.source_offset+panel.clip.length);
+            if(last<=first)return;
+            const auto pitch=note.midi_pitch+panel.shiftFor(note)+
+                (panel.dragging&&panel.selectedNote==static_cast<int>(index)?panel.dragDelta:0.0);
+            if(pitch<panel.pitchMin-.5||pitch>panel.pitchMax+.5)return;
+            const int left=static_cast<int>(std::floor(xForSource(static_cast<double>(first))));
+            const int right=static_cast<int>(std::ceil(xForSource(static_cast<double>(last))));
+            const int x0=std::max(left,visible.getX()),x1=std::min(right,visible.getRight());
+            if(x1<=x0)return;
+            const float centre=yForPitch(pitch);
+            if(centre+panel.rowHeight*1.5f<static_cast<float>(visible.getY())||
+               centre-panel.rowHeight*1.5f>static_cast<float>(visible.getBottom()))return;
+            std::vector<juce::Point<float>> upper,lower;
+            upper.reserve(static_cast<std::size_t>(x1-x0+1));lower.reserve(upper.capacity());
+            for(int x=x0;x<=x1;++x){
+                const double sample=std::clamp(sourceForX(static_cast<float>(x)),static_cast<double>(first),static_cast<double>(last-1));
+                const double span=std::max(1.0,sourceForX(static_cast<float>(x+1))-sample);
+                float amplitude{};
+                for(std::uint32_t channel=0;channel<wave.channels();++channel){
+                    const auto peak=wave.display(sample,std::min(static_cast<double>(last),sample+span),channel);
+                    amplitude=std::max(amplitude,std::max(std::abs(peak.minimum),std::abs(peak.maximum)));
+                }
+                // PitchNet uses a three-row waveform height. Keep the existing
+                // cached-extrema data source; do not decode PCM in paint.
+                const float half=std::max(1.f,panel.rowHeight*1.5f*std::clamp(amplitude,0.f,1.f));
+                upper.emplace_back(static_cast<float>(x),centre-half);
+                lower.emplace_back(static_cast<float>(x),centre+half);
+            }
+            if(upper.empty())return;
+            juce::Path silhouette;silhouette.startNewSubPath(upper.front());
+            for(std::size_t i=1;i<upper.size();++i)silhouette.lineTo(upper[i]);
+            for(auto i=lower.size();i-- >0;)silhouette.lineTo(lower[i]);
+            silhouette.closeSubPath();
+            const bool selected=panel.selectedNote==static_cast<int>(index);
+            const auto fill=selected?juce::Colour(accent):juce::Colour(0xff6d91ad);
+            g.setColour(fill.withAlpha(selected?.86f:.72f));g.fillPath(silhouette);
+            g.setColour((selected?juce::Colour(0xffb7dcff):juce::Colour(0xffa8bac9)).withAlpha(.95f));
+            g.strokePath(silhouette,juce::PathStrokeType(selected?1.4f:.8f));
+        }
+        void drawPitchCurve(juce::Graphics& g,const juce::Rectangle<int>& visible) {
+            if(!panel.analysis)return;
+            const double visibleFirst=sourceForX(static_cast<float>(visible.getX()));
+            const double visibleLast=sourceForX(static_cast<float>(visible.getRight()));
+            const auto project=panel.owner.project();
+            const mrs::Timeline map(project->time,project->sample_rate);
+            const auto clipFirstTick=map.to_ticks(panel.clip.start);
+            const auto xForSample=[&](double sourceSample){
+                const auto sample=static_cast<mrs::Sample>(std::llround(
+                    static_cast<double>(panel.clip.start)+sourceSample-static_cast<double>(panel.clip.source_offset)));
+                const auto tick=map.to_ticks(sample);
+                return static_cast<float>(railWidth)+static_cast<float>(tick-clipFirstTick)/
+                    static_cast<float>(mrs::ppq)*panel.beatWidth;
+            };
+            const auto& frames=panel.analysis->frames;
+            const auto& notes=panel.analysis->notes;
+            const auto first=std::lower_bound(frames.begin(),frames.end(),visibleFirst-1.0,
+                [](const auto& frame,double sample){return static_cast<double>(frame.source_sample)<sample;});
+            const auto last=std::upper_bound(first,frames.end(),visibleLast+1.0,
+                [](double sample,const auto& frame){return sample<static_cast<double>(frame.source_sample);});
+            std::size_t noteIndex=static_cast<std::size_t>(std::lower_bound(notes.begin(),notes.end(),
+                static_cast<mrs::Sample>(std::max(0.0,visibleFirst)),
+                [](const auto& note,mrs::Sample sample){return note.end<=sample;})-notes.begin());
+            std::size_t cachedNote=notes.size();double cachedShift{};
+            juce::Path curve;bool open=false;
+            for(auto at=first;at!=last;++at){
+                const auto& frame=*at;
+                const auto sample=static_cast<double>(frame.source_sample);
+                if(sample<panel.clip.source_offset||sample>=panel.clip.source_offset+panel.clip.length||
+                   frame.hz<=0.f||frame.confidence<=0.f||!std::isfinite(frame.confidence)){
+                    open=false;continue;
+                }
+                while(noteIndex<notes.size()&&notes[noteIndex].end<=frame.source_sample)++noteIndex;
+                double shift{};
+                if(noteIndex<notes.size()&&notes[noteIndex].begin<=frame.source_sample&&frame.source_sample<notes[noteIndex].end){
+                    if(cachedNote!=noteIndex){cachedNote=noteIndex;cachedShift=panel.shiftFor(notes[noteIndex]);}
+                    shift=cachedShift+(panel.dragging&&panel.selectedNote==static_cast<int>(noteIndex)?panel.dragDelta:0.0);
+                }else cachedNote=notes.size();
+                const double midi=69.0+12.0*std::log2(static_cast<double>(frame.hz)/440.0)+shift;
+                if(!std::isfinite(midi)||midi<panel.pitchMin||midi>panel.pitchMax){open=false;continue;}
+                const auto point=juce::Point<float>{xForSample(sample),yForPitch(midi)};
+                if(!open){curve.startNewSubPath(point);open=true;}else curve.lineTo(point);
+            }
+            g.setColour(juce::Colour(0xffffd17c));
+            g.strokePath(curve,juce::PathStrokeType(1.6f));
+        }
+    public:
+        explicit Canvas(PitchClipPanel& p):panel(p),playhead([this]{return playheadBounds();}){
+            setName("MR Pitch note canvas");setComponentID("mr-pitch-canvas");
+            addAndMakeVisible(playhead);
+        }
+        void resized() override {playhead.update();}
+        void refreshPlayhead(){playhead.update();}
+        void paint(juce::Graphics& g) override {
+            g.fillAll(juce::Colour(background));
+            const auto visible=g.getClipBounds();
+            drawGrid(g,visible);
+            if(panel.analysis){
+                if(const auto* wave=panel.owner.app.waveform(panel.clip.source)){
+                    const auto& notes=panel.analysis->notes;
+                    const auto visibleFirst=std::max(static_cast<double>(panel.clip.source_offset),sourceForX(static_cast<float>(visible.getX())));
+                    const auto visibleLast=std::min(static_cast<double>(panel.clip.source_offset+panel.clip.length),sourceForX(static_cast<float>(visible.getRight())));
+                    const auto firstSample=static_cast<mrs::Sample>(std::max(0.0,std::floor(visibleFirst)));
+                    const auto lastSample=static_cast<mrs::Sample>(std::max(0.0,std::ceil(visibleLast)));
+                    auto first=std::lower_bound(notes.begin(),notes.end(),firstSample,
+                        [](const auto& note,mrs::Sample sample){return note.end<=sample;});
+                    const auto last=std::upper_bound(first,notes.end(),lastSample,
+                        [](mrs::Sample sample,const auto& note){return sample<note.begin;});
+                    auto index=static_cast<std::size_t>(std::distance(notes.begin(),first));
+                    for(auto at=first;at!=last;++at,++index)drawNoteEnvelope(g,*at,index,*wave,visible);
+                }else{
+                    g.setFont(panel.owner.theme.font(12));g.setColour(juce::Colour(secondaryText));
+                    g.drawText("Preparing source waveform...",railWidth+16,rulerHeight+16,getWidth()-railWidth-32,28,juce::Justification::centred);
+                }
+                drawPitchCurve(g,visible);
+            }else{
+                g.setFont(panel.owner.theme.font(12));g.setColour(juce::Colour(secondaryText));
+                g.drawText("Run PitchNet analysis to display notes and pitch curve",railWidth+16,rulerHeight+16,getWidth()-railWidth-32,28,juce::Justification::centred);
+            }
+            drawAxes(g);
+        }
+        void mouseDown(const juce::MouseEvent& e) override {
+            if(!e.mods.isLeftButtonDown())return;
+            const auto view=panel.viewport.getViewArea();
+            panel.seekingRuler=e.x>=view.getX()+railWidth&&e.x<view.getRight()&&
+                e.y>=view.getY()&&e.y<view.getY()+rulerHeight;
+            if(panel.seekingRuler){panel.seekRuler(e.position.x);return;}
+            panel.beginGesture(e.position);
+        }
+        void mouseDrag(const juce::MouseEvent& e) override {
+            if(panel.seekingRuler){
+                if(e.mods.isLeftButtonDown())panel.seekRuler(e.position.x);
+                return;
+            }
+            panel.dragGesture(e.position.y,e.mods.isShiftDown());
+        }
+        void mouseUp(const juce::MouseEvent&) override {
+            if(panel.seekingRuler){panel.seekingRuler=false;return;}
+            panel.endGesture();
+        }
+        void mouseWheelMove(const juce::MouseEvent& e,const juce::MouseWheelDetails& wheel) override {
+            const float factor=wheel.deltaY>0.f?1.12f:.89f;
+            if(e.mods.isCtrlDown()){panel.zoomHorizontal(factor);return;}
+            if(e.mods.isAltDown()){panel.zoomVertical(factor);return;}
+            const int delta=static_cast<int>(std::lround(wheel.deltaY*80.f));
+            if(e.mods.isShiftDown())panel.viewport.setViewPosition(
+                std::max(0,panel.viewport.getViewPositionX()-delta),panel.viewport.getViewPositionY());
+            else panel.viewport.setViewPosition(panel.viewport.getViewPositionX(),
+                std::max(0,panel.viewport.getViewPositionY()-delta));
+        }
+    };
+
+    Desktop& owner;
+    mrs::Id id;
+    mrs::Clip clip;
+    Canvas canvas;
+    class PitchViewport final : public juce::Viewport {
+    public:
+        std::function<void()> changed;
+        void visibleAreaChanged(const juce::Rectangle<int>&) override {if(changed)changed();}
+    };
+    PitchViewport viewport;
+    kit::MRButton analyze{"Analyze"},bypass{"Bypass"},reset{"Reset"},attach{"Detach"},zoomOut{"-"},zoomIn{"+"},follow{"Follow"},snap{"Snap"},cancel{"Cancel"};
+    kit::MRValueField pitchShift{pitchShiftSpec()};
+    juce::Label selectedLabel,statusLabel;
+    double progressValue{};
+    juce::ProgressBar progress{progressValue};
+    struct AnalysisLookup {
+        std::stop_source stop;
+        mrs::PitchAnalysisKey key;
+        std::future<std::shared_ptr<const mrs::pitch::Analysis>> result;
+    };
+    std::shared_ptr<const mrs::pitch::Analysis> analysis;
+    std::optional<mrs::PitchAnalysisKey> analysisKey;
+    std::shared_ptr<AnalysisLookup> analysisLookup;
+    std::vector<std::shared_ptr<AnalysisLookup>> retiredAnalysisLookups;
+    std::uint64_t statusRevision{~std::uint64_t{}},uiStatusRevision{~std::uint64_t{}};
+    bool waveformWasReady{};
+    int selectedNote{-1};
+    int pitchMin{36},pitchMax{84};
+    float beatWidth{72.f},rowHeight{20.f};
+    std::map<mrs::Sample,double> editShifts;
+    bool dragging{},seekingRuler{};
+    float dragStartY{};
+    double dragStartShift{},dragDelta{};
+
+    void rebuildEditShiftCache(){
+        editShifts.clear();
+        if(clip.pitch)for(const auto& edit:clip.pitch->edits)editShifts[edit.begin]=edit.semitones;
+    }
+    double shiftFor(const mrs::pitch::AnalysisNote& note) const {
+        const auto found=editShifts.find(note.begin);
+        return found==editShifts.end()?0.0:found->second;
+    }
+    void fitPitchRangeToAnalysis(){
+        if(!analysis)return;
+        double low=127.0,high=0.0;bool found=false;
+        for(const auto& note:analysis->notes){
+            const auto pitch=note.midi_pitch+shiftFor(note);
+            if(!std::isfinite(pitch))continue;
+            low=std::min(low,pitch);high=std::max(high,pitch);found=true;
+        }
+        for(const auto& frame:analysis->frames)if(frame.hz>0.f&&std::isfinite(frame.hz)&&
+            frame.confidence>0.f&&std::isfinite(frame.confidence)){
+            const auto pitch=69.0+12.0*std::log2(static_cast<double>(frame.hz)/440.0);
+            if(!std::isfinite(pitch))continue;
+            low=std::min(low,pitch);high=std::max(high,pitch);found=true;
+        }
+        if(!found)return;
+        int nextMin=juce::jlimit(0,127,static_cast<int>(std::floor(low))-5);
+        int nextMax=juce::jlimit(0,127,static_cast<int>(std::ceil(high))+5);
+        if(nextMax-nextMin<24){
+            const int centre=(nextMin+nextMax)/2;
+            nextMin=std::max(0,centre-12);nextMax=std::min(127,nextMin+24);
+            nextMin=std::max(0,nextMax-24);
+        }
+        pitchMin=nextMin;pitchMax=nextMax;
+    }
+    double selectedShift() const {
+        if(!analysis||selectedNote<0||selectedNote>=static_cast<int>(analysis->notes.size()))return 0.0;
+        return shiftFor(analysis->notes[static_cast<std::size_t>(selectedNote)]);
+    }
+    void updateSelectedControls(){
+        const bool valid=analysis&&selectedNote>=0&&selectedNote<static_cast<int>(analysis->notes.size())&&clip.pitch.has_value();
+        bypass.setToggleState(clip.pitch&&clip.pitch->bypass,juce::dontSendNotification);
+        bypass.setEnabled(clip.pitch.has_value()&&static_cast<bool>(analysis));
+        reset.setEnabled(clip.pitch.has_value()&&(!clip.pitch->edits.empty()||clip.pitch->bypass));
+        pitchShift.setEnabled(valid);
+        if(valid){
+            const auto& note=analysis->notes[static_cast<std::size_t>(selectedNote)];
+            pitchShift.setValue(selectedShift());
+            const auto midi=static_cast<int>(std::lround(note.midi_pitch+selectedShift()));
+            selectedLabel.setText("Note "+juce::String(midi)+" | "+juce::String(selectedShift(),2)+" st",juce::dontSendNotification);
+        }else{
+            pitchShift.setValue(0.0);
+            selectedLabel.setText("No note selected",juce::dontSendNotification);
+        }
+    }
+    void commitShift(double value){
+        if(!analysis||!clip.pitch||selectedNote<0||selectedNote>=static_cast<int>(analysis->notes.size()))return;
+        owner.run([this,value]{
+            auto next=*clip.pitch;
+            const auto& note=analysis->notes[static_cast<std::size_t>(selectedNote)];
+            const auto found=std::find_if(next.edits.begin(),next.edits.end(),
+                [&](const auto& edit){return edit.begin==note.begin&&edit.end==note.end;});
+            if(std::abs(value)<1.0e-6){if(found!=next.edits.end())next.edits.erase(found);}
+            else if(found!=next.edits.end())found->semitones=value;
+            else next.edits.push_back({note.begin,note.end,note.midi_pitch,value});
+            std::sort(next.edits.begin(),next.edits.end(),[](const auto& a,const auto& b){return a.begin<b.begin;});
+            owner.app.set_pitch_instance(id,std::move(next));
+        });
+        reloadClip();updateSelectedControls();canvas.repaint();
+    }
+    void seekRuler(float x){
+        const auto project=owner.project();
+        const auto view=viewport.getViewArea();
+        if(!project||clip.length<=0||view.getWidth()<=railWidth)return;
+        const mrs::Timeline timeline(project->time,project->sample_rate);
+        const auto first=timeline.to_ticks(clip.start);
+        const auto last=timeline.to_ticks(clip.start+clip.length);
+        const auto visibleX=std::clamp(x,static_cast<float>(view.getX()+railWidth),
+            static_cast<float>(view.getRight()-1));
+        const auto raw=first+static_cast<mrs::Tick>(std::llround(
+            static_cast<double>(visibleX-railWidth)/beatWidth*static_cast<double>(mrs::ppq)));
+        const auto tick=std::clamp(raw,first,std::max(first,last-1));
+        owner.run([&]{owner.app.seek(timeline.to_samples(tick));});
+        canvas.refreshPlayhead();
+    }
+    void beginGesture(juce::Point<float> point){
+        dragging=false;dragDelta=0;
+        const auto view=viewport.getViewArea();
+        if(!analysis||!clip.pitch||point.x<static_cast<float>(view.getX()+railWidth)||point.y<static_cast<float>(view.getY()+rulerHeight)){selectedNote=-1;updateSelectedControls();canvas.repaint();return;}
+        const auto sample=sourceAt(point.x);
+        const auto sourceSample=static_cast<mrs::Sample>(std::max(0.0,std::floor(sample)));
+        const auto pitch=static_cast<double>(pitchMax)+.5-((point.y-rulerHeight)/rowHeight);
+        selectedNote=-1;
+        const auto& notes=analysis->notes;
+        auto at=std::upper_bound(notes.begin(),notes.end(),sourceSample,
+            [](mrs::Sample value,const auto& note){return value<note.begin;});
+        if(at!=notes.begin()){
+            --at;
+            if(sourceSample>=at->begin&&sourceSample<at->end&&
+               std::abs(pitch-(at->midi_pitch+shiftFor(*at)))<=.8)
+                selectedNote=static_cast<int>(std::distance(notes.begin(),at));
+        }
+        updateSelectedControls();
+        if(selectedNote>=0){
+            dragging=true;dragStartY=point.y;dragStartShift=selectedShift();canvas.repaint();
+        }
+    }
+    double sourceAt(float x) const {
+        const auto project=owner.project();
+        const mrs::Timeline timeline(project->time,project->sample_rate);
+        const auto first=timeline.to_ticks(clip.start);
+        const auto tick=first+static_cast<mrs::Tick>(std::llround(
+            static_cast<double>(x-railWidth)/beatWidth*static_cast<double>(mrs::ppq)));
+        const auto sample=timeline.to_samples(tick);
+        return static_cast<double>(clip.source_offset)+(static_cast<double>(sample)-clip.start);
+    }
+    void dragGesture(float y,bool fine){
+        if(!dragging)return;
+        const double raw=static_cast<double>(dragStartY-y)/static_cast<double>(rowHeight);
+        dragDelta=fine?raw*.1:(owner.view.pitchSnapToSemitone?std::round(raw):raw);
+        canvas.repaint();updateSelectedControls();
+    }
+    void endGesture(){
+        if(!dragging)return;
+        dragging=false;
+        const auto next=dragStartShift+dragDelta;
+        dragDelta=0;
+        if(std::abs(next-dragStartShift)>1.0e-6)commitShift(next);
+        else{updateSelectedControls();canvas.repaint();}
+    }
+    void zoomHorizontal(float factor){beatWidth=juce::jlimit(36.f,240.f,beatWidth*factor);layoutCanvas();}
+    void zoomVertical(float factor){rowHeight=juce::jlimit(12.f,36.f,rowHeight*factor);layoutCanvas();}
+    void followPlayheadIfNeeded(){
+        if(seekingRuler||!owner.view.midiFollowPlayhead||clip.length<=0)return;
+        const auto project=owner.project();
+        const mrs::Timeline timeline(project->time,project->sample_rate);
+        const auto first=timeline.to_ticks(clip.start);
+        const auto last=timeline.to_ticks(clip.start+clip.length);
+        const auto tick=static_cast<mrs::Tick>(std::llround(owner.visualTick()));
+        if(tick<first||tick>=last||viewport.getWidth()<=0)return;
+        const int x=railWidth+static_cast<int>(std::lround(static_cast<double>(tick-first)/mrs::ppq*beatWidth));
+        const int left=viewport.getViewPositionX(),right=left+viewport.getWidth();
+        if(x<left+32||x>right-32)
+            viewport.setViewPosition(std::max(0,x-viewport.getWidth()/2),viewport.getViewPositionY());
+    }
+    void layoutCanvas(){
+        const auto project=owner.project();
+        const mrs::Timeline timeline(project->time,project->sample_rate);
+        const auto first=timeline.to_ticks(clip.start),last=timeline.to_ticks(clip.start+clip.length);
+        const auto beats=std::max<double>(1.0,static_cast<double>(last-first)/mrs::ppq);
+        const auto width=static_cast<int>(std::ceil(railWidth+beats*beatWidth+32.0));
+        const auto height=rulerHeight+static_cast<int>(std::ceil((pitchMax-pitchMin+1)*rowHeight));
+        canvas.setSize(std::max(width,viewport.getWidth()),std::max(height,viewport.getHeight()));
+        canvas.repaint();
+    }
+    void reloadClip(){
+        const auto project=owner.project();
+        const auto found=std::find_if(project->clips.begin(),project->clips.end(),[&](const auto& value){return value.id==id;});
+        if(found==project->clips.end()||found->midi){setEnabled(false);statusLabel.setText("Audio clip is no longer available",juce::dontSendNotification);return;}
+        const auto oldSource=clip.source;
+        const auto oldKey=analysisKey;
+        const auto oldPitch=clip.pitch;
+        const bool geometry=clip.start!=found->start||clip.length!=found->length||clip.source_offset!=found->source_offset;
+        const bool sourceRangeChanged=clip.length!=found->length||clip.source_offset!=found->source_offset;
+        const bool sourceChanged=oldSource!=found->source;
+        const bool pitchChanged=oldPitch!=found->pitch;
+        const bool stretchChanged=clip.stretch!=found->stretch;
+        clip=*found;
+        const auto nextKey=clip.pitch?std::optional<mrs::PitchAnalysisKey>{clip.pitch->analysis}:std::nullopt;
+        if(sourceChanged||nextKey!=oldKey){
+            analysis.reset();analysisKey=nextKey;selectedNote=-1;statusRevision=~std::uint64_t{};
+            if(analysisLookup){analysisLookup->stop.request_stop();retiredAnalysisLookups.push_back(std::move(analysisLookup));}
+            updateSelectedControls();canvas.repaint();
+        }
+        if(pitchChanged||sourceChanged||nextKey!=oldKey)rebuildEditShiftCache();
+        if(sourceRangeChanged){dragging=false;dragDelta=0;selectedNote=-1;updateSelectedControls();canvas.repaint();}
+        setEnabled(true);
+        analyze.setEnabled(!clip.stretch);
+        if(pitchChanged||sourceChanged||nextKey!=oldKey||stretchChanged){
+            if(clip.stretch)statusLabel.setText("Reset native Time Stretch before enabling MR Pitch",juce::dontSendNotification);
+            else if(!clip.pitch)statusLabel.setText("Run MR Pitch analysis",juce::dontSendNotification);
+            else if(!analysis)statusLabel.setText("Verifying source identity...",juce::dontSendNotification);
+        }
+        if(pitchChanged){
+            if(clip.pitch){bypass.setToggleState(clip.pitch->bypass,juce::dontSendNotification);analyze.setButtonText("Re-analyze");}
+            else{bypass.setToggleState(false,juce::dontSendNotification);analyze.setButtonText("Analyze");analysis.reset();analysisKey.reset();}
+            bypass.setEnabled(clip.pitch.has_value());
+            reset.setEnabled(clip.pitch.has_value()&&(!clip.pitch->edits.empty()||clip.pitch->bypass));
+            updateSelectedControls();fitPitchRangeToAnalysis();layoutCanvas();canvas.repaint();
+        }
+        if(geometry)layoutCanvas();
+    }
+    void pollAnalysisLookups(){
+        std::erase_if(retiredAnalysisLookups,[](auto& job){
+            if(job->result.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return false;
+            try{(void)job->result.get();}catch(const std::exception&){}
+            return true;
+        });
+        if(!analysisLookup||analysisLookup->result.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
+        auto job=std::move(analysisLookup);
+        std::shared_ptr<const mrs::pitch::Analysis> verified;
+        try{verified=job->result.get();}catch(const std::exception&){}
+        if(clip.pitch&&clip.pitch->analysis==job->key&&verified)
+            analysis=std::move(verified);
+        else analysis.reset();
+        if(analysis){
+            selectedNote=-1;updateSelectedControls();fitPitchRangeToAnalysis();layoutCanvas();
+            statusLabel.setText("Analysis ready | "+juce::String(static_cast<int>(analysis->notes.size()))+" notes",juce::dontSendNotification);
+        }else{
+            statusLabel.setText("Analysis unavailable or source changed | Analyze again",juce::dontSendNotification);
+        }
+        canvas.repaint();
+    }
+    void refreshAnalysis(const mrs::desktop::Application::StretchStatus& state){
+        if(!clip.pitch||analysis||analysisLookup)return;
+        if(statusRevision==state.revision&&analysisKey&&*analysisKey==clip.pitch->analysis)return;
+        statusRevision=state.revision;
+        try{
+            const auto session=owner.app.pitch_session();
+            const auto instance=*clip.pitch;
+            const auto path=owner.app.pitch_source_file(id);
+            auto job=std::make_shared<AnalysisLookup>();job->key=instance.analysis;
+            const auto stop=job->stop;
+            job->result=std::async(std::launch::async,[session,instance,path,stop]{
+                return mrs::desktop::find_current_pitch_analysis(session,instance,path,stop.get_token());
+            });
+            analysisLookup=std::move(job);
+            statusLabel.setText("Verifying source identity...",juce::dontSendNotification);
+        }catch(const std::exception&){
+            statusLabel.setText("Source WAV unavailable | Analyze again",juce::dontSendNotification);
+        }
+    }
+public:
+    explicit PitchClipPanel(Desktop& d,mrs::Id clipId)
+        :owner(d),id(std::move(clipId)),canvas(*this){
+        setLookAndFeel(&owner.theme);setName("MR Pitch");setComponentID("mr-pitch-editor");setWantsKeyboardFocus(true);
+        getProperties().set("mrs-pitch-editor",true);
+        viewport.setComponentID("mr-pitch-viewport");addAndMakeVisible(viewport);viewport.setViewedComponent(&canvas,false);viewport.setScrollBarsShown(true,true);
+        viewport.changed=[this]{canvas.repaint();canvas.refreshPlayhead();};
+        analyze.setComponentID("mr-pitch-analyze");bypass.setComponentID("mr-pitch-bypass");reset.setComponentID("mr-pitch-reset");
+        attach.setComponentID("mr-pitch-attach");zoomOut.setComponentID("mr-pitch-zoom-out");zoomIn.setComponentID("mr-pitch-zoom-in");
+        follow.setComponentID("mr-pitch-follow");snap.setComponentID("mr-pitch-snap");cancel.setComponentID("mr-pitch-cancel");
+        pitchShift.setComponentID("mr-pitch-shift");selectedLabel.setComponentID("mr-pitch-selection");
+        statusLabel.setComponentID("mr-pitch-status");progress.setComponentID("mr-pitch-progress");
+        for(auto* c:std::array<juce::Component*,11>{&analyze,&bypass,&reset,&attach,&zoomOut,&zoomIn,&follow,&snap,&cancel,&pitchShift,&selectedLabel})addAndMakeVisible(c);
+        addAndMakeVisible(statusLabel);addAndMakeVisible(progress);
+        configureStudioProgressBar(progress);
+        pitchShift.onCommit=[this](double value){commitShift(value);};
+        follow.setClickingTogglesState(true);follow.setToggleState(owner.view.midiFollowPlayhead,juce::dontSendNotification);
+        follow.setTooltip("Follow playback with the playhead");follow.onClick=[this]{owner.view.midiFollowPlayhead=follow.getToggleState();owner.saveSettings();};
+        snap.setClickingTogglesState(true);snap.setToggleState(owner.view.pitchSnapToSemitone,juce::dontSendNotification);
+        snap.setTooltip("Snap note drags to semitones; hold Shift for fine adjustment");
+        snap.onClick=[this]{owner.view.pitchSnapToSemitone=snap.getToggleState();owner.saveSettings();};
+        analyze.onClick=[this]{owner.run([this]{owner.app.prepare_pitch(id);});};
+        bypass.setClickingTogglesState(true);bypass.onClick=[this]{if(!clip.pitch)return;owner.run([this]{auto next=*clip.pitch;next.bypass=bypass.getToggleState();owner.app.set_pitch_instance(id,std::move(next));});reloadClip();updateSelectedControls();};
+        reset.onClick=[this]{if(!clip.pitch)return;owner.run([this]{auto next=*clip.pitch;next.edits.clear();next.bypass=false;owner.app.set_pitch_instance(id,std::move(next));});reloadClip();updateSelectedControls();};
+        attach.onClick=[this]{juce::Component::SafePointer<PitchClipPanel> safe(this);juce::MessageManager::callAsync([safe]{if(safe){const bool next=!static_cast<bool>(safe->getProperties()["mrs-attached"]);safe->owner.attachClipEditor(safe,safe->id,next);safe->attach.setButtonText(next?"Detach":"Attach");}});};
+        zoomOut.setTooltip("Zoom out both axes; Ctrl+wheel: horizontal, Alt+wheel: vertical");
+        zoomIn.setTooltip("Zoom in both axes; Ctrl+wheel: horizontal, Alt+wheel: vertical");
+        zoomOut.onClick=[this]{zoomHorizontal(.8f);zoomVertical(.9f);};
+        zoomIn.onClick=[this]{zoomHorizontal(1.25f);zoomVertical(1.1f);};
+        cancel.setTooltip("Cancel current project Time / Pitch preparation");cancel.onClick=[this]{owner.run([this]{owner.app.cancel_stretch();});};
+        bypass.setEnabled(false);reset.setEnabled(false);pitchShift.setEnabled(false);
+        progress.setVisible(false);cancel.setVisible(false);
+        setSize(1100,700);reloadClip();layoutCanvas();startTimerHz(10);
+    }
+    ~PitchClipPanel() override {
+        if(analysisLookup)analysisLookup->stop.request_stop();
+        for(auto& job:retiredAnalysisLookups)job->stop.request_stop();
+        if(analysisLookup&&analysisLookup->result.valid())analysisLookup->result.wait();
+        for(auto& job:retiredAnalysisLookups)if(job->result.valid())job->result.wait();
+        viewport.changed={};viewport.setViewedComponent(nullptr,false);setLookAndFeel(nullptr);
+    }
+    bool keyPressed(const juce::KeyPress& key) override {
+        if(key==juce::KeyPress::escapeKey&&dragging){dragging=false;dragDelta=0;updateSelectedControls();canvas.repaint();return true;}
+        return owner.workspaceShortcut(key);
+    }
+    void resized() override {
+        const int y=8;int x=10;
+        analyze.setBounds(x,y,86,26);x+=92;bypass.setBounds(x,y,76,26);x+=82;reset.setBounds(x,y,72,26);x+=78;
+        attach.setBounds(x,y,82,26);x+=88;zoomOut.setBounds(x,y,34,26);x+=38;zoomIn.setBounds(x,y,34,26);x+=42;
+        follow.setBounds(x,y,58,26);x+=64;snap.setBounds(x,y,54,26);x+=60;pitchShift.setBounds(x,y,126,26);x+=132;
+        selectedLabel.setBounds(x,y,std::max(0,getWidth()-10-x),26);
+        statusLabel.setBounds(12,38,getWidth()-110,20);cancel.setBounds(getWidth()-88,37,76,22);
+        progress.setBounds(12,59,getWidth()-24,5);
+        viewport.setBounds(0,68,getWidth(),std::max(0,getHeight()-68));
+        layoutCanvas();
+        attach.setButtonText(static_cast<bool>(getProperties()["mrs-attached"])?"Detach":"Attach");
+    }
+    void paint(juce::Graphics& g) override {g.fillAll(juce::Colour(background));}
+private:
+    void timerCallback() override {
+        reloadClip();
+        const auto state=owner.app.stretch_status();
+        const bool pitchBusy=state.busy&&(state.message.find("Pitch")!=std::string::npos||state.message.find("pitch")!=std::string::npos);
+        progressValue=pitchBusy?std::clamp(static_cast<double>(state.progress),0.0,1.0):0.0;
+        progress.setVisible(pitchBusy);cancel.setVisible(pitchBusy);
+        analyze.setEnabled(!pitchBusy&&!clip.stretch);
+        if(state.revision!=uiStatusRevision){
+            uiStatusRevision=state.revision;
+            if(!state.busy&&(state.message.find("failed:")!=std::string::npos||
+                state.message.find("changed")!=std::string::npos||
+                state.message.find("unavailable")!=std::string::npos||
+                state.message.find("cancelled")!=std::string::npos))
+                statusLabel.setText(juce::String::fromUTF8(state.message.c_str()),juce::dontSendNotification);
+        }
+        pollAnalysisLookups();
+        if(clip.pitch)refreshAnalysis(state);
+        else if(clip.stretch)statusLabel.setText("Reset native Time Stretch before enabling MR Pitch",juce::dontSendNotification);
+        else if(pitchBusy)statusLabel.setText(juce::String::fromUTF8(state.message.c_str()),juce::dontSendNotification);
+        const bool waveformReady=owner.app.waveform(clip.source)!=nullptr;
+        if(waveformReady!=waveformWasReady){waveformWasReady=waveformReady;canvas.repaint();}
+        canvas.refreshPlayhead();followPlayheadIfNeeded();
+        progress.repaint();
+    }
+};
+void pitchEditorSmoke(){
+    const auto check=[](bool ok,const char* text){if(!ok)throw std::runtime_error(text);};
+    Desktop d(true);d.app.demo();d.refresh(true);
+    const auto project=d.project();
+    const auto clip=std::find_if(project->clips.begin(),project->clips.end(),
+        [](const auto& value){return !value.midi&&!value.pitch;});
+    check(clip!=project->clips.end(),"MR Pitch smoke audio clip");
+    PitchClipPanel editor(d,clip->id);editor.setSize(720,420);editor.resized();
+    const auto child=[&](const juce::String& id)->juce::Component*{
+        for(int i=0;i<editor.getNumChildComponents();++i)
+            if(auto* value=editor.getChildComponent(i);value&&value->getComponentID()==id)return value;
+        return nullptr;
+    };
+    auto* analyze=dynamic_cast<juce::Button*>(child("mr-pitch-analyze"));
+    auto* bypass=dynamic_cast<juce::Button*>(child("mr-pitch-bypass"));
+    auto* reset=dynamic_cast<juce::Button*>(child("mr-pitch-reset"));
+    auto* snap=dynamic_cast<juce::Button*>(child("mr-pitch-snap"));
+    auto* follow=dynamic_cast<juce::Button*>(child("mr-pitch-follow"));
+    auto* zoomIn=dynamic_cast<juce::Button*>(child("mr-pitch-zoom-in"));
+    auto* viewport=dynamic_cast<juce::Viewport*>(child("mr-pitch-viewport"));
+    auto* status=dynamic_cast<juce::Label*>(child("mr-pitch-status"));
+    check(analyze&&bypass&&reset&&snap&&follow&&zoomIn&&viewport&&status,"MR Pitch toolbar roles");
+    check(analyze->isEnabled()==!clip->stretch.has_value()&&!bypass->isEnabled()&&!reset->isEnabled(),
+        "MR Pitch controls reflect native Time Stretch exclusion and unanalyzed state");
+    check(status->getText().contains(clip->stretch?"Time Stretch":"analysis"),"MR Pitch analysis/exclusion state is visible");
+    auto* canvas=viewport->getViewedComponent();
+    check(canvas&&viewport->getWidth()>0&&viewport->getHeight()>0&&canvas->getHeight()>viewport->getHeight(),
+        "MR Pitch viewport supports vertical scrolling");
+    // Use real pointer events and the common transport, including the sticky
+    // ruler after vertical scrolling. A note-area gesture must not seek.
+    struct PitchRulerClock final:mrs::audio::IAudioDevice{
+        std::vector<mrs::audio::DeviceInfo> enumerate()override{return {{0,"MR Pitch ruler fixture",{}, {"L","R"},16,8192,128,1}};}
+        void control_panel(int)override{}
+        void open(const mrs::audio::DeviceConfig&,std::shared_ptr<mrs::audio::AudioEngine>)override{}
+        void start()override{}void stop()override{}void close()noexcept override{}
+        mrs::audio::DeviceStatus status()override{return {mrs::audio::DevicePhase::running,48000};}
+    };
+    d.app.connect(std::make_unique<PitchRulerClock>(),{0,48000,128,{}, {0,1}});
+    std::array<float,256> rulerAudio{};
+    const auto render=[&]{d.app.engine()->process(nullptr,rulerAudio.data(),128);};
+    const mrs::Timeline timeline(project->time,project->sample_rate);
+    const auto firstTick=timeline.to_ticks(clip->start);
+    const auto lastTick=timeline.to_ticks(clip->start+clip->length);
+    check(lastTick>firstTick+2,"MR Pitch ruler fixture clip duration");
+    viewport->setViewPosition(0,40);
+    const auto view=viewport->getViewArea();
+    check(view.getY()>0,"MR Pitch ruler fixture scroll");
+    const auto maxVisibleTick=firstTick+static_cast<mrs::Tick>(
+        (view.getWidth()-PitchClipPanel::railWidth-8)/editor.beatWidth*mrs::ppq);
+    const auto endTick=std::min(lastTick-1,maxVisibleTick);
+    check(endTick>firstTick+2,"MR Pitch ruler fixture visible timeline");
+    const auto tick1=firstTick+(endTick-firstTick)/3;
+    const auto tick2=firstTick+2*(endTick-firstTick)/3;
+    const auto xAt=[&](mrs::Tick tick){return static_cast<float>(PitchClipPanel::railWidth)+
+        static_cast<float>(tick-firstTick)/mrs::ppq*editor.beatWidth;};
+    const auto eventAt=[&](juce::Point<float> point){
+        return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),point,
+            juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier),1,0,0,0,0,canvas,canvas,
+            juce::Time::getCurrentTime(),point,juce::Time::getCurrentTime(),1,true);
+    };
+    const auto revision=d.app.services().projects->state().revision;
+    const auto down=eventAt({xAt(tick1),static_cast<float>(view.getY())+8.f});
+    canvas->mouseDown(down);render();
+    check(d.message.isEmpty()&&d.app.engine()->state().sample==timeline.to_samples(tick1),
+        "MR Pitch sticky ruler seeks global transport");
+    const auto drag=eventAt({xAt(tick2),static_cast<float>(view.getY())+40.f});
+    canvas->mouseDrag(drag);render();canvas->mouseUp(drag);
+    check(d.app.engine()->state().sample==timeline.to_samples(tick2),"MR Pitch ruler drag seeks transport");
+    const auto grid=eventAt({xAt(tick1),static_cast<float>(view.getY())+60.f});
+    canvas->mouseDown(grid);canvas->mouseDrag(grid);canvas->mouseUp(grid);render();
+    check(d.app.engine()->state().sample==timeline.to_samples(tick2),"MR Pitch grid does not seek transport");
+    check(d.app.services().projects->state().revision==revision,"MR Pitch ruler seek is not a project edit");
+    const auto oldHeight=canvas->getHeight();
+    zoomIn->onClick();
+    check(canvas->getHeight()>oldHeight,"MR Pitch vertical zoom updates canvas geometry");
+    const bool oldSnap=d.view.pitchSnapToSemitone;snap->setToggleState(!oldSnap,juce::dontSendNotification);snap->onClick();
+    check(d.view.pitchSnapToSemitone!=oldSnap,"MR Pitch semitone snap toggle is bound");snap->setToggleState(oldSnap,juce::dontSendNotification);snap->onClick();
+    const bool oldFollow=d.view.midiFollowPlayhead;follow->setToggleState(!oldFollow,juce::dontSendNotification);follow->onClick();
+    check(d.view.midiFollowPlayhead!=oldFollow,"MR Pitch follow-playback toggle is bound");follow->setToggleState(oldFollow,juce::dontSendNotification);follow->onClick();
+    d.setSize(1600,1000);d.view.editorAttached=true;
+    d.openPitchEditor(clip->id);
+    check(d.clipEditorOpen(),"MR Pitch opens through the existing clip-editor workspace");
+    auto* attached=d.dockedEditor.get();
+    check(attached&&static_cast<bool>(attached->getProperties()["mrs-pitch-editor"]),"MR Pitch uses existing editor dock");
+    d.resizeMixer(10000);
+    check(d.arrangeArea.getHeight()==0&&d.mixerDivider.getY()==d.arrangeArea.getY()&&d.dockedEditor.get()==attached,"MR Pitch divider reaches top of Arrange");
+    d.setSize(1600,800);
+    check(d.arrangeArea.getHeight()==0&&d.dockedEditor.get()==attached,"MR Pitch full Arrange height clamps after window resize");
+    d.resizeMixer(500);
+    check(d.arrangeArea.getHeight()>0&&d.dockedEditor.get()==attached,"MR Pitch divider restores Arrange without replacing editor");
+    d.toggleEditor();
+    check(!d.clipEditorOpen(),"MR Pitch closes through the existing clip-editor workspace");
+}
+#endif
+
 void Desktop::syncMidiEditorTools(){
     if(standaloneLive)return;
     if(auto* midiEditor=dynamic_cast<MidiClipPanel*>(dockedEditor.get()))midiEditor->syncToolbarPreferences();
@@ -1518,10 +2284,48 @@ void Desktop::openClipEditor(mrs::Id id,bool focusMidi){
     const auto focus=[&](juce::Component* content){if(focusMidi)if(auto* midiPanel=dynamic_cast<MidiClipPanel*>(content))midiPanel->focusClip();};
     const auto create=[&]()->juce::Component*{return clip->midi?static_cast<juce::Component*>(new MidiClipPanel(*this,id)):static_cast<juce::Component*>(new AudioClipPanel(*this,id));};
     const bool fullscreenEditor=std::any_of(windows.begin(),windows.end(),[](const auto& w){return w->isVisible()&&w->isFullScreen()&&!w->getProperties()["mrs-midi-id"].toString().isEmpty();});
-    if(view.editorAttached&&!fullscreenEditor){if(auto* midiPanel=dynamic_cast<MidiClipPanel*>(dockedEditor.get());midiPanel&&clip->midi)midiPanel->activate(id);else if(dockedClip!=id||!dockedEditor)dockedEditor.reset(create());dockedClip=id;dockedEditor->getProperties().set("mrs-attached",true);addAndMakeVisible(dockedEditor.get());setWorkspace(mrs::desktop::Workspace::edit);focus(dockedEditor.get());return;}
-    for(auto& w:windows)if(w->isVisible()&&!w->getProperties()["mrs-midi-id"].toString().isEmpty()){if(auto* midiPanel=dynamic_cast<MidiClipPanel*>(w->getContentComponent());midiPanel&&clip->midi)midiPanel->activate(id);else w->setContentOwned(create(),true);w->getProperties().set("mrs-midi-id",juce::String::fromUTF8(id.value.c_str()));w->setName(clip->midi?"Piano roll":"Audio editor");w->toFront(true);setWorkspace(mrs::desktop::Workspace::edit);focus(w->getContentComponent());return;}
+    if(view.editorAttached&&!fullscreenEditor){if(auto* midiPanel=dynamic_cast<MidiClipPanel*>(dockedEditor.get());midiPanel&&clip->midi)midiPanel->activate(id);else if(dockedClip!=id||!dockedEditor||static_cast<bool>(dockedEditor->getProperties()["mrs-pitch-editor"]))dockedEditor.reset(create());dockedClip=id;dockedEditor->getProperties().set("mrs-attached",true);addAndMakeVisible(dockedEditor.get());setWorkspace(mrs::desktop::Workspace::edit);focus(dockedEditor.get());return;}
+    for(auto& w:windows)if(w->isVisible()&&!w->getProperties()["mrs-midi-id"].toString().isEmpty()){if(auto* midiPanel=dynamic_cast<MidiClipPanel*>(w->getContentComponent());midiPanel&&clip->midi)midiPanel->activate(id);else w->setContentOwned(create(),true);w->getProperties().set("mrs-midi-id",juce::String::fromUTF8(id.value.c_str()));w->getProperties().set("mrs-pitch-editor",false);w->setName(clip->midi?"Piano roll":"Audio editor");w->toFront(true);setWorkspace(mrs::desktop::Workspace::edit);focus(w->getContentComponent());return;}
     auto window=std::make_unique<EditorWindow>(clip->midi?"Piano roll":"Audio editor",create());window->setResizable(true,false);window->setResizeLimits(720,550,1800,1400);window->getProperties().set("mrs-midi-clip",true);window->getProperties().set("mrs-midi-id",juce::String::fromUTF8(id.value.c_str()));window->setOwner(*this);window->onClose=[this]{setWorkspace(mrs::desktop::Workspace::arrange);};auto* content=window->getContentComponent();windows.push_back(std::move(window));setWorkspace(mrs::desktop::Workspace::edit);focus(content);
 }
+#if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
+void Desktop::openPitchEditor(mrs::Id id){
+    if(standaloneLive)throw std::runtime_error("MR Pitch is available in MR Studio, not standalone MR Live");
+    arrangement->chords->clearSelection();arrangement->markers->clearSelection();
+    const auto p=project();
+    const auto clip=std::find_if(p->clips.begin(),p->clips.end(),[&](const auto& c){return c.id==id;});
+    if(clip==p->clips.end()||clip->midi)throw std::runtime_error("Select an audio clip for MR Pitch");
+    selectedClip=id;selectedTrack=clip->track;
+    const auto create=[&]()->juce::Component*{return new PitchClipPanel(*this,id);};
+    const bool fullscreenEditor=std::any_of(windows.begin(),windows.end(),[](const auto& w){
+        return w->isVisible()&&w->isFullScreen()&&!w->getProperties()["mrs-midi-id"].toString().isEmpty();
+    });
+    if(view.editorAttached&&!fullscreenEditor){
+        if(dockedClip!=id||!dynamic_cast<PitchClipPanel*>(dockedEditor.get()))dockedEditor.reset(create());
+        dockedClip=id;dockedEditor->getProperties().set("mrs-attached",true);
+        addAndMakeVisible(dockedEditor.get());setWorkspace(mrs::desktop::Workspace::edit);dockedEditor->toFront(false);return;
+    }
+    for(auto& window:windows)if(window->isVisible()&&!window->getProperties()["mrs-midi-id"].toString().isEmpty()){
+        if(auto* existing=dynamic_cast<PitchClipPanel*>(window->getContentComponent());existing&&
+           window->getProperties()["mrs-midi-id"].toString()==juce::String::fromUTF8(id.value.c_str())){
+            window->toFront(true);setWorkspace(mrs::desktop::Workspace::edit);return;
+        }
+        window->setContentOwned(create(),true);
+        window->getProperties().set("mrs-midi-id",juce::String::fromUTF8(id.value.c_str()));
+        window->getProperties().set("mrs-pitch-editor",true);
+        window->setName("MR Pitch · "+juce::String::fromUTF8(clip->name.c_str()));
+        window->toFront(true);setWorkspace(mrs::desktop::Workspace::edit);return;
+    }
+    auto window=std::make_unique<EditorWindow>("MR Pitch · "+juce::String::fromUTF8(clip->name.c_str()),create());
+    window->setResizable(true,false);window->setResizeLimits(720,420,1800,1400);
+    window->getProperties().set("mrs-midi-clip",true);
+    window->getProperties().set("mrs-midi-id",juce::String::fromUTF8(id.value.c_str()));
+    window->getProperties().set("mrs-pitch-editor",true);
+    window->setOwner(*this);window->onClose=[this]{setWorkspace(mrs::desktop::Workspace::arrange);};
+    windows.push_back(std::move(window));setWorkspace(mrs::desktop::Workspace::edit);
+}
+#endif
+
 void Desktop::openSelectedEditor(){const auto p=project();if(!selectedClip){const auto head=app.engine()->state().sample;const mrs::Timeline time(p->time,p->sample_rate);for(const auto& c:p->clips)if((!selectedTrack||c.track==*selectedTrack)&&mrs::clip_start(c,time)<=head&&mrs::clip_end(c,time)>head){selectedClip=c.id;break;}}if(!selectedClip)throw std::runtime_error("Select an audio or MIDI clip, then press Edit");setWorkspace(mrs::desktop::Workspace::edit);openClipEditor(*selectedClip);}
 void Desktop::attachClipEditor(juce::Component* content,mrs::Id id,bool attach,bool persist){
     view.editorAttached=attach;if(persist)saveSettings();

@@ -477,6 +477,9 @@ public:
     void showProfiling();
     void openMidiClip(mrs::Id);
     void openClipEditor(mrs::Id,bool focusMidi=false);
+#if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
+    void openPitchEditor(mrs::Id);
+#endif
     void openSelectedEditor();
     void toggleEditor();
     bool clipEditorOpen() const;
@@ -655,6 +658,9 @@ private:
     friend void interface212Smoke();
     friend void channel213Smoke();
     friend void pianoRoll214Smoke();
+#if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
+    friend void pitchEditorSmoke();
+#endif
     void layoutShell();
     void refreshShell();
     void paintShell(juce::Graphics&);
@@ -1005,6 +1011,9 @@ void dawprojectPreviewSmoke(const juce::File& screenshot);
 void liveInterfaceSmoke(const juce::File&);
 void controllerScrollSmoke();
 void noteEditorLayoutSmoke();
+#if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
+void pitchEditorSmoke();
+#endif
 void midi4aSmoke(Desktop&,const juce::File&);
 void midi4bSmoke(Desktop&,const juce::File&);
 void pianoAuditionSmoke(const juce::File&);

@@ -2076,6 +2076,9 @@ void j3Smoke(Desktop& d){
     chordTrackSmoke();
     controllerScrollSmoke();
     noteEditorLayoutSmoke();
+#if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
+    pitchEditorSmoke();
+#endif
     trackRenameSmoke();
     mixerSendsSmoke();
     {
@@ -2175,7 +2178,14 @@ void j3Smoke(Desktop& d){
     juce::Component external;check(!d.shortcutAllowedFor(&external),"editor window blocks arrangement shortcuts");check(d.shortcutAllowedFor(&d.mixer.front()->gain),"mixer allows transport shortcuts");d.removeChildComponent(&text);
     check(!d.keyPressed(juce::KeyPress('R',juce::ModifierKeys::ctrlModifier,0))&&d.project()->tracks.size()==count,"unassigned modified shortcuts ignored");
     ViewSettings settings;settings.sidebar=false;settings.snap=true;settings.browserWidth=440;settings.trackHeight=320;settings.mixerHeight=440;settings.editorHeight=620;settings.pixelsPerSecond=1200;settings.inputs="1,2";settings.controllersOpen=false;settings.editorAttached=true;
-    auto decoded=ViewSettings::decode(settings.encode());check(!decoded.sidebar&&decoded.snap&&decoded.browserWidth==440&&decoded.trackHeight==320&&decoded.pixelsPerSecond==1200&&decoded.inputs=="1,2"&&!decoded.controllersOpen&&decoded.editorAttached,"view settings roundtrip");
+#if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
+    settings.pitchSnapToSemitone=true;
+#endif
+    auto decoded=ViewSettings::decode(settings.encode());check(!decoded.sidebar&&decoded.snap&&decoded.browserWidth==440&&decoded.trackHeight==320&&decoded.pixelsPerSecond==1200&&decoded.inputs=="1,2"&&!decoded.controllersOpen&&decoded.editorAttached
+#if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
+        &&decoded.pitchSnapToSemitone
+#endif
+        ,"view settings roundtrip including MR Pitch semitone snap");
     check(decoded.mixerHeight==440&&decoded.editorHeight==620,"independent editor/mixer height settings roundtrip");
     settings.mixerHeight=1800;check(ViewSettings::decode(settings.encode()).mixerHeight==1800,"tall-window mixer height survives settings reload");
     bool rejected=false;try{ViewSettings::decode("{broken}");}catch(...){rejected=true;}check(rejected,"malformed settings rejected");

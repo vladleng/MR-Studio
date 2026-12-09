@@ -215,6 +215,16 @@ std::vector<ScoredNote> upstream_refined_notes(
     return result;
 }
 
+struct Directory {
+    std::filesystem::path path = std::filesystem::temp_directory_path() /
+        ("mrs-pitchnet-test-" + mrs::new_id().value);
+    Directory() { std::filesystem::create_directory(path); }
+    ~Directory() {
+        std::error_code error;
+        std::filesystem::remove_all(path, error);
+    }
+};
+
 void game_real_voice(const std::filesystem::path& models,
                      const std::filesystem::path& wav,
                      const std::filesystem::path& csv,
@@ -230,7 +240,12 @@ void game_real_voice(const std::filesystem::path& models,
     mrs::PitchAnalysisKey key{fingerprint.digest,mrs::desktop::PitchNetProcessor::analysis_recipe(),
         source->sample_rate,source->frames()};
     mrs::desktop::PitchNetProcessor processor(models);
+    const auto analysisStart=std::chrono::steady_clock::now();
     const auto analysis=processor.analyze(source,key);
+    std::cout<<"PitchNet real-vocal analysis elapsed_ms="
+             <<std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-analysisStart).count()
+             <<" source_seconds="<<static_cast<double>(source->frames())/source->sample_rate
+             <<" logical_cores="<<std::thread::hardware_concurrency()<<"\n";
     std::vector<ScoredNote> predicted;
     for(const auto& note:analysis.notes) {
         const double begin=static_cast<double>(note.begin)/source->sample_rate;
@@ -324,6 +339,114 @@ void game_real_voice(const std::filesystem::path& models,
             "GAME failed to recover multiple reference notes with strict timing and pitch");
     std::cout<<"GAME absolute F1 is diagnostic; integration parity and real-note contracts PASS\n";
     std::cout<<"GAME real-vocal segmentation PASS\n";
+
+    // Exercise the new regional PSOLA on the licensed real-vocal fixture,
+    // not only the synthetic two-region test. Pick a sufficiently voiced
+    // note with known analysis, then check cold/warm consistency and cost.
+    const auto chosen=std::find_if(analysis.notes.begin(),analysis.notes.end(),[&](const auto& note){
+        if(note.end-note.begin<static_cast<mrs::Sample>(source->sample_rate/4))return false;
+        return std::count_if(analysis.frames.begin(),analysis.frames.end(),[&](const auto& frame){
+            return frame.source_sample>=note.begin&&frame.source_sample<note.end&&
+                frame.hz>0.0f&&frame.confidence>=0.5f;
+        })>=12;
+    });
+    require(chosen!=analysis.notes.end(),"Real-vocal fixture has no suitable voiced note");
+    mrs::PitchInstance edit{key,{{chosen->begin,chosen->end,chosen->midi_pitch,3.0}},false};
+    mrs::desktop::PitchRenderStats initial{}, updated{};
+    const auto firstStart=std::chrono::steady_clock::now();
+    const auto first=processor.prepare_cache(source,edit,analysis,{}, {}, {}, &initial);
+    const auto firstMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-firstStart).count();
+    require(first&&first->data->frames()==source->frames()&&
+        first->data->sample_rate==source->sample_rate&&first->data->channels==source->channels,
+        "Real-vocal pitch render changed PCM geometry");
+    edit.edits.front().semitones=-3.0;
+    const auto updateStart=std::chrono::steady_clock::now();
+    const auto changed=processor.prepare_cache(source,edit,analysis,{}, {}, {}, &updated);
+    const auto updateMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-updateStart).count();
+    mrs::desktop::PitchNetProcessor cold(models);
+    const auto referencePCM=cold.prepare_cache(source,edit,analysis);
+    require(changed&&referencePCM&&changed->data->samples.size()==source->samples.size()&&
+        changed->data->samples.size()==referencePCM->data->samples.size(),
+        "Real-vocal regional render returned incomplete PCM");
+    double editDifference{};
+    for(std::size_t i=0;i<changed->data->samples.size();++i){
+        const auto actual=changed->data->samples[i];
+        require(std::isfinite(actual)&&std::abs(actual-referencePCM->data->samples[i])<1.0e-5f,
+            "Real-vocal regional warm/cold PCM differs");
+        const auto frame=static_cast<mrs::Sample>(i/source->channels);
+        if(frame>=chosen->begin&&frame<chosen->end)
+            editDifference+=std::abs(static_cast<double>(actual)-first->data->samples[i]);
+    }
+    require(editDifference>0.01,"Real-vocal note change did not alter PCM");
+    require(initial.synthesized_frames>0&&updated.synthesized_frames>0&&
+        initial.synthesized_frames<source->frames()&&updated.synthesized_frames<source->frames(),
+        "Real-vocal single-note edit re-synthesized the complete source");
+    std::cout<<"PitchNet real-vocal regional PCM PASS: initial="<<firstMs<<"ms / "
+             <<initial.synthesized_frames<<" samples; update="<<updateMs<<"ms / "
+             <<updated.synthesized_frames<<" samples; source="<<source->frames()<<" samples\n";
+
+    // Match the saved-project worker: original WAV plus immutable regions,
+    // with no generated PCM files. Use the same decoded analysis fixture.
+    Directory project;
+    auto diskSource=std::make_shared<const mrs::audio::AudioData>(mrs::audio::open_wav(wav,0));
+    require(diskSource->file&&diskSource->frames()==source->frames()&&
+        diskSource->sample_rate==source->sample_rate&&diskSource->channels==source->channels,
+        "Real-vocal file-backed fixture geometry mismatch");
+    auto diskKey=key;
+    diskKey.source_sha256=mrs::audio::fingerprint_stretch_source(*diskSource).digest;
+    auto diskAnalysis=analysis;diskAnalysis.key=diskKey;
+    auto diskEdit=edit;diskEdit.analysis=diskKey;diskEdit.edits.front().semitones=3.0;
+    mrs::desktop::PitchNetProcessor diskProcessor(models);
+    mrs::desktop::PitchRenderStats diskInitial{},diskUpdate{};
+    const auto diskStart=std::chrono::steady_clock::now();
+    const auto diskFirst=diskProcessor.prepare_cache(diskSource,diskEdit,diskAnalysis,project.path,{}, {},&diskInitial);
+    const auto diskInitialMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-diskStart).count();
+    diskEdit.edits.front().semitones=-3.0;
+    const auto diskUpdateStart=std::chrono::steady_clock::now();
+    const auto diskChanged=diskProcessor.prepare_cache(diskSource,diskEdit,diskAnalysis,project.path,{}, {},&diskUpdate);
+    const auto diskUpdateMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-diskUpdateStart).count();
+    require(diskFirst&&diskChanged&&diskFirst->data->file&&diskChanged->data->file&&
+        diskFirst->data->file->path==wav&&diskChanged->data->file->path==wav&&
+        !diskFirst->data->file->replacements.empty()&&!diskChanged->data->file->replacements.empty()&&
+        diskFirst->data->file!=diskChanged->data->file,
+        "Saved-project pitch is not an immutable regional overlay of the original WAV");
+    require(diskUpdate.synthesized_frames>0&&diskUpdate.synthesized_frames<diskSource->frames()&&
+        diskInitial.wav_frames_written==0&&diskUpdate.wav_frames_written==0&&
+        diskUpdate.regional_waveform_update&&diskUpdate.fingerprint_checks>=2&&
+        std::filesystem::is_empty(project.path),
+        "Saved-project note edit wrote PCM or failed to update only dirty waveform regions");
+    const mrs::audio::Waveform coldWave(*diskChanged->data);
+    for(mrs::Sample begin=0;begin<diskSource->frames();begin+=2048){
+        const auto end=std::min(diskSource->frames(),begin+2048);
+        const auto fast=diskChanged->waveform.range(begin,end,0);
+        const auto full=coldWave.range(begin,end,0);
+        require(fast.minimum==full.minimum&&fast.maximum==full.maximum,
+            "Incremental waveform differs from cold waveform");
+    }
+    std::vector<float> diskPcm(changed->data->samples.size());
+    diskChanged->data->file->read(0,diskPcm);
+    require(diskPcm.size()==changed->data->samples.size(),"Saved-project PCM size mismatch");
+    for(std::size_t i=0;i<diskPcm.size();++i)
+        require(std::isfinite(diskPcm[i])&&std::abs(diskPcm[i]-changed->data->samples[i])<1.0e-5f,
+            "Regional overlay differs from in-memory reference");
+    std::vector<float> firstPcm(first->data->samples.size());
+    diskFirst->data->file->read(0,firstPcm);
+    for(std::size_t i=0;i<firstPcm.size();++i)
+        require(std::abs(firstPcm[i]-first->data->samples[i])<1.0e-5f,
+            "New edit mutated previously published PCM");
+    const auto report=[&](const char* label,double total,const mrs::desktop::PitchRenderStats& s){
+        std::cout<<"PitchNet saved-project real-vocal "<<label
+            <<" total_ms="<<total<<" fingerprint_ms="<<s.fingerprint_ms
+            <<" pcm_build_ms="<<s.pcm_build_ms<<" source_copy_ms="<<s.source_copy_ms
+            <<" regional_synthesis_ms="<<s.region_render_ms<<" wav_write_ms="<<s.wav_write_ms
+            <<" reopen_waveform_ms="<<s.cache_load_ms<<" synthesized_frames="<<s.synthesized_frames
+            <<" wav_frames_written="<<s.wav_frames_written
+            <<" fingerprint_checks="<<s.fingerprint_checks
+            <<" regional_waveform_update="<<s.regional_waveform_update
+            <<" shared_regions="<<s.shared_regions<<"\n";
+    };
+    report("initial",diskInitialMs,diskInitial);
+    report("update",diskUpdateMs,diskUpdate);
 }
 
 template<class F> void rejects(F run, const char* message) {
@@ -332,15 +455,6 @@ template<class F> void rejects(F run, const char* message) {
     require(rejected, message);
 }
 
-struct Directory {
-    std::filesystem::path path = std::filesystem::temp_directory_path() /
-        ("mrs-pitchnet-test-" + mrs::new_id().value);
-    Directory() { std::filesystem::create_directory(path); }
-    ~Directory() {
-        std::error_code error;
-        std::filesystem::remove_all(path, error);
-    }
-};
 
 class ManualDevice final : public mrs::audio::IAudioDevice {
 public:
@@ -432,6 +546,230 @@ void same_pcm(const std::vector<float>& a, const std::vector<float>& b, const ch
         require(std::isfinite(a[i]) && std::isfinite(b[i]) && std::abs(a[i]-b[i])<1.0e-5f,message);
 }
 
+void real_vocal_persistence_contract(const std::filesystem::path& wav) {
+    Directory dir;
+    // Copy the licensed fixture unchanged, so analysis identity is tested
+    // across real project media relocation as well as reopen.
+    const auto originalFile=dir.path/"voice.wav";
+    std::filesystem::copy_file(wav,originalFile);
+    const auto projectFile=dir.path/"voice.mrsproject";
+    mrs::desktop::Application app;
+    app.import_wav(originalFile);
+    app.save_project(projectFile);
+    app.connect(std::make_unique<ManualDevice>(),{0,44100,128,{}, {0,1}});
+    const auto clip=app.snapshot().project.clips.front();
+    app.prepare_pitch(clip.id);
+    wait_for(app,[&]{return static_cast<bool>(app.pitch_analysis(clip.id));});
+    const auto analysis=app.pitch_analysis(clip.id);
+    require(analysis&&!analysis->notes.empty(),"Real vocal analysis is empty");
+    const auto note=std::find_if(analysis->notes.begin(),analysis->notes.end(),[&](const auto& n){
+        return n.end-n.begin>=44100/4;
+    });
+    require(note!=analysis->notes.end(),"Real vocal persistence fixture lacks a usable note");
+    auto instance=*app.pitch_session()->find(clip.id)->pitch;
+    instance.edits={{note->begin,note->end,note->midi_pitch,3.0}};
+    app.set_pitch_instance(clip.id,instance);
+    wait_for(app,[&]{return app.stretch_status().message=="MR Pitch ready";});
+    const auto first=export_clip(app,clip.length);
+    app.save_project(projectFile);
+    instance.edits.front().semitones=-3.0;
+    app.set_pitch_instance(clip.id,instance);
+    require(!app.pitch_export_ready(),"Immediate-export fixture did not enter pending PCM state");
+    const auto changed=export_clip(app,clip.length); // immediately, before Save or UI poll
+    require(app.pitch_export_ready(),"Export did not finish current PCM preparation");
+    require(first!=changed,"Real vocal second edit did not change export");
+    require(app.undo(),"Real vocal Undo failed");
+    same_pcm(first,export_clip(app,clip.length),"Immediate export after Undo changed PCM");
+    require(app.redo(),"Real vocal Redo failed");
+    same_pcm(changed,export_clip(app,clip.length),"Immediate export after Redo changed PCM");
+    const auto noPitchWav=[&]{
+        const auto cache=dir.path/"Cache"/"TimePitch";
+        if(std::filesystem::exists(cache))
+            for(const auto& entry:std::filesystem::directory_iterator(cache))
+                require(!entry.path().filename().string().starts_with("pitch-"),
+                    "Real vocal edit or save wrote a pitch WAV");
+    };
+    noPitchWav();
+    const auto autosnapshot=app.snapshot();
+    mrs::persistence::save_autosave(projectFile,autosnapshot);
+    const auto recovery=mrs::persistence::recover_project(projectFile);
+    require(recovery.document.project.clips.front().pitch==instance,
+        "Autosave did not recover newest editable pitch state");
+    mrs::pitch::AnalysisCache recovered;
+    mrs::persistence::restore_pitch_analyses(recovery.document,recovered);
+    require(recovered.find(analysis->key)&&*recovered.find(analysis->key)==*analysis,
+        "Autosave did not preserve full pitch analysis");
+    app.save_project(projectFile);
+    noPitchWav();
+    app.open_project(projectFile);
+    // Cache is hydrated before starting any asynchronous model worker.
+    const auto restored=app.pitch_session()->cache()->find(analysis->key);
+    require(restored&&*restored==*analysis,"Open did not restore analysis without inference");
+    require(app.pitch_session()->find(clip.id)->pitch==instance,"Open lost editable note corrections");
+    app.connect(std::make_unique<ManualDevice>(),{0,44100,128,{}, {0,1}});
+    wait_for(app,[&]{return app.stretch_status().message=="MR Pitch ready";});
+    same_pcm(changed,export_clip(app,clip.length),"Reopened real vocal PCM changed");
+    instance.edits.front().semitones=3.0;
+    app.set_pitch_instance(clip.id,instance);
+    wait_for(app,[&]{return app.stretch_status().message=="MR Pitch ready";});
+    same_pcm(first,export_clip(app,clip.length),"Reopened real vocal not editable");
+    noPitchWav();
+    // Ready regions must survive Save As without synthesis or dependence on
+    // the old project's Media directory. Drop the old file after relocation.
+    const auto oldBacking=app.pitch_source_file(clip.id);
+    const auto beforeMove=app.engine()->stopped_graph().voices.front().asset->file;
+    require(beforeMove&&!beforeMove->replacements.empty(),"Missing regions before Save As");
+    const auto relocated=dir.path/"Relocated";
+    std::filesystem::create_directory(relocated);
+    const auto relocatedFile=relocated/"voice.mrsproject";
+    app.save_project(relocatedFile);
+    const auto newBacking=app.pitch_source_file(clip.id);
+    require(newBacking!=oldBacking&&std::filesystem::exists(newBacking),"Save As did not relocate media");
+    const auto afterMove=app.engine()->stopped_graph().voices.front().asset->file;
+    require(afterMove&&std::filesystem::equivalent(afterMove->path,newBacking)&&
+        beforeMove->replacements==afterMove->replacements,
+        "Save As did not rebind the same immutable PCM regions");
+    require(std::filesystem::remove(oldBacking),"Could not remove previous project media in test");
+    same_pcm(first,export_clip(app,clip.length),"Save As depended on previous media or changed corrected PCM");
+    // A cancelled pending preparation must not export stale audio or leave a
+    // partial output. Retry the edit and compare the latest result.
+    instance.edits.front().semitones=-5.0;
+    app.set_pitch_instance(clip.id,instance);
+    app.cancel_stretch();
+    rejects([&]{(void)export_clip(app,clip.length);},"Cancelled pending pitch exported stale PCM");
+    app.retry_stretch();
+    const auto retried=export_clip(app,clip.length);
+    require(retried!=first,"Retry exported the previous note correction");
+    const auto cache=relocated/"Cache"/"TimePitch";
+    if(std::filesystem::exists(cache))
+        for(const auto& entry:std::filesystem::directory_iterator(cache))
+            require(!entry.path().filename().string().starts_with("pitch-"),"Save As generated pitch WAV");
+    noPitchWav();
+    require(mrs::sha256_file(originalFile)==mrs::sha256_file(wav),"Original fixture was modified");
+    std::cout<<"Real vocal Save/AutoSave/Open/Undo/Redo/immediate-export-before-Save no generated WAV PASS\n";
+    std::cout<<"Real vocal Save As immutable PCM rebind and cancelled-export retry PASS\n";
+}
+
+void regional_render_contract() {
+    constexpr int rate = 44100;
+    constexpr int hop = 512;
+    constexpr int total = 640;
+    auto source = std::make_shared<mrs::audio::AudioData>();
+    source->sample_rate = rate;
+    source->channels = 1;
+    source->samples.resize(total * hop);
+    const auto voice = make_synthetic_voice(rate, total * hop);
+    const auto inPhrase = [](int frame) { return (frame >= 64 && frame < 128) || (frame >= 448 && frame < 512); };
+    for (int s = 0; s < total * hop; ++s) {
+        if (inPhrase(s / hop)) {
+            const int local = s / hop < 128 ? s - 64 * hop : s - 448 * hop;
+            const int remaining = 64 * hop - local - 1;
+            const float ramp = std::clamp(static_cast<float>(std::min(local, remaining)) / 512.0f, 0.0f, 1.0f);
+            source->samples[static_cast<std::size_t>(s)] = ramp * voice[static_cast<std::size_t>(s)];
+        } else {
+            // Nonzero unedited signal: exact copy must preserve it.
+            source->samples[static_cast<std::size_t>(s)] = .003f * std::sin(static_cast<float>(s) * .17f);
+        }
+    }
+    source->validate();
+    const auto fingerprint = mrs::audio::fingerprint_stretch_source(*source);
+    mrs::PitchAnalysisKey key{fingerprint.digest, mrs::desktop::PitchNetProcessor::analysis_recipe(),
+        source->sample_rate, source->frames()};
+    mrs::pitch::Analysis analysis;
+    analysis.key = key;
+    analysis.notes = {{64 * hop,128 * hop,57.0},{448 * hop,512 * hop,57.0}};
+    for (int f = 0; f < total; ++f)
+        analysis.frames.push_back({f * hop,inPhrase(f)?220.0f:0.0f,inPhrase(f)?1.0f:0.0f});
+    mrs::PitchInstance first{key,{{64*hop,128*hop,57.0,3.0},{448*hop,512*hop,57.0,-3.0}},false};
+    mrs::desktop::PitchNetProcessor processor;
+    mrs::desktop::PitchRenderStats initial{}, update{}, restored{};
+    const auto start = std::chrono::steady_clock::now();
+    const auto a = processor.prepare_cache(source,first,analysis,{}, {}, {}, &initial);
+    const auto initialMs = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+    require(a && initial.synthesized_regions == 2 && initial.synthesized_frames < source->frames(),
+        "PitchNet cold render did not limit synthesis to affected regions");
+    const auto& dry = source->samples;
+    const auto& pcm = a->data->samples;
+    for (int i = 200 * hop; i < 350 * hop; ++i)
+        require(pcm[static_cast<std::size_t>(i)] == dry[static_cast<std::size_t>(i)],
+            "PitchNet modified unedited audio outside commit regions");
+    auto next = first;
+    next.edits.front().semitones = 7.0;
+    const auto updateStart = std::chrono::steady_clock::now();
+    const auto b = processor.prepare_cache(source,next,analysis,{}, {}, {}, &update);
+    const auto updateMs = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-updateStart).count();
+    require(b && update.synthesized_regions == 1 && update.reused_regions == 1 &&
+        update.synthesized_frames < initial.synthesized_frames,
+        "PitchNet single-note update rendered unchanged region");
+    mrs::desktop::PitchNetProcessor cold;
+    const auto reference = cold.prepare_cache(source,next,analysis);
+    same_pcm(b->data->samples,reference->data->samples,"Regional warm/cold PCM differs");
+    for (int i = 400 * hop; i < total * hop; ++i)
+        require(b->data->samples[static_cast<std::size_t>(i)] == pcm[static_cast<std::size_t>(i)],
+            "Updating a note changed the independent phrase");
+    // Removing an isolated edit must restore the pristine source, retaining
+    // the still-edited phrase without running PSOLA again.
+    next.edits.erase(next.edits.begin());
+    const auto c = processor.prepare_cache(source,next,analysis,{}, {}, {}, &restored);
+    require(c && restored.synthesized_regions == 0 && restored.reused_regions == 1,
+        "PitchNet reset re-synthesized the unchanged phrase");
+    for (int i = 0; i < 200 * hop; ++i)
+        require(c->data->samples[static_cast<std::size_t>(i)] == dry[static_cast<std::size_t>(i)],
+            "PitchNet reset did not restore original PCM");
+    // Keep a generous bound on sample jumps in the synthetic voice, with
+    // explicit inspection at both nominal commit joins (not just the note).
+    for (const int join : {59 * hop,133 * hop,443 * hop,517 * hop})
+        for (int s = join - 700; s < join + 700; ++s) {
+            const auto i = static_cast<std::size_t>(s);
+            require(std::isfinite(b->data->samples[i]) &&
+                std::abs(b->data->samples[i]-b->data->samples[i-1]) < .2f,
+                "PitchNet regional commit introduced a sample discontinuity");
+        }
+    // Exercise actual file-backed overlay sharing, not merely the synthetic
+    // contiguous-memory compatibility path above.
+    Directory diskDir;
+    const auto diskWav=diskDir.path/"two-phrases.wav";
+    write_source(diskWav,*source);
+    auto diskSource=std::make_shared<const mrs::audio::AudioData>(mrs::audio::open_wav(diskWav,0));
+    auto diskAnalysis=analysis;
+    diskAnalysis.key.source_sha256=mrs::audio::fingerprint_stretch_source(*diskSource).digest;
+    auto diskFirst=first;diskFirst.analysis=diskAnalysis.key;
+    auto diskNext=diskFirst;diskNext.edits.front().semitones=7.0;
+    mrs::desktop::PitchNetProcessor diskProcessor;
+    const auto da=diskProcessor.prepare_cache(diskSource,diskFirst,diskAnalysis);
+    mrs::desktop::PitchRenderStats ds{};
+    const auto db=diskProcessor.prepare_cache(diskSource,diskNext,diskAnalysis,{}, {}, {}, &ds);
+    require(da&&db&&da->data->file&&db->data->file&&
+        da->data->file->replacements.size()==2&&db->data->file->replacements.size()==2,
+        "File-backed regional overlay fixture geometry mismatch");
+    require(ds.shared_regions==1&&ds.synthesized_regions==1&&
+        da->data->file->replacements[0]!=db->data->file->replacements[0]&&
+        da->data->file->replacements[1]==db->data->file->replacements[1],
+        "Unchanged region was not shared by immutable pointer");
+    std::vector<float> diskSamples(source->samples.size());
+    db->data->file->read(0,diskSamples);
+    same_pcm(diskSamples,b->data->samples,"File-backed shared regions differ from warm reference");
+    diskNext.edits.erase(diskNext.edits.begin());
+    const auto dc=diskProcessor.prepare_cache(diskSource,diskNext,diskAnalysis);
+    require(dc&&dc->data->file->replacements.size()==1&&
+        dc->data->file->replacements.front()==db->data->file->replacements[1],
+        "Reset failed to share untouched region");
+    dc->data->file->read(0,diskSamples);
+    same_pcm(diskSamples,c->data->samples,"File-backed reset differs from dry/edited reference");
+    const mrs::audio::Waveform fullWave(*dc->data);
+    for(mrs::Sample begin=0;begin<source->frames();begin+=2048){
+        const auto end=std::min(source->frames(),begin+2048);
+        const auto warm=dc->waveform.range(begin,end,0),full=fullWave.range(begin,end,0);
+        require(warm.minimum==full.minimum&&warm.maximum==full.maximum,
+            "Reset left stale waveform extrema");
+    }
+    std::cout<<"File-backed immutable PCM sharing and regional reset PASS\n";
+    std::cout << "PitchNet regional warm/cold and reset PASS: initial=" << initialMs
+              << "ms / " << initial.synthesized_frames << " samples; one note="
+              << updateMs << "ms / " << update.synthesized_frames << " samples; reused="
+              << update.reused_frames << " samples\n";
+}
+
 void processor_format_matrix(mrs::desktop::PitchNetProcessor& processor) {
     for(const auto rate:{44100,48000,96000}) for(const auto channels:{1,2}) {
         if(rate==44100&&channels==1) continue;
@@ -506,6 +844,7 @@ void source_mutation_contract(const mrs::audio::AudioData& source) {
     wait_for_pitch_failure(app);
     require(!app.pitch_analysis(id),"PitchNet exposed analysis after the source WAV changed");
     rejects([&]{app.play();},"Studio allowed playback with stale PitchNet source/PCM");
+    rejects([&]{(void)export_clip(app,source.frames());},"Studio exported stale PitchNet source/PCM");
     std::cout << "PitchNet source mutation during worker / stale publication rejection PASS\n";
 }
 
@@ -545,10 +884,14 @@ void desktop_contracts(const mrs::audio::AudioData& source, bool persistent = fa
         const auto& voice=graph.voices.front();
         require(voice.asset->file && voice.asset->samples.empty() && voice.stream,
                 "Saved-project pitch playback is not using file-backed ReadAhead");
-        const auto expected=std::filesystem::canonical(dir.path/"Cache"/"TimePitch");
-        require(std::filesystem::canonical(voice.asset->file->path).parent_path()==expected &&
-                voice.asset->file->path.filename().string().starts_with("pitch-"),
-                "Playback graph is not using the saved project's prepared pitch WAV");
+        require(!voice.asset->file->replacements.empty()&&
+                std::filesystem::canonical(voice.asset->file->path)==std::filesystem::canonical(app.pitch_source_file(original.id)),
+                "Playback graph does not read the original WAV with immutable regional PCM");
+        const auto cache=dir.path/"Cache"/"TimePitch";
+        if(std::filesystem::exists(cache))
+            for(const auto& entry:std::filesystem::directory_iterator(cache))
+                require(!entry.path().filename().string().starts_with("pitch-"),
+                    "Saved-project PitchNet created a full cache WAV");
     }
 
     // Exercise the AudioEngine callback with only immutable prepared PCM.
@@ -726,6 +1069,7 @@ int main(int argc, char** argv) {
         if (argc==5) {
             game_real_voice(std::filesystem::path(argv[1]),std::filesystem::path(argv[2]),
                 std::filesystem::path(argv[3]),std::filesystem::path(argv[4]));
+            real_vocal_persistence_contract(std::filesystem::path(argv[2]));
             return 0;
         }
         if (argc != 2) throw std::runtime_error("Expected PitchNet model directory argument");
@@ -795,6 +1139,7 @@ int main(int argc, char** argv) {
             "PitchNet did not preserve separate multi-note pitch targets");
         std::cout << "PitchNet multiple independent note edits PASS\n";
 
+        regional_render_contract();
         processor_format_matrix(processor);
 
         auto bypass = instance;
@@ -816,18 +1161,11 @@ int main(int argc, char** argv) {
 
         Directory dir;
         const auto first=processor.prepare_cache(source,instance,analysis,dir.path);
-        require(first && first->data->file && first->data->samples.empty(),
-                "Saved-project PitchNet PCM is not file-backed");
-        const auto file=first->data->file->path;
-        const auto stamp=std::filesystem::last_write_time(file);
-        bool rendered_again=false;
-        const auto hit=processor.prepare_cache(source,instance,analysis,dir.path,{},
-            [&](float value){if(value<1.0f)rendered_again=true;});
-        require(hit && hit->data->file && hit->data->file->path==file &&
-                !rendered_again && std::filesystem::last_write_time(file)==stamp,
-                "Same PitchNet source and edits did not reuse disk cache");
-        require(mrs::audio::load_wav(file).samples==rendered->data->samples,
-                "Disk cache changed the prepared PCM");
+        require(first&&first->data->samples==rendered->data->samples&&std::filesystem::is_empty(dir.path),
+                "Memory source unexpectedly generated a saved-project WAV");
+        const auto hit=processor.prepare_cache(source,instance,analysis,dir.path);
+        require(hit&&hit->data->samples==first->data->samples&&std::filesystem::is_empty(dir.path),
+                "Repeated render changed PCM or wrote a WAV");
 
         auto mutated=std::make_shared<mrs::audio::AudioData>(*source);
         mutated->samples.front()+=0.1f;
@@ -840,9 +1178,7 @@ int main(int argc, char** argv) {
         rejects([&]{(void)processor.prepare_cache(source,changed,analysis,dir.path,mid.get_token(),
             [&](float value){if(value<1.0f)mid.request_stop();});},
             "PitchNet ignored cancellation during render");
-        const auto cancelled_file=file.parent_path()/
-            ("pitch-"+mrs::desktop::PitchNetProcessor::render_cache_key(changed,1)+".wav");
-        require(!std::filesystem::exists(cancelled_file),"Cancelled PitchNet render published partial PCM");
+        require(std::filesystem::is_empty(dir.path),"Cancelled PitchNet render published a WAV");
         std::cout << "PitchNet cache, bypass, source identity and cancellation contracts PASS\n";
         desktop_contracts(*source);
         desktop_contracts(*source,true);

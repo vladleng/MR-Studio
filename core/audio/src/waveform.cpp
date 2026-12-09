@@ -38,6 +38,64 @@ Waveform::Waveform(const AudioData& data, std::shared_ptr<std::atomic<bool>> can
         levels_.push_back(std::move(level)); bins = next;
     }
 }
+void Waveform::replace_regions(const AudioData& data,
+        std::span<const std::pair<Sample,Sample>> dirty,
+        std::shared_ptr<std::atomic<bool>> cancel) {
+    data.validate();
+    if(data.frames()!=frames_||data.channels!=channels_)
+        throw std::invalid_argument("waveform replacement geometry mismatch");
+    std::vector<std::pair<Sample,Sample>> bins;
+    for(const auto& [begin,end]:dirty){
+        if(begin<0||end>frames_||end<=begin)throw std::invalid_argument("invalid waveform dirty range");
+        bins.emplace_back(begin/bin_frames_,(end+bin_frames_-1)/bin_frames_);
+    }
+    std::sort(bins.begin(),bins.end());
+    std::vector<std::pair<Sample,Sample>> merged;
+    for(const auto& region:bins){
+        if(!merged.empty()&&region.first<=merged.back().second)
+            merged.back().second=std::max(merged.back().second,region.second);
+        else merged.push_back(region);
+    }
+    std::vector<float> block;
+    if(data.file)block.resize(static_cast<std::size_t>(8192)*channels_);
+    for(const auto& [first_bin,last_bin]:merged){
+        const auto first=first_bin*bin_frames_;
+        const auto end=std::min(frames_,last_bin*bin_frames_);
+        for(auto bin=first_bin;bin<last_bin;++bin)
+            for(std::uint32_t c=0;c<channels_;++c)
+                levels_.front()[static_cast<std::size_t>(bin)*channels_+c]=
+                    {std::numeric_limits<float>::max(),std::numeric_limits<float>::lowest()};
+        for(auto at=first;at<end;){
+            if(cancel&&cancel->load())throw std::runtime_error("waveform cancelled");
+            const auto count=std::min(Sample{8192},end-at);
+            if(data.file)data.file->read(at,std::span<float>(block).first(static_cast<std::size_t>(count)*channels_));
+            for(Sample f=0;f<count;++f)for(std::uint32_t c=0;c<channels_;++c){
+                const auto value=data.file?block[static_cast<std::size_t>(f)*channels_+c]:
+                    data.samples[static_cast<std::size_t>(at+f)*channels_+c];
+                auto& p=levels_.front()[static_cast<std::size_t>((at+f)/bin_frames_)*channels_+c];
+                p.minimum=std::min(p.minimum,value);p.maximum=std::max(p.maximum,value);
+            }
+            at+=count;
+        }
+    }
+    // Update only ancestors of changed base bins. No additional PCM reads.
+    for(std::size_t level=1;level<levels_.size();++level){
+        const auto child_count=levels_[level-1].size()/channels_;
+        for(auto& region:merged){region.first/=2;region.second=(region.second+1)/2;}
+        for(const auto& [first,last]:merged)for(auto bin=first;bin<last;++bin){
+            if(cancel&&cancel->load())throw std::runtime_error("waveform cancelled");
+            const auto index=static_cast<std::size_t>(bin);
+            for(std::uint32_t c=0;c<channels_;++c){
+                auto p=levels_[level-1][index*2*channels_+c];
+                if(index*2+1<child_count){
+                    const auto q=levels_[level-1][(index*2+1)*channels_+c];
+                    p.minimum=std::min(p.minimum,q.minimum);p.maximum=std::max(p.maximum,q.maximum);
+                }
+                levels_[level][index*channels_+c]=p;
+            }
+        }
+    }
+}
 Peak Waveform::display(double begin, double end, std::uint32_t channel) const {
     if(channel>=channels_)throw std::invalid_argument("invalid waveform channel");
     if(!std::isfinite(begin)||!std::isfinite(end)||end<=begin||end<=0||begin>=frames_)return {};
