@@ -1,0 +1,4 @@
+ASIO: Komplete Audio ASIO Driver, 48000 Hz, requested buffer 128
+Reported input/output latency: 5.16667/4.5 ms
+Running 12 seconds. Control thread sleeps; callback runs independently.
+PASS: callbacks=4532, frames=128..128, input overflow=0, output underflow=0, deadline misses=0, max callback body=0.1318 ms
