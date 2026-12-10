@@ -59,7 +59,8 @@ struct ViewSettings {
     };
     struct PitchEditorView {
         bool trackView{},midiVisible{},midiEntireTrack{};
-        double beatWidth{72.0},rowHeight{20.0};
+        double beatWidth{72.0},rowHeight{20.0},blobHeight{100.0};
+        bool overviewVisible{true};
         juce::String midiSource;
         juce::StringArray pinnedTracks,enabledTracks;
         std::map<juce::String,PitchClipView> clips;
@@ -126,6 +127,7 @@ struct ViewSettings {
             entry->setProperty("trackView",state.trackView);entry->setProperty("midiVisible",state.midiVisible);
             entry->setProperty("midiEntireTrack",state.midiEntireTrack);entry->setProperty("midiSource",state.midiSource);
             entry->setProperty("beatWidth",state.beatWidth);entry->setProperty("rowHeight",state.rowHeight);
+            entry->setProperty("blobHeight",state.blobHeight);entry->setProperty("overviewVisible",state.overviewVisible);
             juce::Array<juce::var> refs,edits,clips;
             for(const auto& track:state.pinnedTracks)refs.add(track);
             for(const auto& track:state.enabledTracks)edits.add(track);
@@ -216,7 +218,9 @@ struct ViewSettings {
                 const auto v=entry[key];if(!v.isDouble()&&!v.isInt())return fallback;
                 const auto n=static_cast<double>(v);return std::isfinite(n)?juce::jlimit(low,high,n):fallback;
             };
-            state.beatWidth=number("beatWidth",36.0,240.0,72.0);state.rowHeight=number("rowHeight",12.0,36.0,20.0);
+            state.beatWidth=number("beatWidth",.01,240.0,72.0);state.rowHeight=number("rowHeight",1.0,36.0,20.0);
+            state.blobHeight=number("blobHeight",25.0,200.0,100.0);
+            if(entry["overviewVisible"].isBool())state.overviewVisible=static_cast<bool>(entry["overviewVisible"]);
             const auto readTracks=[&](const char* key,juce::StringArray& list){
                 if(const auto* items=entry[key].getArray())for(const auto& item:*items){
                     if(list.size()>=128)break;const auto track=item.toString();

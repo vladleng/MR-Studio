@@ -1525,6 +1525,9 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
     static kit::ParameterSpec pitchCentSpec(){
         return {"pitch-cent","Cent delta",kit::Unit::none,-100.0,100.0,0.0,1.0,kit::Mapping::linear,0,false};
     }
+    static kit::ParameterSpec blobHeightSpec(){
+        return {"pitch-blob-height","Blob height",kit::Unit::none,25.0,200.0,100.0,5.0,kit::Mapping::linear,0,false};
+    }
     class Canvas final : public juce::Component {
         PitchClipPanel& panel;
         PlayheadLine playhead;
@@ -1615,7 +1618,8 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
                 std::max(0,visible.getX()-railWidth)/panel.beatWidth*static_cast<double>(mrs::ppq)));
             const auto visibleLast=first+static_cast<mrs::Tick>(std::ceil(
                 std::max(0,visible.getRight()-railWidth)/panel.beatWidth*static_cast<double>(mrs::ppq)));
-            visitDisplayGrid(project->time,std::max(first,visibleFirst),std::min(last,visibleLast),mrs::ppq/4,
+            visitDisplayGrid(project->time,std::max(first,visibleFirst),std::min(last,visibleLast),
+                std::max<mrs::Tick>(mrs::ppq/4,static_cast<mrs::Tick>(std::ceil(8.0*mrs::ppq/panel.beatWidth))),
                 [&](mrs::Tick tick,const mrs::MusicalPosition& position){
                     const float x=static_cast<float>(railWidth)+static_cast<float>(tick-first)/static_cast<float>(mrs::ppq)*panel.beatWidth;
                     const bool bar=position.beat==1&&position.tick==0;
@@ -1647,9 +1651,12 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
                     g.fillRect(static_cast<float>(left),y,static_cast<float>(railWidth-1),panel.rowHeight);
                     g.setColour(juce::Colour(outline));
                     g.drawHorizontalLine(static_cast<int>(std::lround(y)),static_cast<float>(left),static_cast<float>(keyRight));
-                    g.setColour(juce::Colour(pitch%12==0?primaryText:secondaryText));
-                    g.drawText(noteName(pitch),left+3,static_cast<int>(std::lround(y)),railWidth-9,
-                               static_cast<int>(panel.rowHeight),juce::Justification::centredRight);
+                    if(panel.rowHeight>=12.f||pitch%12==0){
+                        const auto labelHeight=std::max(11,static_cast<int>(panel.rowHeight));
+                        g.setColour(juce::Colour(pitch%12==0?primaryText:secondaryText));
+                        g.drawText(noteName(pitch),left+3,static_cast<int>(std::lround(yForPitch(pitch)-labelHeight*.5f)),railWidth-9,
+                                   labelHeight,juce::Justification::centredRight);
+                    }
                 }
             }
             {
@@ -1663,7 +1670,8 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
                     std::max(0,keyRight-railWidth)/panel.beatWidth*static_cast<double>(mrs::ppq)));
                 const auto visibleLast=first+static_cast<mrs::Tick>(std::ceil(
                     std::max(0,view.getRight()-railWidth)/panel.beatWidth*static_cast<double>(mrs::ppq)));
-                visitDisplayGrid(project->time,std::max(first,visibleFirst),std::min(last,visibleLast),mrs::ppq/4,
+                visitDisplayGrid(project->time,std::max(first,visibleFirst),std::min(last,visibleLast),
+                    std::max<mrs::Tick>(mrs::ppq/4,static_cast<mrs::Tick>(std::ceil(48.0*mrs::ppq/panel.beatWidth))),
                     [&](mrs::Tick tick,const mrs::MusicalPosition& position){
                         if(position.tick!=0)return;
                         const float x=static_cast<float>(railWidth)+static_cast<float>(tick-first)/static_cast<float>(mrs::ppq)*panel.beatWidth;
@@ -1672,7 +1680,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
                         g.drawVerticalLine(static_cast<int>(std::lround(x)),static_cast<float>(rulerBottom-(bar?10:5)),static_cast<float>(rulerBottom));
                         g.setColour(juce::Colour(primaryText).withAlpha(bar?1.f:.65f));
                         g.drawText(juce::String(position.bar)+"."+juce::String(position.beat),
-                            static_cast<int>(x+3),top+1,static_cast<int>(panel.beatWidth)-4,rulerHeight-9,juce::Justification::centredLeft);
+                            static_cast<int>(x+3),top+1,std::max(44,static_cast<int>(panel.beatWidth)-4),rulerHeight-9,juce::Justification::centredLeft);
                     });
             }
             g.setColour(juce::Colour(ui::panel));g.fillRect(left,top,railWidth,rulerHeight);
@@ -1767,8 +1775,9 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
             const int x0=std::max(left,visible.getX()),x1=std::min(right,visible.getRight());
             if(x1<=x0)return;
             const float centre=yForPitch(pitch);
-            if(centre+panel.rowHeight*1.5f<static_cast<float>(visible.getY())||
-               centre-panel.rowHeight*1.5f>static_cast<float>(visible.getBottom()))return;
+            const auto maxHalf=panel.blobHalfHeight();
+            if(centre+maxHalf<static_cast<float>(visible.getY())||
+               centre-maxHalf>static_cast<float>(visible.getBottom()))return;
             std::vector<juce::Point<float>> upper,lower;
             upper.reserve(static_cast<std::size_t>(x1-x0+1));lower.reserve(upper.capacity());
             for(int x=x0;x<=x1;++x){
@@ -1779,9 +1788,9 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
                     const auto peak=wave.display(sample,std::min(static_cast<double>(last),sample+span),channel);
                     amplitude=std::max(amplitude,std::max(std::abs(peak.minimum),std::abs(peak.maximum)));
                 }
-                // PitchNet uses a three-row waveform height. Keep the existing
-                // cached-extrema data source; do not decode PCM in paint.
-                const float half=std::max(1.f,panel.rowHeight*1.5f*std::clamp(amplitude,0.f,1.f));
+                // Display-only amplitude multiplier; pitch centre and curve
+                // coordinates remain unchanged. The source is cached extrema.
+                const float half=std::max(1.f,maxHalf*std::clamp(amplitude,0.f,1.f));
                 upper.emplace_back(static_cast<float>(x),centre-half);
                 lower.emplace_back(static_cast<float>(x),centre+half);
             }
@@ -1892,8 +1901,10 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
             }
             drawAxes(g);
         }
+        void mouseMove(const juce::MouseEvent& e) override {panel.rememberZoomPointer(e.position.x);}
         void mouseDown(const juce::MouseEvent& e) override {
             if(!e.mods.isLeftButtonDown())return;
+            panel.rememberZoomPointer(e.position.x);
             const auto view=panel.viewport.getViewArea();
             panel.seekingRuler=e.x>=view.getX()+railWidth&&e.x<view.getRight()&&
                 e.y>=view.getY()&&e.y<view.getY()+rulerHeight;
@@ -1913,7 +1924,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         }
         void mouseWheelMove(const juce::MouseEvent& e,const juce::MouseWheelDetails& wheel) override {
             const float factor=wheel.deltaY>0.f?1.12f:.89f;
-            if(e.mods.isCtrlDown()){panel.zoomHorizontal(factor);return;}
+            if(e.mods.isCtrlDown()||e.mods.isCommandDown()){panel.rememberZoomPointer(e.position.x);panel.zoomHorizontal(factor);return;}
             if(e.mods.isAltDown()){panel.zoomVertical(factor);return;}
             const int delta=static_cast<int>(std::lround(wheel.deltaY*80.f));
             if(e.mods.isShiftDown())panel.viewport.setViewPosition(
@@ -1933,6 +1944,29 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         void visibleAreaChanged(const juce::Rectangle<int>&) override {if(changed)changed();}
     };
     PitchViewport viewport;
+    class Overview final : public juce::Component {
+        PitchClipPanel& panel;
+        juce::Point<float> dragOffset;
+    public:
+        explicit Overview(PitchClipPanel& p):panel(p){
+            setName("MR Pitch overview");setComponentID("mr-pitch-overview");
+            setMouseCursor(juce::MouseCursor::DraggingHandCursor);
+        }
+        void paint(juce::Graphics& g) override {panel.paintOverview(g);}
+        void mouseDown(const juce::MouseEvent& e) override {
+            if(!e.mods.isLeftButtonDown())return;
+            const auto view=panel.overviewVisibleArea();
+            dragOffset=view.contains(e.position)?e.position-view.getCentre():juce::Point<float>{};
+            panel.navigateOverview(e.position-dragOffset);
+        }
+        void mouseDrag(const juce::MouseEvent& e) override {
+            if(e.mods.isLeftButtonDown())panel.navigateOverview(e.position-dragOffset);
+        }
+    };
+    Overview overview;
+    kit::MRButton autoFit{"Auto-fit"};
+    kit::MRValueField blobHeightField{blobHeightSpec()};
+    juce::Label blobHeightLabel;
     kit::MRButton analyze{"Analyze"},bypass{"Bypass"},reset{"Reset"},attach{"Detach"},zoomOut{"-"},zoomIn{"+"},follow{"Follow"},snap{"Snap"},cancel{"Cancel"};
     kit::MRButton restoreSelected{"Restore Original"},viewMenu{"View / Tracks"};
     kit::MRValueField pitchShift{pitchShiftSpec()},pitchCent{pitchCentSpec()};
@@ -1997,6 +2031,10 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
     std::set<std::string> readyWaveforms;
     int pitchMin{36},pitchMax{84};
     float beatWidth{72.f},rowHeight{20.f};
+    float blobHeight{100.f};
+    bool overviewVisible{true};
+    float zoomAnchorFraction{.5f};
+    std::optional<mrs::Tick> manualNavigationTick;
     juce::Colour activeTint{0xff6d91ad};
     std::map<mrs::Sample,double> editShifts;
     bool dragging{},seekingRuler{};
@@ -2018,6 +2056,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         if(!viewInitialized||restoringViewport||viewProjectKey!=keyFor(owner.project()->id))return;
         auto& state=owner.view.pitchEditor(viewProjectKey);
         state.trackView=trackView;state.beatWidth=beatWidth;state.rowHeight=rowHeight;
+        state.blobHeight=blobHeight;state.overviewVisible=overviewVisible;
         state.midiVisible=midiVisible;state.midiEntireTrack=midiEntireTrack;
         state.midiSource=midiSource?keyFor(*midiSource):juce::String{};
         state.pinnedTracks.clear();state.enabledTracks.clear();
@@ -2039,6 +2078,9 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         viewProjectKey=keyFor(owner.project()->id);
         const auto& state=owner.view.pitchEditor(viewProjectKey);
         trackView=state.trackView;beatWidth=static_cast<float>(state.beatWidth);rowHeight=static_cast<float>(state.rowHeight);
+        blobHeight=static_cast<float>(state.blobHeight);blobHeightField.setValue(blobHeight);
+        overviewVisible=state.overviewVisible;overview.setVisible(overviewVisible);
+        zoomAnchorFraction=.5f;manualNavigationTick.reset();
         midiVisible=state.midiVisible;midiEntireTrack=state.midiEntireTrack;
         midiSource=state.midiSource.isNotEmpty()?std::optional<mrs::Id>{mrs::Id{state.midiSource.toStdString()}}:std::nullopt;
         pinnedTracks.clear();enabledTracks.clear();
@@ -2260,6 +2302,10 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         };
         add(menu,"Clip only",[](auto& panel){panel.setTrackView(false);},true,!trackView);
         add(menu,"Entire track",[](auto& panel){panel.setTrackView(true);},true,trackView);
+        add(menu,"Show overview",[](auto& panel){
+            panel.overviewVisible=!panel.overviewVisible;panel.overview.setVisible(panel.overviewVisible);panel.resized();
+        },true,overviewVisible);
+        add(menu,"Reset Blob Height",[](auto& panel){panel.setBlobHeight(100.0);},blobHeight!=100.f);
         menu.addSeparator();
         juce::PopupMenu refs,edits,midi;
         for(auto* sub:{&refs,&edits,&midi})sub->setLookAndFeel(&owner.theme);
@@ -2547,15 +2593,157 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         if(std::abs(delta)>1.0e-6)commitGroups(session,allowed,std::move(groups),delta);
         else{updateSelectedControls();canvas.repaint();}
     }
-    void zoomHorizontal(float factor){beatWidth=juce::jlimit(36.f,240.f,beatWidth*factor);layoutCanvas();}
+    float blobHalfHeight() const {return std::max(1.f,rowHeight*1.5f*blobHeight/100.f);}
+    void setBlobHeight(double value){
+        if(!std::isfinite(value))return;
+        blobHeight=static_cast<float>(juce::jlimit(25.0,200.0,value));
+        blobHeightField.setValue(blobHeight);canvas.repaint();rememberView();owner.saveSettings();
+    }
+    void rememberZoomPointer(float canvasX){
+        const auto view=viewport.getViewArea();
+        const auto bodyWidth=view.getWidth()-railWidth;
+        if(bodyWidth<=0)return;
+        const auto x=canvasX-view.getX()-railWidth;
+        if(x>=0.f&&x<=bodyWidth)zoomAnchorFraction=std::clamp(x/bodyWidth,0.f,1.f);
+    }
+    void suspendStationaryFollow(){
+        manualNavigationTick=static_cast<mrs::Tick>(std::llround(owner.visualTick()));
+    }
+    void zoomHorizontal(float factor){
+        const auto view=viewport.getViewArea();
+        const auto bodyWidth=view.getWidth()-railWidth;
+        if(bodyWidth<=0||!std::isfinite(factor)||factor<=0.f)return;
+        const auto project=owner.project();
+        const mrs::Timeline time(project->time,project->sample_rate);
+        const double beats=static_cast<double>(time.to_ticks(rangeEnd())-time.to_ticks(rangeStart()))/mrs::ppq;
+        const double anchorPixels=zoomAnchorFraction*bodyWidth;
+        // Anchor in project tick space (the canvas is musical-time based);
+        // clamp the cursor to actual material when it is over trailing padding.
+        const double anchorBeats=std::clamp((view.getX()+anchorPixels)/beatWidth,0.0,std::max(0.0,beats));
+        const auto next=juce::jlimit(.01f,240.f,beatWidth*factor);
+        if(next==beatWidth)return;
+        beatWidth=next;focusHorizontalPending=false;suspendStationaryFollow();
+        layoutCanvas();
+        const auto nextWidth=std::max(0,viewport.getViewWidth()-railWidth);
+        const auto nextAnchor=std::min(anchorPixels,static_cast<double>(nextWidth));
+        viewport.setViewPosition(std::max(0,static_cast<int>(std::llround(anchorBeats*beatWidth-nextAnchor))),
+            viewport.getViewPositionY());
+        if(nextWidth>0)zoomAnchorFraction=static_cast<float>(nextAnchor/nextWidth);
+        canvas.refreshPlayhead();rememberView();
+    }
+    // One projection for the overview and Auto-fit: all displayed vocal
+    // and MIDI notes, clipped to their source windows and the current timeline.
+    template<class F> void visitDisplayedNotes(F&& visit) const {
+        const auto project=owner.project();
+        const mrs::Timeline time(project->time,project->sample_rate);
+        const auto first=time.to_ticks(rangeStart()),last=time.to_ticks(rangeEnd());
+        const auto vocal=[&](const mrs::Clip& c,const mrs::pitch::Analysis& a,juce::Colour tint){
+            for(const auto& note:a.notes){
+                const auto begin=std::max(note.begin,c.source_offset);
+                const auto end=std::min(note.end,c.source_offset+c.length);
+                if(end<=begin)continue;
+                const auto left=std::max(first,time.to_ticks(c.start+begin-c.source_offset));
+                const auto right=std::min(last,time.to_ticks(c.start+end-c.source_offset));
+                const auto pitch=note.midi_pitch+shiftForClip(c,note);
+                if(right>left&&std::isfinite(pitch))visit(left,right,pitch,tint);
+            }
+        };
+        if(analysis)vocal(clip,*analysis,activeTint);
+        for(const auto& item:extraClips)if(item.analysis){
+            const auto track=std::find_if(project->tracks.begin(),project->tracks.end(),[&](const auto& t){return t.id==item.clip.track;});
+            const bool reference=!editable(item.clip);
+            const auto tint=item.clip.track==clip.track?activeTint:
+                track!=project->tracks.end()&&track->color?juce::Colour(0xff000000u|*track->color):juce::Colour(reference?secondaryText:accent);
+            vocal(item.clip,*item.analysis,tint.withAlpha(reference?.45f:.9f));
+        }
+        if(midiVisible)for(const auto& note:midiNotes){
+            const auto left=std::max(first,note.begin_tick),right=std::min(last,note.end_tick);
+            if(right>left)visit(left,right,static_cast<double>(note.pitch),juce::Colour(0xffffd17c).withAlpha(.75f));
+        }
+    }
+    juce::Rectangle<float> overviewArea() const {return overview.getLocalBounds().toFloat().reduced(3.f);}
+    juce::Point<float> overviewExtent() const {
+        const auto project=owner.project();
+        const mrs::Timeline time(project->time,project->sample_rate);
+        return {std::max(1.f,static_cast<float>(time.to_ticks(rangeEnd())-time.to_ticks(rangeStart()))/mrs::ppq*beatWidth),
+            std::max(1.f,(pitchMax-pitchMin+1)*rowHeight)};
+    }
+    juce::Rectangle<float> overviewVisibleArea() const {
+        const auto area=overviewArea();const auto view=viewport.getViewArea();
+        const auto extent=overviewExtent();const auto width=extent.x,height=extent.y;
+        return juce::Rectangle<float>{area.getX()+area.getWidth()*view.getX()/width,
+            area.getY()+area.getHeight()*view.getY()/height,
+            area.getWidth()*std::max(0,view.getWidth()-railWidth)/width,
+            area.getHeight()*std::max(0,view.getHeight()-rulerHeight)/height}.getIntersection(area);
+    }
+    void paintOverview(juce::Graphics& g) const {
+        g.fillAll(juce::Colour(ui::panel));
+        const auto area=overviewArea();if(area.isEmpty())return;
+        g.setColour(juce::Colour(background));g.fillRoundedRectangle(area,3.f);
+        juce::Graphics::ScopedSaveState save(g);g.reduceClipRegion(area.getSmallestIntegerContainer());
+        const auto project=owner.project();
+        const mrs::Timeline time(project->time,project->sample_rate);
+        const auto first=time.to_ticks(rangeStart());
+        const auto extent=overviewExtent();const auto width=extent.x,height=extent.y;
+        const auto x=[&](mrs::Tick tick){return area.getX()+area.getWidth()*static_cast<float>(tick-first)/mrs::ppq*beatWidth/width;};
+        visitDisplayedNotes([&](mrs::Tick left,mrs::Tick right,double pitch,juce::Colour tint){
+            const auto y=area.getY()+area.getHeight()*(pitchMax-static_cast<float>(pitch)+.5f)*rowHeight/height;
+            g.setColour(tint);g.fillRect(x(left),y-1.f,std::max(1.f,x(right)-x(left)),2.f);
+        });
+        const auto visible=overviewVisibleArea();
+        g.setColour(juce::Colour(accent).withAlpha(.14f));g.fillRect(visible);
+        g.setColour(juce::Colour(accent).withAlpha(.9f));g.drawRect(visible,1.f);
+    }
+    void navigateOverview(juce::Point<float> centre){
+        const auto area=overviewArea();if(area.isEmpty())return;
+        const auto view=viewport.getViewArea();
+        const auto fractionX=std::clamp((centre.x-area.getX())/area.getWidth(),0.f,1.f);
+        const auto fractionY=std::clamp((centre.y-area.getY())/area.getHeight(),0.f,1.f);
+        const auto extent=overviewExtent();
+        const auto x=static_cast<int>(std::lround(fractionX*extent.x-std::max(0,view.getWidth()-railWidth)*.5f));
+        const auto y=static_cast<int>(std::lround(fractionY*extent.y-std::max(0,view.getHeight()-rulerHeight)*.5f));
+        focusHorizontalPending=focusVerticalPending=false;pendingPitchCentre.reset();suspendStationaryFollow();
+        viewport.setViewPosition(std::max(0,x),std::max(0,y));rememberView();
+    }
+    void fitDisplayedMaterial(){
+        if(dragging||marquee||clip.length<=0)return;
+        const auto project=owner.project();
+        const mrs::Timeline time(project->time,project->sample_rate);
+        const auto first=time.to_ticks(rangeStart()),last=time.to_ticks(rangeEnd());
+        if(last<=first)return;
+        auto left=last,right=first;double low=127.0,high=0.0;bool found=false;
+        visitDisplayedNotes([&](mrs::Tick begin,mrs::Tick end,double pitch,juce::Colour){
+            left=std::min(left,begin);right=std::max(right,end);
+            low=std::min(low,pitch);high=std::max(high,pitch);found=true;
+        });
+        if(!found){left=first;right=last;low=pitchMin;high=pitchMax;}
+        const auto w=viewport.getViewWidth()-railWidth-16,h=viewport.getViewHeight()-rulerHeight-16;
+        if(w<=0||h<=0)return;
+        const auto beats=std::max(.25,static_cast<double>(right-left)/mrs::ppq);
+        const auto rows=std::max(1.0,high-low+2.0+3.0*blobHeight/100.0);
+        beatWidth=juce::jlimit(.01f,240.f,static_cast<float>(w/(beats*1.06)));
+        rowHeight=juce::jlimit(1.f,36.f,static_cast<float>(h/rows));
+        focusHorizontalPending=focusVerticalPending=false;pendingPitchCentre.reset();suspendStationaryFollow();
+        layoutCanvas();
+        const auto middle=static_cast<double>(left-first)+static_cast<double>(right-left)*.5;
+        const auto x=static_cast<int>(std::llround(middle/mrs::ppq*beatWidth-(viewport.getViewWidth()-railWidth)*.5));
+        const auto y=static_cast<int>(std::llround((pitchMax+.5-(low+high)*.5)*rowHeight-(viewport.getViewHeight()-rulerHeight)*.5));
+        viewport.setViewPosition(std::max(0,x),std::max(0,y));
+        canvas.refreshPlayhead();rememberView();owner.saveSettings();
+    }
     void zoomVertical(float factor){
         if(!focusVerticalPending&&viewport.getViewHeight()>rulerHeight){
             pendingPitchCentre=viewportPitchCentre();focusVerticalPending=true;
         }
-        rowHeight=juce::jlimit(12.f,36.f,rowHeight*factor);layoutCanvas();
+        rowHeight=juce::jlimit(1.f,36.f,rowHeight*factor);layoutCanvas();
     }
     void followPlayheadIfNeeded(){
         if(seekingRuler||!owner.view.midiFollowPlayhead||clip.length<=0)return;
+        if(manualNavigationTick){
+            const auto now=static_cast<mrs::Tick>(std::llround(owner.visualTick()));
+            if(now==*manualNavigationTick)return;
+            manualNavigationTick.reset();
+        }
         const auto project=owner.project();
         const mrs::Timeline timeline(project->time,project->sample_rate);
         const auto first=timeline.to_ticks(rangeStart());
@@ -2603,7 +2791,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
                 viewport.setViewPosition(std::max(0,x),std::max(0,y));
             }
         }
-        canvas.repaint();rememberView();
+        canvas.repaint();overview.repaint();rememberView();
     }
     void reloadClip(){
         const auto project=owner.project();
@@ -2663,7 +2851,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         }else{
             statusLabel.setText("Analysis unavailable or source changed | Analyze again",juce::dontSendNotification);
         }
-        canvas.repaint();
+        canvas.repaint();overview.repaint();
     }
     void refreshAnalysis(const mrs::desktop::Application::StretchStatus& state){
         if(!clip.pitch||analysis||analysisLookup)return;
@@ -2686,11 +2874,19 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
     }
 public:
     explicit PitchClipPanel(Desktop& d,mrs::Id clipId)
-        :owner(d),id(clipId),hostId(std::move(clipId)),canvas(*this){
+        :owner(d),id(clipId),hostId(std::move(clipId)),canvas(*this),overview(*this){
         setLookAndFeel(&owner.theme);setName("MR Pitch");setComponentID("mr-pitch-editor");setWantsKeyboardFocus(true);
         getProperties().set("mrs-pitch-editor",true);
         viewport.setComponentID("mr-pitch-viewport");addAndMakeVisible(viewport);viewport.setViewedComponent(&canvas,false);viewport.setScrollBarsShown(true,true);
-        viewport.changed=[this]{canvas.repaint();canvas.refreshPlayhead();rememberView();};
+        viewport.changed=[this]{canvas.repaint();canvas.refreshPlayhead();overview.repaint();rememberView();};
+        addAndMakeVisible(overview);
+        addAndMakeVisible(autoFit);autoFit.setComponentID("mr-pitch-auto-fit");
+        autoFit.setTooltip("Fit displayed vocal and MIDI notes to the editor");
+        autoFit.onClick=[this]{fitDisplayedMaterial();};
+        addAndMakeVisible(blobHeightLabel);blobHeightLabel.setText("Blob %",juce::dontSendNotification);
+        addAndMakeVisible(blobHeightField);blobHeightField.setComponentID("mr-pitch-blob-height");
+        blobHeightField.setTooltip("Waveform silhouette height only; 100% is original height");
+        blobHeightField.onCommit=[this](double value){setBlobHeight(value);};
         analyze.setComponentID("mr-pitch-analyze");bypass.setComponentID("mr-pitch-bypass");reset.setComponentID("mr-pitch-reset");
         attach.setComponentID("mr-pitch-attach");zoomOut.setComponentID("mr-pitch-zoom-out");zoomIn.setComponentID("mr-pitch-zoom-in");
         follow.setComponentID("mr-pitch-follow");snap.setComponentID("mr-pitch-snap");cancel.setComponentID("mr-pitch-cancel");
@@ -2727,8 +2923,8 @@ public:
         bypass.setClickingTogglesState(true);bypass.onClick=[this]{if(!clip.pitch)return;owner.run([this]{auto next=*clip.pitch;next.bypass=bypass.getToggleState();owner.app.set_pitch_instance(id,std::move(next));});reloadClip();updateSelectedControls();};
         reset.onClick=[this]{if(!clip.pitch)return;owner.run([this]{auto next=*clip.pitch;next.edits.clear();next.bypass=false;owner.app.set_pitch_instance(id,std::move(next));});reloadClip();updateSelectedControls();};
         attach.onClick=[this]{juce::Component::SafePointer<PitchClipPanel> safe(this);juce::MessageManager::callAsync([safe]{if(safe){const bool next=!static_cast<bool>(safe->getProperties()["mrs-attached"]);safe->owner.attachClipEditor(safe,safe->hostId,next);safe->attach.setButtonText(next?"Detach":"Attach");}});};
-        zoomOut.setTooltip("Zoom out both axes; Ctrl+wheel: horizontal, Alt+wheel: vertical");
-        zoomIn.setTooltip("Zoom in both axes; Ctrl+wheel: horizontal, Alt+wheel: vertical");
+        zoomOut.setTooltip("Zoom out at last grid pointer (or centre); Ctrl+wheel: horizontal, Alt+wheel: vertical");
+        zoomIn.setTooltip("Zoom in at last grid pointer (or centre); Ctrl+wheel: horizontal, Alt+wheel: vertical");
         zoomOut.onClick=[this]{zoomHorizontal(.8f);zoomVertical(.9f);};
         zoomIn.onClick=[this]{zoomHorizontal(1.25f);zoomVertical(1.1f);};
         cancel.setTooltip("Cancel current project Time / Pitch preparation");cancel.onClick=[this]{owner.run([this]{owner.app.cancel_stretch();});};
@@ -2769,7 +2965,16 @@ public:
         restoreSelected.setBounds(at,36,128,24);
         statusLabel.setBounds(8,61,std::max(0,getWidth()-94),17);cancel.setBounds(getWidth()-80,60,72,20);
         progress.setBounds(8,79,std::max(0,getWidth()-16),3);
-        const auto nextBounds=juce::Rectangle<int>{0,84,getWidth(),std::max(0,getHeight()-84)};
+        const int stripHeight=overviewVisible?52:30;
+        const int bottom=std::max(84,getHeight()-stripHeight);
+        const int controlsWidth=std::min(184,std::max(0,getWidth()));
+        const int controlsX=getWidth()-controlsWidth;
+        const int controlsY=bottom+(stripHeight-24)/2;
+        overview.setBounds(4,bottom+2,std::max(0,controlsX-8),std::max(0,getHeight()-bottom-4));
+        autoFit.setBounds(std::max(0,getWidth()-74),controlsY,70,24);
+        blobHeightLabel.setBounds(controlsX,controlsY,50,24);
+        blobHeightField.setBounds(controlsX+50,controlsY,54,24);
+        const auto nextBounds=juce::Rectangle<int>{0,84,getWidth(),std::max(0,bottom-84)};
         if(viewInitialized&&!focusVerticalPending&&viewport.getViewHeight()>rulerHeight&&viewport.getBounds()!=nextBounds){
             pendingPitchCentre=viewportPitchCentre();focusVerticalPending=true;
         }
@@ -2851,6 +3056,7 @@ void pitchEditorSmoke(){
         ViewSettings settings;auto& state=settings.pitchEditor("project-test");
         state.trackView=true;state.midiVisible=true;state.midiEntireTrack=true;state.midiSource="midi-track";
         state.pinnedTracks.add("reference");state.enabledTracks.add("edit-track");state.beatWidth=96;state.rowHeight=24;
+        state.blobHeight=155;state.overviewVisible=false;
         auto& saved=state.clip("clip-test");saved.editorMode=1;saved.viewportValid=true;saved.pitchCentre=67.5;saved.xOffset=24;
         const auto restored=ViewSettings::decode(settings.encode());
         check(restored.pitchEditorViews.at("project-test")==state,"MR Pitch project-scoped view preferences roundtrip");
@@ -2908,6 +3114,28 @@ void pitchEditorSmoke(){
     const auto oldHeight=canvas->getHeight();
     zoomIn->onClick();
     check(canvas->getHeight()>oldHeight,"MR Pitch vertical zoom updates canvas geometry");
+    check(child("mr-pitch-overview")&&child("mr-pitch-auto-fit")&&child("mr-pitch-blob-height"),
+        "MR Pitch overview and independent height roles");
+    const auto oldRow=editor.rowHeight,oldBeat=editor.beatWidth,oldHalf=editor.blobHalfHeight();
+    const auto oldView=viewport->getViewPosition();
+    editor.setBlobHeight(150);
+    check(editor.blobHalfHeight()>oldHalf&&editor.rowHeight==oldRow&&editor.beatWidth==oldBeat&&
+        viewport->getViewPosition()==oldView&&d.app.services().projects->state().revision==revision,
+        "MR Pitch Blob Height changes only waveform presentation");
+    editor.setBlobHeight(100);
+    const auto oldTransport=d.app.engine()->state().sample;
+    const auto body=viewport->getViewArea();
+    const auto pointer=static_cast<float>(body.getX()+PitchClipPanel::railWidth)+
+        (body.getWidth()-PitchClipPanel::railWidth)*.3f;
+    editor.rememberZoomPointer(pointer);
+    const double anchorBefore=(body.getX()+editor.zoomAnchorFraction*(body.getWidth()-PitchClipPanel::railWidth))/editor.beatWidth;
+    editor.zoomHorizontal(1.25f);
+    const auto zoomed=viewport->getViewArea();
+    const double anchorAfter=(zoomed.getX()+editor.zoomAnchorFraction*(zoomed.getWidth()-PitchClipPanel::railWidth))/editor.beatWidth;
+    if(zoomed.getX()>0&&zoomed.getRight()<canvas->getWidth())
+        check(std::abs(anchorBefore-anchorAfter)<.06,"MR Pitch horizontal zoom preserves pointer tick away from boundaries");
+    check(d.app.engine()->state().sample==oldTransport&&d.app.services().projects->state().revision==revision,
+        "MR Pitch zoom leaves transport and project unchanged");
     const bool oldSnap=d.view.pitchSnapToSemitone;snap->setToggleState(!oldSnap,juce::dontSendNotification);snap->onClick();
     check(d.view.pitchSnapToSemitone!=oldSnap,"MR Pitch semitone snap toggle is bound");snap->setToggleState(oldSnap,juce::dontSendNotification);snap->onClick();
     const bool oldFollow=d.view.midiFollowPlayhead;follow->setToggleState(!oldFollow,juce::dontSendNotification);follow->onClick();
@@ -2957,15 +3185,42 @@ void pitchEditorSmoke(){
     editor.cancelGesture();
     check(!editor.dragging&&editor.dragDelta==0.0&&d.app.services().projects->state().revision==revision,
         "MR Pitch cancelling group preview does not edit ProjectStore");
-    editor.clearSelection();editor.extraClips.clear();editor.enabledTracks.clear();editor.pinnedTracks.clear();
+    editor.clearSelection();
+    int displayed=0;editor.visitDisplayedNotes([&](mrs::Tick,mrs::Tick,double,juce::Colour){++displayed;});
+    check(displayed==3,"MR Pitch overview includes editable and read-only vocal notes");
+    // A guide inside the displayed range participates; a guide outside it does not.
+    const auto guideFirst=timeline.to_ticks(editor.displayStart);
+    const auto guideLast=timeline.to_ticks(editor.displayEnd);
+    mrs::pitch::MidiReferenceNote guide;guide.begin_tick=guideFirst;guide.end_tick=guideLast;guide.pitch=69;
+    auto outside=guide;outside.begin_tick=guideLast;outside.end_tick=guideLast+mrs::ppq;
+    editor.midiNotes={guide,outside};editor.midiVisible=true;
+    displayed=0;editor.visitDisplayedNotes([&](mrs::Tick,mrs::Tick,double,juce::Colour){++displayed;});
+    check(displayed==4,"MR Pitch overview includes only in-range visible MIDI references");
+    editor.fitDisplayedMaterial();
+    check(editor.overviewVisibleArea().getWidth()>0&&editor.overviewVisibleArea().getHeight()>0,
+        "MR Pitch overview reflects fitted viewport");
+    const auto fitted=viewport->getViewArea();
+    editor.visitDisplayedNotes([&](mrs::Tick left,mrs::Tick right,double pitch,juce::Colour){
+        const auto x0=PitchClipPanel::railWidth+static_cast<double>(left-guideFirst)/mrs::ppq*editor.beatWidth;
+        const auto x1=PitchClipPanel::railWidth+static_cast<double>(right-guideFirst)/mrs::ppq*editor.beatWidth;
+        const auto y=PitchClipPanel::rulerHeight+(editor.pitchMax-pitch+.5)*editor.rowHeight;
+        check(x0>=fitted.getX()+PitchClipPanel::railWidth-2&&x1<=fitted.getRight()+2&&
+            y>=fitted.getY()+PitchClipPanel::rulerHeight-2&&y<=fitted.getBottom()+2,
+            "MR Pitch Auto-fit contains displayed vocal and MIDI notes");
+    });
+    editor.navigateOverview(editor.overviewArea().getCentre());
+    check(d.app.engine()->state().sample==oldTransport&&d.app.services().projects->state().revision==revision,
+        "MR Pitch overview and fit navigate without transport or project edits");
+    editor.extraClips.clear();editor.enabledTracks.clear();editor.pinnedTracks.clear();
+    editor.midiVisible=false;editor.midiNotes.clear();
     editor.analysis.reset();editor.clip=*clip;editor.trackView=true;
-    editor.pitchMin=36;editor.pitchMax=84;editor.beatWidth=96.f;editor.rowHeight=24.f;
+    editor.pitchMin=36;editor.pitchMax=84;editor.beatWidth=96.f;editor.rowHeight=24.f;editor.blobHeight=135.f;
     editor.projectionDirty=true;editor.updateProjection(d.app.stretch_status());editor.layoutCanvas();
     viewport->setViewPosition(0,200);editor.rememberView();
     const auto savedCentre=editor.viewportPitchCentre();
     {
         PitchClipPanel reopened(d,clip->id);reopened.setSize(720,420);
-        check(reopened.trackView&&reopened.beatWidth==96.f&&reopened.rowHeight==24.f,
+        check(reopened.trackView&&reopened.beatWidth==96.f&&reopened.rowHeight==24.f&&reopened.blobHeight==135.f,
             "MR Pitch recreated editor restores project display mode and zoom");
         check(std::abs(reopened.viewportPitchCentre()-savedCentre)<.15,
             "MR Pitch recreated editor restores vertical pitch centre");
