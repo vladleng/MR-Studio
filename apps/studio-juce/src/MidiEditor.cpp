@@ -1516,6 +1516,7 @@ private:
 #if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
 class PitchClipPanel final : public juce::Component, private juce::Timer {
     friend void pitchEditorSmoke();
+    friend class Desktop;
     static constexpr int rulerHeight=32,railWidth=62;
     static kit::ParameterSpec pitchShiftSpec(){
         return {"pitch-shift","Note delta",kit::Unit::none,-48.0,48.0,0.0,1.0,kit::Mapping::linear,0,false};
@@ -1902,7 +1903,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
     PitchViewport viewport;
     kit::MRButton analyze{"Analyze"},bypass{"Bypass"},reset{"Reset"},attach{"Detach"},zoomOut{"-"},zoomIn{"+"},follow{"Follow"},snap{"Snap"},cancel{"Cancel"};
     kit::MRButton clipTrack{"Clip"},tracks{"Tracks"},references{"References"},midiGuide{"MIDI ref"},
-        editTracks{"Edit tracks"},restoreSelected{"Restore Original"};
+        editTracks{"Edit tracks"},restoreSelected{"Restore Original"},viewMenu{"View / Tracks"};
     kit::MRValueField pitchShift{pitchShiftSpec()},pitchCent{pitchCentSpec()};
     struct NoteKey {
         mrs::Id clip;
@@ -1942,6 +1943,11 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
     std::uint64_t projectionRevision{~std::uint64_t{}};
     mrs::Sample displayStart{},displayEnd{};
     bool projectionDirty{true};
+    juce::String viewProjectKey;
+    bool restoringViewport{true},focusHorizontalPending{true},focusVerticalPending{true};
+    int savedXOffset{};
+    std::optional<double> pendingPitchCentre;
+    bool viewInitialized{};
     juce::Label selectedLabel,statusLabel;
     double progressValue{};
     juce::ProgressBar progress{progressValue};
@@ -1964,6 +1970,55 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
     float dragStartY{};
     double dragDelta{};
 
+    static juce::String keyFor(const mrs::Id& id){return juce::String::fromUTF8(id.value.c_str());}
+    double viewportPitchCentre() const {
+        const auto view=viewport.getViewArea();
+        return std::clamp(static_cast<double>(pitchMax)+.5-
+            (view.getY()+(view.getHeight()-rulerHeight)*.5)/rowHeight,0.0,127.0);
+    }
+    int clipFocusX() const {
+        const auto p=owner.project();
+        const mrs::Timeline time(p->time,p->sample_rate);
+        return static_cast<int>(std::llround(static_cast<double>(time.to_ticks(clip.start)-time.to_ticks(rangeStart()))/mrs::ppq*beatWidth));
+    }
+    void rememberView(){
+        if(!viewInitialized||restoringViewport||viewProjectKey!=keyFor(owner.project()->id))return;
+        auto& state=owner.view.pitchEditor(viewProjectKey);
+        state.trackView=trackView;state.beatWidth=beatWidth;state.rowHeight=rowHeight;
+        state.midiVisible=midiVisible;state.midiEntireTrack=midiEntireTrack;
+        state.midiSource=midiSource?keyFor(*midiSource):juce::String{};
+        state.pinnedTracks.clear();state.enabledTracks.clear();
+        for(const auto& track:pinnedTracks)state.pinnedTracks.add(keyFor(track));
+        for(const auto& track:enabledTracks)state.enabledTracks.add(keyFor(track));
+        if(!focusHorizontalPending&&!focusVerticalPending&&viewport.getViewHeight()>rulerHeight&&clip.length>0){
+            auto& saved=state.clip(keyFor(id));saved.viewportValid=true;
+            saved.pitchCentre=viewportPitchCentre();
+            saved.xOffset=viewport.getViewPositionX()-clipFocusX();
+        }
+    }
+    void loadClipView(){
+        const auto& saved=owner.view.pitchEditor(viewProjectKey).clip(keyFor(id));
+        focusHorizontalPending=focusVerticalPending=true;
+        savedXOffset=saved.viewportValid?saved.xOffset:0;
+        pendingPitchCentre=saved.viewportValid?std::optional<double>{saved.pitchCentre}:std::nullopt;
+    }
+    void loadView(){
+        viewProjectKey=keyFor(owner.project()->id);
+        const auto& state=owner.view.pitchEditor(viewProjectKey);
+        trackView=state.trackView;beatWidth=static_cast<float>(state.beatWidth);rowHeight=static_cast<float>(state.rowHeight);
+        midiVisible=state.midiVisible;midiEntireTrack=state.midiEntireTrack;
+        midiSource=state.midiSource.isNotEmpty()?std::optional<mrs::Id>{mrs::Id{state.midiSource.toStdString()}}:std::nullopt;
+        pinnedTracks.clear();enabledTracks.clear();
+        for(const auto& track:state.pinnedTracks)pinnedTracks.push_back(mrs::Id{track.toStdString()});
+        for(const auto& track:state.enabledTracks)enabledTracks.push_back(mrs::Id{track.toStdString()});
+        loadClipView();
+    }
+    void setTrackView(bool next){
+        if(trackView==next)return;
+        rememberView();trackView=next;clipTrack.setButtonText(trackView?"Track":"Clip");
+        clearSelection();projectionDirty=true;focusHorizontalPending=true;savedXOffset=0;
+        updateSelectedControls();updateProjection(owner.app.stretch_status());rememberView();
+    }
     mrs::Sample rangeStart() const {return trackView&&displayEnd>displayStart?displayStart:clip.start;}
     mrs::Sample rangeEnd() const {return trackView&&displayEnd>displayStart?displayEnd:clip.start+clip.length;}
     bool pinned(const mrs::Id& track) const {
@@ -2024,7 +2079,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         if(session!=projectionSession){
             if(extraLookup)extraLookup->stop.request_stop();
             projectionSession=session;extraClips.clear();midiNotes.clear();
-            pinnedTracks.clear();enabledTracks.clear();clearSelection();midiSource.reset();midiVisible=false;projectionDirty=true;
+            clearSelection();loadView();projectionDirty=true;
         }
         if(projectionDirty||projectionRevision!=projectState.revision){
             projectionDirty=false;projectionRevision=projectState.revision;
@@ -2067,14 +2122,19 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
             const auto t=std::find_if(project.tracks.begin(),project.tracks.end(),[&](const auto& track){return track.id==clip.track;});
             const auto name=t==project.tracks.end()?juce::String("No track"):juce::String::fromUTF8(t->name.c_str());
             activeTint=t!=project.tracks.end()&&t->color?juce::Colour(0xff000000u|*t->color):juce::Colour(0xff6d91ad);
-            const auto count=std::count_if(pinnedTracks.begin(),pinnedTracks.end(),[&](const auto& track){return track!=clip.track;});
-            tracksLabel.setText("Active: "+name+"  |  "+juce::String(static_cast<int>(count))+" pinned",
-                juce::dontSendNotification);
+            juce::String editing="Editing: "+name;
+            if(trackView)for(const auto& track:project.tracks)
+                if(track.id!=clip.track&&enabledTrack(track.id)&&!pinned(track.id))
+                    editing+=" + "+keyFor(mrs::Id{track.name});
+            tracksLabel.setText(editing,juce::dontSendNotification);
+            tracksLabel.setTooltip(editing);
+            clipTrack.setButtonText(trackView?"Track":"Clip");
+            viewMenu.setButtonText(trackView?"Track view":"Clip view");
             midiGuide.setButtonText(midiVisible&&midiSource?"MIDI on":"MIDI ref");
             editTracks.setEnabled(trackView);
             editTracks.setButtonText(enabledTracks.empty()?"Edit tracks":"Edit +"+juce::String(static_cast<int>(enabledTracks.size())));
             if(!dragging&&!marquee){fitPitchRangeToAnalysis();layoutCanvas();}
-            updateSelectedControls();
+            updateSelectedControls();rememberView();
         }
         if(extraLookup&&extraLookup->result.wait_for(std::chrono::seconds(0))==std::future_status::ready){
             auto job=std::move(extraLookup);
@@ -2110,120 +2170,104 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
             break;
         }
     }
-    void activatePitchClip(const mrs::Id& next){
-        if(next==id)return;
-        const auto session=owner.app.pitch_session();
-        if(!session||!session->find(next))return;
-        const auto target=session->find(next);
+    bool activatePitchClip(const mrs::Id& next){
+        const auto p=owner.project();
+        const auto target=std::find_if(p->clips.begin(),p->clips.end(),[&](const auto& c){return c.id==next&&!c.midi;});
+        if(target==p->clips.end()||viewProjectKey!=keyFor(p->id))return false;
+        if(next==id)return true;
+        rememberView();
         std::erase(pinnedTracks,target->track); // Explicit activation changes its role.
-        id=next;clearSelection();enabledTracks.clear();seekingRuler=false;
+        std::erase(enabledTracks,target->track);
+        id=next;hostId=next;clearSelection();seekingRuler=false;
         if(analysisLookup){analysisLookup->stop.request_stop();retiredAnalysisLookups.push_back(std::move(analysisLookup));}
         analysis.reset();analysisKey.reset();statusRevision=~std::uint64_t{};
-        projectionDirty=true;
+        projectionDirty=true;loadClipView();
         reloadClip();updateSelectedControls();updateProjection(owner.app.stretch_status());
-        viewport.setViewPosition(0,viewport.getViewPositionY());canvas.repaint();
+        canvas.repaint();return true;
     }
-    void showTracks(){
-        const auto session=owner.app.pitch_session();
+    void chooseTrack(const mrs::Id& track){
         const auto p=owner.project();
-        juce::PopupMenu menu;menu.setLookAndFeel(&owner.theme);
-        std::vector<mrs::Id> choices;
-        for(const auto& track:p->tracks){
-            juce::PopupMenu clips;clips.setLookAndFeel(&owner.theme);
-            bool prepared=false;
-            for(const auto& c:p->clips)if(c.track==track.id&&c.pitch&&!c.midi){
-                choices.push_back(c.id);prepared=true;
-                clips.addItem(static_cast<int>(choices.size()),juce::String::fromUTF8(c.name.c_str()),true,c.id==id);
-            }
-            if(prepared)menu.addSubMenu(juce::String::fromUTF8(track.name.c_str())+(track.id==clip.track?" (active)":""),clips);
+        const auto head=owner.app.engine()->state().sample;
+        const mrs::Clip* first=nullptr;const mrs::Clip* atHead=nullptr;const mrs::Clip* current=nullptr;
+        for(const auto& c:p->clips)if(c.track==track&&c.pitch&&!c.midi){
+            if(!first||c.start<first->start)first=&c;
+            if(c.start<=head&&head<c.start+c.length)atHead=&c;
+            if(c.id==id)current=&c;
         }
-        if(choices.empty())menu.addItem(1,"No prepared audio clips",false);
-        auto safe=juce::Component::SafePointer<PitchClipPanel>(this);
-        menu.showMenuAsync(studioPopupOptions(&tracks),[safe,session,choices=std::move(choices)](int choice){
-            if(safe&&session==safe->owner.app.pitch_session()&&choice>0&&choice<=static_cast<int>(choices.size()))
-                safe->activatePitchClip(choices[static_cast<std::size_t>(choice-1)]);
-        });
+        const auto* focus=current?current:atHead?atHead:first;
+        if(!focus)return;
+        const auto next=focus->id;
+        setTrackView(true);
+        if(!activatePitchClip(next))return;
+        owner.selectedClip=next;owner.selectedTrack=track;owner.selectedClips={next.value};
+        owner.view.pitchEditor(viewProjectKey).clip(keyFor(next)).editorMode=1;
+        if(owner.dockedEditor.get()==this)owner.dockedClip=next;
+        if(auto* window=findParentComponentOfClass<EditorWindow>())
+            window->getProperties().set("mrs-midi-id",keyFor(next));
+        rememberView();owner.refresh();owner.saveSettings();
     }
-    void showReferences(){
-        const auto session=owner.app.pitch_session();const auto p=owner.project();
+    void showViewMenu(){
+        const auto session=owner.app.pitch_session();
+        const auto store=owner.app.services().projects;const auto p=owner.project();
         juce::PopupMenu menu;menu.setLookAndFeel(&owner.theme);
-        std::vector<mrs::Id> choices;
-        menu.addItem(1,"Clear pinned tracks",!pinnedTracks.empty());
+        std::vector<std::function<void(PitchClipPanel&)>> actions;
+        const auto add=[&](juce::PopupMenu& target,juce::String title,
+                           std::function<void(PitchClipPanel&)> action,bool enabled=true,bool checked=false){
+            actions.push_back(std::move(action));target.addItem(static_cast<int>(actions.size()),title,enabled,checked);
+        };
+        add(menu,"Clip only",[](auto& panel){panel.setTrackView(false);},true,!trackView);
+        add(menu,"Entire track",[](auto& panel){panel.setTrackView(true);},true,trackView);
+        menu.addSeparator();
+        juce::PopupMenu active,refs,edits,midi;
+        for(auto* sub:{&active,&refs,&edits,&midi})sub->setLookAndFeel(&owner.theme);
+        add(refs,"Clear references",[](auto& panel){panel.pinnedTracks.clear();panel.clearSelection();panel.projectionDirty=true;},!pinnedTracks.empty());
+        add(edits,"Only active track",[](auto& panel){panel.enabledTracks.clear();panel.clearSelection();panel.projectionDirty=true;},!enabledTracks.empty());
         for(const auto& track:p->tracks){
-            if(track.id==clip.track||std::none_of(p->clips.begin(),p->clips.end(),[&](const auto& c){
-                return c.track==track.id&&c.pitch.has_value();
-            }))continue;
-            choices.push_back(track.id);
-            menu.addItem(static_cast<int>(choices.size()+1),juce::String::fromUTF8(track.name.c_str()),true,pinned(track.id));
+            if(std::none_of(p->clips.begin(),p->clips.end(),[&](const auto& c){return c.track==track.id&&c.pitch&&!c.midi;}))continue;
+            const auto trackId=track.id;const auto name=juce::String::fromUTF8(track.name.c_str());
+            add(active,name,[trackId](auto& panel){panel.chooseTrack(trackId);},true,track.id==clip.track);
+            if(track.id==clip.track)continue;
+            add(refs,name,[trackId](auto& panel){
+                if(panel.pinned(trackId))std::erase(panel.pinnedTracks,trackId);
+                else{panel.pinnedTracks.push_back(trackId);std::erase(panel.enabledTracks,trackId);}
+                panel.clearSelection();panel.projectionDirty=true;
+            },true,pinned(trackId));
+            add(edits,name+(pinned(trackId)?" (read-only reference)":""),[trackId](auto& panel){
+                if(panel.pinned(trackId))return;
+                if(panel.enabledTrack(trackId))std::erase(panel.enabledTracks,trackId);
+                else panel.enabledTracks.push_back(trackId);
+                panel.clearSelection();panel.projectionDirty=true;
+            },!pinned(trackId),enabledTrack(trackId));
         }
-        auto safe=juce::Component::SafePointer<PitchClipPanel>(this);
-        menu.showMenuAsync(studioPopupOptions(&references),[safe,session,choices=std::move(choices)](int choice){
-            if(!safe||!choice||session!=safe->owner.app.pitch_session())return;
-            if(choice==1)safe->pinnedTracks.clear();
-            else if(choice<=static_cast<int>(choices.size()+1)){
-                const auto track=choices[static_cast<std::size_t>(choice-2)];
-                if(safe->pinned(track))std::erase(safe->pinnedTracks,track);
-                else {safe->pinnedTracks.push_back(track);std::erase(safe->enabledTracks,track);}
-            }
-            safe->clearSelection();safe->projectionDirty=true;safe->updateProjection(safe->owner.app.stretch_status());
-        });
-    }
-    void showEditTracks(){
-        if(!trackView)return;
-        const auto session=owner.app.pitch_session();const auto p=owner.project();
-        juce::PopupMenu menu;menu.setLookAndFeel(&owner.theme);
-        menu.addItem(1,"Only active track",!enabledTracks.empty());
-        std::vector<mrs::Id> choices;
+        if(active.getNumItems()==0)active.addItem(99999,"No prepared audio tracks",false);
+        menu.addSubMenu("Active track",active);
+        menu.addSubMenu("Vocal references (read-only)",refs);
+        menu.addSubMenu("Additional editable tracks",edits,trackView);
+        add(midi,"Show MIDI reference",[](auto& panel){panel.midiVisible=!panel.midiVisible;panel.projectionDirty=true;},midiSource.has_value(),midiVisible);
+        add(midi,"Clear MIDI reference",[](auto& panel){panel.midiSource.reset();panel.midiVisible=false;panel.projectionDirty=true;},midiSource.has_value());
         for(const auto& track:p->tracks){
-            if(track.id==clip.track||std::none_of(p->clips.begin(),p->clips.end(),[&](const auto& c){
-                return c.track==track.id&&c.pitch.has_value();
-            }))continue;
-            choices.push_back(track.id);
-            menu.addItem(static_cast<int>(choices.size()+1),juce::String::fromUTF8(track.name.c_str())+
-                (pinned(track.id)?" (reference — unpin first)":""),!pinned(track.id),enabledTrack(track.id));
-        }
-        auto safe=juce::Component::SafePointer<PitchClipPanel>(this);
-        menu.showMenuAsync(studioPopupOptions(&editTracks),[safe,session,choices=std::move(choices)](int choice){
-            if(!safe||!choice||!safe->trackView||session!=safe->owner.app.pitch_session())return;
-            if(choice==1)safe->enabledTracks.clear();
-            else if(choice<=static_cast<int>(choices.size()+1)){
-                const auto track=choices[static_cast<std::size_t>(choice-2)];
-                if(safe->pinned(track))return;
-                if(safe->enabledTrack(track))std::erase(safe->enabledTracks,track);
-                else safe->enabledTracks.push_back(track);
-            }
-            safe->clearSelection();safe->projectionDirty=true;safe->updateProjection(safe->owner.app.stretch_status());
-        });
-    }
-    void showMidiGuide(){
-        const auto session=owner.app.pitch_session();const auto p=owner.project();
-        juce::PopupMenu menu;menu.setLookAndFeel(&owner.theme);
-        menu.addItem(1,"Show MIDI reference",midiSource.has_value(),midiVisible);
-        menu.addItem(2,"Clear MIDI reference",midiSource.has_value());
-        struct Choice{mrs::Id id;bool track;};
-        std::vector<Choice> choices;
-        for(const auto& track:p->tracks){
-            juce::PopupMenu clips;clips.setLookAndFeel(&owner.theme);
+            juce::PopupMenu sources;sources.setLookAndFeel(&owner.theme);
             if(std::none_of(p->clips.begin(),p->clips.end(),[&](const auto& c){return c.track==track.id&&c.midi;}))continue;
-            choices.push_back({track.id,true});
-            clips.addItem(static_cast<int>(choices.size()+2),"Entire track",true,midiSource&&*midiSource==track.id&&midiEntireTrack);
-            for(const auto& c:p->clips)if(c.track==track.id&&c.midi){
-                choices.push_back({c.id,false});
-                clips.addItem(static_cast<int>(choices.size()+2),juce::String::fromUTF8(c.name.c_str()),true,
-                    midiSource&&*midiSource==c.id&&!midiEntireTrack);
+            const auto trackId=track.id;
+            add(sources,"Entire track",[trackId](auto& panel){panel.midiSource=trackId;panel.midiEntireTrack=true;panel.midiVisible=true;panel.projectionDirty=true;},true,midiSource&&*midiSource==trackId&&midiEntireTrack);
+            for(const auto& c:p->clips)if(c.track==trackId&&c.midi){
+                const auto clipId=c.id;
+                add(sources,juce::String::fromUTF8(c.name.c_str()),[clipId](auto& panel){panel.midiSource=clipId;panel.midiEntireTrack=false;panel.midiVisible=true;panel.projectionDirty=true;},true,midiSource&&*midiSource==clipId&&!midiEntireTrack);
             }
-            menu.addSubMenu(juce::String::fromUTF8(track.name.c_str()),clips);
+            midi.addSubMenu(juce::String::fromUTF8(track.name.c_str()),sources);
         }
+        menu.addSubMenu("MIDI reference",midi);
+        menu.addSeparator();
+        add(menu,"Audio editor / trim",[](auto& panel){
+            auto* desktop=&panel.owner;const auto clipId=panel.id;
+            desktop->run([desktop,clipId]{desktop->openClipEditor(clipId,false,true);});
+        });
         auto safe=juce::Component::SafePointer<PitchClipPanel>(this);
-        menu.showMenuAsync(studioPopupOptions(&midiGuide),[safe,session,choices=std::move(choices)](int choice){
-            if(!safe||!choice||session!=safe->owner.app.pitch_session())return;
-            if(choice==1)safe->midiVisible=!safe->midiVisible;
-            else if(choice==2){safe->midiSource.reset();safe->midiVisible=false;}
-            else if(choice<=static_cast<int>(choices.size()+2)){
-                const auto entry=choices[static_cast<std::size_t>(choice-3)];
-                safe->midiSource=entry.id;safe->midiEntireTrack=entry.track;safe->midiVisible=true;
-            }
-            safe->projectionDirty=true;safe->updateProjection(safe->owner.app.stretch_status());
+        menu.showMenuAsync(studioPopupOptions(&viewMenu),[safe,session,store,actions=std::move(actions)](int choice){
+            if(!safe||choice<=0||choice>static_cast<int>(actions.size())||
+               session!=safe->owner.app.pitch_session()||store!=safe->owner.app.services().projects)return;
+            actions[static_cast<std::size_t>(choice-1)](*safe);
+            if(safe){safe->updateProjection(safe->owner.app.stretch_status());safe->rememberView();safe->owner.saveSettings();}
         });
     }
     void rebuildEditShiftCache(){
@@ -2262,6 +2306,10 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
             const int centre=(nextMin+nextMax)/2;
             nextMin=std::max(0,centre-12);nextMax=std::min(127,nextMin+24);
             nextMin=std::max(0,nextMax-24);
+        }
+        // A wider reference range must not move the pitch currently on screen.
+        if(!focusVerticalPending&&viewport.getViewHeight()>rulerHeight){
+            pendingPitchCentre=viewportPitchCentre();focusVerticalPending=true;
         }
         pitchMin=nextMin;pitchMax=nextMax;
     }
@@ -2452,12 +2500,41 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         const auto beats=std::max<double>(1.0,static_cast<double>(last-first)/mrs::ppq);
         const auto width=static_cast<int>(std::ceil(railWidth+beats*beatWidth+32.0));
         const auto height=rulerHeight+static_cast<int>(std::ceil((pitchMax-pitchMin+1)*rowHeight));
-        canvas.setSize(std::max(width,viewport.getWidth()),std::max(height,viewport.getHeight()));
-        canvas.repaint();
+        {
+            const juce::ScopedValueSetter<bool> guard(restoringViewport,true);
+            canvas.setSize(std::max(width,viewport.getWidth()),std::max(height,viewport.getHeight()));
+            if(!projectionDirty&&viewport.getViewWidth()>railWidth&&viewport.getViewHeight()>rulerHeight){
+                auto x=viewport.getViewPositionX(),y=viewport.getViewPositionY();
+                if(focusHorizontalPending&&clip.length>0){
+                    const auto focus=clipFocusX();
+                    const auto clipWidth=static_cast<int>(std::ceil(static_cast<double>(timeline.to_ticks(clip.start+clip.length)-timeline.to_ticks(clip.start))/mrs::ppq*beatWidth));
+                    x=focus+savedXOffset;
+                    if(x>=focus+clipWidth||x+viewport.getViewWidth()-railWidth<=focus)x=focus;
+                    focusHorizontalPending=false;
+                }
+                if(focusVerticalPending&&(analysis||!clip.pitch)){
+                    double centre=pendingPitchCentre.value_or(60.0);
+                    if(!pendingPitchCentre&&analysis){
+                        std::vector<double> pitches;
+                        for(const auto& n:analysis->notes)if(n.end>clip.source_offset&&n.begin<clip.source_offset+clip.length)
+                            pitches.push_back(n.midi_pitch+shiftFor(n));
+                        if(!pitches.empty()){
+                            auto mid=pitches.begin()+static_cast<std::ptrdiff_t>(pitches.size()/2);
+                            std::nth_element(pitches.begin(),mid,pitches.end());centre=*mid;
+                        }
+                    }
+                    y=static_cast<int>(std::llround((pitchMax+.5-centre)*rowHeight-(viewport.getViewHeight()-rulerHeight)*.5));
+                    pendingPitchCentre.reset();focusVerticalPending=false;
+                }
+                viewport.setViewPosition(std::max(0,x),std::max(0,y));
+            }
+        }
+        canvas.repaint();rememberView();
     }
     void reloadClip(){
         const auto project=owner.project();
         const auto found=std::find_if(project->clips.begin(),project->clips.end(),[&](const auto& value){return value.id==id;});
+        if(viewInitialized&&viewProjectKey!=keyFor(project->id)){setEnabled(false);return;}
         if(found==project->clips.end()||found->midi){setEnabled(false);statusLabel.setText("Audio clip is no longer available",juce::dontSendNotification);return;}
         const auto oldSource=clip.source;
         const auto oldKey=analysisKey;
@@ -2470,6 +2547,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         clip=*found;
         const auto nextKey=clip.pitch?std::optional<mrs::PitchAnalysisKey>{clip.pitch->analysis}:std::nullopt;
         if(sourceChanged||nextKey!=oldKey){
+            if(!oldKey&&nextKey&&!focusVerticalPending){focusVerticalPending=true;pendingPitchCentre.reset();}
             analysis.reset();analysisKey=nextKey;clearSelection();statusRevision=~std::uint64_t{};
             if(analysisLookup){analysisLookup->stop.request_stop();retiredAnalysisLookups.push_back(std::move(analysisLookup));}
             updateSelectedControls();canvas.repaint();
@@ -2538,7 +2616,7 @@ public:
         setLookAndFeel(&owner.theme);setName("MR Pitch");setComponentID("mr-pitch-editor");setWantsKeyboardFocus(true);
         getProperties().set("mrs-pitch-editor",true);
         viewport.setComponentID("mr-pitch-viewport");addAndMakeVisible(viewport);viewport.setViewedComponent(&canvas,false);viewport.setScrollBarsShown(true,true);
-        viewport.changed=[this]{canvas.repaint();canvas.refreshPlayhead();};
+        viewport.changed=[this]{canvas.repaint();canvas.refreshPlayhead();rememberView();};
         analyze.setComponentID("mr-pitch-analyze");bypass.setComponentID("mr-pitch-bypass");reset.setComponentID("mr-pitch-reset");
         attach.setComponentID("mr-pitch-attach");zoomOut.setComponentID("mr-pitch-zoom-out");zoomIn.setComponentID("mr-pitch-zoom-in");
         follow.setComponentID("mr-pitch-follow");snap.setComponentID("mr-pitch-snap");cancel.setComponentID("mr-pitch-cancel");
@@ -2546,32 +2624,22 @@ public:
         statusLabel.setComponentID("mr-pitch-status");progress.setComponentID("mr-pitch-progress");
         for(auto* c:std::array<juce::Component*,11>{&analyze,&bypass,&reset,&attach,&zoomOut,&zoomIn,&follow,&snap,&cancel,&pitchShift,&selectedLabel})addAndMakeVisible(c);
         addAndMakeVisible(statusLabel);addAndMakeVisible(progress);
-        clipTrack.setComponentID("mr-pitch-clip-track");tracks.setComponentID("mr-pitch-tracks");
-        references.setComponentID("mr-pitch-references");midiGuide.setComponentID("mr-pitch-midi-reference");
         tracksLabel.setComponentID("mr-pitch-active-track");
+        viewMenu.setComponentID("mr-pitch-view-menu");
         noteDeltaLabel.setText("Note (st)",juce::dontSendNotification);
         centDeltaLabel.setText("Cent",juce::dontSendNotification);
         noteDeltaLabel.setComponentID("mr-pitch-note-label");centDeltaLabel.setComponentID("mr-pitch-cent-label");
-        for(auto* control:std::array<juce::Component*,10>{&clipTrack,&tracks,&references,&midiGuide,&tracksLabel,&editTracks,&restoreSelected,&pitchCent,&noteDeltaLabel,&centDeltaLabel})
+        for(auto* control:std::array<juce::Component*,6>{&viewMenu,&tracksLabel,&restoreSelected,&pitchCent,&noteDeltaLabel,&centDeltaLabel})
             addAndMakeVisible(control);
-        clipTrack.setTooltip("Clip: selected clip only; Track: all prepared clips on the active track");
-        clipTrack.onClick=[this]{
-            trackView=!trackView;clipTrack.setButtonText(trackView?"Track":"Clip");
-            clearSelection();projectionDirty=true;
-            updateSelectedControls();updateProjection(owner.app.stretch_status());viewport.setViewPosition(0,viewport.getViewPositionY());
-        };
-        tracks.setTooltip("Choose the active prepared vocal track and clip");tracks.onClick=[this]{showTracks();};
-        references.setTooltip("Pin other prepared vocal tracks as read-only guides");references.onClick=[this]{showReferences();};
-        midiGuide.setTooltip("Choose an existing MIDI clip or track as a read-only guide");midiGuide.onClick=[this]{showMidiGuide();};
-        editTracks.setComponentID("mr-pitch-edit-tracks");restoreSelected.setComponentID("mr-pitch-restore-selected");
-        pitchCent.setComponentID("mr-pitch-cent");
-        editTracks.setTooltip("Explicitly allow additional non-reference tracks in Multi Edit");
-        editTracks.onClick=[this]{showEditTracks();};
+        viewMenu.setTooltip("View mode, active track, read-only references and additional editable tracks");
+        viewMenu.onClick=[this]{showViewMenu();};
+        restoreSelected.setComponentID("mr-pitch-restore-selected");pitchCent.setComponentID("mr-pitch-cent");
         restoreSelected.setTooltip("Restore original pitch of selected notes only");
         restoreSelected.onClick=[this]{commitShift(std::nullopt);};
         pitchShift.setTooltip("Relative semitone shift for every selected note");
         pitchCent.setTooltip("Relative cent shift for every selected note");
         projectionSession=owner.app.pitch_session();
+        loadView();
         configureStudioProgressBar(progress);
         pitchShift.onCommit=[this](double value){commitShift(value);pitchShift.setValue(0.0);};
         pitchCent.onCommit=[this](double value){commitShift(value/100.0);pitchCent.setValue(0.0);};
@@ -2591,9 +2659,12 @@ public:
         cancel.setTooltip("Cancel current project Time / Pitch preparation");cancel.onClick=[this]{owner.run([this]{owner.app.cancel_stretch();});};
         bypass.setEnabled(false);reset.setEnabled(false);pitchShift.setEnabled(false);
         progress.setVisible(false);cancel.setVisible(false);
-        setSize(1100,700);reloadClip();updateProjection(owner.app.stretch_status());layoutCanvas();startTimerHz(10);
+        setSize(1100,700);reloadClip();updateProjection(owner.app.stretch_status());
+        viewInitialized=true;restoringViewport=false;layoutCanvas();startTimerHz(10);
     }
     ~PitchClipPanel() override {
+        rememberView();
+        owner.saveSettings();
         if(extraLookup){extraLookup->stop.request_stop();if(extraLookup->result.valid())extraLookup->result.wait();}
         if(analysisLookup)analysisLookup->stop.request_stop();
         for(auto& job:retiredAnalysisLookups)job->stop.request_stop();
@@ -2601,26 +2672,29 @@ public:
         for(auto& job:retiredAnalysisLookups)if(job->result.valid())job->result.wait();
         viewport.changed={};viewport.setViewedComponent(nullptr,false);setLookAndFeel(nullptr);
     }
+    void visibilityChanged() override {
+        if(!isVisible()&&viewInitialized){rememberView();owner.saveSettings();}
+    }
     bool keyPressed(const juce::KeyPress& key) override {
         if(key==juce::KeyPress::escapeKey&&(dragging||marquee||!selection.empty())){if(dragging||marquee)cancelGesture();else clearSelection();updateSelectedControls();canvas.repaint();return true;}
         return owner.workspaceShortcut(key);
     }
     void resized() override {
-        const int y=8;int x=10;
-        analyze.setBounds(x,y,86,26);x+=92;bypass.setBounds(x,y,76,26);x+=82;reset.setBounds(x,y,72,26);x+=78;
-        attach.setBounds(x,y,82,26);x+=88;zoomOut.setBounds(x,y,34,26);x+=38;zoomIn.setBounds(x,y,34,26);x+=42;
-        follow.setBounds(x,y,58,26);x+=64;snap.setBounds(x,y,54,26);x+=60;
-        selectedLabel.setBounds(x,y,std::max(0,getWidth()-10-x),26);
-        statusLabel.setBounds(12,38,getWidth()-110,20);cancel.setBounds(getWidth()-88,37,76,22);
-        progress.setBounds(12,59,getWidth()-24,5);
-        clipTrack.setBounds(10,68,64,26);tracks.setBounds(80,68,82,26);
-        references.setBounds(168,68,100,26);midiGuide.setBounds(274,68,86,26);
-        editTracks.setBounds(366,68,100,26);
-        tracksLabel.setBounds(474,68,std::max(0,getWidth()-484),26);
-        noteDeltaLabel.setBounds(10,100,66,26);pitchShift.setBounds(76,100,66,26);
-        centDeltaLabel.setBounds(150,100,42,26);pitchCent.setBounds(192,100,66,26);
-        restoreSelected.setBounds(264,100,138,26);
-        viewport.setBounds(0,132,getWidth(),std::max(0,getHeight()-132));
+        const int y=6;int x=8;
+        analyze.setBounds(x,y,82,26);x+=86;bypass.setBounds(x,y,72,26);x+=76;reset.setBounds(x,y,64,26);x+=68;
+        attach.setBounds(x,y,72,26);x+=76;zoomOut.setBounds(x,y,30,26);x+=34;zoomIn.setBounds(x,y,30,26);x+=34;
+        follow.setBounds(x,y,52,26);x+=56;snap.setBounds(x,y,50,26);x+=54;
+        viewMenu.setBounds(std::max(x,getWidth()-116),y,108,26);
+        selectedLabel.setBounds(x,y,std::max(0,viewMenu.getX()-x-4),26);
+        const auto left=juce::jlimit(132,320,getWidth()-408);
+        tracksLabel.setBounds(8,36,left,24);
+        auto at=left+14;
+        noteDeltaLabel.setBounds(at,36,64,24);at+=64;pitchShift.setBounds(at,36,54,24);at+=62;
+        centDeltaLabel.setBounds(at,36,38,24);at+=38;pitchCent.setBounds(at,36,54,24);at+=62;
+        restoreSelected.setBounds(at,36,128,24);
+        statusLabel.setBounds(8,61,std::max(0,getWidth()-94),17);cancel.setBounds(getWidth()-80,60,72,20);
+        progress.setBounds(8,79,std::max(0,getWidth()-16),3);
+        viewport.setBounds(0,84,getWidth(),std::max(0,getHeight()-84));
         layoutCanvas();
         attach.setButtonText(static_cast<bool>(getProperties()["mrs-attached"])?"Detach":"Attach");
     }
@@ -2674,22 +2748,25 @@ void pitchEditorSmoke(){
     auto* viewport=dynamic_cast<juce::Viewport*>(child("mr-pitch-viewport"));
     auto* status=dynamic_cast<juce::Label*>(child("mr-pitch-status"));
     check(analyze&&bypass&&reset&&snap&&follow&&zoomIn&&viewport&&status,"MR Pitch toolbar roles");
-    auto* mode=dynamic_cast<juce::Button*>(child("mr-pitch-clip-track"));
-    auto* tracks=dynamic_cast<juce::Button*>(child("mr-pitch-tracks"));
-    auto* refs=dynamic_cast<juce::Button*>(child("mr-pitch-references"));
-    auto* midi=dynamic_cast<juce::Button*>(child("mr-pitch-midi-reference"));
-    check(mode&&tracks&&refs&&midi&&child("mr-pitch-active-track"),"MR Pitch tracks panel roles");
-    auto* editTracks=dynamic_cast<juce::Button*>(child("mr-pitch-edit-tracks"));
+    auto* viewMenu=dynamic_cast<juce::Button*>(child("mr-pitch-view-menu"));
     auto* restoreSelected=dynamic_cast<juce::Button*>(child("mr-pitch-restore-selected"));
-    check(editTracks&&restoreSelected&&child("mr-pitch-cent")&&!restoreSelected->isEnabled(),
-        "MR Pitch Multi Edit roles and empty selection");
+    check(viewMenu&&restoreSelected&&child("mr-pitch-active-track")&&child("mr-pitch-cent")&&!restoreSelected->isEnabled(),
+        "MR Pitch compact view menu and Multi Edit roles");
     const auto projectionRevision=d.app.services().projects->state().revision;
-    mode->onClick();
-    check(editor.trackView&&mode->getButtonText()=="Track"&&editor.rangeStart()==clip->start&&
+    editor.setTrackView(true);
+    check(editor.trackView&&viewMenu->getButtonText()=="Track view"&&editor.rangeStart()==clip->start&&
         editor.rangeEnd()==clip->start+clip->length,"MR Pitch track view unprepared clip fallback");
-    mode->onClick();
-    check(!editor.trackView&&mode->getButtonText()=="Clip"&&
+    editor.setTrackView(false);
+    check(!editor.trackView&&viewMenu->getButtonText()=="Clip view"&&
         d.app.services().projects->state().revision==projectionRevision,"MR Pitch mode switch is read-only");
+    {
+        ViewSettings settings;auto& state=settings.pitchEditor("project-test");
+        state.trackView=true;state.midiVisible=true;state.midiEntireTrack=true;state.midiSource="midi-track";
+        state.pinnedTracks.add("reference");state.enabledTracks.add("edit-track");state.beatWidth=96;state.rowHeight=24;
+        auto& saved=state.clip("clip-test");saved.editorMode=1;saved.viewportValid=true;saved.pitchCentre=67.5;saved.xOffset=24;
+        const auto restored=ViewSettings::decode(settings.encode());
+        check(restored.pitchEditorViews.at("project-test")==state,"MR Pitch project-scoped view preferences roundtrip");
+    }
     check(analyze->isEnabled()==!clip->stretch.has_value()&&!bypass->isEnabled()&&!reset->isEnabled(),
         "MR Pitch controls reflect native Time Stretch exclusion and unanalyzed state");
     check(status->getText().contains(clip->stretch?"Time Stretch":"analysis"),"MR Pitch analysis/exclusion state is visible");
@@ -2808,6 +2885,12 @@ void pitchEditorSmoke(){
     check(d.arrangeArea.getHeight()>0&&d.dockedEditor.get()==attached,"MR Pitch divider restores Arrange without replacing editor");
     d.toggleEditor();
     check(!d.clipEditorOpen(),"MR Pitch closes through the existing clip-editor workspace");
+    d.openClipEditor(clip->id);
+    check(d.dockedEditor&&static_cast<bool>(d.dockedEditor->getProperties()["mrs-pitch-editor"]),
+        "MR Pitch mode restored through normal clip opening");
+    d.openClipEditor(clip->id,false,true);
+    check(d.dockedEditor&&!static_cast<bool>(d.dockedEditor->getProperties()["mrs-pitch-editor"]),
+        "Explicit audio trim mode remains available");
 }
 #endif
 
@@ -2835,9 +2918,18 @@ void Desktop::openMidiClip(mrs::Id id){openClipEditor(std::move(id));}
 bool Desktop::clipEditorOpen() const{if(dockedEditor&&dockedClip&&dockedEditor->isVisible()&&!static_cast<bool>(dockedEditor->getProperties()["mrs-ara-editor"]))return true;for(const auto& w:windows)if(w->isVisible()&&static_cast<bool>(w->getProperties()["mrs-midi-id"].isString())&&!w->getProperties()["mrs-midi-id"].toString().isEmpty())return true;return false;}
 void Desktop::activateClip(mrs::Id id){arrangement->chords->clearSelection();arrangement->markers->clearSelection();selectedClip=id;selectedClips={id.value};const bool opened=clipEditorOpen();if(opened)openClipEditor(id);refresh();}
 void Desktop::toggleEditor(){if(dockedEditor&&dockedClip&&static_cast<bool>(dockedEditor->getProperties()["mrs-ara-editor"])) {setWorkspace(dockedEditor->isVisible()?mrs::desktop::Workspace::arrange:mrs::desktop::Workspace::edit);return;}if(clipEditorOpen()){if(dockedEditor)dockedEditor->setVisible(false);for(auto& w:windows)if(!w->getProperties()["mrs-midi-id"].toString().isEmpty())w->closeButtonPressed();setWorkspace(mrs::desktop::Workspace::arrange);}else openSelectedEditor();}
-void Desktop::openClipEditor(mrs::Id id,bool focusMidi){
+void Desktop::openClipEditor(mrs::Id id,bool focusMidi,bool forceAudio){
     arrangement->chords->clearSelection();arrangement->markers->clearSelection();
     const auto p=project();const auto clip=std::find_if(p->clips.begin(),p->clips.end(),[&](const auto& c){return c.id==id;});if(clip==p->clips.end())throw std::runtime_error("Select an audio or MIDI clip");selectedClip=id;selectedTrack=clip->track;
+#if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
+    if(!standaloneLive&&!clip->midi){
+        auto& state=view.pitchEditor(juce::String::fromUTF8(p->id.value.c_str())).clip(juce::String::fromUTF8(id.value.c_str()));
+        if(forceAudio){state.editorMode=2;saveSettings();}
+        else if(state.editorMode==1||(state.editorMode==0&&clip->pitch)){openPitchEditor(id);return;}
+    }
+#else
+    (void)forceAudio;
+#endif
     if(focusMidi&&clip->midi)selectedClips={id.value};
     const auto focus=[&](juce::Component* content){if(focusMidi)if(auto* midiPanel=dynamic_cast<MidiClipPanel*>(content))midiPanel->focusClip();};
     const auto create=[&]()->juce::Component*{return clip->midi?static_cast<juce::Component*>(new MidiClipPanel(*this,id)):static_cast<juce::Component*>(new AudioClipPanel(*this,id));};
@@ -2854,27 +2946,29 @@ void Desktop::openPitchEditor(mrs::Id id){
     const auto clip=std::find_if(p->clips.begin(),p->clips.end(),[&](const auto& c){return c.id==id;});
     if(clip==p->clips.end()||clip->midi)throw std::runtime_error("Select an audio clip for MR Pitch");
     selectedClip=id;selectedTrack=clip->track;
+    view.pitchEditor(juce::String::fromUTF8(p->id.value.c_str())).clip(juce::String::fromUTF8(id.value.c_str())).editorMode=1;
     const auto create=[&]()->juce::Component*{return new PitchClipPanel(*this,id);};
     const bool fullscreenEditor=std::any_of(windows.begin(),windows.end(),[](const auto& w){
         return w->isVisible()&&w->isFullScreen()&&!w->getProperties()["mrs-midi-id"].toString().isEmpty();
     });
     if(view.editorAttached&&!fullscreenEditor){
-        if(dockedClip!=id||!dynamic_cast<PitchClipPanel*>(dockedEditor.get()))dockedEditor.reset(create());
+        if(auto* existing=dynamic_cast<PitchClipPanel*>(dockedEditor.get());!existing||!existing->activatePitchClip(id))
+            dockedEditor.reset(create());
         dockedClip=id;dockedEditor->getProperties().set("mrs-attached",true);
         addAndMakeVisible(dockedEditor.get());setWorkspace(mrs::desktop::Workspace::edit);dockedEditor->toFront(false);return;
     }
     for(auto& window:windows)if(window->isVisible()&&!window->getProperties()["mrs-midi-id"].toString().isEmpty()){
-        if(auto* existing=dynamic_cast<PitchClipPanel*>(window->getContentComponent());existing&&
-           window->getProperties()["mrs-midi-id"].toString()==juce::String::fromUTF8(id.value.c_str())){
+        if(auto* existing=dynamic_cast<PitchClipPanel*>(window->getContentComponent());existing&&existing->activatePitchClip(id)){
+            window->getProperties().set("mrs-midi-id",juce::String::fromUTF8(id.value.c_str()));
             window->toFront(true);setWorkspace(mrs::desktop::Workspace::edit);return;
         }
         window->setContentOwned(create(),true);
         window->getProperties().set("mrs-midi-id",juce::String::fromUTF8(id.value.c_str()));
         window->getProperties().set("mrs-pitch-editor",true);
-        window->setName("MR Pitch · "+juce::String::fromUTF8(clip->name.c_str()));
+        window->setName("MR Pitch");
         window->toFront(true);setWorkspace(mrs::desktop::Workspace::edit);return;
     }
-    auto window=std::make_unique<EditorWindow>("MR Pitch · "+juce::String::fromUTF8(clip->name.c_str()),create());
+    auto window=std::make_unique<EditorWindow>("MR Pitch",create());
     window->setResizable(true,false);window->setResizeLimits(720,420,1800,1400);
     window->getProperties().set("mrs-midi-clip",true);
     window->getProperties().set("mrs-midi-id",juce::String::fromUTF8(id.value.c_str()));

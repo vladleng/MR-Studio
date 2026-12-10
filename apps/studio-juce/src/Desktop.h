@@ -476,7 +476,7 @@ public:
     void setAiPermissions(mrs::ai::PermissionPolicy);
     void showProfiling();
     void openMidiClip(mrs::Id);
-    void openClipEditor(mrs::Id,bool focusMidi=false);
+    void openClipEditor(mrs::Id,bool focusMidi=false,bool forceAudio=false);
 #if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
     void openPitchEditor(mrs::Id);
 #endif
