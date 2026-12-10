@@ -8,7 +8,7 @@ set(MRS_ASIO_SDK_SHA256 "d5ebf0c20dd2c5f43771fd0c1418f4b361bf52434ee670097cfa6b3
 set(MRS_ASIO_SDK_ZIP "" CACHE FILEPATH "Optional official ASIO SDK zip")
 if(NOT MRS_ASIO_SDK_ZIP)
   set(MRS_ASIO_SDK_ZIP "${CMAKE_CURRENT_BINARY_DIR}/mrs-asiosdk.zip")
-  file(DOWNLOAD "https://www.steinberg.net/asiosdk" "${MRS_ASIO_SDK_ZIP}"
+  file(DOWNLOAD "https://download.steinberg.net/sdk_downloads/ASIO-SDK_2.3.4_2025-10-15.zip" "${MRS_ASIO_SDK_ZIP}"
        EXPECTED_HASH "SHA256=${MRS_ASIO_SDK_SHA256}" TLS_VERIFY ON
        STATUS sdk_status SHOW_PROGRESS)
   list(GET sdk_status 0 sdk_error)

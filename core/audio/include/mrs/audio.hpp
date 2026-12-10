@@ -21,6 +21,7 @@ namespace mrs::processing { class PreparedGraph; }
 
 namespace mrs::audio {
 inline constexpr std::size_t max_channels = 64;
+inline constexpr std::size_t max_disk_readers = 128;
 inline constexpr std::size_t max_voices = 128;
 inline constexpr std::size_t max_mixer_tracks = 128;
 inline constexpr std::size_t no_mixer_track = max_mixer_tracks;
@@ -109,6 +110,10 @@ struct Voice {
         return audio_fade_gain(relative,length,fade_in,fade_out,fade_curves);
     }
 };
+// Control-thread admission for the half-open sample ranges of audible PCM clips.
+void validate_voice_capacity(std::span<const Clip>, std::size_t reserved = 0,
+                             Sample from = 0, Sample until = max_sample);
+void validate_voice_capacity(std::span<const Voice>);
 struct MonitorRoute { std::uint32_t input_channel{}, output_channel{}; float gain{1}; std::size_t mixer_track{no_mixer_track}; };
 struct SendRoute { std::size_t destination{}; float gain{1}; bool pre_fader{}; };
 class ExternalMidiQueue;

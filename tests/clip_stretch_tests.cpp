@@ -217,11 +217,11 @@ void desktop_test(){
         app.pause();app.engine()->process(nullptr,out.data(),128);app.poll();
     }
     // Reproduce publication failure without breaking a source/cache: 129
-    // processed clips exceed the existing overall voice bound. Cache readiness
+    // simultaneous processed clips exceed the playback voice budget. Cache readiness
     // must not allow Play to silently run the partial graph.
     auto excessive=many;excessive.project.clips.clear();
     for(std::size_t i=0;i<=audio::max_voices;++i){
-        auto c=baseClip;c.id=new_id();c.start=static_cast<Sample>(i)*baseClip.length;
+        auto c=baseClip;c.id=new_id();c.start=0;
         excessive.project.clips.push_back(std::move(c));
     }
     const auto excessivePath=path.parent_path()/"excessive.mrsproject";
