@@ -11,6 +11,7 @@
 #include <cmath>
 #include <future>
 #include <map>
+#include <limits>
 #include <stop_token>
 #include <vector>
 #include <mrs/vst3.hpp>
@@ -1916,7 +1917,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
     std::uint64_t selectionRevision{~std::uint64_t{}};
     bool marquee{},marqueeToggle{};
     juce::Point<float> marqueeStart,marqueeEnd;
-    juce::Label tracksLabel;
+    juce::Label tracksLabel,noteDeltaLabel,centDeltaLabel;
     bool trackView{},midiVisible{};
     std::vector<mrs::Id> pinnedTracks;
     std::optional<mrs::Id> midiSource;
@@ -1972,9 +1973,8 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         return std::find(enabledTracks.begin(),enabledTracks.end(),track)!=enabledTracks.end();
     }
     bool editable(const mrs::Clip& c) const {
-        return c.id==id||(trackView&&!pinned(c.track)&&
-            (c.track==clip.track||enabledTrack(c.track)))||
-            (trackView&&c.track==clip.track);
+        return c.id==id||(trackView&&(c.track==clip.track||
+            (!pinned(c.track)&&enabledTrack(c.track))));
     }
     bool isSelected(const mrs::Id& clipId,std::size_t index) const {
         return std::find(selection.begin(),selection.end(),NoteKey{clipId,index})!=selection.end();
@@ -2114,6 +2114,8 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         if(next==id)return;
         const auto session=owner.app.pitch_session();
         if(!session||!session->find(next))return;
+        const auto target=session->find(next);
+        std::erase(pinnedTracks,target->track); // Explicit activation changes its role.
         id=next;clearSelection();enabledTracks.clear();seekingRuler=false;
         if(analysisLookup){analysisLookup->stop.request_stop();retiredAnalysisLookups.push_back(std::move(analysisLookup));}
         analysis.reset();analysisKey.reset();statusRevision=~std::uint64_t{};
@@ -2267,19 +2269,27 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         bypass.setToggleState(clip.pitch&&clip.pitch->bypass,juce::dontSendNotification);
         bypass.setEnabled(clip.pitch.has_value()&&static_cast<bool>(analysis));
         reset.setEnabled(clip.pitch.has_value()&&(!clip.pitch->edits.empty()||clip.pitch->bypass));
-        const auto groups=selectedGroups();
-        std::size_t count{};
-        for(const auto& group:groups)count+=group.notes.size();
+        const auto count=selection.size();
         const bool valid=count>0&&!dragging&&!marquee;
         pitchShift.setEnabled(valid);pitchCent.setEnabled(valid);restoreSelected.setEnabled(valid);
-        pitchShift.setValue(0.0);pitchCent.setValue(0.0);
+        if(!pitchShift.hasKeyboardFocus(true)||!valid)pitchShift.setValue(0.0);
+        if(!pitchCent.hasKeyboardFocus(true)||!valid)pitchCent.setValue(0.0);
+        pitchShift.setTooltip("Relative shift in semitones");
+        pitchCent.setTooltip("Relative shift in cents");
+        // Do not copy complete clip edit vectors at every pointer move.
         if(count==1){
-            const auto& group=groups.front();
-            const auto& note=group.analysis->notes[group.notes.front()];
-            const auto shift=shiftForClip(group.expected,note)+(dragging?dragDelta:0.0);
-            selectedLabel.setText("Note "+juce::String(note.midi_pitch+shift,2)+
-                " | "+juce::String(shift,2)+" st",juce::dontSendNotification);
-        }else selectedLabel.setText(count?juce::String(static_cast<int>(count))+" notes"+
+            bool found=false;
+            visitEditable([&](const auto& c,const auto& a){
+                const auto& key=selection.front();
+                if(key.clip!=c.id||key.index>=a->notes.size())return;
+                const auto& note=a->notes[key.index];
+                const auto shift=shiftForClip(c,note)+(dragging?dragDelta:0.0);
+                selectedLabel.setText("Note "+juce::String(note.midi_pitch+shift,2)+
+                    " | "+juce::String(shift,2)+" st",juce::dontSendNotification);found=true;
+            });
+            if(found)return;
+        }
+        selectedLabel.setText(count?juce::String(static_cast<int>(count))+" notes"+
             (dragging?" | "+juce::String(dragDelta,2)+" st":""):"No note selected",juce::dontSendNotification);
     }
     void commitGroups(const std::shared_ptr<mrs::pitch::Session>& session,
@@ -2406,7 +2416,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
                 high=std::min(high,std::min(48.0-shift,127.0-note.midi_pitch-shift));
             }
             const auto delta=fine?raw*.1:(owner.view.pitchSnapToSemitone?std::round(raw):raw);
-            dragDelta=std::clamp(delta,low,high);
+            dragDelta=low<=high?std::clamp(delta,low,high):0.0;
         }else return;
         canvas.repaint();updateSelectedControls();
     }
@@ -2539,7 +2549,10 @@ public:
         clipTrack.setComponentID("mr-pitch-clip-track");tracks.setComponentID("mr-pitch-tracks");
         references.setComponentID("mr-pitch-references");midiGuide.setComponentID("mr-pitch-midi-reference");
         tracksLabel.setComponentID("mr-pitch-active-track");
-        for(auto* control:std::array<juce::Component*,8>{&clipTrack,&tracks,&references,&midiGuide,&tracksLabel,&editTracks,&restoreSelected,&pitchCent})
+        noteDeltaLabel.setText("Note (st)",juce::dontSendNotification);
+        centDeltaLabel.setText("Cent",juce::dontSendNotification);
+        noteDeltaLabel.setComponentID("mr-pitch-note-label");centDeltaLabel.setComponentID("mr-pitch-cent-label");
+        for(auto* control:std::array<juce::Component*,10>{&clipTrack,&tracks,&references,&midiGuide,&tracksLabel,&editTracks,&restoreSelected,&pitchCent,&noteDeltaLabel,&centDeltaLabel})
             addAndMakeVisible(control);
         clipTrack.setTooltip("Clip: selected clip only; Track: all prepared clips on the active track");
         clipTrack.onClick=[this]{
@@ -2560,8 +2573,8 @@ public:
         pitchCent.setTooltip("Relative cent shift for every selected note");
         projectionSession=owner.app.pitch_session();
         configureStudioProgressBar(progress);
-        pitchShift.onCommit=[this](double value){commitShift(value);};
-        pitchCent.onCommit=[this](double value){commitShift(value/100.0);};
+        pitchShift.onCommit=[this](double value){commitShift(value);pitchShift.setValue(0.0);};
+        pitchCent.onCommit=[this](double value){commitShift(value/100.0);pitchCent.setValue(0.0);};
         follow.setClickingTogglesState(true);follow.setToggleState(owner.view.midiFollowPlayhead,juce::dontSendNotification);
         follow.setTooltip("Follow playback with the playhead");follow.onClick=[this]{owner.view.midiFollowPlayhead=follow.getToggleState();owner.saveSettings();};
         snap.setClickingTogglesState(true);snap.setToggleState(owner.view.pitchSnapToSemitone,juce::dontSendNotification);
@@ -2604,8 +2617,9 @@ public:
         references.setBounds(168,68,100,26);midiGuide.setBounds(274,68,86,26);
         editTracks.setBounds(366,68,100,26);
         tracksLabel.setBounds(474,68,std::max(0,getWidth()-484),26);
-        pitchShift.setBounds(10,100,118,26);pitchCent.setBounds(134,100,118,26);
-        restoreSelected.setBounds(258,100,138,26);
+        noteDeltaLabel.setBounds(10,100,66,26);pitchShift.setBounds(76,100,66,26);
+        centDeltaLabel.setBounds(150,100,42,26);pitchCent.setBounds(192,100,66,26);
+        restoreSelected.setBounds(264,100,138,26);
         viewport.setBounds(0,132,getWidth(),std::max(0,getHeight()-132));
         layoutCanvas();
         attach.setButtonText(static_cast<bool>(getProperties()["mrs-attached"])?"Detach":"Attach");
@@ -2733,6 +2747,54 @@ void pitchEditorSmoke(){
     check(d.view.pitchSnapToSemitone!=oldSnap,"MR Pitch semitone snap toggle is bound");snap->setToggleState(oldSnap,juce::dontSendNotification);snap->onClick();
     const bool oldFollow=d.view.midiFollowPlayhead;follow->setToggleState(!oldFollow,juce::dontSendNotification);follow->onClick();
     check(d.view.midiFollowPlayhead!=oldFollow,"MR Pitch follow-playback toggle is bound");follow->setToggleState(oldFollow,juce::dontSendNotification);follow->onClick();
+    // Synthetic projection fixture only: exercise the native GUI gesture
+    // path without loading a model or mutating the real demo ProjectStore.
+    editor.stopTimer();
+    editor.clearSelection();editor.trackView=true;
+    const auto window=std::min<mrs::Sample>(clip->length,project->sample_rate);
+    check(window>8,"MR Pitch multi-edit fixture window");
+    editor.clip=*clip;editor.clip.length=window;editor.clip.pitch=mrs::PitchInstance{};
+    auto fixture=std::make_shared<mrs::pitch::Analysis>();
+    fixture->notes.push_back({clip->source_offset+window/4,clip->source_offset+window/2,60.0});
+    editor.analysis=fixture;
+    auto neighbor=editor.clip;neighbor.id=mrs::Id{"pitch-smoke-neighbor"};
+    neighbor.track=mrs::Id{"pitch-smoke-edit-track"};neighbor.start+=window;
+    auto reference=neighbor;reference.id=mrs::Id{"pitch-smoke-reference"};
+    reference.track=mrs::Id{"pitch-smoke-reference-track"};
+    auto refAnalysis=std::make_shared<mrs::pitch::Analysis>(*fixture);refAnalysis->notes.front().midi_pitch=64.0;
+    editor.enabledTracks={neighbor.track,reference.track};
+    editor.pinnedTracks={reference.track};
+    editor.extraClips={{neighbor,fixture},{reference,refAnalysis}};
+    editor.displayStart=editor.clip.start;editor.displayEnd=neighbor.start+neighbor.length;
+    editor.pitchMax=72;editor.pitchMin=48;editor.beatWidth=72.f;editor.rowHeight=20.f;
+    editor.projectionRevision=revision;editor.selectionRevision=revision;
+    editor.layoutCanvas();viewport->setViewPosition(0,0);
+    std::vector<std::pair<PitchClipPanel::NoteKey,juce::Rectangle<float>>> bounds;
+    editor.visitNoteBounds([&](const auto& key,const auto& rect){bounds.emplace_back(key,rect);});
+    check(bounds.size()==2&&editor.editable(neighbor)&&!editor.editable(reference),
+        "MR Pitch explicit edit tracks exclude pinned references");
+    const auto a=bounds[0].second.getCentre(),b=bounds[1].second.getCentre();
+    editor.beginGesture(a);editor.endGesture();
+    check(editor.selection.size()==1,"MR Pitch click selects one note");
+    editor.beginGesture(b,true);
+    check(editor.selection.size()==2&&editor.selectedGroups().size()==2,"MR Pitch Ctrl adds independent clip");
+    editor.beginGesture(b,true);
+    check(editor.selection.size()==1,"MR Pitch Ctrl removes note");
+    editor.clearSelection();
+    const auto area=bounds[0].second.getUnion(bounds[1].second).expanded(4.f);
+    editor.beginGesture(area.getTopLeft());
+    editor.dragGesture(area.getBottomRight(),false);editor.endGesture();
+    check(editor.selection.size()==2&&editor.selectedGroups().size()==2,"MR Pitch marquee selects editable clips only");
+    editor.beginGesture(a);
+    editor.dragGesture({a.x,a.y-editor.rowHeight*2.f},false);
+    check(editor.dragging&&editor.gestureGroups.size()==2&&std::abs(editor.dragDelta-2.0)<1.0e-6,
+        "MR Pitch group drag previews one relative interval");
+    editor.cancelGesture();
+    check(!editor.dragging&&editor.dragDelta==0.0&&d.app.services().projects->state().revision==revision,
+        "MR Pitch cancelling group preview does not edit ProjectStore");
+    editor.clearSelection();editor.extraClips.clear();editor.enabledTracks.clear();editor.pinnedTracks.clear();
+    editor.analysis.reset();editor.clip=*clip;editor.trackView=false;
+    editor.updateSelectedControls();
     d.setSize(1600,1000);d.view.editorAttached=true;
     d.openPitchEditor(clip->id);
     check(d.clipEditorOpen(),"MR Pitch opens through the existing clip-editor workspace");
