@@ -1944,24 +1944,54 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         void visibleAreaChanged(const juce::Rectangle<int>&) override {if(changed)changed();}
     };
     PitchViewport viewport;
+    struct OverviewWindow {double total{},start{},end{};};
     class Overview final : public juce::Component {
         PitchClipPanel& panel;
-        juce::Point<float> dragOffset;
+        enum class DragMode { none, move, left, right };
+        DragMode mode{DragMode::none};
+        OverviewWindow initial;
+        float startX{};
+        DragMode hit(float x) const {
+            const auto view=panel.overviewVisibleArea();
+            if(view.isEmpty())return DragMode::none;
+            const auto handle=std::min(5.f,view.getWidth()*.25f);
+            if(std::abs(x-view.getX())<=handle)return DragMode::left;
+            if(std::abs(x-view.getRight())<=handle)return DragMode::right;
+            if(x>=view.getX()&&x<=view.getRight())return DragMode::move;
+            return DragMode::none;
+        }
+        void updateCursor(DragMode value){
+            setMouseCursor(value==DragMode::left||value==DragMode::right?
+                juce::MouseCursor::LeftRightResizeCursor:
+                value==DragMode::move?juce::MouseCursor::DraggingHandCursor:juce::MouseCursor::NormalCursor);
+        }
     public:
         explicit Overview(PitchClipPanel& p):panel(p){
             setName("MR Pitch overview");setComponentID("mr-pitch-overview");
-            setMouseCursor(juce::MouseCursor::DraggingHandCursor);
         }
         void paint(juce::Graphics& g) override {panel.paintOverview(g);}
+        void mouseMove(const juce::MouseEvent& e) override {updateCursor(hit(e.position.x));}
+        void mouseExit(const juce::MouseEvent&) override {if(mode==DragMode::none)updateCursor(mode);}
         void mouseDown(const juce::MouseEvent& e) override {
-            if(!e.mods.isLeftButtonDown())return;
-            const auto view=panel.overviewVisibleArea();
-            dragOffset=view.contains(e.position)?e.position-view.getCentre():juce::Point<float>{};
-            panel.navigateOverview(e.position-dragOffset);
+            if(!e.mods.isLeftButtonDown()||panel.overviewArea().isEmpty())return;
+            initial=panel.overviewWindow();
+            if(initial.total<=0.0||initial.end<=initial.start)return;
+            startX=e.position.x;mode=hit(startX);
+            if(mode==DragMode::none){
+                panel.navigateOverview(startX);
+                initial=panel.overviewWindow();mode=DragMode::move;
+            }
+            updateCursor(mode);
         }
         void mouseDrag(const juce::MouseEvent& e) override {
-            if(e.mods.isLeftButtonDown())panel.navigateOverview(e.position-dragOffset);
+            const auto area=panel.overviewArea();
+            if(!e.mods.isLeftButtonDown()||area.isEmpty()||mode==DragMode::none)return;
+            const double delta=(e.position.x-startX)/area.getWidth()*initial.total;
+            if(mode==DragMode::move)panel.scrollOverviewTo(initial.start+delta);
+            else if(mode==DragMode::left)panel.resizeOverview(initial.end,initial.start+delta,true);
+            else if(mode==DragMode::right)panel.resizeOverview(initial.start,initial.end+delta,false);
         }
+        void mouseUp(const juce::MouseEvent& e) override {mode=DragMode::none;updateCursor(hit(e.position.x));}
     };
     Overview overview;
     kit::MRButton autoFit{"Auto-fit"};
@@ -2662,19 +2692,29 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         }
     }
     juce::Rectangle<float> overviewArea() const {return overview.getLocalBounds().toFloat().reduced(3.f);}
-    juce::Point<float> overviewExtent() const {
+    double overviewTotalBeats() const {
         const auto project=owner.project();
         const mrs::Timeline time(project->time,project->sample_rate);
-        return {std::max(1.f,static_cast<float>(time.to_ticks(rangeEnd())-time.to_ticks(rangeStart()))/mrs::ppq*beatWidth),
-            std::max(1.f,(pitchMax-pitchMin+1)*rowHeight)};
+        return std::max(0.0,static_cast<double>(time.to_ticks(rangeEnd())-time.to_ticks(rangeStart()))/mrs::ppq);
+    }
+    OverviewWindow overviewWindow() const {
+        const auto total=overviewTotalBeats();
+        const auto body=viewport.getViewWidth()-railWidth;
+        if(total<=0.0||body<=0||beatWidth<=0.f)return {};
+        const auto span=std::min(total,static_cast<double>(body)/beatWidth);
+        const auto start=std::clamp(static_cast<double>(viewport.getViewPositionX())/beatWidth,0.0,total-span);
+        return {total,start,start+span};
     }
     juce::Rectangle<float> overviewVisibleArea() const {
-        const auto area=overviewArea();const auto view=viewport.getViewArea();
-        const auto extent=overviewExtent();const auto width=extent.x,height=extent.y;
-        return juce::Rectangle<float>{area.getX()+area.getWidth()*view.getX()/width,
-            area.getY()+area.getHeight()*view.getY()/height,
-            area.getWidth()*std::max(0,view.getWidth()-railWidth)/width,
-            area.getHeight()*std::max(0,view.getHeight()-rulerHeight)/height}.getIntersection(area);
+        const auto area=overviewArea();
+        const auto window=overviewWindow();
+        if(area.isEmpty()||window.total<=0.0)return {};
+        const auto left=area.getX()+static_cast<float>(window.start/window.total)*area.getWidth();
+        const auto right=area.getX()+static_cast<float>(window.end/window.total)*area.getWidth();
+        // Keep a narrow time selection usable without creating a Y viewport.
+        const auto width=std::min(area.getWidth(),std::max(8.f,right-left));
+        const auto x=std::clamp((left+right-width)*.5f,area.getX(),area.getRight()-width);
+        return {x,area.getY(),width,area.getHeight()};
     }
     void paintOverview(juce::Graphics& g) const {
         g.fillAll(juce::Colour(ui::panel));
@@ -2684,26 +2724,64 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         const auto project=owner.project();
         const mrs::Timeline time(project->time,project->sample_rate);
         const auto first=time.to_ticks(rangeStart());
-        const auto extent=overviewExtent();const auto width=extent.x,height=extent.y;
-        const auto x=[&](mrs::Tick tick){return area.getX()+area.getWidth()*static_cast<float>(tick-first)/mrs::ppq*beatWidth/width;};
+        const auto total=overviewTotalBeats();
+        if(total<=0.0)return;
+        // Overview is a projection of the complete displayed note range,
+        // independent of the piano roll's zoom and vertical scroll.
+        const auto rows=static_cast<float>(std::max(1,pitchMax-pitchMin+1));
+        const auto x=[&](mrs::Tick tick){return area.getX()+area.getWidth()*static_cast<float>((static_cast<double>(tick-first)/mrs::ppq)/total);};
         visitDisplayedNotes([&](mrs::Tick left,mrs::Tick right,double pitch,juce::Colour tint){
-            const auto y=area.getY()+area.getHeight()*(pitchMax-static_cast<float>(pitch)+.5f)*rowHeight/height;
+            const auto y=area.getY()+area.getHeight()*(pitchMax-static_cast<float>(pitch)+.5f)/rows;
             g.setColour(tint);g.fillRect(x(left),y-1.f,std::max(1.f,x(right)-x(left)),2.f);
         });
         const auto visible=overviewVisibleArea();
-        g.setColour(juce::Colour(accent).withAlpha(.14f));g.fillRect(visible);
-        g.setColour(juce::Colour(accent).withAlpha(.9f));g.drawRect(visible,1.f);
+        if(visible.isEmpty())return;
+        g.setColour(juce::Colour(accent).withAlpha(.14f));g.fillRoundedRectangle(visible,3.f);
+        g.setColour(juce::Colour(accent).withAlpha(.9f));g.drawRoundedRectangle(visible,3.f,1.f);
+        if(visible.getHeight()>8.f){
+            const auto inset=std::min(3.f,visible.getWidth()*.2f);
+            const auto handleWidth=std::min(2.f,visible.getWidth()*.2f);
+            g.fillRect(visible.getX()+inset,visible.getY()+4.f,handleWidth,visible.getHeight()-8.f);
+            g.fillRect(visible.getRight()-inset-handleWidth,visible.getY()+4.f,handleWidth,visible.getHeight()-8.f);
+        }
     }
-    void navigateOverview(juce::Point<float> centre){
-        const auto area=overviewArea();if(area.isEmpty())return;
-        const auto view=viewport.getViewArea();
-        const auto fractionX=std::clamp((centre.x-area.getX())/area.getWidth(),0.f,1.f);
-        const auto fractionY=std::clamp((centre.y-area.getY())/area.getHeight(),0.f,1.f);
-        const auto extent=overviewExtent();
-        const auto x=static_cast<int>(std::lround(fractionX*extent.x-std::max(0,view.getWidth()-railWidth)*.5f));
-        const auto y=static_cast<int>(std::lround(fractionY*extent.y-std::max(0,view.getHeight()-rulerHeight)*.5f));
-        focusHorizontalPending=focusVerticalPending=false;pendingPitchCentre.reset();suspendStationaryFollow();
-        viewport.setViewPosition(std::max(0,x),std::max(0,y));rememberView();
+    void scrollOverviewTo(double start){
+        const auto window=overviewWindow();
+        if(window.total<=0.0||!std::isfinite(start))return;
+        const auto clamped=std::clamp(start,0.0,std::max(0.0,window.total-(window.end-window.start)));
+        focusHorizontalPending=false;suspendStationaryFollow();
+        viewport.setViewPosition(static_cast<int>(std::llround(clamped*beatWidth)),viewport.getViewPositionY());
+        canvas.refreshPlayhead();rememberView();overview.repaint();
+    }
+    void navigateOverview(float x){
+        const auto area=overviewArea();const auto window=overviewWindow();
+        if(area.isEmpty()||window.total<=0.0)return;
+        const auto fraction=std::clamp((x-area.getX())/area.getWidth(),0.f,1.f);
+        scrollOverviewTo(fraction*window.total-(window.end-window.start)*.5);
+    }
+    void resizeOverview(double fixed,double moving,bool left){
+        const auto window=overviewWindow();
+        const auto body=viewport.getViewWidth()-railWidth;
+        if(window.total<=0.0||body<=0||!std::isfinite(fixed)||!std::isfinite(moving))return;
+        const auto available=left?fixed:window.total-fixed;
+        const auto minimum=static_cast<double>(body)/240.0;
+        if(available<minimum)return;
+        const auto maximum=std::min(available,static_cast<double>(body)/.01);
+        const auto span=std::clamp(left?fixed-moving:moving-fixed,minimum,maximum);
+        const auto y=viewport.getViewPositionY();
+        focusHorizontalPending=false;suspendStationaryFollow();
+        beatWidth=juce::jlimit(.01f,240.f,static_cast<float>(body/span));
+        layoutCanvas();
+        // A scrollbar can change the usable width at the zoom boundary.
+        // Recompute from the new width before anchoring the opposite edge.
+        const auto nextBody=viewport.getViewWidth()-railWidth;
+        if(nextBody>0&&nextBody!=body){
+            beatWidth=juce::jlimit(.01f,240.f,static_cast<float>(nextBody/span));
+            layoutCanvas();
+        }
+        viewport.setViewPosition(viewport.getViewPositionX(),y);
+        const auto next=overviewWindow();
+        scrollOverviewTo(left?fixed-(next.end-next.start):fixed);
     }
     void fitDisplayedMaterial(){
         if(dragging||marquee||clip.length<=0)return;
@@ -3208,7 +3286,53 @@ void pitchEditorSmoke(){
             y>=fitted.getY()+PitchClipPanel::rulerHeight-2&&y<=fitted.getBottom()+2,
             "MR Pitch Auto-fit contains displayed vocal and MIDI notes");
     });
-    editor.navigateOverview(editor.overviewArea().getCentre());
+    editor.navigateOverview(editor.overviewArea().getCentreX());
+    // Longer synthetic timeline with both scrollbars: the Overview frame
+    // must depend on X only, and the two resize handles anchor opposite edges.
+    editor.displayEnd=timeline.to_samples(guideFirst+32*mrs::ppq);
+    editor.beatWidth=100.f;editor.rowHeight=24.f;editor.layoutCanvas();
+    viewport->setViewPosition(300,70);
+    const auto frame=editor.overviewVisibleArea();
+    check(frame.getY()==editor.overviewArea().getY()&&frame.getHeight()==editor.overviewArea().getHeight(),
+        "MR Pitch overview frame always fills overview height");
+    viewport->setViewPosition(300,110);
+    check(editor.overviewVisibleArea()==frame,"MR Pitch overview ignores vertical scroll");
+    editor.zoomVertical(1.1f);
+    check(editor.overviewVisibleArea()==frame,"MR Pitch overview ignores vertical zoom");
+    const auto yBefore=viewport->getViewPositionY();
+    const auto windowBefore=editor.overviewWindow();
+    const auto overviewEvent=[&](juce::Point<float> point){
+        return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),point,
+            juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier),1,0,0,0,0,&editor.overview,&editor.overview,
+            juce::Time::getCurrentTime(),point,juce::Time::getCurrentTime(),1,true);
+    };
+    const auto dragOverview=[&](juce::Point<float> from,juce::Point<float> to){
+        editor.overview.mouseDown(overviewEvent(from));
+        editor.overview.mouseDrag(overviewEvent(to));
+        editor.overview.mouseUp(overviewEvent(to));
+    };
+    const auto pixelsPerBeat=editor.overviewArea().getWidth()/static_cast<float>(windowBefore.total);
+    auto handle=editor.overviewVisibleArea().getCentre();
+    dragOverview(handle,{handle.x+2.f*pixelsPerBeat,handle.y+20.f});
+    check(viewport->getViewPositionY()==yBefore&&std::abs(editor.overviewWindow().start-windowBefore.start-2.0)<.03,
+        "MR Pitch overview move scrolls X only");
+    auto windowAfter=editor.overviewWindow();
+    const auto rowBefore=editor.rowHeight;
+    auto selectionRect=editor.overviewVisibleArea();
+    handle={selectionRect.getRight(),selectionRect.getCentreY()};
+    dragOverview(handle,{handle.x-pixelsPerBeat,handle.y-15.f});
+    auto resizedWindow=editor.overviewWindow();
+    check(editor.rowHeight==rowBefore&&viewport->getViewPositionY()==yBefore&&
+        std::abs(resizedWindow.start-windowAfter.start)<.03&&resizedWindow.end<windowAfter.end,
+        "MR Pitch overview right handle zooms X and anchors left edge");
+    windowAfter=resizedWindow;
+    selectionRect=editor.overviewVisibleArea();
+    handle={selectionRect.getX(),selectionRect.getCentreY()};
+    dragOverview(handle,{handle.x+pixelsPerBeat,handle.y+15.f});
+    resizedWindow=editor.overviewWindow();
+    check(editor.rowHeight==rowBefore&&viewport->getViewPositionY()==yBefore&&
+        std::abs(resizedWindow.end-windowAfter.end)<.03&&resizedWindow.start>windowAfter.start,
+        "MR Pitch overview left handle zooms X and anchors right edge");
     check(d.app.engine()->state().sample==oldTransport&&d.app.services().projects->state().revision==revision,
         "MR Pitch overview and fit navigate without transport or project edits");
     editor.extraClips.clear();editor.enabledTracks.clear();editor.pinnedTracks.clear();

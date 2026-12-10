@@ -167,7 +167,7 @@
         "Active track dropdown",
         "Uniform active-track clip waveform / pitch curve and dimmed gaps",
         "Independent Blob Height and reset",
-        "Overview viewport navigation and Auto-fit",
+        "Overview horizontal viewport navigation / edge zoom and Auto-fit",
         "Pinned read-only vocal references",
         "MIDI reference source / visibility",
         "Pointer-anchored horizontal and independent vertical zoom",
