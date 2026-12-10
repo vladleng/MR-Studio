@@ -5,6 +5,25 @@
 #include <cmath>
 
 namespace ui {
+struct ArrangementWaveformPreview {
+    const mrs::audio::Waveform* wave{};
+    double offset{},framesPerPixel{};
+    bool pending{},pitchPending{};
+};
+// A display-only fallback; never used to select playback or render PCM.
+inline ArrangementWaveformPreview arrangeWaveformPreview(const mrs::Clip& clip,
+        const mrs::audio::Waveform* rendered,const mrs::audio::Waveform* source,
+        double offset,double framesPerPixel,bool pendingStretch){
+    const bool pendingPitch=!rendered&&clip.pitch&&!clip.pitch->bypass&&!clip.pitch->edits.empty();
+    const bool pending=!rendered&&(pendingStretch||pendingPitch);
+    if(pending){
+        rendered=source;offset=static_cast<double>(clip.source_offset);
+        if(pendingStretch&&clip.stretch){
+            offset+=clip.stretch->window_begin;framesPerPixel/=clip.stretch->parameters.duration_ratio;
+        }
+    }
+    return {rendered,offset,framesPerPixel,pending,pendingPitch};
+}
 // Message-thread, viewport-bounded anti-aliased envelope. Paths replace the old
 // disconnected one-pixel columns; no PCM decoding or audio-thread changes.
 template<class Query>

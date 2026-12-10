@@ -2917,6 +2917,17 @@ void pitchEditorSmoke(){
         check(std::abs(reopened.viewportPitchCentre()-savedCentre)<.15,
             "MR Pitch recreated editor restores vertical pitch centre");
     }
+    {
+        // Paint projection fixture: no model inference, no playback substitution.
+        mrs::Clip corrected=*clip;corrected.pitch=mrs::PitchInstance{};
+        corrected.pitch->edits.push_back({0,64,60.0,1.0});corrected.source_offset=16;
+        const mrs::audio::Waveform source(mrs::audio::sine_fixture(48000,1,512,220));
+        const auto fallback=arrangeWaveformPreview(corrected,nullptr,&source,99.0,4.0,false);
+        check(fallback.wave==&source&&fallback.pending&&fallback.pitchPending&&fallback.offset==16.0&&fallback.framesPerPixel==4.0,
+            "MR Pitch pending PCM uses original waveform and source offset in Arrange");
+        const auto ready=arrangeWaveformPreview(corrected,&source,&source,99.0,4.0,false);
+        check(ready.wave==&source&&!ready.pending&&ready.offset==99.0,"MR Pitch prepared waveform takes precedence");
+    }
     editor.updateSelectedControls();
     d.setSize(1600,1000);d.view.editorAttached=true;
     d.openPitchEditor(clip->id);

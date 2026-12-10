@@ -2865,24 +2865,14 @@ void Arrangement::paint(juce::Graphics& g){g.fillAll(juce::Colour(arrangementCan
         if(ghost){g.setColour(juce::Colours::white);g.drawRoundedRectangle(r.reduced(1.f),cornerRadius,1.5f);g.setColour(juce::Colour(0xff8ac3ff));}
         if(midi){g.saveState();g.reduceClipRegion(r.toNearestInt().reduced(1));for(const auto& n:midi->notes){const auto begin=std::max(n.start,midi->source_offset),end=std::min(n.start+n.length,midi->source_offset+midi->length);if(begin>=end)continue;const double total=static_cast<double>(time.to_samples(midi->start+midi->length)-time.to_samples(midi->start));const float x=r.getX()+static_cast<float>((time.to_samples(midi->start+begin-midi->source_offset)-time.to_samples(midi->start))/juce::jmax(1.,total)*r.getWidth());const float w=static_cast<float>((time.to_samples(midi->start+end-midi->source_offset)-time.to_samples(midi->start+begin-midi->source_offset))/juce::jmax(1.,total)*r.getWidth());const float y=r.getY()+25+(127-n.pitch)/127.f*juce::jmax(1.f,r.getHeight()-32);g.setColour(c.muted?juce::Colour(secondaryText):ObjectPalette::midiVelocityColour(n.velocity));g.fillRect(x,y,juce::jmax(2.f,w),3.f);}g.restoreState();if(c.muted)drawClipMute(g,r,clipInk);continue;}
         const auto& waveClip=stretching?stretchDrag->original:c;
-        const auto* wave=owner.app.clip_waveform(waveClip);
-        const bool pendingStretch=!wave&&waveClip.stretch&&!mrs::stretch::neutral(waveClip.stretch->parameters);
-        const bool pendingPitch=!wave&&waveClip.pitch&&!waveClip.pitch->bypass&&
-            !waveClip.pitch->edits.empty();
-        const bool pending=pendingStretch||pendingPitch;
-        double waveOffset=static_cast<double>(owner.app.clip_playback_offset(waveClip));
-        double framesPerPixel=p->sample_rate/pixelsPerSecond*static_cast<double>(waveClip.length)/c.length;
-        if(pending){
-            // Preview the raw source window until processed PCM is ready.
-            // MR Pitch retains the original duration and source offset.
-            // Paint fallback only: never substitute uncorrected audio in playback.
-            wave=owner.app.waveform(waveClip.source);
-            waveOffset=static_cast<double>(waveClip.source_offset);
-            if(pendingStretch){
-                waveOffset+=waveClip.stretch->window_begin;
-                framesPerPixel/=waveClip.stretch->parameters.duration_ratio;
-            }
-        }
+        const auto* rendered=owner.app.clip_waveform(waveClip);
+        const bool pendingStretch=!rendered&&waveClip.stretch&&!mrs::stretch::neutral(waveClip.stretch->parameters);
+        const auto preview=arrangeWaveformPreview(waveClip,rendered,rendered?nullptr:owner.app.waveform(waveClip.source),
+            static_cast<double>(owner.app.clip_playback_offset(waveClip)),
+            p->sample_rate/pixelsPerSecond*static_cast<double>(waveClip.length)/c.length,pendingStretch);
+        const auto* wave=preview.wave;
+        const auto pending=preview.pending,pendingPitch=preview.pitchPending;
+        const auto waveOffset=preview.offset,framesPerPixel=preview.framesPerPixel;
         if(wave){
             const auto waveInk=c.muted?juce::Colour(primaryText):ObjectPalette::ink(c.color.value_or(defaultColor),1.f,arrangementCanvas);
             g.setColour(waveInk.withAlpha(pending?arrangeClipFillAlpha*.55f:arrangeClipFillAlpha));
