@@ -14,6 +14,7 @@
 #include <limits>
 #include <stdexcept>
 #include <thread>
+#include <type_traits>
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -28,6 +29,40 @@ std::vector<RenderGraph::MeterSegment> prepare_meters(const TimeMap& map,std::ui
     for(const auto& point:map.meters){const auto tick=time.to_ticks({point.bar,1,0});const auto sample=time.to_samples(tick);if(!result.empty()&&sample<=result.back().sample)throw std::invalid_argument("Meter points must occupy distinct samples");result.push_back({sample,static_cast<double>(tick)/ppq,point.numerator,point.denominator});}return result;
 }
 }
+
+namespace {
+template<class T>
+void check_voice_overlap(std::span<const T> items, std::size_t reserved, Sample from, Sample until) {
+    if (reserved > max_voices) throw std::invalid_argument("Too many reserved recording voices");
+    const auto available = max_voices - reserved;
+    if (items.size() <= available) return;
+    std::vector<std::pair<Sample, int>> edges;
+    for (const auto& item : items) {
+        if constexpr (std::is_same_v<T, Clip>) {
+            if (item.midi) continue;
+        }
+        if (item.muted) continue;
+        if (item.start < 0 || item.length <= 0 || item.start > max_sample - item.length)
+            throw std::invalid_argument("Invalid audio clip range");
+        const auto begin = std::max(from, item.start);
+        const auto end = std::min(until, item.start + item.length);
+        if (begin >= end) continue;
+        edges.emplace_back(begin, 1);
+        edges.emplace_back(end, -1);
+    }
+    std::sort(edges.begin(), edges.end()); // End precedes start at the same sample.
+    int active{};
+    for (const auto& edge : edges) {
+        active += edge.second;
+        if (active > static_cast<int>(available))
+            throw std::invalid_argument("Playback exceeds 128 simultaneous audio voices");
+    }
+}
+}
+void validate_voice_capacity(std::span<const Clip> clips, std::size_t reserved, Sample from, Sample until) {
+    check_voice_overlap(clips, reserved, from, until);
+}
+void validate_voice_capacity(std::span<const Voice> voices) { check_voice_overlap(voices, 0, 0, max_sample); }
 
 static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
 static_assert(std::atomic<std::uint32_t>::is_always_lock_free);
@@ -448,8 +483,8 @@ std::shared_ptr<AudioEngine::PreparedTransition> AudioEngine::prepare_clip_trans
         return result;
     }
     auto& voices=*edited_voices;
-    if(voices.size()>max_voices)throw std::invalid_argument("Too many audio voices");
-    std::vector<bool> used(old.voices.size());std::size_t disk_bytes{};
+    validate_voice_capacity(voices);
+    std::vector<bool> used(old.voices.size());std::size_t disk_bytes{}, disk_readers{};
     for(auto& voice:voices){
         if(!voice.asset||voice.renderer||voice.asset->sample_rate!=config_.sample_rate||voice.mixer_track>=old.mixer.size()||
            voice.start<0||voice.length<=0||voice.start>max_sample-voice.length||voice.source_offset<0||
@@ -461,6 +496,7 @@ std::shared_ptr<AudioEngine::PreparedTransition> AudioEngine::prepare_clip_trans
             throw std::invalid_argument("Invalid edited voice route");
         voice.stream.reset();
         if(voice.asset->file){
+            if (++disk_readers > max_disk_readers) throw std::invalid_argument("Disk playback exceeds 128 prepared readers");
             disk_bytes+=ReadAhead::pages*static_cast<std::size_t>(ReadAhead::page_frames)*voice.asset->channels*sizeof(float);
             if(disk_bytes>256ull*1024*1024)throw std::invalid_argument("Disk voice memory budget exceeded (256 MiB)");
             for(std::size_t i=0;i<old.voices.size();++i){const auto& v=old.voices[i];
@@ -725,9 +761,10 @@ std::unique_ptr<AudioEngine::PreparedState> AudioEngine::prepare_state(RenderCon
         config.output_channels > max_channels || config.max_block == 0 || config.max_block > 65536 || config.processing_block>config.max_block ||
         config.processing_workers<1 || config.processing_workers>8 ||
         config.worker_wait_ms<1 || config.worker_wait_ms>1000 ||
-        graph.voices.size() > max_voices || graph.monitor.size() > max_channels * max_channels ||
+        graph.monitor.size() > max_channels * max_channels ||
         graph.editor_renderers.size()>8 || std::any_of(graph.editor_renderers.begin(),graph.editor_renderers.end(),[](const auto& r){return !r;}))
         throw std::invalid_argument("invalid render configuration");
+    validate_voice_capacity(graph.voices);
     if (graph.mixer.size() > max_mixer_tracks || !std::isfinite(graph.master_gain) || graph.master_gain < 0 || graph.master_gain > 16 ||
         (graph.monitor_track != no_mixer_track && graph.monitor_track >= graph.mixer.size()))
         throw std::invalid_argument("invalid mixer configuration");
@@ -829,16 +866,17 @@ std::unique_ptr<AudioEngine::PreparedState> AudioEngine::prepare_state(RenderCon
     const auto jump_targets=graph.performance?1+static_cast<std::size_t>(std::count_if(graph.performance->sections.begin(),graph.performance->sections.end(),
         [](const auto& section){return section.mode==PerformanceMode::skip||section.mode==PerformanceMode::loop;})):0;
     // Studio arrangements can have many non-overlapping file-backed clips.
-    // max_voices already bounds their count; retain the byte budget and the
-    // separate Live Performance cap with its additional jump pages.
-    const auto stream_limit=graph.performance?std::size_t{32}:max_voices;
+    // Each file-backed voice owns a worker and pinned pages.
+    const auto stream_limit=graph.performance?std::size_t{32}:max_disk_readers;
     std::size_t stream_bytes{}, stream_count{};
     for (auto& voice : graph.voices) if (voice.asset->file&&!voice.renderer) {
         if (config.max_block > static_cast<std::uint32_t>(ReadAhead::page_frames))
             throw std::invalid_argument("streaming supports callback blocks up to 8192 frames");
         stream_bytes += (ReadAhead::pages+2*jump_targets)*static_cast<std::size_t>(ReadAhead::page_frames)*voice.asset->channels*sizeof(float);
-        if (++stream_count > stream_limit || stream_bytes > 256ull*1024*1024)
-            throw std::invalid_argument("disk voice budget exceeded (voice count or 256 MiB read-ahead)");
+        if (++stream_count > stream_limit)
+            throw std::invalid_argument(graph.performance ? "Live exceeds 32 prepared disk readers" : "Studio exceeds 128 prepared disk readers");
+        if (stream_bytes > 256ull*1024*1024)
+            throw std::invalid_argument("Disk read-ahead exceeds 256 MiB");
     }
     for (auto& voice : graph.voices) if (voice.asset->file&&!voice.renderer) {
         voice.stream = std::make_shared<ReadAhead>(voice.asset->file);
@@ -1542,8 +1580,8 @@ static OfflineRenderResult render_range(RenderConfig config, RenderGraph graph, 
         if(config.max_block>static_cast<std::uint32_t>(OfflineWavVoice::cache_frames))
             throw std::invalid_argument("offline disk blocks must be at most 8192 frames");
         cache_bytes+=static_cast<std::size_t>(OfflineWavVoice::cache_frames)*voice.asset->channels*sizeof(float);
-        if(cache_bytes>256ULL*1024*1024||disk_voices.size()>=max_voices)
-            throw std::invalid_argument("offline disk cache budget exceeded");
+        if(disk_voices.size()>=max_disk_readers) throw std::invalid_argument("Offline render exceeds 128 prepared disk readers");
+        if(cache_bytes>256ULL*1024*1024) throw std::invalid_argument("Offline disk cache exceeds 256 MiB");
         auto reader=std::make_shared<OfflineWavVoice>(voice);
         voice.stream.reset();
         voice.renderer=reader;

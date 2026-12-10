@@ -727,8 +727,9 @@ CreateResult perform(const CreateRequest& req,std::stop_token stop){
     }
     p.doc.extensions.push_back({p.isSong()?"SONG":"DAWP",p.provenance.str()});
     p.doc.validate();
-    if(p.doc.project.tracks.size()>audio::max_mixer_tracks||p.doc.project.clips.size()>audio::max_voices)
-        throw std::runtime_error("Imported arrangement exceeds Studio playback track or clip limits");
+    audio::validate_voice_capacity(p.doc.project.clips);
+    if(p.doc.project.tracks.size()>audio::max_mixer_tracks)
+        throw std::runtime_error("Imported arrangement exceeds Studio playback track limit");
     std::vector<Id> playbackTracks;
     for(const auto& track:p.doc.project.tracks)playbackTracks.push_back(track.id);
     (void)audio::compile_midi_clips(p.doc.project,playbackTracks);

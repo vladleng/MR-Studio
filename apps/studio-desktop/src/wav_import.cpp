@@ -187,10 +187,11 @@ void Application::activate_playback_impl(const std::shared_ptr<PlaybackPreparati
             candidate.clips.push_back(std::move(clip));
         }
     }
-    require_import(candidate.clips.size()<=audio::max_voices,"Too many Playback regions");
+    audio::validate_voice_capacity(candidate.clips);
     std::size_t streamed{},bytes{};
     for(const auto& clip:candidate.clips){const auto& data=decoded.at(clip.source);if(data->file){++streamed;bytes+=8*8192*static_cast<std::size_t>(data->channels)*sizeof(float);}}
-    require_import(streamed<=32&&bytes<=256*1024*1024,"Disk voice budget exceeded (32 voices / 256 MiB)");
+    require_import(streamed<=32,"Playback exceeds 32 prepared disk readers");
+    require_import(bytes<=256*1024*1024,"Disk read-ahead exceeds 256 MiB");
     auto policy=layout.performance;
     if(policy&&layout.extend_to_audio){
         const Timeline clock(candidate.time,candidate.sample_rate);const auto& meter=candidate.time.meters.front();
@@ -212,9 +213,8 @@ void Application::activate_playback_impl(const std::shared_ptr<PlaybackPreparati
 }
 void Application::validate_wav_import(std::size_t count,std::optional<Id> target,Sample start) const {
     require_not_playing();require_not_recording();
-    require_import(count>0&&count<=audio::max_voices,"Select 1..128 WAV files");
+    require_import(count>0&&count<=128,"Select 1..128 WAV files");
     const auto current=services_.projects->state().project;
-    require_import(current->clips.size()+count<=audio::max_voices,"Too many playback clips");
     require_import(start>=0,"Invalid WAV drop position");
     if(target){const auto at=std::find_if(current->tracks.begin(),current->tracks.end(),[&](const auto& track){return track.id==*target;});
         require_import(at!=current->tracks.end()&&at->kind==TrackKind::audio,"Drop samples on an audio track or empty arrangement");}

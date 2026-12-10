@@ -50,7 +50,7 @@ bool Application::edit_clip_state(const Project& candidate,const ICommand* comma
     if(workspace_==Workspace::live&&midi_changed)return false;
     if(audio_changed&&(!before.ara_bindings.empty()||!candidate.ara_bindings.empty()))return false;
     candidate.validate();
-    if(candidate.clips.size()>audio::max_voices)throw std::invalid_argument("Too many playback clips");
+    audio::validate_voice_capacity(candidate.clips);
     const auto prior=clip_updates_.empty()?nullptr:clip_updates_.back();
     // MR Pitch commits and their history are stopped-transport edits, not
     // interactive timeline drags. A warm PCM cache may need no worker at all;

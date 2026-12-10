@@ -558,7 +558,7 @@ ai::PreviewResult Application::build_ai_preview(const std::vector<std::shared_pt
             }
         }
     }catch(...){return {ai::Error::invalid_input,{}};}
-    if(std::any_of(plans.begin(),plans.end(),[](const auto& plan){return plan->call.tool==ai::ToolKind::midi_draft||plan->call.tool==ai::ToolKind::transpose_notes||plan->call.tool==ai::ToolKind::set_note_velocity;}))try{const auto& candidate=*edit->after();require(candidate.clips.size()<=audio::max_voices,"Too many playback clips");std::vector<Id> tracks;for(const auto& t:candidate.tracks)if(t.kind!=TrackKind::midi)tracks.push_back(t.id);(void)audio::compile_midi_clips(candidate,tracks);(void)audio::compile_midi_events(candidate,tracks);}catch(...){return {ai::Error::invalid_input,{}};}
+    if(std::any_of(plans.begin(),plans.end(),[](const auto& plan){return plan->call.tool==ai::ToolKind::midi_draft||plan->call.tool==ai::ToolKind::transpose_notes||plan->call.tool==ai::ToolKind::set_note_velocity;}))try{const auto& candidate=*edit->after();audio::validate_voice_capacity(candidate.clips);std::vector<Id> tracks;for(const auto& t:candidate.tracks)if(t.kind!=TrackKind::midi)tracks.push_back(t.id);(void)audio::compile_midi_clips(candidate,tracks);(void)audio::compile_midi_events(candidate,tracks);}catch(...){return {ai::Error::invalid_input,{}};}
     auto result=std::shared_ptr<ai::Preview>(new ai::Preview(ai_key(),ai_permission_revision_->load(),std::move(diff),plans,std::move(edit)));ai_previews_.push_back(result);return {ai::Error::none,std::move(result)};
 }
 ai::PreviewResult Application::ai_preview(const std::vector<std::shared_ptr<const ai::ToolPlan>>& plans){
@@ -1756,7 +1756,7 @@ void Application::edit(const ICommand& command,std::optional<Id> authoritative,b
         auto c = *device_config_; c.inputs = selected_inputs(candidate);
         require(device_info_.has_value(),"audio device unavailable"); audio::validate_device_config(*device_info_,c);
     }
-    require(candidate.clips.size() <= audio::max_voices,"too many playback clips");
+    audio::validate_voice_capacity(candidate.clips);
     require(std::count_if(candidate.tracks.begin(),candidate.tracks.end(),[](const auto& t) { return t.kind != TrackKind::midi; }) <= static_cast<std::ptrdiff_t>(audio::max_mixer_tracks),"mixer supports up to 128 audio tracks and buses");
     std::size_t streamed{}, bytes{};
     for (const auto& clip : candidate.clips) {
@@ -1768,7 +1768,8 @@ void Application::edit(const ICommand& command,std::optional<Id> authoritative,b
             ++streamed; bytes += 8*8192*static_cast<std::size_t>(data->channels)*sizeof(float);
         }
     }
-    require(streamed <= 32 && bytes <= 256*1024*1024,"disk voice budget exceeded (32 voices / 256 MiB)");
+    require(streamed <= 32,"Edit exceeds 32 prepared disk readers");
+    require(bytes <= 256*1024*1024,"Disk read-ahead exceeds 256 MiB");
     class PreparedEdit final:public ICommand{Project project_;std::string name_;public:PreparedEdit(Project p,std::string_view name):project_(std::move(p)),name_(name){}std::string_view name() const override{return name_;}void apply(Project& p) const override{p=project_;}};
     services_.projects->execute(PreparedEdit{std::move(candidate),command.name()}); sync_arm(); rebuild_audio(retain_inserts);
 }
@@ -2403,10 +2404,11 @@ void Application::configure_playback_regions(const std::vector<PlaybackStem>& st
         }
     }
     auto candidate=*services_.projects->state().project;candidate.clips=command.clips;candidate.validate();
-    require(candidate.clips.size()<=audio::max_voices,"Too many Playback regions");
+    audio::validate_voice_capacity(candidate.clips);
     std::size_t streamed{},bytes{};
     for(const auto& clip:candidate.clips){if(clip.midi)continue;const auto data=asset(clip.source);if(data->file||(clip.stretch&&!stretch::neutral(clip.stretch->parameters))){++streamed;bytes+=8*8192*static_cast<std::size_t>(data->channels)*sizeof(float);}}
-    require(streamed<=32 && bytes<=256*1024*1024,"Disk voice budget exceeded (32 voices / 256 MiB)");
+    require(streamed <= 32,"Playback exceeds 32 prepared disk readers");
+    require(bytes <= 256*1024*1024,"Disk read-ahead exceeds 256 MiB");
     if(!publish)return;
     // Unchanged track/input/insert identities: keep the processors and avoid
     // capturing/reloading large vendor states for a WAV-only geometry edit.
@@ -2446,7 +2448,6 @@ void Application::trim_clip(const Id& id, Sample start, Sample end) {
 }
 Id Application::split_clip(const Id& id, Sample position) {
     const auto p=services_.projects->state().project;
-    require(p->clips.size()<audio::max_voices,"too many playback clips to split");
     const auto c=std::find_if(p->clips.begin(),p->clips.end(),[&](const auto& clip){return clip.id==id;});
     require(c!=p->clips.end(),"unknown clip");
     const auto right=new_id();
@@ -2458,7 +2459,7 @@ std::vector<Id> Application::split_clips(std::vector<Id> ids,Sample position){
     const auto p=services_.projects->state().project;const Timeline time(p->time,p->sample_rate);
     struct Batch final:ICommand{std::vector<Id> ids,right;Sample position{};std::string_view name()const override{return "Split selected clips";}void apply(Project& p)const override{const Timeline t(p.time,p.sample_rate);for(std::size_t i=0;i<ids.size();++i){const auto c=std::find_if(p.clips.begin(),p.clips.end(),[&](const auto& c){return c.id==ids[i];});require(c!=p.clips.end(),"Unknown split clip");if(c->midi)SplitMidiClip{ids[i],t.to_ticks(position),right[i]}.apply(p);else SplitAudioClip{ids[i],position,right[i]}.apply(p);}}} command;
     std::set<std::string> seen;for(const auto& id:ids){require(seen.insert(id.value).second,"Duplicate split target");const auto c=std::find_if(p->clips.begin(),p->clips.end(),[&](const auto& c){return c.id==id;});require(c!=p->clips.end(),"Unknown split clip");if(position<=clip_start(*c,time)||position>=clip_end(*c,time))continue;if(c->midi){const auto tick=time.to_ticks(position);if(tick<=c->midi->start||tick>=c->midi->start+c->midi->length)continue;}command.ids.push_back(id);command.right.push_back(new_id());}
-    require(!command.ids.empty(),"Split point must be inside a selected clip");require(p->clips.size()+command.ids.size()<=audio::max_voices,"Too many playback clips");command.position=position;
+    require(!command.ids.empty(),"Split point must be inside a selected clip");command.position=position;
     edit_clip_command(command);return command.right;
 }
 void Application::trim_clips(const std::vector<Clip>& expected,Sample delta,bool left){
@@ -2646,7 +2647,7 @@ bool Application::edit_timing(Project candidate,const ICommand* command,std::opt
     require(allow_loop||!head.loop,"Turn off loop before editing tempo/meter");require(!head.count_remaining,"End count-in before editing tempo/meter");
     const auto before=services_.projects->state().project;candidate.validate();if(candidate==*before)return false;
     auto only_time=candidate;only_time.time=before->time;
-    if(midi){auto prior=*before;std::erase_if(only_time.clips,[](const auto& c){return c.midi.has_value();});std::erase_if(prior.clips,[](const auto& c){return c.midi.has_value();});only_time.markers=prior.markers;require(only_time==prior&&candidate.time==before->time,"MIDI command must only change MIDI clips and markers");require(candidate.clips.size()<=audio::max_voices,"Too many playback clips");}
+    if(midi){auto prior=*before;std::erase_if(only_time.clips,[](const auto& c){return c.midi.has_value();});std::erase_if(prior.clips,[](const auto& c){return c.midi.has_value();});only_time.markers=prior.markers;require(only_time==prior&&candidate.time==before->time,"MIDI command must only change MIDI clips and markers");audio::validate_voice_capacity(candidate.clips);}
     else require(only_time==*before,"Timing command must only change the time map");
     auto document=snapshot();document.project=candidate;document.validate();
     const Timeline prepared_time(candidate.time,candidate.sample_rate);(void)prepared_time.musical_position(prepared_time.to_ticks(head.sample));Sample prior=-1;for(const auto& point:candidate.time.tempos){const auto sample=prepared_time.to_samples(point.tick);require(sample>prior,"Tempo points must occupy distinct samples");prior=sample;}
@@ -2781,7 +2782,7 @@ void Application::commit_midi_project(Project candidate,std::string operation){
     require_not_playing();require_not_recording();candidate.validate();
     const auto current=services_.projects->state().project;
     class Import final:public ICommand {Project p_;std::string operation_;public:Import(Project p,std::string name):p_(std::move(p)),operation_(std::move(name)){}std::string_view name()const override{return operation_;}void apply(Project& p)const override{p=p_;}};
-    require(candidate.clips.size()<=audio::max_voices,"Too many playback clips");
+    audio::validate_voice_capacity(candidate.clips);
     std::vector<Id> tracks;for(const auto& t:candidate.tracks)if(t.kind!=TrackKind::midi)tracks.push_back(t.id);
     require(tracks.size()<=audio::max_mixer_tracks,"Too many mixer tracks");(void)audio::compile_midi_clips(candidate,tracks);(void)audio::compile_midi_events(candidate,tracks);
     if(device_){
@@ -3362,7 +3363,7 @@ void Application::commit_freeze_change(const Project& requested,const ICommand* 
         require(at!=p.tracks.end(),"Missing Freeze track");return *at;
     };
     const auto check_audio=[&](const Project& p){
-        require(p.clips.size()<=audio::max_voices,"Too many playback clips");
+        audio::validate_voice_capacity(p.clips);
         if(const auto* freeze=p.freeze_for(id)){
             const auto clip=std::find_if(p.clips.begin(),p.clips.end(),[&](const auto& c){return c.id==freeze->rendered_clip;});
             require(clip!=p.clips.end(),"Missing Freeze clip");
@@ -3798,7 +3799,6 @@ audio::RenderGraph Application::render(const audio::DeviceConfig& c,bool retain_
     std::set<std::string> missing_ara_sources,pending_stretch_clips;
     for (const auto& clip : project->clips) {
         if(clip.midi)continue;
-        require(result.voices.size() < audio::max_voices,"too many playback voices");
         std::shared_ptr<const audio::AudioData> asset_data;
         try{asset_data=asset(clip.source);}catch(const std::exception& e){
             if(std::none_of(project->ara_bindings.begin(),project->ara_bindings.end(),[&](const auto& b){return b.source==clip.source;}))throw;
@@ -4184,7 +4184,6 @@ void Application::start_recording(const std::filesystem::path& destination) {
     require(audio_running() && device_config_,"connect audio before recording");
     require(audio_name_ != "Offline clock (no sound)","recording needs a hardware input; Offline clock cannot record");
     const auto p=services_.projects->state().project;
-    require(p->clips.size()+armed_tracks_.size() <= audio::max_voices && assets_.size()+armed_tracks_.size() <= 128,"no free clip/source capacity for recording");
     std::size_t disk{}, bytes{};
     for (const auto& clip : p->clips) if(!clip.midi){ const auto data=asset(clip.source); if (data->file) { ++disk; bytes+=8*8192*static_cast<std::size_t>(data->channels)*sizeof(float); } }
     struct Pending { Id track; std::vector<std::uint32_t> selectors; std::filesystem::path path; };
@@ -4199,10 +4198,13 @@ void Application::start_recording(const std::filesystem::path& destination) {
         require(!std::filesystem::exists(take.path),"recording destination exists; choose a new take name");
         bytes+=8*8192*inputs.size()*sizeof(float); pending.push_back(std::move(take));
     }
-    const bool looping=engine_->state().loop.has_value();
-    const auto audio_voices=pending.size()*(looping?2:1);
-    require(p->clips.size()+audio_voices+midi_pending.size()<=audio::max_voices,"no free clip capacity for recording");
-    require(disk+audio_voices <= 32 && bytes <= 256*1024*1024,"no disk voice capacity for recording");
+    const auto head=engine_->state();
+    const auto audio_voices=pending.size()*(head.loop?2:1);
+    audio::validate_voice_capacity(p->clips,pending.size(),head.loop?head.loop->start:head.sample,
+                                   head.loop?head.loop->end:max_sample);
+    require(assets_.size()+pending.size()<=128,"No retained audio source capacity for recording (128)");
+    require(disk+audio_voices <= 32,"Recording would exceed 32 prepared disk readers");
+    require(bytes <= 256*1024*1024,"Recording read-ahead exceeds 256 MiB");
     device_->stop(); auto position=engine_->state();if(position.playback==PlaybackState::playing)position.playback=PlaybackState::paused;
     try {
         recording_error_.clear(); recording_stop_report_.clear(); last_take_.clear(); last_takes_.clear(); last_recording_status_={};

@@ -68,6 +68,17 @@ RenderGraph basic() {
 #include "audio_performance_checks.hpp"
 void render() {
     AudioEngine engine;
+    {
+        auto dense = basic();
+        dense.voices.resize(max_voices, dense.voices.front());
+        engine.prepare({48000,1,2,8}, dense);
+        dense.voices.push_back(dense.voices.front());
+        rejects([&]{engine.prepare({48000,1,2,8}, dense);});
+        CHECK(engine.stopped_graph().voices.size() == max_voices);
+        dense.voices.back().start = 4;
+        engine.prepare({48000,1,2,8}, dense);
+        CHECK(engine.stopped_graph().voices.size() == max_voices + 1);
+    }
     engine.prepare({48000, 1, 2, 8}, basic());
     std::array<float, 8> out{};
     std::array<float, 4> in{0.1F,0.1F,0.1F,0.1F};

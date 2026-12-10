@@ -1448,6 +1448,90 @@ void nonplaying_edits() {
     rejects([&] { engine.prepare({}, {}, {PlaybackState::stopped,0,LoopRange{400,100}}); });
     CHECK(engine.state().sample == 123 && engine.state().playback == PlaybackState::paused);
 }
+void clip_capacity() {
+    Directory dir;
+    Application app;
+    app.new_project(44100);
+    const auto file = dir.path / "Capacity.wav";
+    wav(file);
+    app.import_wavs({file});
+    const auto projectFile = dir.path / "Capacity.mrsproject";
+    CHECK(app.export_wav(dir.path / "Reference.wav", 0, 896).completed);
+    app.save_project(projectFile);
+    auto document = app.snapshot();
+    const auto original = document.project.clips.front();
+    document.project.clips.clear();
+    for (Sample i = 0; i < 128; ++i) {
+        auto clip = original;
+        clip.id = new_id();
+        clip.start = i * 7;
+        clip.source_offset = clip.start;
+        clip.length = 7;
+        document.project.clips.push_back(clip);
+    }
+    persistence::save_project(projectFile, document);
+    app.open_project(projectFile);
+    app.split_clip(document.project.clips.back().id, 892);
+    CHECK(app.snapshot().project.clips.size() == 129);
+    CHECK(app.undo() && app.snapshot().project.clips.size() == 128);
+    CHECK(app.redo() && app.snapshot().project.clips.size() == 129);
+    app.save_project(projectFile);
+    const auto arrangement = app.snapshot().project;
+    app.open_project(projectFile);
+    CHECK(app.snapshot().project == arrangement);
+    CHECK(app.export_wav(dir.path / "Split.wav", 0, 896).completed);
+    CHECK(audio::load_wav(dir.path / "Split.wav").samples == audio::load_wav(dir.path / "Reference.wav").samples);
+    app.connect(std::make_unique<ManualDevice>(), {0,44100,128,{0},{0,1}});
+    app.play();
+    std::array<float,256> pcm{};
+    for (int block = 0; block < 7; ++block) {
+        app.engine()->process(nullptr, pcm.data(), 128);
+        for (auto sample : pcm) CHECK(sample > 0);
+    }
+    app.stop();
+    app.engine()->process(nullptr, pcm.data(), 128);
+    app.poll();
+    app.seek(880);
+    app.engine()->process(nullptr, pcm.data(), 128);
+    app.services().transport->set_loop(LoopRange{880,896});
+    app.play();
+    app.engine()->process(nullptr, pcm.data(), 128);
+    for (auto sample : pcm) CHECK(sample > 0);
+    app.pause();
+    app.engine()->process(nullptr, pcm.data(), 128);
+    app.services().transport->set_loop({});
+    app.engine()->process(nullptr, pcm.data(), 128);
+    app.poll();
+    const auto freeze = app.prepare_instrument_freeze(original.track);
+    CHECK(freeze->render().completed);
+    app.finish_instrument_freeze(freeze, true);
+    CHECK(app.snapshot().project.freeze_for(original.track)->originals.size() == 129);
+    app.unfreeze_instrument(original.track);
+    CHECK(app.snapshot().project.clips == arrangement.clips);
+    const auto instrument = app.add_instrument_track("Keys");
+    const auto midi = app.create_midi_clip(instrument, 0, 4 * ppq);
+    app.set_midi_notes(midi, {{new_id(),0,ppq,60,90,0},{new_id(),2*ppq,ppq,67,80,0}});
+    const auto expectedNotes = audio::compile_midi_clips(app.snapshot().project, std::array{instrument});
+    CHECK(expectedNotes.front().size() == 2);
+    app.split_clip(midi, Timeline(arrangement.time,44100).to_samples(2*ppq));
+    CHECK(audio::compile_midi_clips(app.snapshot().project, std::array{instrument}) == expectedNotes);
+    const auto inputTrack = app.add_audio_track("Take");
+    app.arm_track(inputTrack);
+    const auto take = dir.path / "Take.wav";
+    app.start_recording(take);
+    std::array<float,128> input{};
+    input.fill(.25f);
+    app.engine()->process(input.data(), pcm.data(), 128);
+    CHECK(app.stop_recording());
+    const auto recorded = audio::load_wav(take);
+    CHECK(recorded.frames() == 128 && recorded.samples.front() == .25f);
+    app.save_project(projectFile);
+    const auto saved = app.snapshot().project;
+    CHECK(saved.clips.size() == 132);
+    app.open_project(projectFile);
+    CHECK(app.snapshot().project == saved);
+    CHECK(audio::compile_midi_clips(saved, std::array{instrument}) == expectedNotes);
+}
 void backlog150(){
     Directory dir;auto file=dir.path/"Group.wav";wav(file);Application app;app.new_project(44100);app.import_wavs({file});const auto audio=app.services().projects->state().project->clips.front().id;
     const auto track=app.add_instrument_track("Group MIDI");const auto midi=app.create_midi_clip(track,0,4*ppq);app.set_midi_notes(midi,{{new_id(),0,4*ppq,60,90,0}});
@@ -2250,6 +2334,7 @@ int main(int argc, char** argv) {
         if(argc==3&&std::string_view(argv[1])=="cab_combo_real"){cab_combo_real(std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(argv[2]))));return 0;}
         if (argc != 2) throw std::runtime_error("expected suite");
         std::string name = argv[1];
+        if(name=="clip_capacity"){clip_capacity();return 0;}
         if(name=="processing_recovery"){studio_worker_timeout_recovery();std::cout<<"PASS desktop processing_recovery\n";return 0;}
         if(name=="drum_maps"){drum_maps();std::cout<<"PASS desktop drum_maps\n";return 0;}
         if(name=="track_folders"){track_folders();std::cout<<"PASS desktop track_folders\n";return 0;}
@@ -2261,7 +2346,7 @@ int main(int argc, char** argv) {
         if(name=="markers"){markers();std::cout<<"PASS desktop markers\n";return 0;}
         if(name=="cab_combo")cab_combo();else if(name=="cab_collection")cab_collection();else if(name=="reverb")reverb();else if(name=="cab_ir")cab_ir();else if (name == "inserts") inserts(); else if (name == "multi_input") multi_input(); else if (name == "hardware") hardware(); else if (name == "offline_export") {offline_export();offline_external_ir();offline_wav_file();offline_worker_export();offline_stem_plan();offline_stem_wavs();} else if (name == "profiles") profiles(); else if (name == "sends") sends(); else if (name == "buses") buses(); else if (name == "mixer") mixer(); else if (name == "workspaces") workspaces(); else if (name == "transport") transport();
         else if (name == "files") files(); else if (name == "freeze_recovery") freeze_recovery(); else if(name=="audio_freeze") audio_freeze(); else if(name=="freeze_batch") freeze_batch(); else if (name == "assets") assets();
-        else if (name == "mono_route") mono_route(); else if (name == "audio") audio_settings(); else if (name == "config") config(); else if (name == "arrangement") arrangement(); else if (name == "waveform") waveform(); else if (name == "nonplaying_edits") nonplaying_edits(); else if (name == "streaming") streaming(); else if (name == "clip_edits") {clip_edits();clip_render_plan();clip_render_stretch();} else if (name == "recording") recording(); else if (name == "project_folders") project_folders(); else throw std::runtime_error("unknown suite");
+        else if (name == "mono_route") mono_route(); else if (name == "audio") audio_settings(); else if (name == "config") config(); else if (name == "arrangement") arrangement(); else if (name == "waveform") waveform(); else if (name == "nonplaying_edits") nonplaying_edits(); else if (name == "streaming") streaming(); else if (name == "clip_edits") {clip_capacity();clip_edits();clip_render_plan();clip_render_stretch();} else if (name == "recording") recording(); else if (name == "project_folders") project_folders(); else throw std::runtime_error("unknown suite");
         std::cout << "PASS desktop " << name << '\n'; return 0;
     } catch (const std::exception& e) { std::cerr << "FAIL: " << e.what() << '\n'; return 1; }
 }
