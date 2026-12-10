@@ -163,6 +163,58 @@ void Application::set_stretch_workers(unsigned workers) {
     stretch_workers_ = workers;
 }
 
+#if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
+void Application::edit_pitch_notes(const std::shared_ptr<pitch::Session>& expected_session,
+    const std::vector<Id>& editable_clips,std::vector<pitch::NoteSelection> selection,
+    std::optional<double> relative_semitones) {
+    require_ai_owner();
+    require_not_playing();
+    if(export_active())throw std::runtime_error("Finish export or Freeze before editing MR Pitch");
+    if(workspace_==Workspace::live||!expected_session||expected_session!=pitch_session_||
+       expected_session->closed())
+        throw std::invalid_argument("MR Pitch session changed; retry edit");
+    const auto before=services_.projects->state().project;
+    if(before->id!=expected_session->project_id())
+        throw std::invalid_argument("MR Pitch project changed; retry edit");
+    std::set<std::string> allowed;
+    for(const auto& id:editable_clips)allowed.insert(id.value);
+    for(const auto& group:selection){
+        const auto& clip=group.expected;
+        if(!allowed.contains(clip.id.value))
+            throw std::invalid_argument("MR Pitch reference is read-only");
+        const auto current=expected_session->find(clip.id);
+        if(!current||*current!=clip||!clip.pitch||!group.analysis||
+           group.analysis!=expected_session->find_analysis(clip.pitch->analysis))
+            throw std::invalid_argument("MR Pitch selection changed; retry edit");
+    }
+    const pitch::EditSelectedNotes command{selection,relative_semitones};
+    auto candidate=*before;
+    command.apply(candidate);
+    candidate.validate();
+    if(candidate==*before)return;
+    // Reuse the Stage 4 source-identity guard once per distinct source/key,
+    // before publishing any change (including a restore with no PCM work).
+    // No model inference here; actual synthesis remains in poll_stretch's
+    // worker using per-instance render keys.
+    std::vector<const pitch::NoteSelection*> verified;
+    for(const auto& group:selection){
+        if(std::any_of(verified.begin(),verified.end(),[&](const auto* prior){
+            return prior->expected.source==group.expected.source&&
+                prior->analysis->key==group.analysis->key;
+        }))continue;
+        if(pitch_analysis(group.expected.id)!=group.analysis)
+            throw std::invalid_argument("MR Pitch source changed; re-analyze the clip");
+        verified.push_back(&group);
+    }
+    // Application::edit uses the existing ProjectStore/voice-transition
+    // contract; all clips are committed together, never via a loop over
+    // set_pitch_instance. The worker publishes the resulting graph when all
+    // required caches for the new revision are ready.
+    edit(command,{},true);
+    retry_stretch();
+}
+#endif
+
 void Application::retry_stretch() {
     require_not_playing();
     stretch_checked_revision_ = ~std::uint64_t{};

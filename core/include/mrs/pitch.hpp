@@ -46,6 +46,14 @@ struct InstanceView {
     double source_begin{}, source_end{}, time_ratio{1};
     bool editable{};
 };
+// Read-only MIDI guide projected on the same project timeline as the vocal
+// clips. Ticks are authoritative; samples follow the current tempo map.
+struct MidiReferenceNote {
+    Id clip,track,note;
+    Tick begin_tick{},end_tick{};
+    Sample begin_sample{},end_sample{};
+    int pitch{};
+};
 class Session {
 public:
     // Session and its project projection are owned/updated by the application
@@ -59,6 +67,12 @@ public:
     bool closed() const noexcept { return closed_; }
     const Id& project_id() const noexcept { return project_id_; }
     std::vector<InstanceView> instances(const Id& active_track) const;
+    // Stage 5: only explicitly allowed clip IDs are writable. The remaining
+    // projections are reference-only even when sharing the active track.
+    std::vector<InstanceView> instances_for_edit(const std::vector<Id>& editable_clips) const;
+    // Select either a MIDI clip ID or an entire MIDI/instrument track ID.
+    // No notes or edits are written to the project or analysis cache.
+    std::vector<MidiReferenceNote> midi_reference(const Id& source,bool entire_track) const;
     // Aliasing ownership keeps the immutable project snapshot alive across updates.
     std::shared_ptr<const Clip> find(const Id&) const noexcept;
     std::shared_ptr<AnalysisCache> cache() const noexcept { return cache_; }
@@ -83,5 +97,28 @@ public:
 private:
     Clip expected_;
     std::optional<PitchInstance> next_;
+};
+// A gesture captures the exact clip baseline and immutable, source-verified
+// analysis. The UI supplies only explicitly editable notes (never reference
+// notes). Indices are local to this captured analysis, not global clip IDs.
+struct NoteSelection {
+    Clip expected;
+    std::shared_ptr<const Analysis> analysis;
+    std::vector<std::size_t> notes;
+};
+// A common relative shift preserves intervals; nullopt restores only the
+// selected notes' original pitch. Execute once through ProjectStore for one
+// Undo/Redo step, including when selections span independent clips/tracks.
+class EditSelectedNotes final : public ICommand {
+public:
+    EditSelectedNotes(std::vector<NoteSelection> selection,std::optional<double> relative_semitones)
+        :selection_(std::move(selection)),relative_semitones_(relative_semitones){}
+    std::string_view name() const override {
+        return relative_semitones_?"MR Pitch group shift":"MR Pitch restore selected notes";
+    }
+    void apply(Project&) const override;
+private:
+    std::vector<NoteSelection> selection_;
+    std::optional<double> relative_semitones_;
 };
 } // namespace mrs::pitch

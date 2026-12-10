@@ -52,6 +52,18 @@ bool Application::edit_clip_state(const Project& candidate,const ICommand* comma
     candidate.validate();
     if(candidate.clips.size()>audio::max_voices)throw std::invalid_argument("Too many playback clips");
     const auto prior=clip_updates_.empty()?nullptr:clip_updates_.back();
+    // MR Pitch commits and their history are stopped-transport edits, not
+    // interactive timeline drags. A warm PCM cache may need no worker at all;
+    // a queued voice transition would then outlive the "MR Pitch ready"
+    // status and block immediate Freeze/Render in Place. Adopt the voices
+    // through the existing joined-device transaction instead.
+    const auto edit_name=command?command->name():
+        (history?services_.projects->history_name(*history):std::string_view{});
+    const bool pitch_edit=audio_changed&&!midi_changed&&edit_name.starts_with("MR Pitch ");
+    // A prior transition may contain MIDI changes. Do not cancel or discard
+    // it here: fall back to the caller's full graph rebuild, which publishes
+    // the complete current project with retained inserts.
+    if(pitch_edit&&prior)return false;
     bool asynchronous=false;
     std::shared_ptr<audio::AudioEngine::PreparedTransition> plan;
     if(device_){
@@ -59,7 +71,7 @@ bool Application::edit_clip_state(const Project& candidate,const ICommand* comma
         if(playing&&workspace_==Workspace::live)return false;
         const auto metrics=engine_->metrics();
         const bool prepare_midi=midi_changed||(prior&&(!metrics.anticipation_active||metrics.mixed_anticipation));
-        asynchronous=(prior||playing||!device_config_->process_buffer_frames||metrics.anticipation_active)&&
+        asynchronous=!pitch_edit&&(prior||playing||!device_config_->process_buffer_frames||metrics.anticipation_active)&&
             engine_->async_clip_transition_available(audio_changed,prepare_midi);
         if(!asynchronous){
             if(playing||midi_changed)return false;

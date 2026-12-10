@@ -69,7 +69,7 @@ bool same_metadata(const Project& a,const Project& b){
     if(base(a)!=base(b)||a.tracks.size()!=b.tracks.size()||a.clips.size()!=b.clips.size())return false;
     const auto track=[](const Track& t){return std::tie(t.id,t.kind,t.mix,t.output,t.sends,t.input,t.input_stereo,t.input_monitor,t.hardware_outputs,t.inserts,t.midi_input,t.midi_channel,t.midi_monitor,t.midi_output,t.midi_output_channel,t.stretch_backend,t.fx_channel);};
     for(std::size_t i=0;i<a.tracks.size();++i)if(track(a.tracks[i])!=track(b.tracks[i]))return false;
-    const auto clip=[](const Clip& c){return std::tie(c.id,c.track,c.start,c.length,c.source_offset,c.source,c.midi,c.fade_in,c.fade_out,c.stretch,c.muted,c.fade_curves);};
+    const auto clip=[](const Clip& c){return std::tie(c.id,c.track,c.start,c.length,c.source_offset,c.source,c.midi,c.fade_in,c.fade_out,c.stretch,c.muted,c.fade_curves,c.pitch);};
     for(std::size_t i=0;i<a.clips.size();++i)if(clip(a.clips[i])!=clip(b.clips[i]))return false;
     return true;
 }
@@ -2177,6 +2177,10 @@ bool Application::history(bool redo) {
     const auto target = services_.projects->history_target(redo);
     if (!target) return false;
     const auto& currentSnapshot=*services_.projects->state().project;
+    // Pitch history changes the prepared audio, not just editor metadata.
+    // Preserve the stopped-transport contract while regional PCM is pending.
+    if(services_.projects->history_name(redo).starts_with("MR Pitch "))
+        require_not_playing();
     if(currentSnapshot.clips!=target->clips&&same_except_clips(currentSnapshot,*target)&&
        !same_metadata(currentSnapshot,*target)&&edit_clip_state(*target,nullptr,redo))return true;
     if(edit_midi_velocities(currentSnapshot,*target,nullptr,redo))return true;

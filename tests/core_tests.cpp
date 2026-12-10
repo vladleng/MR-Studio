@@ -81,6 +81,47 @@ void pitch_model(){
     CHECK(views.size()==3&&views[0].editable&&views[1].editable&&!views[2].editable);
     CHECK(views[0].source_begin==100&&views[0].source_end==1100);
     CHECK(session.find(first.id)->pitch==instance);
+    const auto explicit_views=session.instances_for_edit({first.id,third.id});
+    CHECK(explicit_views.size()==3&&explicit_views[0].editable&&
+        !explicit_views[1].editable&&explicit_views[2].editable);
+    CHECK(session.instances_for_edit({}).size()==3);
+    CHECK(!session.instances_for_edit({})[0].editable);
+    // MIDI guides are clip/track projections, not pitch instances. Trim both
+    // ends in source ticks and map endpoints across a real tempo change.
+    {
+        auto guide_project=*prepared;
+        guide_project.sample_rate=48000;
+        guide_project.time.tempos={{0,120.0},{ppq+ppq/4,60.0}};
+        Track guide_track{new_id(),"Guide",TrackKind::instrument,{}};
+        guide_project.tracks.push_back(guide_track);
+        Clip guide;guide.id=new_id();guide.track=guide_track.id;guide.name="Guide A";
+        const auto note_a=new_id(),note_b=new_id(),note_hidden=new_id();
+        guide.midi=MidiClip{ppq,ppq,ppq/2,{{note_a,0,ppq,60,90,0},
+            {note_b,ppq,ppq,64,90,0},{note_hidden,2*ppq,ppq,67,90,0}}};
+        Clip guide_next;guide_next.id=new_id();guide_next.track=guide_track.id;guide_next.name="Guide B";
+        guide_next.midi=MidiClip{3*ppq,ppq,0,{{new_id(),0,ppq,69,90,0}}};
+        guide_project.clips.push_back(guide);guide_project.clips.push_back(guide_next);
+        ProjectStore guides(guide_project);
+        const auto before=guides.state().project;
+        Session guide_session(before);
+        const auto clip_guide=guide_session.midi_reference(guide.id,false);
+        CHECK(clip_guide.size()==2);
+        CHECK(clip_guide[0].note==note_a&&clip_guide[0].pitch==60&&
+            clip_guide[0].begin_tick==ppq&&clip_guide[0].end_tick==ppq+ppq/2&&
+            clip_guide[0].begin_sample==24000&&clip_guide[0].end_sample==42000);
+        CHECK(clip_guide[1].note==note_b&&clip_guide[1].pitch==64&&
+            clip_guide[1].begin_sample==42000&&clip_guide[1].end_sample==66000);
+        const auto track_guide=guide_session.midi_reference(guide_track.id,true);
+        CHECK(track_guide.size()==3&&track_guide[2].clip==guide_next.id&&
+            track_guide[2].begin_tick==3*ppq&&track_guide[2].begin_sample==114000);
+        CHECK(guide_session.midi_reference(first.id,false).empty());
+        auto changed_tempo=guide_project;changed_tempo.time.tempos={{0,120.0}};
+        guide_session.update(std::make_shared<const Project>(changed_tempo));
+        const auto updated_guide=guide_session.midi_reference(guide.id,false);
+        CHECK(updated_guide[0].end_tick==clip_guide[0].end_tick&&updated_guide[0].end_sample==36000);
+        CHECK(*guides.state().project==guide_project&&!guides.state().can_undo);
+        guide_session.close();CHECK(guide_session.midi_reference(guide.id,false).empty());
+    }
     AnalysisCache cache;
     Analysis analysis{key,{{100,500,60.25},{600,1000,64}},{{100,261.6f,.95f},{600,329.6f,.9f}}};
     const auto shared=cache.publish(analysis);
@@ -98,6 +139,53 @@ void pitch_model(){
     auto other_source=key;other_source.source_sha256=std::string(64,'d');
     CHECK(!cache.find(other_source));
     cache.clear();CHECK(!cache.find(key)&&shared->notes.size()==2);
+    // Stage 5: explicit group targets, same source but independent instances,
+    // a reference-only clip, and a single atomic history transaction.
+    {
+        ProjectStore grouped(*prepared);
+        const std::vector<NoteSelection> targets{
+            {prepared->clips[0],shared,{0}},
+            {prepared->clips[2],shared,{1}}
+        };
+        grouped.execute(EditSelectedNotes{targets,1.25});
+        const auto shifted=grouped.state().project;
+        CHECK(shifted->clips[0].pitch->edits[0].semitones==2.25);
+        CHECK(shifted->clips[0].pitch->edits[1]==instance.edits[1]);
+        CHECK(shifted->clips[1]==prepared->clips[1]);
+        CHECK(shifted->clips[2].pitch->edits[0]==instance.edits[0]);
+        CHECK(shifted->clips[2].pitch->edits[1].semitones==0.75);
+        CHECK(grouped.undo()&&*grouped.state().project==*prepared&&!grouped.state().can_undo);
+        CHECK(grouped.redo()&&*grouped.state().project==*shifted);
+        CHECK(deserialize(serialize(*shifted))==*shifted);
+        // The first target is current but the last is stale: no partial
+        // publication or history entry is allowed.
+        const auto revision=grouped.state().revision;
+        rejects([&]{grouped.execute(EditSelectedNotes{{
+            {shifted->clips[0],shared,{0}},
+            {prepared->clips[2],shared,{1}}},1.0});});
+        CHECK(grouped.state().project==shifted&&grouped.state().revision==revision);
+        rejects([&]{grouped.execute(EditSelectedNotes{{
+            {shifted->clips[0],shared,{0,0}}},1.0});});
+        rejects([&]{grouped.execute(EditSelectedNotes{{
+            {shifted->clips[0],shared,{0}},
+            {shifted->clips[2],shared,{1}}},100.0});});
+        CHECK(grouped.state().project==shifted&&grouped.state().revision==revision);
+        grouped.execute(EditSelectedNotes{{
+            {shifted->clips[0],shared,{0}},
+            {shifted->clips[2],shared,{1}}},std::nullopt});
+        const auto restored=grouped.state().project;
+        CHECK(restored->clips[0].pitch->edits==std::vector<PitchNoteEdit>{instance.edits[1]});
+        CHECK(restored->clips[2].pitch->edits==std::vector<PitchNoteEdit>{instance.edits[0]});
+        CHECK(restored->clips[1]==prepared->clips[1]);
+        CHECK(grouped.undo()&&*grouped.state().project==*shifted);
+
+        auto trimmed=*prepared;trimmed.clips[0].length=100;
+        ProjectStore hidden(std::move(trimmed));
+        const auto before=hidden.state().project;
+        rejects([&]{hidden.execute(EditSelectedNotes{{
+            {before->clips[0],shared,{1}}},1.0});});
+        CHECK(hidden.state().project==before&&!hidden.state().can_undo);
+    }
     auto changed=instance;changed.edits[0].semitones=2;
     store.execute(SetInstance{*session.find(first.id),changed});
     CHECK(store.state().project->clips[1].pitch==instance&&session.find(first.id)->pitch==instance);

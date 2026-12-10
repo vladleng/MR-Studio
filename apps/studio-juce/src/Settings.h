@@ -50,6 +50,31 @@ struct ViewSettings {
     int midiGridDivisor{16}, midiGridShape{}, midiGridSwing{}; bool midiGridSnap{true};
 #if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
     bool pitchSnapToSemitone{}; // MR Pitch note-drag preference; UI-only, never project audio state.
+    struct PitchClipView {
+        int editorMode{}; // 0 automatic, 1 MR Pitch, 2 audio trim
+        bool viewportValid{};
+        double pitchCentre{60.0};
+        int xOffset{}; // relative to the focused clip, not absolute canvas origin
+        bool operator==(const PitchClipView&)const=default;
+    };
+    struct PitchEditorView {
+        bool trackView{},midiVisible{},midiEntireTrack{};
+        double beatWidth{72.0},rowHeight{20.0},blobHeight{100.0};
+        bool overviewVisible{true};
+        juce::String midiSource;
+        juce::StringArray pinnedTracks,enabledTracks;
+        std::map<juce::String,PitchClipView> clips;
+        PitchClipView& clip(const juce::String& id){
+            if(!clips.contains(id)&&clips.size()>=256)clips.erase(clips.begin());
+            return clips[id];
+        }
+        bool operator==(const PitchEditorView&)const=default;
+    };
+    std::map<juce::String,PitchEditorView> pitchEditorViews;
+    PitchEditorView& pitchEditor(const juce::String& id){
+        if(!pitchEditorViews.contains(id)&&pitchEditorViews.size()>=32)pitchEditorViews.erase(pitchEditorViews.begin());
+        return pitchEditorViews[id];
+    }
 #endif
     int browserWidth{260},trackHeight{128},mixerHeight{365},editorHeight{500};
     juce::StringArray fileBrowserBookmarks;
@@ -96,6 +121,26 @@ struct ViewSettings {
         object->setProperty("midiGridSwing",midiGridSwing); object->setProperty("midiGridSnap",midiGridSnap);
 #if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
         object->setProperty("pitchSnapToSemitone",pitchSnapToSemitone);
+        juce::Array<juce::var> pitchViews;
+        for(const auto& [id,state]:pitchEditorViews){
+            auto* entry=new juce::DynamicObject;entry->setProperty("id",id);
+            entry->setProperty("trackView",state.trackView);entry->setProperty("midiVisible",state.midiVisible);
+            entry->setProperty("midiEntireTrack",state.midiEntireTrack);entry->setProperty("midiSource",state.midiSource);
+            entry->setProperty("beatWidth",state.beatWidth);entry->setProperty("rowHeight",state.rowHeight);
+            entry->setProperty("blobHeight",state.blobHeight);entry->setProperty("overviewVisible",state.overviewVisible);
+            juce::Array<juce::var> refs,edits,clips;
+            for(const auto& track:state.pinnedTracks)refs.add(track);
+            for(const auto& track:state.enabledTracks)edits.add(track);
+            for(const auto& [clipId,view]:state.clips){
+                auto* item=new juce::DynamicObject;item->setProperty("id",clipId);
+                item->setProperty("editorMode",view.editorMode);item->setProperty("viewportValid",view.viewportValid);
+                item->setProperty("pitchCentre",view.pitchCentre);item->setProperty("xOffset",view.xOffset);
+                clips.add(juce::var(item));
+            }
+            entry->setProperty("pinnedTracks",refs);entry->setProperty("enabledTracks",edits);
+            entry->setProperty("clips",clips);pitchViews.add(juce::var(entry));
+        }
+        object->setProperty("pitchEditorViews",pitchViews);
 #endif
         object->setProperty("transcriptionCpuThreads",transcriptionCpuThreads);object->setProperty("transcriptionBackend",1);object->setProperty("transcriptionCompatibility",transcriptionCompatibility);
         object->setProperty("transcriptionQuantize",transcriptionQuantize);object->setProperty("transcriptionGrid",transcriptionGrid);object->setProperty("transcriptionStrength",transcriptionStrength);object->setProperty("transcriptionVelocity",transcriptionVelocity);
@@ -162,6 +207,39 @@ struct ViewSettings {
         if(value["midiGridSnap"].isBool())result.midiGridSnap=static_cast<bool>(value["midiGridSnap"]);
 #if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
         if(value["pitchSnapToSemitone"].isBool())result.pitchSnapToSemitone=static_cast<bool>(value["pitchSnapToSemitone"]);
+        if(const auto* views=value["pitchEditorViews"].getArray())for(const auto& entry:*views){
+            if(result.pitchEditorViews.size()>=32)break;
+            const auto id=entry["id"].toString();
+            if(!entry.isObject()||id.isEmpty()||id.length()>256)continue;
+            PitchEditorView state;state.trackView=static_cast<bool>(entry["trackView"]);
+            state.midiVisible=static_cast<bool>(entry["midiVisible"]);state.midiEntireTrack=static_cast<bool>(entry["midiEntireTrack"]);
+            state.midiSource=entry["midiSource"].toString().substring(0,256);
+            const auto number=[&](const char* key,double low,double high,double fallback){
+                const auto v=entry[key];if(!v.isDouble()&&!v.isInt())return fallback;
+                const auto n=static_cast<double>(v);return std::isfinite(n)?juce::jlimit(low,high,n):fallback;
+            };
+            state.beatWidth=number("beatWidth",.01,240.0,72.0);state.rowHeight=number("rowHeight",1.0,36.0,20.0);
+            state.blobHeight=number("blobHeight",25.0,200.0,100.0);
+            if(entry["overviewVisible"].isBool())state.overviewVisible=static_cast<bool>(entry["overviewVisible"]);
+            const auto readTracks=[&](const char* key,juce::StringArray& list){
+                if(const auto* items=entry[key].getArray())for(const auto& item:*items){
+                    if(list.size()>=128)break;const auto track=item.toString();
+                    if(item.isString()&&track.isNotEmpty()&&track.length()<=256)list.addIfNotAlreadyThere(track);
+                }
+            };
+            readTracks("pinnedTracks",state.pinnedTracks);readTracks("enabledTracks",state.enabledTracks);
+            if(const auto* clips=entry["clips"].getArray())for(const auto& item:*clips){
+                if(state.clips.size()>=256)break;const auto clipId=item["id"].toString();
+                if(!item.isObject()||clipId.isEmpty()||clipId.length()>256)continue;
+                PitchClipView view;view.editorMode=juce::jlimit(0,2,static_cast<int>(item["editorMode"]));
+                const auto centre=static_cast<double>(item["pitchCentre"]);
+                view.viewportValid=static_cast<bool>(item["viewportValid"])&&std::isfinite(centre)&&centre>=0&&centre<=127;
+                if(view.viewportValid)view.pitchCentre=centre;
+                view.xOffset=juce::jlimit(-10000000,10000000,static_cast<int>(item["xOffset"]));
+                state.clips.emplace(clipId,view);
+            }
+            result.pitchEditorViews.emplace(id,std::move(state));
+        }
 #endif
         if(value.hasProperty("musicalLanes")){const auto mask=value["musicalLanes"];if(!mask.isInt()||static_cast<int>(mask)<0||static_cast<int>(mask)>31)throw std::runtime_error("Invalid musical lane visibility");result.musicalLanes=static_cast<int>(mask);}
         if(value.hasProperty("sectionTemplates")){const auto* entries=value["sectionTemplates"].getArray();if(!entries||entries->size()>64)throw std::runtime_error("Invalid section templates");for(const auto& entry:*entries){const auto name=entry["name"].toString();const auto color=entry["color"];if(!entry.isObject()||name.trim().isEmpty()||name.length()>128||!color.isInt()||static_cast<int>(color)<0||static_cast<int>(color)>0xFFFFFF)throw std::runtime_error("Invalid section template");result.sectionTemplates.push_back({name,static_cast<std::uint32_t>(static_cast<int>(color))});}}

@@ -399,6 +399,12 @@ public:
     // Stage 3: create/refresh a PitchNet analysis instance and expose its immutable analysis.
     void prepare_pitch(const Id&);
     void set_pitch_instance(const Id&,std::optional<PitchInstance>);
+    // One control-thread commit for an explicit multi-clip selection. The
+    // originating session and exact clip baselines must still be current.
+    // Called on gesture commit, never from mouse move or the audio callback.
+    void edit_pitch_notes(const std::shared_ptr<pitch::Session>& expected_session,
+        const std::vector<Id>& editable_clips,std::vector<pitch::NoteSelection> selection,
+        std::optional<double> relative_semitones);
     std::shared_ptr<const pitch::Analysis> pitch_analysis(const Id&) const;
 #endif
     std::shared_ptr<const audio::AudioData> source_lifetime(const std::string&) const;
