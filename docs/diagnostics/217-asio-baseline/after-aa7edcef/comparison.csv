@@ -1,0 +1,5 @@
+clips,profiler,before_p99_us,before_max_us,before_late,before_xr_blocks,after_p99_us,after_max_us,after_late,after_xr_blocks,peak_series_match,p99_ratio
+1000,0,1212.6,1667.3,0,0,56.0,98.0,0,0,True,21.65
+1000,1,814.8,1462.9,0,0,62.0,106.3,0,0,True,13.14
+10000,0,3696.6,5147.2,773,0,197.7,293.5,0,0,True,18.7
+10000,1,3764.3,5287.9,519,0,201.4,280.4,0,0,True,18.69
