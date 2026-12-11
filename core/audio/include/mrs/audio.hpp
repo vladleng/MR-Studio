@@ -547,6 +547,8 @@ private:
     void rebase_head(const RealtimeState&) noexcept;
     RenderConfig config_;
     RenderGraph graph_;
+    struct VoiceIndex;
+    std::unique_ptr<VoiceIndex> voice_index_;
     std::unique_ptr<ChannelWorkers> workers_; // joined before graph/plugin storage is replaced
     std::vector<std::vector<std::size_t>> channel_levels_;
     std::vector<std::size_t> mix_levels_;

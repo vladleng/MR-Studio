@@ -239,11 +239,66 @@ RenderGraph AudioEngine::stopped_graph() const {
     if(speculative_||mixed_owner_)throw std::logic_error("quiesce the device before capturing its graph");
     auto copy=graph_;copy.click=click_;return copy;
 }
+// A balanced tree over clip starts, augmented with the latest end in each
+// subtree. Queries are independent of the previous block (including after a
+// seek, loop wrap or graph handoff).
+struct AudioEngine::VoiceIndex {
+    struct Interval {
+        Sample start, end, latest_end;
+        std::size_t voice;
+    };
+    std::vector<Interval> intervals;
+    std::vector<std::size_t> active; // one slot per indexed voice, even for dense blocks
+
+    explicit VoiceIndex(std::span<const Voice> voices) {
+        for (std::size_t i = 0; i < voices.size(); ++i) {
+            const auto& voice = voices[i];
+            if (!voice.muted)
+                intervals.push_back({voice.start, voice.start + voice.length, 0, i});
+        }
+        std::sort(intervals.begin(), intervals.end(), [](const auto& a, const auto& b) {
+            return a.start < b.start;
+        });
+        prepare_ends(intervals);
+        active.resize(intervals.size());
+    }
+
+    std::span<const std::size_t> intersect(Sample first, Sample end) noexcept {
+        std::size_t count{};
+        if (first < end) collect(intervals, first, end, count);
+        // Keep the original accumulation order, including ties on clip start.
+        auto selected = std::span(active).first(count);
+        std::sort(selected.begin(), selected.end());
+        return selected;
+    }
+
+private:
+    static Sample prepare_ends(std::span<Interval> tree) noexcept {
+        if (tree.empty()) return 0;
+        const auto middle = tree.size() / 2;
+        auto& root = tree[middle];
+        root.latest_end = std::max({root.end, prepare_ends(tree.first(middle)),
+                                    prepare_ends(tree.subspan(middle + 1))});
+        return root.latest_end;
+    }
+
+    void collect(std::span<const Interval> tree, Sample first, Sample end, std::size_t& count) noexcept {
+        if (tree.empty()) return;
+        const auto middle = tree.size() / 2;
+        const auto& root = tree[middle];
+        if (root.latest_end <= first) return;
+        collect(tree.first(middle), first, end, count);
+        if (root.start >= end) return;
+        if (root.end > first) active[count++] = root.voice;
+        collect(tree.subspan(middle + 1), first, end, count);
+    }
+};
 struct AudioEngine::PreparedState {
     Metronome metronome_{};
     ClickSettings click_{};
     RenderConfig config_{};
     RenderGraph graph_{};
+    std::unique_ptr<VoiceIndex> voice_index_;
     std::vector<processing::MidiBuffer> live_midi_buffers_{};
     std::vector<processing::MidiBuffer> chunk_midi_buffers_{};
     std::vector<MidiPlayback> midi_playback_{};
@@ -306,6 +361,8 @@ struct AudioEngine::PreparedTransition {
     bool voices_only{};
     std::optional<std::vector<Voice>> voices;
     std::optional<std::vector<Voice>> ahead_voices; // prepared separately for the mixed producer
+    std::unique_ptr<VoiceIndex> voice_index;
+    std::unique_ptr<VoiceIndex> ahead_voice_index;
     std::optional<TimingPlan> timing;
     std::array<bool,max_mixer_tracks> notes_changed{}, events_changed{};
     std::shared_ptr<const ControlInfo> previous_info;
@@ -464,13 +521,16 @@ std::shared_ptr<AudioEngine::PreparedTransition> AudioEngine::prepare_clip_trans
         result->timing=std::move(timing);
     }
     result->info=info;
-    const auto prepare_ahead=[&]{
-        if(!result->voices||!mixed_anticipation_.load(std::memory_order_acquire))return;
+    const auto prepare_indexes=[&]{
+        if(!result->voices)return;
+        result->voice_index=std::make_unique<VoiceIndex>(*result->voices);
+        if(!mixed_anticipation_.load(std::memory_order_acquire))return;
         auto& filtered=result->ahead_voices.emplace();
         filtered.reserve(result->voices->size());
         for(const auto& voice:*result->voices)
             if(voice.mixer_track!=no_mixer_track&&info->domains.channels[voice.mixer_track].owner==ProcessingDomains::Owner::ahead)
                 filtered.push_back(voice);
+        result->ahead_voice_index=std::make_unique<VoiceIndex>(filtered);
     };
     if(!edited_voices){
         // A MIDI edit can supersede an unconsumed audio edit. Carry its PCM
@@ -479,7 +539,7 @@ std::shared_ptr<AudioEngine::PreparedTransition> AudioEngine::prepare_clip_trans
             result->voices=previous->graph.voices;
             info->graph.voices=*result->voices;
         }
-        prepare_ahead();
+        prepare_indexes();
         return result;
     }
     auto& voices=*edited_voices;
@@ -508,7 +568,7 @@ std::shared_ptr<AudioEngine::PreparedTransition> AudioEngine::prepare_clip_trans
     }
     info->graph.voices=voices;
     result->voices=std::move(edited_voices);
-    prepare_ahead();
+    prepare_indexes();
     return result;
 }
 void AudioEngine::swap_voice_transition_stopped(const std::shared_ptr<PreparedTransition>& next){
@@ -516,6 +576,7 @@ void AudioEngine::swap_voice_transition_stopped(const std::shared_ptr<PreparedTr
        speculative_||mixed_owner_||rt_.playback==PlaybackState::playing||rt_.count_remaining||next->expected!=graph_.performance_token)
         throw std::logic_error("Join device/producers before clip swap");
     graph_.voices.swap(*next->voices);
+    voice_index_.swap(next->voice_index);
     next->phase.store(TransitionPhase::adopted,std::memory_order_release);
 }
 void AudioEngine::rollback_voice_transition_stopped(const std::shared_ptr<PreparedTransition>& next){
@@ -524,6 +585,7 @@ void AudioEngine::rollback_voice_transition_stopped(const std::shared_ptr<Prepar
     const auto phase=transition_phase(next);
     if(phase==TransitionPhase::adopted||phase==TransitionPhase::acknowledged){
         graph_.voices.swap(*next->voices);
+        voice_index_.swap(next->voice_index);
         control_info_=next->previous_info;
     }
     next->phase.store(TransitionPhase::cancelled,std::memory_order_release);
@@ -543,11 +605,15 @@ bool AudioEngine::has_ahead_voice_transition(const PreparedTransition* next) noe
 }
 void AudioEngine::swap_ahead_voice_transition(PreparedTransition* next,AudioEngine& ahead) noexcept {
     ahead.graph_.voices.swap(*next->ahead_voices);
+    ahead.voice_index_.swap(next->ahead_voice_index);
 }
 void AudioEngine::apply_voice_transition(PreparedTransition* next) noexcept {
     // The render owner swaps only prepared storage. The control owner retires
     // the old PCM and MIDI tables after all owners acknowledge.
-    if(next->voices)graph_.voices.swap(*next->voices);
+    if(next->voices){
+        graph_.voices.swap(*next->voices);
+        voice_index_.swap(next->voice_index);
+    }
     if(next->timing){
         auto& timing=*next->timing;
         for(std::size_t t=0;t<timing.playback.size();++t){
@@ -904,6 +970,7 @@ std::unique_ptr<AudioEngine::PreparedState> AudioEngine::prepare_state(RenderCon
     next->domains_=std::move(routing.domains);
     next->master_envelope_.resize(config.max_block);
     next->direct_output_.resize(static_cast<std::size_t>(config.max_block)*config.output_channels);
+    next->voice_index_ = std::make_unique<VoiceIndex>(graph.voices);
     next->graph_ = std::move(graph);
     for(const auto& chain:next->graph_.inserts)if(chain)chain->set_profiling(profiling);
     if(next->graph_.processors)next->graph_.processors->set_profiling(profiling);
@@ -932,6 +999,7 @@ void AudioEngine::swap_state(PreparedState& next,bool keep_device_buffers) noexc
     std::swap(metronome_,next.metronome_);
     std::swap(click_,next.click_);
     std::swap(graph_,next.graph_);
+    voice_index_.swap(next.voice_index_);
     std::swap(live_midi_buffers_,next.live_midi_buffers_);
     std::swap(chunk_midi_buffers_,next.chunk_midi_buffers_);
     std::swap(midi_playback_,next.midi_playback_);
@@ -1045,8 +1113,12 @@ void AudioEngine::swap_timing(TimingPlan& plan,bool midi_only){
         next_graph.midi_events=plan.events;
         next_domains=build_routing(next_graph,config_).domains;
     }
+    auto next_voice_index=plan.voices?std::make_unique<VoiceIndex>(*plan.voices):nullptr;
     if(!midi_only){using std::swap;swap(metronome_,plan.metronome);swap(graph_.click_time,plan.time);graph_.tempos.swap(plan.tempos);graph_.meters.swap(plan.meters);}
-    if(plan.voices)graph_.voices.swap(*plan.voices);
+    if(plan.voices){
+        graph_.voices.swap(*plan.voices);
+        voice_index_.swap(next_voice_index);
+    }
     graph_.midi_notes.swap(plan.notes);graph_.midi_events.swap(plan.events);midi_playback_.swap(plan.playback);external_playback_.swap(plan.external);
     if(next_domains)domains_=std::move(*next_domains);
     refresh_control_info();
@@ -1893,44 +1965,56 @@ void AudioEngine::process_block(const float* input, float* output, std::uint32_t
             }
         }
         for(auto& block:track_block_)std::fill_n(block.begin(),static_cast<std::size_t>(count)*config_.output_channels,0.f);
-        if(playing)for(const auto& voice:graph_.voices)if(!voice.muted&&owns_voice(voice)&&voice.renderer&&position<voice.start+voice.length&&position+count>voice.start){
-            if(!voice.renderer->render(position,count,tempo.bpm,tempo.quarter,meter,rt_.loop))processing_fault_=true;
+        const auto voice_end=std::min<Sample>(position+count,max_sample);
+        const auto active_voices=playing?voice_index_->intersect(position,voice_end)
+                                        :std::span<const std::size_t>{};
+        for(const auto index:active_voices){
+            const auto& voice=graph_.voices[index];
+            if(owns_voice(voice)&&voice.renderer&&
+               !voice.renderer->render(position,count,tempo.bpm,tempo.quarter,meter,rt_.loop))
+                processing_fault_=true;
         }
-        for(std::uint32_t local=0;local<count;++local){
-        const auto frame=base+local; const auto at=static_cast<std::size_t>(local)*config_.output_channels;
-        const auto out = static_cast<std::size_t>(frame) * config_.output_channels;
-        // Monitoring is independent of transport and playback source density.
-        if (input && monitor_enabled_) {
-            const auto in = static_cast<std::size_t>(frame) * config_.input_channels;
-            for (const auto& route : graph_.monitor) {
-                const float sample = std::isfinite(input[in+route.input_channel]) ? input[in+route.input_channel]*route.gain : 0;
-                if (route.mixer_track != no_mixer_track) {
-                    if (input_monitoring_[route.mixer_track]) track_block_[route.mixer_track][at+route.output_channel] += sample;
-                } else if (graph_.monitor_track == no_mixer_track) output[out+route.output_channel] += sample;
-                else track_block_[graph_.monitor_track][at+route.output_channel] += sample;
+        // Monitoring supplies the first contribution to each destination sample.
+        if(input&&monitor_enabled_)for(std::uint32_t local=0;local<count;++local){
+            const auto frame=base+local;
+            const auto at=static_cast<std::size_t>(local)*config_.output_channels;
+            const auto out=static_cast<std::size_t>(frame)*config_.output_channels;
+            const auto in=static_cast<std::size_t>(frame)*config_.input_channels;
+            for(const auto& route:graph_.monitor){
+                const float sample=std::isfinite(input[in+route.input_channel])?input[in+route.input_channel]*route.gain:0;
+                if(route.mixer_track!=no_mixer_track){
+                    if(input_monitoring_[route.mixer_track])track_block_[route.mixer_track][at+route.output_channel]+=sample;
+                }else if(graph_.monitor_track==no_mixer_track)output[out+route.output_channel]+=sample;
+                else track_block_[graph_.monitor_track][at+route.output_channel]+=sample;
             }
         }
-        if (rt_.playback == PlaybackState::playing) {
-            if (rt_.loop && rt_.sample >= rt_.loop->end)
-                rt_.sample = rt_.loop->start + (rt_.sample - rt_.loop->start) % (rt_.loop->end - rt_.loop->start);
-            for (const auto& voice : graph_.voices) {
-                if(voice.muted||!owns_voice(voice))continue;
-                if (rt_.sample < voice.start || rt_.sample - voice.start >= voice.length) continue;
-                const auto relative=rt_.sample-voice.start;const auto envelope=voice.envelope(relative);
-                const auto source_frame = relative + voice.source_offset;
-                const auto source = static_cast<std::size_t>(source_frame)*voice.asset->channels;
-                for (const auto& route : voice.routes) {
+        for(const auto index:active_voices){
+            const auto& voice=graph_.voices[index];
+            if(!owns_voice(voice))continue;
+            const auto first=std::max(position,voice.start);
+            const auto end=std::min(voice_end,voice.start+voice.length);
+            auto* destination=voice.mixer_track==no_mixer_track
+                ?output+static_cast<std::size_t>(base)*config_.output_channels
+                :track_block_[voice.mixer_track].data();
+            for(auto sample_position=first;sample_position<end;++sample_position){
+                const auto local=static_cast<std::uint32_t>(sample_position-position);
+                const auto relative=sample_position-voice.start;
+                const auto envelope=voice.envelope(relative);
+                const auto source_frame=relative+voice.source_offset;
+                const auto source=static_cast<std::size_t>(source_frame)*voice.asset->channels;
+                const auto at=static_cast<std::size_t>(local)*config_.output_channels;
+                for(const auto& route:voice.routes){
                     float sample{};
                     if(voice.renderer)sample=voice.renderer->sample(local,route.source_channel);
-                    else if (voice.stream) (void)voice.stream->read(source_frame,route.source_channel,sample);
-                    else sample = voice.asset->samples[source+route.source_channel];
-                    if (voice.mixer_track == no_mixer_track) output[out+route.output_channel] += sample*route.gain*envelope;
-                    else track_block_[voice.mixer_track][at+route.output_channel] += sample*route.gain*envelope;
+                    else if(voice.stream)(void)voice.stream->read(source_frame,route.source_channel,sample);
+                    else sample=voice.asset->samples[source+route.source_channel];
+                    destination[at+route.output_channel]+=sample*route.gain*envelope;
                 }
             }
-            if (rt_.sample < max_sample) ++rt_.sample;
-            else rt_.playback = PlaybackState::stopped;
         }
+        if(playing){
+            rt_.sample=voice_end;
+            if(position+count>max_sample)rt_.playback=PlaybackState::stopped;
         }
         job_base_=base;job_ramp_=mix_ramp_;job_frames_=count;job_position_=position;
         job_playing_=playing;job_tempo_=tempo.bpm;job_quarter_=tempo.quarter;job_meter_=meter;
