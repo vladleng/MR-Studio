@@ -66,7 +66,83 @@ RenderGraph basic() {
     return graph;
 }
 #include "audio_performance_checks.hpp"
+void indexed_clip_render() {
+    auto graph = basic();
+    const auto stereo = graph.voices.front();
+    const auto mono = std::make_shared<const AudioData>(AudioData{48000, 1, {1, -1, 0.125F, -0.5F}});
+    const auto add = [&](Sample start, Sample offset, Sample length, float gain, bool muted = false) {
+        graph.voices.push_back({mono, start, offset, length, {{0,0,gain}, {0,1,-gain}}});
+        graph.voices.back().muted = muted;
+    };
+    graph.voices.clear();
+    // Graph order deliberately differs from start order. Cancellation makes a
+    // change in accumulation order visible even if the same voices are selected.
+    add(127, 0, 3, 0.75F);
+    add(128, 0, 1, 0x1p-27F);
+    add(126, 0, 4, 6.F);
+    add(128, 0, 1, 0.25F, true);
+    add(130, 1, 1, 0.25F);
+    graph.voices.push_back(stereo);
+    auto& faded = graph.voices.back();
+    faded.start = 125;
+    faded.fade_in = 3;
+    faded.fade_out = 2;
+    faded.routes = {{0,0,0.2F}, {1,1,-0.3F}};
+    // More than max_voices can intersect one block without sounding together.
+    for (Sample start = 220; start < 620; ++start) add(start, start % 4, 1, 0.125F);
+    add(max_sample - 1, 3, 1, 0.125F);
+
+    std::array<float, 1024> input{};
+    std::array<float, 2048> output{};
+    input[127] = 0.5F;
+    input[129] = -0.375F;
+    for (const auto block : {64U, 128U, 256U, 512U, 1024U}) {
+        AudioEngine engine;
+        engine.prepare({48000,1,2,block,block}, graph);
+        CHECK(engine.enqueue({ControlKind::play}));
+        const auto verify = [&](std::uint32_t frames, Sample position, std::optional<LoopRange> loop = {}) {
+            const auto allocations = allocation_check::count.load();
+            const auto frees = allocation_check::frees.load();
+            allocation_check::enabled = true;
+            engine.process(input.data(), output.data(), frames);
+            allocation_check::enabled = false;
+            CHECK(allocation_check::count.load() == allocations);
+            CHECK(allocation_check::frees.load() == frees);
+            // Reference: monitor first, then scan graph order for each sample.
+            for (std::uint32_t frame = 0; frame < frames; ++frame) {
+                if (loop && position >= loop->end) position = loop->start;
+                std::array<float, 2> expected{input[frame] * 0.5F, input[frame] * 0.5F};
+                for (const auto& voice : graph.voices) {
+                    const auto relative = position - voice.start;
+                    if (voice.muted || relative < 0 || relative >= voice.length) continue;
+                    const auto source = static_cast<std::size_t>(relative + voice.source_offset) * voice.asset->channels;
+                    const auto envelope = voice.envelope(relative);
+                    for (const auto& route : voice.routes)
+                        expected[route.output_channel] += voice.asset->samples[source + route.source_channel] * route.gain * envelope;
+                }
+                for (std::size_t c = 0; c < expected.size(); ++c)
+                    CHECK(std::bit_cast<std::uint32_t>(output[2 * frame + c]) ==
+                          std::bit_cast<std::uint32_t>(std::clamp(expected[c], -1.F, 1.F)));
+                position = std::min(position + 1, max_sample);
+            }
+            if (loop && position == loop->end) position = loop->start;
+            CHECK(engine.state().sample == position);
+        };
+        verify(block, 0);
+        CHECK(engine.enqueue({ControlKind::seek,127}));
+        verify(block - 1, 127);
+        const LoopRange loop{125, 131};
+        CHECK(engine.enqueue({ControlKind::loop,loop.start,loop.end}));
+        CHECK(engine.enqueue({ControlKind::seek,130}));
+        verify(block, 130, loop);
+        CHECK(engine.enqueue({ControlKind::loop}));
+        CHECK(engine.enqueue({ControlKind::seek,max_sample-1}));
+        verify(block, max_sample - 1);
+        CHECK(engine.state().playback == PlaybackState::stopped);
+    }
+}
 void render() {
+    indexed_clip_render();
     AudioEngine engine;
     {
         auto dense = basic();
