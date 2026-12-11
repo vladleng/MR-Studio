@@ -1,0 +1,4 @@
+device=Komplete Audio ASIO Driver; driver_buffer=128; native_range=8..2048; granularity=-1
+plugin=Blue Cat's Gain 3 (Stereo); vendor=Blue Cat Audio; version=3.5; class=18E3965F388A4D12B06644F7C5FFBA20
+tracks=8; requested_workers=4; requested_frames=128
+actual_rate=48000; frames=128..128; input_latency_ms=5.16667; output_latency_ms=4.5; elapsed_s=10.9404; callbacks=4100; profile=1; workers=4; process=0; adaptive_parallel=0; scheduled_workers=3; parallel_batches=4100; ahead_active=0; ahead_mixed=0; ahead_underruns=0; ahead_invalidations=0; ahead_max_ns=0; disk_underruns=0; disk_errors=0; worker_timeouts=0; processing_fault=0; invalid_blocks=0; input_peak=0; all_late=0; all_max_ns=338000

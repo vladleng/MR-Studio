@@ -1,0 +1,7 @@
+case,event,threads,calls,p50_us,p99_us,max_us,sum_wall_s
+workers-barrier,channel_worker_barrier_api,1,4100,17.0,73.0,190.7,0.0792819
+workers-barrier,channel_worker_dispatch_signal_api,1,12300,4.1,10.8,70.4,0.0495499
+workers-barrier,channel_worker_idle_wait_api,3,12297,2007.0,4043.6,4182.5,32.1657589
+stream-read-ahead,disk_ahead_sleep_api,1,5541,1998.4,2090.8,2562.7,10.9090015
+stream-read-ahead,disk_ahead_sync_read_api,1,512,5.2,44.3,55.8,0.0044932
+stream-read-ahead,process_ahead_wait_api,1,4099,1993.7,4017.3,4179.8,10.7857204

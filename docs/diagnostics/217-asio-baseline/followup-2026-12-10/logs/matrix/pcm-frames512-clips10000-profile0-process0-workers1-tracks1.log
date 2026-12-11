@@ -1,0 +1,3 @@
+device=Komplete Audio ASIO Driver; driver_buffer=512; native_range=8..2048; granularity=-1
+tracks=1; requested_workers=1; requested_frames=512
+actual_rate=48000; frames=512..512; input_latency_ms=15.1667; output_latency_ms=16.5; elapsed_s=11.7775; callbacks=1101; profile=0; workers=1; process=0; adaptive_parallel=1; scheduled_workers=0; parallel_batches=0; ahead_active=0; ahead_mixed=0; ahead_underruns=0; ahead_invalidations=0; ahead_max_ns=0; disk_underruns=0; disk_errors=0; worker_timeouts=0; processing_fault=0; invalid_blocks=0; input_peak=0; all_late=6; all_max_ns=11316300

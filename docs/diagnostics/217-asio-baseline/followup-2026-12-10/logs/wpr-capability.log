@@ -1,0 +1,5 @@
+Failed to enable the policy to profile system performance.
+Profile Id: DiskIO.Verbose.File, CPU.Verbose.File
+Error code: 0xc5585011
+Failed to enable the policy to profile system performance.
+wpr_start_exit=-984068079
