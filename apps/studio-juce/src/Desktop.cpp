@@ -2735,25 +2735,34 @@ bool Arrangement::clipInCollapsedFolder(const mrs::Clip& clip) const {
     const auto index=static_cast<std::size_t>(track-p->tracks.begin());
     return track!=p->tracks.end()&&index<collapsedClipBands.size()&&!collapsedClipBands[index].isEmpty();
 }
-juce::Rectangle<float> Arrangement::clipRect(const mrs::Clip& clip) const {
-    const auto p=owner.project();
-    const auto track=std::find_if(p->tracks.begin(),p->tracks.end(),[&](const auto& row){return row.id==clip.track;});
-    const auto index=static_cast<std::size_t>(track-p->tracks.begin());
-    if(track==p->tracks.end()||index>=trackPositions.size())return {};
-    auto y=trackPositions[index]+1;
-    auto height=trackHeight-2;
-    if(trackPositions[index]<0){
-        const auto band=collapsedClipBands[index];
+namespace {
+juce::Rectangle<float> arrangeClipRect(const Arrangement& view,const mrs::Project& project,
+                                       const mrs::Timeline& time,const mrs::Clip& clip,bool visibleOnly){
+    const double rate=project.sample_rate;
+    const auto start=mrs::clip_start(clip,time);
+    const auto x=static_cast<float>(Arrangement::left+start/rate*view.pixelsPerSecond-view.horizontal);
+    if(visibleOnly&&x>=view.getWidth())return {};
+    const auto end=mrs::clip_end(clip,time);
+    const auto width=juce::jmax(2.f,static_cast<float>((end-start)/rate*view.pixelsPerSecond));
+    if(visibleOnly&&x+width<=0.f)return {};
+
+    const auto track=std::find_if(project.tracks.begin(),project.tracks.end(),[&](const auto& row){return row.id==clip.track;});
+    const auto index=static_cast<std::size_t>(track-project.tracks.begin());
+    if(track==project.tracks.end()||index>=view.trackPositions.size())return {};
+    auto y=view.trackPositions[index]+1;
+    auto height=view.trackHeight-2;
+    if(view.trackPositions[index]<0){
+        const auto band=view.collapsedClipBands[index];
         if(band.isEmpty())return {};
         y=band.getStart();
         height=band.getLength();
     }
-    const mrs::Timeline time(p->time,p->sample_rate);
-    const double rate=p->sample_rate;
-    const auto start=mrs::clip_start(clip,time),end=mrs::clip_end(clip,time);
-    return {static_cast<float>(left+start/rate*pixelsPerSecond-horizontal),
-        headerHeight()+y-vertical,juce::jmax(2.f,static_cast<float>((end-start)/rate*pixelsPerSecond)),
-        static_cast<float>(height)};
+    return {x,view.headerHeight()+y-view.vertical,width,static_cast<float>(height)};
+}
+}
+juce::Rectangle<float> Arrangement::clipRect(const mrs::Clip& clip) const {
+    const auto p=owner.project();
+    return arrangeClipRect(*this,*p,mrs::Timeline(p->time,p->sample_rate),clip,false);
 }
 std::optional<mrs::LoopRange> Arrangement::rememberedLoop() const {
     return loopProject.lock()==owner.app.services().projects?customLoop:std::nullopt;
@@ -2823,20 +2832,36 @@ void Arrangement::paint(juce::Graphics& g){g.fillAll(juce::Colour(arrangementCan
     g.setFont(Theme::detailFont());
     // Paint selected clips last; both audio and MIDI reveal overlapping clips.
     constexpr float arrangeClipFillAlpha=.50f;
-    auto paintedClips=p->clips;std::stable_partition(paintedClips.begin(),paintedClips.end(),[&](const auto& c){return c.id!=owner.selectedClip&&!owner.selectedClips.contains(c.id.value);});
-    const auto originalCount=paintedClips.size();if(copyDrag&&dragMoved)paintedClips.insert(paintedClips.end(),dragGroup.begin(),dragGroup.end());
-    for(std::size_t painted=0;painted<paintedClips.size();++painted){const auto& stored=paintedClips[painted];auto c=stored;if(fadeDrag&&fadeDrag->original.id==c.id){c.fade_in=fadeDrag->in;c.fade_out=fadeDrag->out;c.fade_curves=fadeDrag->curves;}const bool ghost=painted>=originalCount;
-        if(drag&&!transcriptionDrop&&(!copyDrag||ghost)&&(drag->id==c.id||std::any_of(dragGroup.begin(),dragGroup.end(),[&](const auto& item){return item.id==c.id;}))){
-            if(trim){
-                const auto at=std::find_if(trimPreviews.begin(),trimPreviews.end(),[&](const auto& item){return item.id==c.id;});if(at!=trimPreviews.end())c=*at;
-            }else{const auto start=mrs::clip_start(stored,time)+dragStart-drag->start;if(c.midi)c.midi->start=time.to_ticks(start);else c.start=start;const auto at=std::find_if(p->tracks.begin(),p->tracks.end(),[&](const auto& t){return t.id==c.track;});c.track=p->tracks[static_cast<std::size_t>(static_cast<int>(at-p->tracks.begin())+dragTrackDelta)].id;}
+    const auto clipViewport=getLocalBounds().toFloat();
+    const auto paintClip=[&](const mrs::Clip& stored,bool selected,bool ghost){
+        // Resolve preview positions before culling: a drag can bring an offscreen clip into view.
+        const bool fading=fadeDrag&&fadeDrag->original.id==stored.id;
+        const bool moving=drag&&!transcriptionDrop&&(!copyDrag||ghost)&&
+            (drag->id==stored.id||std::any_of(dragGroup.begin(),dragGroup.end(),[&](const auto& item){return item.id==stored.id;}));
+        const bool stretching=stretchDrag&&stretchDrag->original.id==stored.id;
+        std::optional<mrs::Clip> editedClip;
+        if(fading){
+            editedClip=stored;
+            editedClip->fade_in=fadeDrag->in;
+            editedClip->fade_out=fadeDrag->out;
+            editedClip->fade_curves=fadeDrag->curves;
         }
-        const bool stretching=stretchDrag&&stretchDrag->original.id==c.id;
-        if(stretching)c=stretchDrag->preview;
-        const auto midi=c.midi?c.midi:stored.midi;
-        const auto defaultColor=owner.assetSkin()?ObjectPalette::defaultClip:((c.id==owner.selectedClip||owner.selectedClips.contains(c.id.value))?0x3266ac:0x294d7e);
-        auto r=clipRect(c);if(!r.intersects(getLocalBounds().toFloat()))continue;
-        const bool selected=c.id==owner.selectedClip||owner.selectedClips.contains(c.id.value);
+        if(moving&&trim){
+            const auto at=std::find_if(trimPreviews.begin(),trimPreviews.end(),[&](const auto& item){return item.id==stored.id;});
+            if(at!=trimPreviews.end())editedClip=*at;
+        }else if(moving){
+            if(!editedClip)editedClip=stored;
+            const auto start=mrs::clip_start(stored,time)+dragStart-drag->start;
+            if(editedClip->midi)editedClip->midi->start=time.to_ticks(start);
+            else editedClip->start=start;
+            const auto at=std::find_if(p->tracks.begin(),p->tracks.end(),[&](const auto& t){return t.id==stored.track;});
+            editedClip->track=p->tracks[static_cast<std::size_t>(static_cast<int>(at-p->tracks.begin())+dragTrackDelta)].id;
+        }
+        const auto& c=stretching?stretchDrag->preview:editedClip?*editedClip:stored;
+        auto r=arrangeClipRect(*this,*p,time,c,true);
+        if(!r.intersects(clipViewport))return;
+        const auto& midi=c.midi?c.midi:stored.midi;
+        const auto defaultColor=owner.assetSkin()?ObjectPalette::defaultClip:(selected?0x3266ac:0x294d7e);
         const auto mutedColor=juce::Colour(0xff63676b);
         const auto clipOutline=c.muted?(selected?juce::Colour(primaryText):juce::Colour(secondaryText))
                                       :(selected?owner.selectionColour():juce::Colour(outline));
@@ -2847,7 +2872,7 @@ void Arrangement::paint(juce::Graphics& g){g.fillAll(juce::Colour(arrangementCan
             g.setColour(clipOutline.withAlpha(selected?1.f:.65f));
             g.drawRoundedRectangle(r.reduced(.25f),2.f,selected?1.f:.5f);
             if(c.muted)drawClipMute(g,r,juce::Colour(primaryText));
-            continue;
+            return;
         }
         g.setColour((c.muted?mutedColor:juce::Colour(0xff000000|c.color.value_or(defaultColor))).withAlpha(arrangeClipFillAlpha));g.fillRoundedRectangle(r,cornerRadius);if(selected){g.setColour((c.muted?juce::Colours::white:owner.selectionColour()).withAlpha(.10f));g.fillRoundedRectangle(r,cornerRadius);}g.setColour(clipOutline);g.drawRoundedRectangle(r.reduced(.5f),cornerRadius,borderWidth);g.setColour(juce::Colour(primaryText));
         const auto clipInk=c.muted?juce::Colour(primaryText):owner.assetSkin()?ObjectPalette::ink(c.color.value_or(defaultColor),arrangeClipFillAlpha,arrangementCanvas):c.color&&juce::Colour(0xff000000|*c.color).getPerceivedBrightness()>.65f?juce::Colour(0xff16212a):juce::Colour(primaryText);g.setColour(clipInk);
@@ -2863,7 +2888,7 @@ void Arrangement::paint(juce::Graphics& g){g.fillAll(juce::Colour(arrangementCan
             if(title.getWidth()>12){g.setColour(clipInk);g.drawText(label(c.name)+(ghost?" [Copy]":""),title,juce::Justification::centredLeft,true);}
         }else g.drawText(label(c.name)+(ghost?" [Copy]":""),r.toNearestInt().withHeight(20).reduced(5,0),juce::Justification::left);
         if(ghost){g.setColour(juce::Colours::white);g.drawRoundedRectangle(r.reduced(1.f),cornerRadius,1.5f);g.setColour(juce::Colour(0xff8ac3ff));}
-        if(midi){g.saveState();g.reduceClipRegion(r.toNearestInt().reduced(1));for(const auto& n:midi->notes){const auto begin=std::max(n.start,midi->source_offset),end=std::min(n.start+n.length,midi->source_offset+midi->length);if(begin>=end)continue;const double total=static_cast<double>(time.to_samples(midi->start+midi->length)-time.to_samples(midi->start));const float x=r.getX()+static_cast<float>((time.to_samples(midi->start+begin-midi->source_offset)-time.to_samples(midi->start))/juce::jmax(1.,total)*r.getWidth());const float w=static_cast<float>((time.to_samples(midi->start+end-midi->source_offset)-time.to_samples(midi->start+begin-midi->source_offset))/juce::jmax(1.,total)*r.getWidth());const float y=r.getY()+25+(127-n.pitch)/127.f*juce::jmax(1.f,r.getHeight()-32);g.setColour(c.muted?juce::Colour(secondaryText):ObjectPalette::midiVelocityColour(n.velocity));g.fillRect(x,y,juce::jmax(2.f,w),3.f);}g.restoreState();if(c.muted)drawClipMute(g,r,clipInk);continue;}
+        if(midi){g.saveState();g.reduceClipRegion(r.toNearestInt().reduced(1));for(const auto& n:midi->notes){const auto begin=std::max(n.start,midi->source_offset),end=std::min(n.start+n.length,midi->source_offset+midi->length);if(begin>=end)continue;const double total=static_cast<double>(time.to_samples(midi->start+midi->length)-time.to_samples(midi->start));const float x=r.getX()+static_cast<float>((time.to_samples(midi->start+begin-midi->source_offset)-time.to_samples(midi->start))/juce::jmax(1.,total)*r.getWidth());const float w=static_cast<float>((time.to_samples(midi->start+end-midi->source_offset)-time.to_samples(midi->start+begin-midi->source_offset))/juce::jmax(1.,total)*r.getWidth());const float y=r.getY()+25+(127-n.pitch)/127.f*juce::jmax(1.f,r.getHeight()-32);g.setColour(c.muted?juce::Colour(secondaryText):ObjectPalette::midiVelocityColour(n.velocity));g.fillRect(x,y,juce::jmax(2.f,w),3.f);}g.restoreState();if(c.muted)drawClipMute(g,r,clipInk);return;}
         const auto& waveClip=stretching?stretchDrag->original:c;
         const auto* rendered=owner.app.clip_waveform(waveClip);
         const bool pendingStretch=!rendered&&waveClip.stretch&&!mrs::stretch::neutral(waveClip.stretch->parameters);
@@ -2885,7 +2910,7 @@ void Arrangement::paint(juce::Graphics& g){g.fillAll(juce::Colour(arrangementCan
         }
         if(araDropClip&&c.id==*araDropClip){g.setColour(owner.selectionColour());g.drawRoundedRectangle(r.reduced(2.f),cornerRadius,2.f);g.drawText("ARA 2",r.toNearestInt().reduced(6).removeFromBottom(20),juce::Justification::centredRight);}
         if(r.getWidth()>=24){
-            const bool showHandles=c.id==owner.selectedClip||owner.selectedClips.contains(c.id.value);
+            const bool showHandles=selected;
             g.setColour(clipInk.withAlpha(.8f));
             for(const bool right:{false,true}){
                 if(!right&&p->freeze_for(c.track))continue;
@@ -2908,7 +2933,15 @@ void Arrangement::paint(juce::Graphics& g){g.fillAll(juce::Colour(arrangementCan
         }
 
         if(c.muted)drawClipMute(g,r,clipInk);
+    };
+    const auto isSelected=[&](const mrs::Clip& c){return c.id==owner.selectedClip||owner.selectedClips.contains(c.id.value);};
+    std::vector<const mrs::Clip*> selectedLayer;
+    for(const auto& clip:p->clips){
+        if(isSelected(clip))selectedLayer.push_back(&clip);
+        else paintClip(clip,false,false);
     }
+    for(const auto* clip:selectedLayer)paintClip(*clip,true,false);
+    if(copyDrag&&dragMoved)for(const auto& clip:dragGroup)paintClip(clip,isSelected(clip),true);
     if(selectedAudioRange&&selectedAudioRange->revision==owner.app.services().projects->state().revision)for(const auto& c:p->clips)if(c.id==selectedAudioRange->clip){auto r=clipRect(c);r.setX(r.getX()+static_cast<float>(selectedAudioRange->offset/static_cast<double>(p->sample_rate)*pixelsPerSecond));r.setWidth(static_cast<float>(selectedAudioRange->length/static_cast<double>(p->sample_rate)*pixelsPerSecond));g.setColour(owner.selectionColour().withAlpha(.24f));g.fillRect(r);}
     if(transcriptionDrop&&drag&&dragTrack){auto preview=*drag;preview.track=*dragTrack;preview.start=dragStart;const auto placement=transcriptionRange(drag->id);preview.length=placement.range_length.value_or(drag->length);const auto r=clipRect(preview);g.setColour(owner.selectionColour().withAlpha(.18f));g.fillRoundedRectangle(r,4);g.setColour(owner.selectionColour());g.drawRoundedRectangle(r,4,1.5f);g.drawText(juce::String::fromUTF8("MIDI · Convert stem"),r.toNearestInt().reduced(8),juce::Justification::centredLeft);}
     {juce::Graphics::ScopedSaveState save(g);g.reduceClipRegion(juce::Rectangle<int>(left,headerHeight(),getWidth()-left,getHeight()-headerHeight()));
