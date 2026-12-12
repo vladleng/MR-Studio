@@ -2063,6 +2063,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
     float beatWidth{72.f},rowHeight{20.f};
     float blobHeight{100.f};
     bool overviewVisible{true};
+    bool parametersVisible{true};
     float zoomAnchorFraction{.5f};
     std::optional<mrs::Tick> manualNavigationTick;
     juce::Colour activeTint{0xff6d91ad};
@@ -2086,7 +2087,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         if(!viewInitialized||restoringViewport||viewProjectKey!=keyFor(owner.project()->id))return;
         auto& state=owner.view.pitchEditor(viewProjectKey);
         state.trackView=trackView;state.beatWidth=beatWidth;state.rowHeight=rowHeight;
-        state.blobHeight=blobHeight;state.overviewVisible=overviewVisible;
+        state.blobHeight=blobHeight;state.overviewVisible=overviewVisible;state.parametersVisible=parametersVisible;
         state.midiVisible=midiVisible;state.midiEntireTrack=midiEntireTrack;
         state.midiSource=midiSource?keyFor(*midiSource):juce::String{};
         state.pinnedTracks.clear();state.enabledTracks.clear();
@@ -2109,6 +2110,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         const auto& state=owner.view.pitchEditor(viewProjectKey);
         trackView=state.trackView;beatWidth=static_cast<float>(state.beatWidth);rowHeight=static_cast<float>(state.rowHeight);
         blobHeight=static_cast<float>(state.blobHeight);blobHeightField.setValue(blobHeight);
+        parametersVisible=state.parametersVisible;
         overviewVisible=state.overviewVisible;overview.setVisible(overviewVisible);
         zoomAnchorFraction=.5f;manualNavigationTick.reset();
         midiVisible=state.midiVisible;midiEntireTrack=state.midiEntireTrack;
@@ -2321,6 +2323,10 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
             if(track!=safe->clip.track)safe->chooseTrack(track);
         });
     }
+    void toggleParameters(){
+        parametersVisible=!parametersVisible;
+        resized();
+    }
     void showViewMenu(){
         const auto session=owner.app.pitch_session();
         const auto store=owner.app.services().projects;const auto p=owner.project();
@@ -2332,6 +2338,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         };
         add(menu,"Clip only",[](auto& panel){panel.setTrackView(false);},true,!trackView);
         add(menu,"Entire track",[](auto& panel){panel.setTrackView(true);},true,trackView);
+        add(menu,"Show parameters",[](auto& panel){panel.toggleParameters();},true,parametersVisible);
         add(menu,"Show overview",[](auto& panel){
             panel.overviewVisible=!panel.overviewVisible;panel.overview.setVisible(panel.overviewVisible);panel.resized();
         },true,overviewVisible);
@@ -3041,10 +3048,17 @@ public:
         noteDeltaLabel.setBounds(at,36,64,24);at+=64;pitchShift.setBounds(at,36,54,24);at+=62;
         centDeltaLabel.setBounds(at,36,38,24);at+=38;pitchCent.setBounds(at,36,54,24);at+=62;
         restoreSelected.setBounds(at,36,128,24);
-        statusLabel.setBounds(8,61,std::max(0,getWidth()-94),17);cancel.setBounds(getWidth()-80,60,72,20);
-        progress.setBounds(8,79,std::max(0,getWidth()-16),3);
+        for(auto* control:std::array<juce::Component*,5>{&noteDeltaLabel,&pitchShift,&centDeltaLabel,&pitchCent,&restoreSelected})
+            control->setVisible(parametersVisible);
+        // Keep track selection available when the status shares its row.
+        const int statusX=parametersVisible?8:activeTrack.getRight()+6;
+        const int statusY=parametersVisible?61:39;
+        const int editorTop=activeTrack.getBottom()+ (parametersVisible?24:6);
+        statusLabel.setBounds(statusX,statusY,std::max(0,getWidth()-statusX-86),17);
+        cancel.setBounds(getWidth()-80,statusY-1,72,20);
+        progress.setBounds(8,editorTop-5,std::max(0,getWidth()-16),3);
         const int stripHeight=overviewVisible?52:30;
-        const int bottom=std::max(84,getHeight()-stripHeight);
+        const int bottom=std::max(editorTop,getHeight()-stripHeight);
         const int controlsWidth=std::min(184,std::max(0,getWidth()));
         const int controlsX=getWidth()-controlsWidth;
         const int controlsY=bottom+(stripHeight-24)/2;
@@ -3052,7 +3066,7 @@ public:
         autoFit.setBounds(std::max(0,getWidth()-74),controlsY,70,24);
         blobHeightLabel.setBounds(controlsX,controlsY,50,24);
         blobHeightField.setBounds(controlsX+50,controlsY,54,24);
-        const auto nextBounds=juce::Rectangle<int>{0,84,getWidth(),std::max(0,bottom-84)};
+        const auto nextBounds=juce::Rectangle<int>{0,editorTop,getWidth(),std::max(0,bottom-editorTop)};
         if(viewInitialized&&!focusVerticalPending&&viewport.getViewHeight()>rulerHeight&&viewport.getBounds()!=nextBounds){
             pendingPitchCentre=viewportPitchCentre();focusVerticalPending=true;
         }
@@ -3134,7 +3148,7 @@ void pitchEditorSmoke(){
         ViewSettings settings;auto& state=settings.pitchEditor("project-test");
         state.trackView=true;state.midiVisible=true;state.midiEntireTrack=true;state.midiSource="midi-track";
         state.pinnedTracks.add("reference");state.enabledTracks.add("edit-track");state.beatWidth=96;state.rowHeight=24;
-        state.blobHeight=155;state.overviewVisible=false;
+        state.blobHeight=155;state.overviewVisible=false;state.parametersVisible=false;
         auto& saved=state.clip("clip-test");saved.editorMode=1;saved.viewportValid=true;saved.pitchCentre=67.5;saved.xOffset=24;
         const auto restored=ViewSettings::decode(settings.encode());
         check(restored.pitchEditorViews.at("project-test")==state,"MR Pitch project-scoped view preferences roundtrip");
@@ -3145,6 +3159,15 @@ void pitchEditorSmoke(){
     auto* canvas=viewport->getViewedComponent();
     check(canvas&&viewport->getWidth()>0&&viewport->getHeight()>0&&canvas->getHeight()>viewport->getHeight(),
         "MR Pitch viewport supports vertical scrolling");
+    const auto expandedBounds=viewport->getBounds();
+    editor.toggleParameters();
+    check(!editor.pitchShift.isVisible()&&!editor.pitchCent.isVisible()&&!restoreSelected->isVisible()&&
+        activeTrack->isVisible()&&editor.statusLabel.getX()>=activeTrack->getRight()&&
+        viewport->getHeight()>expandedBounds.getHeight()&&viewport->getBottom()==expandedBounds.getBottom(),
+        "MR Pitch hidden parameters free space and preserve track access");
+    editor.toggleParameters();
+    check(editor.pitchShift.isVisible()&&editor.pitchCent.isVisible()&&restoreSelected->isVisible()&&
+        viewport->getBounds()==expandedBounds,"MR Pitch parameters restore the original layout");
     // Use real pointer events and the common transport, including the sticky
     // ruler after vertical scrolling. A note-area gesture must not seek.
     struct PitchRulerClock final:mrs::audio::IAudioDevice{
@@ -3340,10 +3363,12 @@ void pitchEditorSmoke(){
     editor.analysis.reset();editor.clip=*clip;editor.trackView=true;
     editor.pitchMin=36;editor.pitchMax=84;editor.beatWidth=96.f;editor.rowHeight=24.f;editor.blobHeight=135.f;
     editor.projectionDirty=true;editor.updateProjection(d.app.stretch_status());editor.layoutCanvas();
+    editor.toggleParameters();
     viewport->setViewPosition(0,200);editor.rememberView();
     const auto savedCentre=editor.viewportPitchCentre();
     {
         PitchClipPanel reopened(d,clip->id);reopened.setSize(720,420);
+        check(!reopened.parametersVisible&&!reopened.pitchCent.isVisible(),"MR Pitch restores hidden parameters");
         check(reopened.trackView&&reopened.beatWidth==96.f&&reopened.rowHeight==24.f&&reopened.blobHeight==135.f,
             "MR Pitch recreated editor restores project display mode and zoom");
         check(std::abs(reopened.viewportPitchCentre()-savedCentre)<.15,
