@@ -2,7 +2,9 @@
 import io
 import json
 import os
+import re
 import subprocess
+from functools import lru_cache
 from shlex import quote as shell_quote
 import zipfile
 from urllib.request import Request, HTTPRedirectHandler, build_opener
@@ -40,6 +42,46 @@ class FailedCheck(ValueError):
     pass
 
 
+class MissingCheck(ValueError):
+    pass
+
+
+RELEASE_WORKFLOW = '.github/workflows/audio-engine.yml'
+STUDIO_TIMEOUT = re.compile(rb'(?ms)(^  studio:\n(?:(?!^  [^\s#]).)*?^    timeout-minutes: )([1-9][0-9]{0,2})$')
+
+
+def same_except_studio_timeout(before, after):
+    def fingerprint(contents):
+        matches = list(STUDIO_TIMEOUT.finditer(contents))
+        if len(matches) != 1 or int(matches[0][2]) > 360:
+            return None
+        value = matches[0].span(2)
+        return contents[:value[0]] + b'<timeout>' + contents[value[1]:]
+    baseline = fingerprint(before)
+    return before != after and baseline is not None and baseline == fingerprint(after)
+
+
+def timeout_only_parent(sha):
+    """Prove from Git objects, not a path filter or a user-supplied evidence SHA."""
+    def git(*args):
+        return subprocess.check_output(['git', *args], stderr=subprocess.DEVNULL)
+    try:
+        parent = git('rev-parse', '--verify', f'{sha}^1').decode('ascii').strip()
+        changes = git('diff', '--raw', '--no-abbrev', '--no-renames',
+                      '--ignore-submodules=none', '-z', parent, sha, '--').split(b'\0')
+        if len(changes) != 3 or changes[1] != RELEASE_WORKFLOW.encode('ascii'):
+            return None
+        old_mode, new_mode, _, _, status = changes[0].split()
+        if old_mode != b':100644' or new_mode != b'100644' or status != b'M':
+            return None
+        if same_except_studio_timeout(git('show', f'{parent}:{RELEASE_WORKFLOW}'),
+                                      git('show', f'{sha}:{RELEASE_WORKFLOW}')):
+            return parent
+    except (subprocess.CalledProcessError, ValueError):
+        pass
+    return None
+
+
 def expected_check(name, scope, integration):
     live = integration or scope in {'live', 'studio-live', 'profile'}
     return 'gui-live' if name == 'gui' and live else name
@@ -62,10 +104,10 @@ def existing_check(sha, name, scope, integration, runs, artifact_evidence):
             continue
         validate_evidence(data, sha, workflow, check)
         return f'{check}: PASS at {sha} (run {run["id"]})'
-    raise ValueError('missing check')
+    raise MissingCheck('missing check')
 
 
-def verify_existing(sha, scope, integration, runs, artifact_evidence, ref):
+def verify_existing(sha, scope, integration, runs, artifact_evidence, ref, prior_evidence=None):
     errors = []
     evidence = []
     for name in sorted(required_checks(scope, integration)):
@@ -77,7 +119,16 @@ def verify_existing(sha, scope, integration, runs, artifact_evidence, ref):
         if name == 'core':
             command += ' -f checks=profile'
         try:
-            evidence.append(existing_check(sha, name, scope, integration, runs, artifact_evidence))
+            try:
+                result = existing_check(sha, name, scope, integration, runs, artifact_evidence)
+            except MissingCheck:
+                prior = prior_evidence() if prior_evidence else None
+                if prior is None:
+                    raise
+                prior_sha, prior_runs, prior_artifact = prior
+                result = existing_check(prior_sha, name, scope, integration, prior_runs, prior_artifact)
+                result += f'; reused for {sha}: only the Windows Release studio timeout changed'
+            evidence.append(result)
         except PendingCheck as error:
             errors.append(f'{check}: {error}. Wait for this check before requesting a candidate.')
         except FailedCheck as error:
@@ -108,9 +159,9 @@ def main():
             if len(result) >= payload['total_count']:
                 return result
         raise ValueError('API pagination limit exceeded; evidence cannot be verified')
-    def artifact(run_id, name):
+    def artifact(run_id, name, evidence_sha):
         items = pages(f'actions/runs/{run_id}/artifacts', 'artifacts')
-        matching = [a for a in items if a['name'] == f'ci-evidence-{name}-{sha}' and not a['expired']]
+        matching = [a for a in items if a['name'] == f'ci-evidence-{name}-{evidence_sha}' and not a['expired']]
         if len(matching) != 1:
             raise ValueError('successful execution evidence missing or expired')
         data = fetch(f'actions/artifacts/{matching[0]["id"]}/zip', binary=True)
@@ -123,7 +174,16 @@ def main():
     integration = os.environ['INTEGRATION'] == 'true'
     ref = os.environ.get('CANDIDATE_REF', os.environ['GITHUB_REF_NAME'])
     runs = pages(f'actions/runs?head_sha={quote(sha)}', 'workflow_runs')
-    lines = verify_existing(sha, scope, integration, runs, artifact, ref)
+    @lru_cache(maxsize=1)
+    def prior_evidence():
+        parent = timeout_only_parent(sha)
+        if parent is None:
+            return None
+        return (parent, pages(f'actions/runs?head_sha={quote(parent)}', 'workflow_runs'),
+                lambda run_id, name: artifact(run_id, name, parent))
+
+    lines = verify_existing(sha, scope, integration, runs,
+                            lambda run_id, name: artifact(run_id, name, sha), ref, prior_evidence)
     for line in lines:
         print(line)
 

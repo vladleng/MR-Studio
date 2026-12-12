@@ -63,6 +63,7 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ needs.plan.outputs.sha }}
+          fetch-depth: 2
       - name: Require completed candidate checks
         env:
           GITHUB_TOKEN: ${{ github.token }}
