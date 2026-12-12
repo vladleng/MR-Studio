@@ -435,7 +435,6 @@ public:
     // Prepare/decode and requests are strictly non-RT; playback is lock-free.
     void play_library_preview(const std::filesystem::path&,double fraction=0);
     std::uint64_t play_editor_preview(PreviewRange);
-    void retune_editor_preview(std::uint64_t generation,double semitones) noexcept;
     void release_editor_preview(std::uint64_t generation) noexcept;
     void stop_editor_preview(std::uint64_t generation) noexcept;
     bool editor_preview_active(std::uint64_t generation) const noexcept;

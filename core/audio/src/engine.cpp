@@ -114,11 +114,8 @@ std::uint64_t AudioEngine::play_editor_preview(PreviewRange range) {
     if(state().playback==PlaybackState::playing)return 0;
     return preview_stream().play(std::move(range),config_.sample_rate);
 }
-void AudioEngine::retune_editor_preview(std::uint64_t gen,double semitones) noexcept {
-    if(editor_preview_active(gen))library_preview_->retune(semitones);
-}
 void AudioEngine::release_editor_preview(std::uint64_t gen) noexcept {
-    if(editor_preview_active(gen))library_preview_->release();
+    if(editor_preview_active(gen))library_preview_->release(gen);
 }
 void AudioEngine::stop_editor_preview(std::uint64_t gen) noexcept {
     if(editor_preview_active(gen))library_preview_->stop();

@@ -679,7 +679,7 @@ void real_vocal_persistence_contract(const std::filesystem::path& wav) {
     const auto beforeAudio=export_clip(app,total);
     const auto audition=[&](std::optional<std::pair<std::size_t,double>> shift){
         const auto start=std::chrono::steady_clock::now();
-        const auto token=app.audition_pitch(session,*session->find(clip.id),selected->begin,selected->end,shift);
+        const auto token=app.audition_pitch(session,*session->find(clip.id),selected->begin,selected->end,shift,shift&&shift->second!=0.);
         require(token!=0,"Real vocal audition request rejected");
         std::vector<float> samples;
         std::array<float,256> block{};
@@ -697,25 +697,16 @@ void real_vocal_persistence_contract(const std::filesystem::path& wav) {
             }
             else std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
-        if(shift){
-            require(app.engine()->editor_preview_active(token),"Live Audition ended before mouse release");
-            app.engine()->release_editor_preview(token);
-            for(int i=0;i<4;++i)app.engine()->process(nullptr,block.data(),128);
-        }
+        require(!app.engine()->editor_preview_active(token),"Audition repeated while mouse held");
         require(!app.engine()->editor_preview_active(token)&&!app.library_preview_state().failed&&
                 !samples.empty(),"Real vocal preview failed or did not finish");
         return samples;
     };
     const auto committed=audition(std::nullopt);
     const auto press=audition(std::pair{index,0.});
-    // Compare the unmodified attack after both fade-ins. Only the held
-    // audition loops, so the two complete buffers differ in length.
-    require(press.size()>1024&&committed.size()>1024&&
-        std::equal(committed.begin()+600,committed.begin()+1024,press.begin()+600),
-        "Live press must start from the existing corrected note");
-    require(press.size()>committed.size(),"Held preview ended with the original note");
+    require(press==committed,"Press must play exactly one corrected note including the attack");
     const auto transient=audition(std::pair{index,1.75});
-    require(transient.size()>1024&&!std::equal(press.begin()+600,press.begin()+1024,transient.begin()+600)&&
+    require(transient.size()<press.size()&&transient.size()>1024&&!std::equal(press.begin()+600,press.begin()+1024,transient.begin()+600)&&
             app.services().projects->state().revision==before.revision&&
             *session->find(clip.id)==groups.front().expected,"Drag preview changed the project or played stale PCM");
     same_pcm(beforeAudio,export_clip(app,total),"Preview contaminated subsequent export");

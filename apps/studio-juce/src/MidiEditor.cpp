@@ -1930,8 +1930,11 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         }
         void mouseWheelMove(const juce::MouseEvent& e,const juce::MouseWheelDetails& wheel) override {
             const float factor=wheel.deltaY>0.f?1.12f:.89f;
-            if(e.mods.isCtrlDown()||e.mods.isCommandDown()){panel.rememberZoomPointer(e.position.x);panel.zoomHorizontal(factor);return;}
-            if(e.mods.isAltDown()){panel.zoomVertical(factor);return;}
+            if(e.mods.isCtrlDown()||e.mods.isCommandDown()){
+                if(e.mods.isShiftDown()){panel.rememberZoomPointer(e.position.x);panel.zoomHorizontal(factor);}
+                else panel.zoomVertical(factor);
+                return;
+            }
             const int delta=static_cast<int>(std::lround(wheel.deltaY*80.f));
             if(e.mods.isShiftDown())panel.viewport.setViewPosition(
                 std::max(0,panel.viewport.getViewPositionX()-delta),panel.viewport.getViewPositionY());
@@ -2028,6 +2031,16 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
     std::uint64_t audition{},auditionRevision{};
     bool liveAudition{},scrubbing{true};
     std::optional<double> lastDragPreview;
+    juce::Point<float> lastDragPoint;
+    struct PauseTimer final:juce::Timer {
+        PitchClipPanel& panel;
+        explicit PauseTimer(PitchClipPanel& p):panel(p){}
+        void timerCallback() override {
+            if(!isTimerRunning())return;
+            stopTimer();
+            panel.previewDrag(true);
+        }
+    } pauseTimer{*this};
     double lastScrubMs{-100.};
     std::vector<NoteKey> selection,marqueeBase;
     std::vector<mrs::Id> enabledTracks;
@@ -2549,6 +2562,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
     }
     void hideSpeaker(){hovered.reset();listen.setVisible(false);}
     void stopAudition(){
+        pauseTimer.stopTimer();
         if(audition)owner.app.engine()->stop_editor_preview(audition);
         audition=0;playingNote.reset();listen.setToggleState(false,juce::dontSendNotification);
     }
@@ -2580,7 +2594,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         return {std::max(c.source_offset,a.notes.at(left).begin),
                 std::min(c.source_offset+c.length,a.notes.at(right).end)};
     }
-    void previewNote(NoteKey key,std::optional<double> shift={}){
+    void previewNote(NoteKey key,std::optional<double> shift={},bool centreOnly=false){
         const bool repeat=!shift&&playingNote==key&&owner.app.engine()->editor_preview_active(audition);
         stopAudition();
         if(repeat)return;
@@ -2591,7 +2605,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
             std::optional<std::pair<std::size_t,double>> change;
             if(shift)change=std::pair{key.index,*shift};
             // Do not refresh the whole Desktop from inside visitEditable.
-            try{audition=owner.app.audition_pitch(projectionSession,c,first,end,change);}
+            try{audition=owner.app.audition_pitch(projectionSession,c,first,end,change,centreOnly);}
             catch(const std::exception& e){statusLabel.setText(juce::String::fromUTF8(e.what()),juce::dontSendNotification);return;}
             if(audition){
                 auditionRevision=projectionRevision;
@@ -2599,13 +2613,14 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
             }else if(!shift)statusLabel.setText("Audition unavailable | Stop playback and check audio / pitch readiness",juce::dontSendNotification);
         });
     }
-    void previewDrag(){
+    void releaseDrag(){
+        if(audition)owner.app.engine()->release_editor_preview(audition);
+        audition=0;
+    }
+    void previewDrag(bool centreOnly){
         if(!liveAudition||!dragging||!dragNote||gestureSession!=projectionSession||
            lastDragPreview==dragDelta)return;
-        // A gesture owns one voice. Stopped or superseded previews must
-        // never be restarted by a later mouse move.
-        if(!lastDragPreview)previewNote(*dragNote,dragDelta);
-        else if(audition)owner.app.engine()->retune_editor_preview(audition,dragDelta);
+        previewNote(*dragNote,dragDelta,centreOnly);
         lastDragPreview=dragDelta;
     }
     void scrub(mrs::Sample position){
@@ -2697,7 +2712,8 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
             gestureGroups=selectedGroups();gestureAllowed=editableIds();
             gestureSession=owner.app.pitch_session();
             dragNote=hit;dragging=!gestureGroups.empty();dragStartY=point.y;
-            previewDrag();
+            lastDragPoint=point;
+            previewDrag(false);
         }else{
             marquee=true;marqueeToggle=toggle;
             marqueeBase=selection;marqueeStart=marqueeEnd=point;
@@ -2728,18 +2744,25 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
                 high=std::min(high,std::min(48.0-shift,127.0-note.midi_pitch-shift));
             }
             const auto delta=fine?raw*.1:(owner.view.pitchSnapToSemitone?std::round(raw):raw);
+            const auto previous=dragDelta;
             dragDelta=low<=high?std::clamp(delta,low,high):0.0;
-            previewDrag();
+            if(liveAudition&&(previous!=dragDelta||point!=lastDragPoint)){
+                lastDragPoint=point;
+                if(previous!=dragDelta){
+                    releaseDrag();
+                    // Returning to the original pitch also needs a centre preview.
+                    lastDragPreview.reset();
+                }
+                // Continue waiting through movements within a snapped semitone.
+                if(!lastDragPreview)pauseTimer.startTimer(100);
+            }
         }else return;
         canvas.repaint();updateSelectedControls();
     }
     void endGesture(){
         if(marquee){marquee=false;marqueeBase.clear();updateSelectedControls();canvas.repaint();return;}
         if(!dragging)return;
-        if(audition){
-            owner.app.engine()->release_editor_preview(audition);
-            audition=0;
-        }
+        pauseTimer.stopTimer();releaseDrag();
         dragNote.reset();lastDragPreview.reset();
         dragging=false;
         const auto delta=dragDelta;dragDelta=0;
@@ -3128,8 +3151,8 @@ public:
         bypass.setClickingTogglesState(true);bypass.onClick=[this]{if(!clip.pitch)return;owner.run([this]{auto next=*clip.pitch;next.bypass=bypass.getToggleState();owner.app.set_pitch_instance(id,std::move(next));});reloadClip();updateSelectedControls();};
         reset.onClick=[this]{if(!clip.pitch)return;owner.run([this]{auto next=*clip.pitch;next.edits.clear();next.bypass=false;owner.app.set_pitch_instance(id,std::move(next));});reloadClip();updateSelectedControls();};
         attach.onClick=[this]{juce::Component::SafePointer<PitchClipPanel> safe(this);juce::MessageManager::callAsync([safe]{if(safe){const bool next=!static_cast<bool>(safe->getProperties()["mrs-attached"]);safe->owner.attachClipEditor(safe,safe->hostId,next);safe->attach.setButtonText(next?"Detach":"Attach");}});};
-        zoomOut.setTooltip("Zoom out at last grid pointer (or centre); Ctrl+wheel: horizontal, Alt+wheel: vertical");
-        zoomIn.setTooltip("Zoom in at last grid pointer (or centre); Ctrl+wheel: horizontal, Alt+wheel: vertical");
+        zoomOut.setTooltip("Zoom out at last grid pointer (or centre) | Ctrl+wheel vertical, Ctrl+Shift+wheel horizontal");
+        zoomIn.setTooltip("Zoom in at last grid pointer (or centre) | Ctrl+wheel vertical, Ctrl+Shift+wheel horizontal");
         zoomOut.onClick=[this]{zoomHorizontal(.8f);zoomVertical(.9f);};
         zoomIn.onClick=[this]{zoomHorizontal(1.25f);zoomVertical(1.1f);};
         cancel.setTooltip("Cancel current project Time / Pitch preparation");cancel.onClick=[this]{owner.run([this]{owner.app.cancel_stretch();});};
@@ -3411,8 +3434,19 @@ void pitchEditorSmoke(){
     editor.beginGesture(a);
     const bool liveOnPress=editor.lastDragPreview==0.;
     editor.dragGesture({a.x,a.y-editor.rowHeight},false);
-    const bool liveOnMove=editor.lastDragPreview==1.;
+    check(!editor.lastDragPreview&&editor.pauseTimer.isTimerRunning(),"Pitch must wait for a pause");
+    editor.dragGesture({a.x,a.y-editor.rowHeight*2.f},false);
+    check(!editor.lastDragPreview,"Pitch restarted during motion");
+    editor.pauseTimer.timerCallback();
+    const bool liveOnMove=editor.lastDragPreview==2.&&!editor.pauseTimer.isTimerRunning();
+    editor.dragGesture({a.x,a.y-editor.rowHeight*2.f},false);
+    check(!editor.pauseTimer.isTimerRunning(),"Holding still retriggered pitch");
+    editor.dragGesture(a,false);
+    editor.pauseTimer.timerCallback();
+    check(editor.lastDragPreview==0.,"Return to initial pitch must audition once");
+    editor.dragGesture({a.x,a.y-editor.rowHeight},false);
     editor.cancelGesture();
+    check(!editor.pauseTimer.isTimerRunning(),"Cancelled pitch still scheduled");
     editor.liveAudition=false;
     editor.beginGesture(a);editor.endGesture();
     check(editor.selection.size()==1,"MR Pitch click selects one note");
@@ -3466,8 +3500,23 @@ void pitchEditorSmoke(){
         "MR Pitch overview frame always fills overview height");
     viewport->setViewPosition(300,110);
     check(editor.overviewVisibleArea()==frame,"MR Pitch overview ignores vertical scroll");
-    editor.zoomVertical(1.1f);
+    const auto pitchWheel=[&](int flags){
+        const auto point=viewport->getViewArea().getCentre().toFloat();
+        juce::MouseWheelDetails wheel{};wheel.deltaY=1.f;
+        editor.canvas.mouseWheelMove(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),
+            point,juce::ModifierKeys(flags),1,0,0,0,0,&editor.canvas,&editor.canvas,
+            juce::Time::getCurrentTime(),point,juce::Time::getCurrentTime(),1,false),wheel);
+    };
+    pitchWheel(juce::ModifierKeys::ctrlModifier);
+    check(editor.rowHeight>24.f&&editor.beatWidth==100.f,"Ctrl wheel vertical zoom");
     check(editor.overviewVisibleArea()==frame,"MR Pitch overview ignores vertical zoom");
+    const auto zoomedRow=editor.rowHeight;
+    pitchWheel(juce::ModifierKeys::ctrlModifier|juce::ModifierKeys::shiftModifier);
+    check(editor.beatWidth>100.f&&editor.rowHeight==zoomedRow,"Ctrl Shift wheel horizontal zoom");
+    const auto zoomedBeat=editor.beatWidth;
+    pitchWheel(juce::ModifierKeys::altModifier);
+    check(editor.rowHeight==zoomedRow&&editor.beatWidth==zoomedBeat,"Alt wheel must not zoom");
+    viewport->setViewPosition(300,110);
     const auto yBefore=viewport->getViewPositionY();
     const auto windowBefore=editor.overviewWindow();
     const auto overviewEvent=[&](juce::Point<float> point){

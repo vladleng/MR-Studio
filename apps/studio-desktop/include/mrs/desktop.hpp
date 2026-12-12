@@ -409,7 +409,7 @@ public:
     // Source coordinates, exclusive end. A transient shift applies only to
     // this note and never publishes to ProjectStore or the playback graph.
     std::uint64_t audition_pitch(const std::shared_ptr<pitch::Session>&,const Clip&,Sample,Sample,
-        std::optional<std::pair<std::size_t,double>> shift=std::nullopt);
+        std::optional<std::pair<std::size_t,double>> shift=std::nullopt,bool centreOnly=false);
 #endif
     std::shared_ptr<const audio::AudioData> source_lifetime(const std::string&) const;
     std::shared_ptr<void> separation_media_guard() const;
