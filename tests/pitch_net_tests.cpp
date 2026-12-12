@@ -677,9 +677,9 @@ void real_vocal_persistence_contract(const std::filesystem::path& wav) {
     const auto before=app.services().projects->state();
     const auto total=clip.start+3*clip.length;
     const auto beforeAudio=export_clip(app,total);
-    const auto audition=[&](std::optional<std::pair<std::size_t,double>> shift){
+    const auto audition=[&](std::optional<std::pair<std::size_t,double>> shift,bool afterDrag=false){
         const auto start=std::chrono::steady_clock::now();
-        const auto token=app.audition_pitch(session,*session->find(clip.id),selected->begin,selected->end,shift,shift&&shift->second!=0.);
+        const auto token=app.audition_pitch(session,*session->find(clip.id),selected->begin,selected->end,shift,afterDrag);
         require(token!=0,"Real vocal audition request rejected");
         std::vector<float> samples;
         std::array<float,256> block{};
@@ -691,7 +691,7 @@ void real_vocal_persistence_contract(const std::filesystem::path& wav) {
             require(pitch_rt_probe::allocations.load()==allocs&&pitch_rt_probe::frees.load()==frees,
                     "Live Audition allocated or freed in callback");
             if(std::any_of(block.begin(),block.end(),[](float v){return v!=0.f;})){
-                if(samples.empty())std::cout<<"Audition "<<(shift?(shift->second==0.?"press":"drag"):"context")<<" first_signal_ms="
+                if(samples.empty())std::cout<<"Audition "<<(afterDrag?"drag":shift?"press":"context")<<" first_signal_ms="
                     <<std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count()<<"\n";
                 samples.insert(samples.end(),block.begin(),block.end());
             }
@@ -705,7 +705,17 @@ void real_vocal_persistence_contract(const std::filesystem::path& wav) {
     const auto committed=audition(std::nullopt);
     const auto press=audition(std::pair{index,0.});
     require(press==committed,"Press must play exactly one corrected note including the attack");
-    const auto transient=audition(std::pair{index,1.75});
+    // Return to the original pitch after a drag so the corrected tail can
+    // be compared sample-for-sample, excluding callback padding.
+    auto returned=audition(std::pair{index,0.},true);
+    const auto trimPadding=[](auto& data){while(!data.empty()&&data.back()==0.f)data.pop_back();};
+    auto full=press;
+    trimPadding(full);trimPadding(returned);
+    std::cout<<"Audition full_frames="<<full.size()/2<<" after_drag_frames="<<returned.size()/2<<"\n";
+    require(returned.size()>1024&&returned.size()<full.size()&&
+            std::equal(returned.rbegin(),returned.rbegin()+1024,full.rbegin()),
+            "Drag must skip the attack and play through the original note end");
+    const auto transient=audition(std::pair{index,1.75},true);
     require(transient.size()<press.size()&&transient.size()>1024&&!std::equal(press.begin()+600,press.begin()+1024,transient.begin()+600)&&
             app.services().projects->state().revision==before.revision&&
             *session->find(clip.id)==groups.front().expected,"Drag preview changed the project or played stale PCM");

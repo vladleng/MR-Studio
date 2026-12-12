@@ -166,7 +166,7 @@ void Application::set_stretch_workers(unsigned workers) {
 
 #if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
 std::uint64_t Application::audition_pitch(const std::shared_ptr<pitch::Session>& session,
-    const Clip& clip,Sample first,Sample end,std::optional<std::pair<std::size_t,double>> shift,bool centreOnly) {
+    const Clip& clip,Sample first,Sample end,std::optional<std::pair<std::size_t,double>> shift,bool afterDrag) {
     require_ai_owner();
     if(workspace_==Workspace::live||!session||session!=pitch_session_||session->closed()||
        !device_config_||audio_name_=="Offline clock (no sound)"||!audio_running()||recording()||
@@ -191,11 +191,12 @@ std::uint64_t Application::audition_pitch(const std::shared_ptr<pitch::Session>&
         // The current correction is already present in ready. Apply only
         // the additional drag interval until the model edit is committed.
         range.semitones=delta;
-        if(!centreOnly)return engine_->play_editor_preview(std::move(range));
+        if(!afterDrag)return engine_->play_editor_preview(std::move(range));
         // Prefer a contiguous voiced run near the middle of the visible note.
         // Fall back to its centre if the analysis has no reliable pitch.
         const auto middle=first+(end-first)/2;
-        auto sustainCentre=middle;
+        range.first=middle;
+        const auto skip=std::min<Sample>((end-first)/5,ready->sample_rate*40/1000);
         const auto& frames=analysis->frames;
         auto at=std::lower_bound(frames.begin(),frames.end(),first,
             [](const auto& frame,Sample s){return frame.source_sample<s;});
@@ -205,13 +206,13 @@ std::uint64_t Application::audition_pitch(const std::shared_ptr<pitch::Session>&
             if(run<0)run=at->source_sample;
             const auto centre=run+(at->source_sample-run)/2;
             const auto score=at->source_sample-run-std::abs(centre-middle)/2;
-            if(score>best){best=score;sustainCentre=centre;}
+            if(score>best){
+                best=score;
+                // Enter the stable voiced region past the initial attack.
+                // Keep the entire remaining note up to the visible clip boundary.
+                range.first=std::min(centre,run+skip);
+            }
         }
-        // Exclude the consonant and tail even on short notes.
-        const auto margin=(end-first)/5;
-        const auto size=std::min<Sample>(end-first-2*margin,ready->sample_rate*160/1000);
-        range.first=std::clamp(sustainCentre-size/2,first+margin,end-margin-size);
-        range.end=range.first+size;
     }
     return engine_->play_editor_preview(std::move(range));
 }

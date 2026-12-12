@@ -2594,7 +2594,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         return {std::max(c.source_offset,a.notes.at(left).begin),
                 std::min(c.source_offset+c.length,a.notes.at(right).end)};
     }
-    void previewNote(NoteKey key,std::optional<double> shift={},bool centreOnly=false){
+    void previewNote(NoteKey key,std::optional<double> shift={},bool afterDrag=false){
         const bool repeat=!shift&&playingNote==key&&owner.app.engine()->editor_preview_active(audition);
         stopAudition();
         if(repeat)return;
@@ -2605,7 +2605,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
             std::optional<std::pair<std::size_t,double>> change;
             if(shift)change=std::pair{key.index,*shift};
             // Do not refresh the whole Desktop from inside visitEditable.
-            try{audition=owner.app.audition_pitch(projectionSession,c,first,end,change,centreOnly);}
+            try{audition=owner.app.audition_pitch(projectionSession,c,first,end,change,afterDrag);}
             catch(const std::exception& e){statusLabel.setText(juce::String::fromUTF8(e.what()),juce::dontSendNotification);return;}
             if(audition){
                 auditionRevision=projectionRevision;
@@ -2617,10 +2617,10 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         if(audition)owner.app.engine()->release_editor_preview(audition);
         audition=0;
     }
-    void previewDrag(bool centreOnly){
+    void previewDrag(bool afterDrag){
         if(!liveAudition||!dragging||!dragNote||gestureSession!=projectionSession||
            lastDragPreview==dragDelta)return;
-        previewNote(*dragNote,dragDelta,centreOnly);
+        previewNote(*dragNote,dragDelta,afterDrag);
         lastDragPreview=dragDelta;
     }
     void scrub(mrs::Sample position){
@@ -2750,7 +2750,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
                 lastDragPoint=point;
                 if(previous!=dragDelta){
                     releaseDrag();
-                    // Returning to the original pitch also needs a centre preview.
+                    // Returning to the original pitch also skips the attack.
                     lastDragPreview.reset();
                 }
                 // Continue waiting through movements within a snapped semitone.
