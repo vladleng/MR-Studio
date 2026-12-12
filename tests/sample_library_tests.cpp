@@ -467,7 +467,43 @@ void audition_mixes_single_device(){
         }
         check(count==(shift>0?192:768)-2,"Drag must shift the prepared note by exactly one octave");
     }
-    const auto interrupted=engine.play_editor_preview({0,48000,prepare});
+    // Distinct attack marker followed by a steady 240 Hz vowel. A held
+    // voice must survive many wraps and rate updates without replaying it.
+    auto heldPcm=std::make_shared<mrs::audio::AudioData>();
+    heldPcm->channels=1;heldPcm->sample_rate=48000;
+    for(int i=0;i<24000;++i)
+        heldPcm->samples.push_back(i<600?.8f:static_cast<float>(.25*std::sin(i*.03141592653589793)));
+    const auto held=engine.play_editor_preview({0,24000,[heldPcm](std::stop_token){return heldPcm;},0.,12000});
+    int blocks=0,crossings=0;
+    float last=0.f;
+    for(int attempt=0;attempt<700&&blocks<500;++attempt){
+        engine.process(nullptr,output.data(),128);
+        if(!blocks&&output[254]==0.f){std::this_thread::sleep_for(std::chrono::milliseconds(2));continue;}
+        if(blocks==0)check(output[254]>.1f,"Held preview lost initial attack");
+        if(blocks<120)engine.retune_editor_preview(held,.02*(blocks+1));
+        else if(blocks==120)engine.retune_editor_preview(held,12.);
+        for(std::size_t n=0;n<output.size();n+=2){
+            const auto v=output[n];
+            if(blocks>=5)check(std::abs(v)<.17f,"Attack repeated while dragging");
+            if(blocks>=10)check(std::abs(v-last)<.02f,"Discontinuous pitch glide or sustain loop");
+            if(blocks>=200&&last<=0.f&&v>0.f)++crossings;
+            last=v;
+        }
+        ++blocks;
+    }
+    check(blocks==500&&engine.editor_preview_active(held)&&std::abs(crossings-384)<=2,
+          "Held voice did not sustain the retuned octave");
+    engine.release_editor_preview(held);
+    for(int i=0;i<3;++i){
+        engine.process(nullptr,output.data(),128);
+        if(!i)check(engine.editor_preview_active(held),"Mouse-up abruptly cut the vowel");
+        for(std::size_t n=0;n<output.size();n+=2){
+            check(std::abs(output[n]-last)<.02f,"Discontinuous release");
+            last=output[n];
+        }
+    }
+    check(!engine.editor_preview_active(held)&&last==0.f,"Released preview did not fade to silence");
+    const auto interrupted=engine.play_editor_preview({0,48000,prepare,0.,24000});
     check(engine.enqueue({mrs::audio::ControlKind::play}),"Queue playback during editor audition");
     engine.process(nullptr,output.data(),128);
     check(!engine.editor_preview_active(interrupted)&&!engine.play_editor_preview({0,48000,prepare}),

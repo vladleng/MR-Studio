@@ -30,12 +30,17 @@ std::uint64_t LibraryPreviewStream::play(PreviewRange range,std::uint32_t rate){
         throw std::invalid_argument("Invalid editor preview range");
     return submit({0,{},rate,0,std::move(range)});
 }
+void LibraryPreviewStream::retune(double semitones) noexcept {
+    if(std::isfinite(semitones)&&std::abs(semitones)<=48.)
+        targetSpeed_.store(static_cast<float>(std::exp2(semitones/12.)),std::memory_order_release);
+}
 std::uint64_t LibraryPreviewStream::submit(Request request){
     cancellation_.request_stop();
     cancellation_=std::stop_source{};
     request.stop=cancellation_.get_token();
     const auto gen=generation_.fetch_add(1,std::memory_order_acq_rel)+1;
     active_.store(0,std::memory_order_release);
+    retune(request.range.semitones);
     position_.store(0,std::memory_order_relaxed);
     length_.store(0,std::memory_order_relaxed);
     finished_.store(0,std::memory_order_relaxed);
@@ -86,11 +91,57 @@ void LibraryPreviewStream::mix(float* output,std::uint32_t frames,std::uint32_t 
     }
     consumed=first;
     std::uint64_t advanced{};
+    const auto header=consumed<produced?ring_[consumed%ringSize]:Frame{};
+    const bool held=header.generation==gen&&header.count!=0;
+    const auto target=held?targetSpeed_.load(std::memory_order_acquire):1.f;
+    if(held&&cursor_.generation!=gen)cursor_={gen,0.,1.,0.,0.f,0};
+    // The consumer pins read_ at the attack until release. Publication of
+    // write_ covers the whole loop, so neither wrap nor retune needs I/O.
+    const auto sampleAt=[&](double position){
+        const auto index=static_cast<std::uint32_t>(position);
+        const auto next=index+1<header.count?index+1:header.loopStart;
+        const auto& a=ring_[(consumed+index)%ringSize];
+        const auto& b=ring_[(consumed+next)%ringSize];
+        const auto t=static_cast<float>(position-index);
+        return Frame{gen,a.left+(b.left-a.left)*t,a.right+(b.right-a.right)*t};
+    };
     for(std::uint32_t i=0;i<frames;++i){
-        if(consumed==produced)break; // Underflow: preserve project output.
-        const auto frame=ring_[static_cast<std::size_t>(consumed%ringSize)];
-        if(frame.generation!=gen)break; // Preserve a newer request for the next callback.
-        ++consumed;
+        if(consumed==produced)break;
+        Frame frame;
+        if(held){
+            auto& c=cursor_;
+            const float step=1.f/static_cast<float>(header.ramp);
+            if(target==0.f){
+                c.gain=std::max(0.f,c.gain-step);
+                if(c.gain<=0.f){consumed+=header.count;break;}
+            }else{
+                c.gain=std::min(1.f,c.gain+step);
+                c.speed+=(target-c.speed)*(3.0/header.ramp);
+            }
+            if(target>0.f&&target!=1.f&&c.position<header.loopStart){
+                c.crossfadeLeft=header.ramp;c.join=c.position;c.position=header.loopStart;
+            }
+            frame=sampleAt(c.position);
+            if(c.crossfadeLeft){
+                const auto attack=sampleAt(c.join);
+                const auto t=1.f-static_cast<float>(c.crossfadeLeft)/header.ramp;
+                frame.left=attack.left+(frame.left-attack.left)*t;
+                frame.right=attack.right+(frame.right-attack.right)*t;
+                --c.crossfadeLeft;
+                c.join+=c.speed;
+                if(c.join>=header.count)c.crossfadeLeft=0;
+            }
+            frame.left*=c.gain;frame.right*=c.gain;
+            c.position+=c.speed;
+            if(c.position>=header.count){
+                const auto period=header.count-header.loopStart;
+                c.position-=std::floor((c.position-header.loopStart)/period)*period;
+            }
+        }else{
+            frame=ring_[consumed%ringSize];
+            if(frame.generation!=gen)break;
+            ++consumed;
+        }
         const auto dest=static_cast<std::size_t>(i)*channels;
         const float gain=.65f*(envelope?envelope[i]:level);
         const auto add=[&](std::size_t channel,float value){
@@ -107,10 +158,81 @@ void LibraryPreviewStream::mix(float* output,std::uint32_t frames,std::uint32_t 
     read_.store(consumed,std::memory_order_release);
     if(generation_.load(std::memory_order_acquire)!=gen)return;
     position_.fetch_add(advanced,std::memory_order_relaxed);
-    if(consumed==write_.load(std::memory_order_acquire)&&
-       finished_.load(std::memory_order_acquire)==gen){
+    if((held&&consumed!=first)||(!held&&consumed==write_.load(std::memory_order_acquire)&&
+       finished_.load(std::memory_order_acquire)==gen)){
         auto expected=gen;
         active_.compare_exchange_strong(expected,0,std::memory_order_acq_rel);
+    }
+}
+void LibraryPreviewStream::prepare_hold(const Request& request,const AudioData& pcm,std::stop_token stop){
+    const auto& range=request.range;
+    const auto length=range.end-range.first;
+    const auto rate=static_cast<Sample>(pcm.sample_rate);
+    if(pcm.channels<1||pcm.channels>2||length<2)throw std::runtime_error("Invalid held note");
+    const auto attack=std::min({length/3,rate*75/1000,static_cast<Sample>(ringSize/3)});
+    const auto size=std::min({length-attack,rate*160/1000,static_cast<Sample>(ringSize/2)});
+    const auto start=std::clamp(range.sustainCentre-size/2,range.first+attack,range.end-size);
+    const auto fade=std::min(size/5,rate*16/1000);
+    const auto read=[&](Sample first,Sample count){
+        std::vector<float> data(static_cast<std::size_t>(count)*pcm.channels);
+        if(count>0){
+            if(pcm.file)pcm.file->read(first,data);
+            else std::copy_n(pcm.samples.data()+static_cast<std::size_t>(first)*pcm.channels,data.size(),data.data());
+        }
+        return data;
+    };
+    auto onset=read(range.first,attack);
+    auto body=read(start,size);
+    const auto channels=pcm.channels;
+    // Match the waveform at the seam in both channels before crossfading.
+    Sample end=size;
+    double lowest=std::numeric_limits<double>::max();
+    if(fade>=16){
+        const auto search=std::min(size/6,rate/65);
+        for(Sample offset=0;offset<=search;++offset){
+            double error=0.;
+            for(Sample i=0;i<fade;i+=std::max<Sample>(1,fade/96)){
+                for(std::uint32_t ch=0;ch<channels;++ch){
+                    const auto delta=body[(size-offset-fade+i)*channels+ch]-body[i*channels+ch];
+                    error+=static_cast<double>(delta)*delta;
+                }
+            }
+            if(error<lowest){lowest=error;end=size-offset;}
+        }
+    }
+    const auto join=std::min(attack/2,fade);
+    const auto count=static_cast<std::uint64_t>(attack-join+end);
+    auto write=write_.load(std::memory_order_relaxed);
+    while(write-read_.load(std::memory_order_acquire)+count>ringSize){
+        if(stop.stop_requested()||!active(request.generation))return;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    const auto value=[&](Sample i,std::uint32_t ch){
+        if(i<attack-join)return onset[i*channels+ch];
+        const auto j=i-(attack-join);
+        const auto v=body[j*channels+ch];
+        if(j<join){
+            const auto t=static_cast<float>(j)/static_cast<float>(join);
+            return onset[i*channels+ch]*(1.f-t)+v*t;
+        }
+        if(j>=end-fade){
+            const auto k=j-(end-fade);
+            const auto t=static_cast<float>(k)/static_cast<float>(fade);
+            return v*(1.f-t)+body[k*channels+ch]*t;
+        }
+        return v;
+    };
+    for(std::uint64_t i=0;i<count;++i){
+        const auto frame=static_cast<Sample>(i);
+        ring_[(write+i)%ringSize]={request.generation,value(frame,0),value(frame,channels-1)};
+    }
+    auto& header=ring_[write%ringSize];
+    header.count=static_cast<std::uint16_t>(count);
+    header.loopStart=static_cast<std::uint16_t>(attack-join+fade);
+    header.ramp=static_cast<std::uint16_t>(std::max<Sample>(4,rate*6/1000));
+    if(active(request.generation)){
+        length_.store(count,std::memory_order_release);
+        write_.store(write+count,std::memory_order_release);
     }
 }
 void LibraryPreviewStream::worker(std::stop_token stop){
@@ -134,6 +256,10 @@ void LibraryPreviewStream::worker(std::stop_token stop){
                 if(!active(processed))continue;
                 if(!pcm||pcm->sample_rate!=request.output_rate||request.range.end>pcm->frames())
                     throw std::runtime_error("Editor audio unavailable");
+                if(request.range.sustainCentre>=0){
+                    prepare_hold(request,*pcm,stop);
+                    continue;
+                }
                 disk.frame_count=request.range.end-request.range.first;
                 disk.channels=pcm->channels;
                 disk.sample_rate=pcm->sample_rate;

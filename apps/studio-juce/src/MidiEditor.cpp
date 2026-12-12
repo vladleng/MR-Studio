@@ -2028,12 +2028,6 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
     std::uint64_t audition{},auditionRevision{};
     bool liveAudition{},scrubbing{true};
     std::optional<double> lastDragPreview;
-    double nextDragPreviewMs{};
-    struct DragTimer final:juce::Timer {
-        PitchClipPanel& panel;
-        explicit DragTimer(PitchClipPanel& p):panel(p){}
-        void timerCallback() override {stopTimer();panel.previewDrag();}
-    } dragTimer{*this};
     double lastScrubMs{-100.};
     std::vector<NoteKey> selection,marqueeBase;
     std::vector<mrs::Id> enabledTracks;
@@ -2175,7 +2169,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
     }
     void cancelGesture(){
         if(dragging)stopAudition();
-        dragTimer.stopTimer();dragNote.reset();lastDragPreview.reset();nextDragPreviewMs=0;
+        dragNote.reset();lastDragPreview.reset();
         if(marquee)selection=marqueeBase;
         marquee=false;dragging=false;dragDelta=0;marqueeBase.clear();
         gestureGroups.clear();gestureSession.reset();gestureAllowed.clear();
@@ -2608,17 +2602,11 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
     void previewDrag(){
         if(!liveAudition||!dragging||!dragNote||gestureSession!=projectionSession||
            lastDragPreview==dragDelta)return;
-        // Press and first motion are synchronous requests. Coalesce only
-        // subsequent motion, keeping the final fine adjustment.
-        const auto now=juce::Time::getMillisecondCounterHiRes();
-        if(now<nextDragPreviewMs){
-            if(!dragTimer.isTimerRunning())dragTimer.startTimer(static_cast<int>(std::ceil(nextDragPreviewMs-now)));
-            return;
-        }
-        dragTimer.stopTimer();
-        if(lastDragPreview)nextDragPreviewMs=now+20.;
+        // A gesture owns one voice. Stopped or superseded previews must
+        // never be restarted by a later mouse move.
+        if(!lastDragPreview)previewNote(*dragNote,dragDelta);
+        else if(audition)owner.app.engine()->retune_editor_preview(audition,dragDelta);
         lastDragPreview=dragDelta;
-        previewNote(*dragNote,dragDelta);
     }
     void scrub(mrs::Sample position){
         if(!scrubbing||owner.app.engine()->state().playback==mrs::PlaybackState::playing)return;
@@ -2748,10 +2736,11 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
     void endGesture(){
         if(marquee){marquee=false;marqueeBase.clear();updateSelectedControls();canvas.repaint();return;}
         if(!dragging)return;
-        // A short click must remain audible past mouse-up. A committed
-        // drag, cancellation or transport change still retires the preview.
-        if(std::abs(dragDelta)>1.e-6)stopAudition();
-        dragTimer.stopTimer();dragNote.reset();lastDragPreview.reset();nextDragPreviewMs=0;
+        if(audition){
+            owner.app.engine()->release_editor_preview(audition);
+            audition=0;
+        }
+        dragNote.reset();lastDragPreview.reset();
         dragging=false;
         const auto delta=dragDelta;dragDelta=0;
         auto groups=std::move(gestureGroups);auto allowed=std::move(gestureAllowed);
@@ -3150,7 +3139,7 @@ public:
         viewInitialized=true;restoringViewport=false;layoutCanvas();startTimerHz(10);
     }
     ~PitchClipPanel() override {
-        dragTimer.stopTimer();stopAudition();rememberView();
+        stopAudition();rememberView();
         owner.saveSettings();
         if(extraLookup){extraLookup->stop.request_stop();if(extraLookup->result.valid())extraLookup->result.wait();}
         if(analysisLookup)analysisLookup->stop.request_stop();

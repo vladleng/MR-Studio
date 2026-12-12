@@ -191,6 +191,21 @@ std::uint64_t Application::audition_pitch(const std::shared_ptr<pitch::Session>&
         // The current correction is already present in ready. Apply only
         // the additional drag interval until the model edit is committed.
         range.semitones=delta;
+        // Prefer a contiguous voiced run near the middle of the visible note.
+        // Fall back to its centre if the analysis has no reliable pitch.
+        const auto middle=first+(end-first)/2;
+        range.sustainCentre=middle;
+        const auto& frames=analysis->frames;
+        auto at=std::lower_bound(frames.begin(),frames.end(),first,
+            [](const auto& frame,Sample s){return frame.source_sample<s;});
+        Sample run=-1,best=0;
+        for(;at!=frames.end()&&at->source_sample<end;++at){
+            if(!(at->hz>0.f&&at->confidence>=.5f)){run=-1;continue;}
+            if(run<0)run=at->source_sample;
+            const auto centre=run+(at->source_sample-run)/2;
+            const auto score=at->source_sample-run-std::abs(centre-middle)/2;
+            if(score>best){best=score;range.sustainCentre=centre;}
+        }
     }
     return engine_->play_editor_preview(std::move(range));
 }
