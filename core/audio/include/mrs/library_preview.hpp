@@ -4,11 +4,20 @@
 #include <condition_variable>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
+#include <memory>
 #include <mutex>
 #include <span>
 #include <thread>
 
 namespace mrs::audio {
+struct AudioData;
+// Half-open source frames at the device rate. Preparation runs on the
+// existing preview worker and may retain immutable regional PCM overlays.
+struct PreviewRange {
+    std::int64_t first{},end{};
+    std::function<std::shared_ptr<const AudioData>(std::stop_token)> prepare;
+};
 
 // Optional, user-triggered sample audition through the existing audio callback.
 // Never owns or opens an audio device and never changes the project's transport.
@@ -20,6 +29,9 @@ public:
     LibraryPreviewStream(const LibraryPreviewStream&)=delete;
     LibraryPreviewStream& operator=(const LibraryPreviewStream&)=delete;
     void play(std::filesystem::path path,std::uint32_t output_rate,double fraction=0);
+    std::uint64_t play(PreviewRange,std::uint32_t output_rate);
+    bool active(std::uint64_t gen) const noexcept {return gen&&active_.load(std::memory_order_acquire)==gen;}
+    void cancel_editor() noexcept;
     void stop() noexcept;
     Status status() const noexcept;
     void mix(float* interleaved,std::uint32_t frames,std::uint32_t channels,bool allowed,
@@ -41,7 +53,12 @@ private:
         std::filesystem::path path;
         std::uint32_t output_rate{};
         double fraction{};
+        PreviewRange range{};
+        std::stop_token stop{};
     };
+    std::uint64_t submit(Request);
+    std::atomic<std::uint64_t> editor_{0};
+    std::stop_source cancellation_;
     std::mutex mutex_;
     std::condition_variable_any wake_;
     Request request_;

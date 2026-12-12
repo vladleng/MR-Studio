@@ -406,6 +406,10 @@ public:
         const std::vector<Id>& editable_clips,std::vector<pitch::NoteSelection> selection,
         std::optional<double> relative_semitones);
     std::shared_ptr<const pitch::Analysis> pitch_analysis(const Id&) const;
+    // Source coordinates, exclusive end. A transient shift applies only to
+    // this note and never publishes to ProjectStore or the playback graph.
+    std::uint64_t audition_pitch(const std::shared_ptr<pitch::Session>&,const Clip&,Sample,Sample,
+        std::optional<std::pair<std::size_t,double>> shift=std::nullopt);
 #endif
     std::shared_ptr<const audio::AudioData> source_lifetime(const std::string&) const;
     std::shared_ptr<void> separation_media_guard() const;

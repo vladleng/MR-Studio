@@ -66,6 +66,7 @@ class ChannelWorkers;
 class AheadRenderer;
 class MixedRenderer;
 class LibraryPreviewStream;
+struct PreviewRange;
 struct AudioData {
     std::uint32_t sample_rate{48000};
     std::uint32_t channels{2};
@@ -433,6 +434,9 @@ public:
     // WAV audition uses the same prepared hardware callback, never an extra device.
     // Prepare/decode and requests are strictly non-RT; playback is lock-free.
     void play_library_preview(const std::filesystem::path&,double fraction=0);
+    std::uint64_t play_editor_preview(PreviewRange);
+    void stop_editor_preview(std::uint64_t generation) noexcept;
+    bool editor_preview_active(std::uint64_t generation) const noexcept;
     void stop_library_preview() noexcept;
     struct LibraryPreviewState {bool playing{};float progress{};bool failed{};};
     LibraryPreviewState library_preview_state() const noexcept;
@@ -478,6 +482,7 @@ private:
     std::array<std::atomic<std::uint64_t>,max_mixer_tracks> live_note_activity_{};
     std::uint64_t live_note_serial_{}; // single MIDI bridge producer
     std::atomic<bool> midi_panic_{},midi_record_fault_{};
+    LibraryPreviewStream& preview_stream();
     std::unique_ptr<LibraryPreviewStream> library_preview_;
     std::atomic<LibraryPreviewStream*> library_preview_ptr_{nullptr};
     friend class AheadRenderer;

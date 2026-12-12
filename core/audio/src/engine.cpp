@@ -99,13 +99,26 @@ AudioEngine::~AudioEngine() {
     library_preview_.reset(); // device must have stopped before engine destruction
     workers_.reset();
 }
-void AudioEngine::play_library_preview(const std::filesystem::path& path,double fraction) {
+LibraryPreviewStream& AudioEngine::preview_stream() {
     if(!library_preview_){
         auto instance=std::make_unique<LibraryPreviewStream>();
         library_preview_ptr_.store(instance.get(),std::memory_order_release);
         library_preview_=std::move(instance);
     }
-    library_preview_->play(path,config_.sample_rate,fraction);
+    return *library_preview_;
+}
+void AudioEngine::play_library_preview(const std::filesystem::path& path,double fraction) {
+    preview_stream().play(path,config_.sample_rate,fraction);
+}
+std::uint64_t AudioEngine::play_editor_preview(PreviewRange range) {
+    if(state().playback==PlaybackState::playing)return 0;
+    return preview_stream().play(std::move(range),config_.sample_rate);
+}
+void AudioEngine::stop_editor_preview(std::uint64_t gen) noexcept {
+    if(editor_preview_active(gen))library_preview_->stop();
+}
+bool AudioEngine::editor_preview_active(std::uint64_t gen) const noexcept {
+    return library_preview_&&library_preview_->active(gen);
 }
 void AudioEngine::stop_library_preview() noexcept {
     if(library_preview_)library_preview_->stop();
@@ -116,10 +129,13 @@ AudioEngine::LibraryPreviewState AudioEngine::library_preview_state() const noex
     return {state.playing,state.progress,state.failed};
 }
 void AudioEngine::mix_library_preview(float* output,std::uint32_t frames,const float* envelope,float level) noexcept {
-    if(auto* preview=library_preview_ptr_.load(std::memory_order_acquire))
+    if(auto* preview=library_preview_ptr_.load(std::memory_order_acquire)){
+        // The ahead consumer must only use its delivered head (see AheadRenderer).
+        if(!speculative_&&(rt_.playback==PlaybackState::playing||rt_.count_remaining))preview->cancel_editor();
         preview->mix(output,frames,config_.output_channels,
             graph_.recordings.empty()&&graph_.midi_recordings.empty(),
             graph_.master_outputs,envelope,level);
+    }
 }
 bool AudioEngine::processing_workers_idle() const noexcept {return !workers_||workers_->idle();}
 void AudioEngine::quiesce() noexcept {
@@ -1138,6 +1154,8 @@ void AudioEngine::prime_loop(std::optional<LoopRange> loop) {
 bool AudioEngine::enqueue(Control control) noexcept {
     control.serial=control_revision_.fetch_add(1,std::memory_order_acq_rel)+1;control.performance_token=control_graph().performance_token;
     const auto ok=controls_.push(control);
+    if(ok&&(control.kind==ControlKind::play||control.kind==ControlKind::stop||control.kind==ControlKind::pause))
+        if(auto* preview=library_preview_ptr_.load(std::memory_order_acquire))preview->cancel_editor();
     if(ok && control.kind!=ControlKind::monitor && control.kind!=ControlKind::click)last_manual_sent_.store(control.serial,std::memory_order_release);
     ++control_revision_;return ok;
 }

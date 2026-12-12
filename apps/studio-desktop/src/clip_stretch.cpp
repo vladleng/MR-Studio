@@ -1,6 +1,7 @@
 #include <mrs/desktop.hpp>
 #if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
 #include <mrs/pitch_net.hpp>
+#include <mrs/library_preview.hpp>
 #endif
 #include <algorithm>
 #include <chrono>
@@ -164,6 +165,45 @@ void Application::set_stretch_workers(unsigned workers) {
 }
 
 #if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
+std::uint64_t Application::audition_pitch(const std::shared_ptr<pitch::Session>& session,
+    const Clip& clip,Sample first,Sample end,std::optional<std::pair<std::size_t,double>> shift) {
+    require_ai_owner();
+    if(workspace_==Workspace::live||!session||session!=pitch_session_||session->closed()||
+       !device_config_||audio_name_=="Offline clock (no sound)"||!audio_running()||recording()||
+       export_active()||engine_->state().playback==PlaybackState::playing)return 0;
+    const auto current=session->find(clip.id);
+    if(!current||*current!=clip||!clip.pitch||clip.stretch||first<clip.source_offset||
+       first>=end||end>clip.source_offset+clip.length)return 0;
+    const auto input=assets_.find(clip.source);
+    if(input==assets_.end())return 0;
+    const auto source=input->second.data;
+    const auto ready=clip_audio(clip,source);
+    if(!ready)return 0; // Never fall back to dry audio while a correction is pending.
+    audio::PreviewRange range{first,end,[ready](std::stop_token){return ready;}};
+    if(shift){
+        if(clip.pitch->bypass||pitch_job_)return 0;
+        auto analysis=session->find_analysis(clip.pitch->analysis);
+        if(!analysis)return 0;
+        const auto path=pitch_source_file(clip.id);
+        const auto [index,delta]=*shift;
+        if(!pitch_processor_)pitch_processor_=std::make_shared<PitchNetProcessor>();
+        range.prepare=[clip,analysis,source,path,index,delta,first,end,processor=pitch_processor_](std::stop_token stop){
+            Project scratch;
+            scratch.clips.push_back(clip);
+            pitch::EditSelectedNotes{{{clip,analysis,{index}}},delta}.apply(scratch);
+            const auto& changed=scratch.clips.front();
+            if(!pitch_processed(changed))return source;
+            auto input=audio::open_wav(path,0);
+            if(input.channels!=source->channels||input.sample_rate!=source->sample_rate||
+               input.frames()!=source->frames())throw std::runtime_error("Pitch preview source changed");
+            // Only synthesize from the existing analysis. Keep speculative
+            // edits out of the committed renderer's regional cache.
+            return processor->preview_note(std::move(input),*changed.pitch,*analysis,first,end,stop);
+        };
+    }
+    return engine_->play_editor_preview(std::move(range));
+}
+
 void Application::edit_pitch_notes(const std::shared_ptr<pitch::Session>& expected_session,
     const std::vector<Id>& editable_clips,std::vector<pitch::NoteSelection> selection,
     std::optional<double> relative_semitones) {

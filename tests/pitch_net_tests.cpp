@@ -677,6 +677,31 @@ void real_vocal_persistence_contract(const std::filesystem::path& wav) {
     const auto before=app.services().projects->state();
     const auto total=clip.start+3*clip.length;
     const auto beforeAudio=export_clip(app,total);
+    const auto audition=[&](std::optional<std::pair<std::size_t,double>> shift){
+        const auto start=std::chrono::steady_clock::now();
+        const auto token=app.audition_pitch(session,*session->find(clip.id),selected->begin,selected->end,shift);
+        require(token!=0,"Real vocal audition request rejected");
+        std::vector<float> samples;
+        std::array<float,256> block{};
+        for(int i=0;i<2000&&app.engine()->editor_preview_active(token);++i){
+            app.engine()->process(nullptr,block.data(),128);
+            if(std::any_of(block.begin(),block.end(),[](float v){return v!=0.f;})){
+                if(samples.empty())std::cout<<"Audition "<<(shift?"drag":"context")<<" first_signal_ms="
+                    <<std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count()<<"\n";
+                samples.insert(samples.end(),block.begin(),block.end());
+            }
+            else std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        require(!app.engine()->editor_preview_active(token)&&!app.library_preview_state().failed&&
+                !samples.empty(),"Real vocal preview failed or did not finish");
+        return samples;
+    };
+    const auto committed=audition(std::nullopt);
+    const auto transient=audition(std::pair{index,1.75});
+    require(committed!=transient&&app.services().projects->state().revision==before.revision&&
+            *session->find(clip.id)==groups.front().expected,"Drag preview changed the project or played stale PCM");
+    same_pcm(beforeAudio,export_clip(app,total),"Preview contaminated subsequent export");
+    std::cout<<"Real vocal context / transient drag / unchanged export PASS\n";
     rejects([&]{app.edit_pitch_notes(session,allowed,{{*session->find(reference),guide,{index}}},1.75);},
         "Group edit accepted a reference-only clip");
     require(app.services().projects->state().revision==before.revision,
@@ -990,8 +1015,18 @@ void desktop_contracts(const mrs::audio::AudioData& source, bool persistent = fa
                 pitch_rt_probe::frees.load()==frees,"PitchNet PCM callback allocated/freed C++ memory");
         engine->observe(static_cast<std::uint64_t>(ns),128,0);
     };
+    const auto audition=app.audition_pitch(app.pitch_session(),*app.pitch_session()->find(original.id),22050,26146);
+    require(audition!=0,"Studio did not accept a prepared pitch audition");
+    bool sounded=false;
+    for(int i=0;i<200&&!sounded;++i){
+        measured_process();
+        sounded=std::any_of(realtime.begin(),realtime.end(),[](float v){return std::abs(v)>.001f;});
+        if(!sounded)std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    require(sounded&&engine->state().sample==0,"Pitch audition silent or moved the playhead");
     app.play();
     measured_process();
+    require(!engine->editor_preview_active(audition),"Playback did not interrupt editor preview");
     double realtime_energy{};
     for(const auto value:realtime) realtime_energy+=static_cast<double>(value)*value;
     require(realtime_energy>1.0,"PitchNet prepared PCM was not audible through the AudioEngine callback");

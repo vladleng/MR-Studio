@@ -22,6 +22,17 @@ void LibraryPreviewStream::play(std::filesystem::path path,std::uint32_t rate,do
     if(path.empty()||rate<8000||rate>768000||!std::isfinite(fraction))
         throw std::invalid_argument("Invalid MR Library preview request");
     fraction=std::clamp(fraction,0.,.999999);
+    submit({0,std::move(path),rate,fraction});
+}
+std::uint64_t LibraryPreviewStream::play(PreviewRange range,std::uint32_t rate){
+    if(!range.prepare||range.first<0||range.end<=range.first||!rate)
+        throw std::invalid_argument("Invalid editor preview range");
+    return submit({0,{},rate,0,std::move(range)});
+}
+std::uint64_t LibraryPreviewStream::submit(Request request){
+    cancellation_.request_stop();
+    cancellation_=std::stop_source{};
+    request.stop=cancellation_.get_token();
     const auto gen=generation_.fetch_add(1,std::memory_order_acq_rel)+1;
     active_.store(0,std::memory_order_release);
     position_.store(0,std::memory_order_relaxed);
@@ -30,12 +41,21 @@ void LibraryPreviewStream::play(std::filesystem::path path,std::uint32_t rate,do
     failed_.store(0,std::memory_order_relaxed);
     {
         std::lock_guard lock(mutex_);
-        request_={gen,std::move(path),rate,fraction};
+        request.generation=gen;
+        editor_.store(request.range.prepare?gen:0,std::memory_order_release);
+        request_=std::move(request);
         active_.store(gen,std::memory_order_release);
     }
     wake_.notify_all();
+    return gen;
+}
+void LibraryPreviewStream::cancel_editor() noexcept {
+    // RT path: only invalidate the matching generation. No worker signalling.
+    auto gen=editor_.load(std::memory_order_acquire);
+    if(gen)active_.compare_exchange_strong(gen,0,std::memory_order_acq_rel);
 }
 void LibraryPreviewStream::stop() noexcept {
+    cancellation_.request_stop();
     active_.store(0,std::memory_order_release);
     generation_.fetch_add(1,std::memory_order_acq_rel);
     wake_.notify_all();
@@ -100,12 +120,24 @@ void LibraryPreviewStream::worker(std::stop_token stop){
             std::unique_lock lock(mutex_);
             wake_.wait(lock,stop,[&]{return request_.generation!=processed;});
             if(stop.stop_requested())break;
-            request=request_;
+            request=std::move(request_);
             processed=request.generation;
         }
         try{
             if(generation_.load(std::memory_order_acquire)!=request.generation)continue;
-            const auto wav=inspect_wav(request.path);
+            if(!active(processed))continue;
+            std::shared_ptr<const AudioData> pcm;
+            WavFile disk;
+            if(request.range.prepare){
+                pcm=request.range.prepare(request.stop);
+                if(!active(processed))continue;
+                if(!pcm||pcm->sample_rate!=request.output_rate||request.range.end>pcm->frames())
+                    throw std::runtime_error("Editor audio unavailable");
+                disk.frame_count=request.range.end-request.range.first;
+                disk.channels=pcm->channels;
+                disk.sample_rate=pcm->sample_rate;
+            }else disk=inspect_wav(request.path);
+            const auto& wav=disk;
             if(wav.channels<1||wav.channels>2||wav.frame_count<=0)
                 throw std::runtime_error("Audition only supports mono/stereo WAV");
             const auto total=static_cast<std::uint64_t>(
@@ -123,8 +155,12 @@ void LibraryPreviewStream::worker(std::stop_token stop){
                     cacheBegin=index;
                     cacheCount=std::min<std::uint64_t>(blockFrames,
                         static_cast<std::uint64_t>(wav.frame_count)-cacheBegin);
-                    wav.read(static_cast<Sample>(cacheBegin),
-                        std::span<float>(cache).first(static_cast<std::size_t>(cacheCount)*wav.channels));
+                    const auto offset=request.range.first+static_cast<Sample>(cacheBegin);
+                    auto block=std::span<float>(cache).first(static_cast<std::size_t>(cacheCount)*wav.channels);
+                    if(!pcm)wav.read(offset,block);
+                    else if(pcm->file)pcm->file->read(offset,block);
+                    else std::copy_n(pcm->samples.data()+static_cast<std::size_t>(offset)*wav.channels,
+                                     block.size(),block.data());
                 }
                 return cache[static_cast<std::size_t>(index-cacheBegin)*wav.channels+channel];
             };
@@ -149,6 +185,11 @@ void LibraryPreviewStream::worker(std::stop_token stop){
                 };
                 Frame frame{request.generation,interp(0),0.f};
                 frame.right=wav.channels==1?frame.left:interp(1);
+                if(pcm){
+                    const auto fade=std::max<std::uint64_t>(1,request.output_rate/500);
+                    const auto gain=static_cast<float>(std::min({fade,out,total-1-out}))/static_cast<float>(fade);
+                    frame.left*=gain;frame.right*=gain;
+                }
                 ring_[static_cast<std::size_t>(write%ringSize)]=frame;
                 write_.store(write+1,std::memory_order_release);
                 ++out;

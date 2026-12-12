@@ -430,6 +430,37 @@ void audition_mixes_single_device(){
     engine.process(nullptr,output.data(),128);
     check(std::all_of(output.begin(),output.end(),[](float value){return value==0.f;}),
           "Library stop must silence preview immediately");
+    // The disk path contains positive samples. The audible editor window
+    // must use the negative replacement, including after a stale request.
+    auto file=std::make_shared<mrs::audio::WavFile>(mrs::audio::inspect_wav(wave));
+    auto patch=std::make_shared<mrs::audio::PcmRegion>();
+    patch->first=512;patch->samples.assign(384,-.5f);
+    file->replacements.push_back(patch);
+    auto pcm=std::make_shared<mrs::audio::AudioData>();
+    pcm->channels=1;pcm->sample_rate=48000;pcm->file=file;
+    const auto prepare=[pcm](std::stop_token){return pcm;};
+    const auto stale=engine.play_editor_preview({0,48000,prepare});
+    const auto current=engine.play_editor_preview({512,896,prepare});
+    engine.stop_editor_preview(stale);
+    check(current&&engine.editor_preview_active(current),"A stale editor stopped a newer request");
+    int audible=0;
+    for(int attempt=0;attempt<200&&engine.editor_preview_active(current);++attempt){
+        engine.process(nullptr,output.data(),128);
+        for(std::size_t i=0;i<output.size();i+=2){
+            check(output[i]<=0.f&&output[i]==output[i+1],"Editor leaked dry audio or read past its range");
+            if(output[i]<0.f)++audible;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    check(audible==382&&!engine.editor_preview_active(current)&&engine.state().sample==0,
+          "Editor must play only the bounded region with faded endpoints and leave transport still");
+    const auto interrupted=engine.play_editor_preview({0,48000,prepare});
+    check(engine.enqueue({mrs::audio::ControlKind::play}),"Queue playback during editor audition");
+    engine.process(nullptr,output.data(),128);
+    check(!engine.editor_preview_active(interrupted)&&!engine.play_editor_preview({0,48000,prepare}),
+          "Project playback must take priority over editor audition");
+    check(engine.enqueue({mrs::audio::ControlKind::stop}),"Queue stop after editor audition");
+    engine.process(nullptr,output.data(),128);
     engine.play_library_preview(wave,.5);
     bool seekSound=false;
     for(int attempt=0;attempt<200&&!seekSound;++attempt){
@@ -478,6 +509,20 @@ void audition_device_modes(){
         renderer.process(nullptr,output.data(),128);
         check(std::all_of(output.begin(),output.end(),[](float value){return value==0.f;}),
               "Stop must silence audition without waiting for Process Buffer packets");
+        auto memory=std::make_shared<mrs::audio::AudioData>();
+        memory->channels=1;memory->sample_rate=44100;memory->samples.assign(44100,.25f);
+        const auto token=engine->play_editor_preview({0,44100,[memory](std::stop_token){return memory;}});
+        bool heard=false;
+        for(int i=0;i<200&&!heard;++i){
+            renderer.process(nullptr,output.data(),128);
+            heard=output[4*100+2]>.01f;
+            if(!heard)std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        check(heard&&output[400]==0.f,"In-memory editor preview did not use the routed master");
+        check(engine->enqueue({mrs::audio::ControlKind::stop}),"Queue editor preview stop");
+        renderer.process(nullptr,output.data(),128);
+        check(!engine->editor_preview_active(token)&&std::all_of(output.begin(),output.end(),[](float v){return v==0.f;}),
+              "Editor preview survived transport stop");
         renderer.stop();
         engine->play_library_preview(wave);
         engine->prepare({48000,0,4,128},graph);

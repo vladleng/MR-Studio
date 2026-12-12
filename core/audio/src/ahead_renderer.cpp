@@ -1,4 +1,5 @@
 #include <mrs/ahead_renderer.hpp>
+#include <mrs/library_preview.hpp>
 #include <mrs/mixed_renderer.hpp>
 #include <algorithm>
 #include <chrono>
@@ -162,6 +163,8 @@ void AheadRenderer::process(const float* input,float* output,std::uint32_t frame
     else {if(copied<frames)++engine_->ahead_underruns_;if(copied){consumer_head_=result;publish_head();engine_->publish_delivered(result.head,meters);}}
     // Audition belongs to the hardware consumer, including during stopped
     // project transport/packet underflow. Never enqueue it in the process buffer.
+    if(consumer_head_.head.playback==PlaybackState::playing||consumer_head_.head.count_remaining)
+        if(auto* preview=engine_->library_preview_ptr_.load(std::memory_order_acquire))preview->cancel_editor();
     if(!engine_->processing_fault_.load(std::memory_order_relaxed))
         engine_->mix_library_preview(output,frames,nullptr,consumer_head_.mix.master);
     const auto write=write_.load(std::memory_order_acquire),read=read_.load(std::memory_order_relaxed);

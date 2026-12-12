@@ -1901,25 +1901,31 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
             }
             drawAxes(g);
         }
-        void mouseMove(const juce::MouseEvent& e) override {panel.rememberZoomPointer(e.position.x);}
+        void mouseMove(const juce::MouseEvent& e) override {
+            panel.rememberZoomPointer(e.position.x);panel.hoverNote(e.position);
+        }
+        void mouseExit(const juce::MouseEvent& e) override {
+            if(!panel.listen.getBounds().contains(e.getPosition()))panel.hideSpeaker();
+        }
         void mouseDown(const juce::MouseEvent& e) override {
             if(!e.mods.isLeftButtonDown())return;
             panel.rememberZoomPointer(e.position.x);
             const auto view=panel.viewport.getViewArea();
             panel.seekingRuler=e.x>=view.getX()+railWidth&&e.x<view.getRight()&&
                 e.y>=view.getY()&&e.y<view.getY()+rulerHeight;
+            panel.stopAudition();panel.hideSpeaker();
             if(panel.seekingRuler){panel.seekRuler(e.position.x);return;}
             panel.beginGesture(e.position,e.mods.isCtrlDown()||e.mods.isCommandDown());
         }
         void mouseDrag(const juce::MouseEvent& e) override {
             if(panel.seekingRuler){
-                if(e.mods.isLeftButtonDown())panel.seekRuler(e.position.x);
+                if(e.mods.isLeftButtonDown())panel.seekRuler(e.position.x,true);
                 return;
             }
             panel.dragGesture(e.position,e.mods.isShiftDown());
         }
         void mouseUp(const juce::MouseEvent&) override {
-            if(panel.seekingRuler){panel.seekingRuler=false;return;}
+            if(panel.seekingRuler){panel.seekingRuler=false;panel.stopAudition();return;}
             panel.endGesture();
         }
         void mouseWheelMove(const juce::MouseEvent& e,const juce::MouseWheelDetails& wheel) override {
@@ -2005,6 +2011,24 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         std::size_t index{};
         bool operator==(const NoteKey&) const=default;
     };
+    struct Speaker final:kit::MRButton {
+        Speaker():kit::MRButton(""){setTitle("Context Audition");setTooltip("Listen with neighbouring notes | Click again to stop");}
+        void paintButton(juce::Graphics& g,bool hover,bool down) override {
+            kit::MRButton::paintButton(g,hover,down);
+            g.setColour(getToggleState()?juce::Colour(accent):juce::Colours::white);
+            if(getToggleState()){g.fillRect(6,6,8,8);return;}
+            juce::Path icon;
+            icon.startNewSubPath(4,8);icon.lineTo(7,8);icon.lineTo(11,5);icon.lineTo(11,15);
+            icon.lineTo(7,12);icon.lineTo(4,12);icon.closeSubPath();g.fillPath(icon);
+            juce::Path wave;wave.startNewSubPath(13,6);wave.quadraticTo(18,10,13,14);
+            g.strokePath(wave,juce::PathStrokeType(1.5f));
+        }
+    } listen;
+    std::optional<NoteKey> hovered,playingNote,dragNote;
+    std::uint64_t audition{},auditionRevision{};
+    bool liveAudition{},scrubbing{true};
+    std::optional<double> lastDragPreview;
+    double lastScrubMs{-100.};
     std::vector<NoteKey> selection,marqueeBase;
     std::vector<mrs::Id> enabledTracks;
     std::vector<mrs::pitch::NoteSelection> gestureGroups;
@@ -2142,12 +2166,14 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         return std::find(selection.begin(),selection.end(),NoteKey{clipId,index})!=selection.end();
     }
     void cancelGesture(){
+        if(dragging)stopAudition();
+        dragNote.reset();lastDragPreview.reset();
         if(marquee)selection=marqueeBase;
         marquee=false;dragging=false;dragDelta=0;marqueeBase.clear();
         gestureGroups.clear();gestureSession.reset();gestureAllowed.clear();
     }
     void clearSelection(){
-        cancelGesture();selection.clear();
+        stopAudition();hideSpeaker();cancelGesture();selection.clear();
     }
     template<class F> void visitEditable(F&& visit) const {
         if(clip.pitch&&analysis)visit(clip,analysis);
@@ -2338,6 +2364,8 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         };
         add(menu,"Clip only",[](auto& panel){panel.setTrackView(false);},true,!trackView);
         add(menu,"Entire track",[](auto& panel){panel.setTrackView(true);},true,trackView);
+        add(menu,"Live Audition",[](auto& panel){panel.liveAudition=!panel.liveAudition;},true,liveAudition);
+        add(menu,"Scrubbing",[](auto& panel){panel.scrubbing=!panel.scrubbing;},true,scrubbing);
         add(menu,"Show parameters",[](auto& panel){panel.toggleParameters();},true,parametersVisible);
         add(menu,"Show overview",[](auto& panel){
             panel.overviewVisible=!panel.overviewVisible;panel.overview.setVisible(panel.overviewVisible);panel.resized();
@@ -2514,7 +2542,72 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         }
         commitGroups(owner.app.pitch_session(),editableIds(),selectedGroups(),delta);
     }
-    void seekRuler(float x){
+    void hideSpeaker(){hovered.reset();listen.setVisible(false);}
+    void stopAudition(){
+        if(audition)owner.app.engine()->stop_editor_preview(audition);
+        audition=0;playingNote.reset();listen.setToggleState(false,juce::dontSendNotification);
+    }
+    void hoverNote(juce::Point<float> point){
+        const auto view=viewport.getViewArea();
+        if(dragging||marquee||point.x<view.getX()+railWidth||point.y<view.getY()+rulerHeight){
+            hideSpeaker();return;
+        }
+        std::optional<NoteKey> hit;
+        juce::Rectangle<float> box;
+        visitNoteBounds([&](const NoteKey& key,const auto& bounds){
+            if(bounds.contains(point)&&(!hit||std::abs(bounds.getCentreY()-point.y)<std::abs(box.getCentreY()-point.y))){
+                hit=key;box=bounds;
+            }
+        });
+        if(!hit){hideSpeaker();return;}
+        hovered=hit;
+        const auto x=std::clamp(juce::roundToInt(box.getX()),view.getX()+railWidth,
+                                std::max(view.getX()+railWidth,view.getRight()-20));
+        const auto y=juce::roundToInt(box.getY());
+        listen.setBounds(x,y-20>=view.getY()+rulerHeight?y-20:juce::roundToInt(box.getBottom()),20,20);
+        listen.setToggleState(playingNote==hit,juce::dontSendNotification);
+        listen.setVisible(true);
+    }
+    static std::pair<mrs::Sample,mrs::Sample> noteWindow(const mrs::Clip& c,const mrs::pitch::Analysis& a,
+                                                         std::size_t index,bool context){
+        const auto left=context&&index?index-1:index;
+        const auto right=context&&index+1<a.notes.size()?index+1:index;
+        return {std::max(c.source_offset,a.notes.at(left).begin),
+                std::min(c.source_offset+c.length,a.notes.at(right).end)};
+    }
+    void previewNote(NoteKey key,std::optional<double> shift={}){
+        const bool repeat=!shift&&playingNote==key&&owner.app.engine()->editor_preview_active(audition);
+        stopAudition();
+        if(repeat)return;
+        if(projectionRevision!=owner.app.services().projects->state().revision)return;
+        visitEditable([&](const auto& c,const auto& a){
+            if(c.id!=key.clip||key.index>=a->notes.size())return;
+            const auto [first,end]=noteWindow(c,*a,key.index,!shift);
+            std::optional<std::pair<std::size_t,double>> change;
+            if(shift)change=std::pair{key.index,*shift};
+            // Do not refresh the whole Desktop from inside visitEditable.
+            try{audition=owner.app.audition_pitch(projectionSession,c,first,end,change);}
+            catch(const std::exception& e){statusLabel.setText(juce::String::fromUTF8(e.what()),juce::dontSendNotification);return;}
+            if(audition){
+                auditionRevision=projectionRevision;
+                if(!shift){playingNote=key;listen.setToggleState(true,juce::dontSendNotification);}
+            }else if(!shift)statusLabel.setText("Audition unavailable | Stop playback and check audio / pitch readiness",juce::dontSendNotification);
+        });
+    }
+    void scrub(mrs::Sample position){
+        if(!scrubbing||owner.app.engine()->state().playback==mrs::PlaybackState::playing)return;
+        const auto now=juce::Time::getMillisecondCounterHiRes();
+        if(now-lastScrubMs<40.&&audition)return;
+        lastScrubMs=now;stopAudition();
+        const auto length=static_cast<mrs::Sample>(owner.project()->sample_rate)*80/1000;
+        visitEditable([&](const auto& c,const auto&){
+            if(audition||c.track!=clip.track||position<c.start||position>=c.start+c.length)return;
+            const auto first=c.source_offset+(position-c.start);
+            audition=owner.app.audition_pitch(projectionSession,c,first,std::min(first+length,c.source_offset+c.length));
+            auditionRevision=projectionRevision;
+        });
+    }
+    void seekRuler(float x,bool draggingRuler=false){
         const auto project=owner.project();
         const auto view=viewport.getViewArea();
         if(!project||clip.length<=0||view.getWidth()<=railWidth)return;
@@ -2526,7 +2619,11 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         const auto raw=first+static_cast<mrs::Tick>(std::llround(
             static_cast<double>(visibleX-railWidth)/beatWidth*static_cast<double>(mrs::ppq)));
         const auto tick=std::clamp(raw,first,std::max(first,last-1));
-        owner.run([&]{owner.app.seek(timeline.to_samples(tick));});
+        owner.run([&]{
+            const auto position=timeline.to_samples(tick);
+            owner.app.seek(position);
+            if(draggingRuler)scrub(position);
+        });
         canvas.refreshPlayhead();
     }
     // Shared project-space note bounds for hit testing and marquee selection.
@@ -2585,7 +2682,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
             if(!isSelected(hit->clip,hit->index))selection={*hit};
             gestureGroups=selectedGroups();gestureAllowed=editableIds();
             gestureSession=owner.app.pitch_session();
-            dragging=!gestureGroups.empty();dragStartY=point.y;
+            dragNote=hit;dragging=!gestureGroups.empty();dragStartY=point.y;
         }else{
             marquee=true;marqueeToggle=toggle;
             marqueeBase=selection;marqueeStart=marqueeEnd=point;
@@ -2623,6 +2720,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
     void endGesture(){
         if(marquee){marquee=false;marqueeBase.clear();updateSelectedControls();canvas.repaint();return;}
         if(!dragging)return;
+        stopAudition();dragNote.reset();lastDragPreview.reset();
         dragging=false;
         const auto delta=dragDelta;dragDelta=0;
         auto groups=std::move(gestureGroups);auto allowed=std::move(gestureAllowed);
@@ -2963,7 +3061,9 @@ public:
         setLookAndFeel(&owner.theme);setName("MR Pitch");setComponentID("mr-pitch-editor");setWantsKeyboardFocus(true);
         getProperties().set("mrs-pitch-editor",true);
         viewport.setComponentID("mr-pitch-viewport");addAndMakeVisible(viewport);viewport.setViewedComponent(&canvas,false);viewport.setScrollBarsShown(true,true);
-        viewport.changed=[this]{canvas.repaint();canvas.refreshPlayhead();overview.repaint();rememberView();};
+        canvas.addChildComponent(listen);listen.setComponentID("mr-pitch-context-audition");
+        listen.onClick=[this]{if(hovered)previewNote(*hovered);};
+        viewport.changed=[this]{hideSpeaker();canvas.repaint();canvas.refreshPlayhead();overview.repaint();rememberView();};
         addAndMakeVisible(overview);
         addAndMakeVisible(autoFit);autoFit.setComponentID("mr-pitch-auto-fit");
         autoFit.setTooltip("Fit displayed vocal and MIDI notes to the editor");
@@ -3019,7 +3119,7 @@ public:
         viewInitialized=true;restoringViewport=false;layoutCanvas();startTimerHz(10);
     }
     ~PitchClipPanel() override {
-        rememberView();
+        stopAudition();rememberView();
         owner.saveSettings();
         if(extraLookup){extraLookup->stop.request_stop();if(extraLookup->result.valid())extraLookup->result.wait();}
         if(analysisLookup)analysisLookup->stop.request_stop();
@@ -3029,9 +3129,10 @@ public:
         viewport.changed={};viewport.setViewedComponent(nullptr,false);setLookAndFeel(nullptr);
     }
     void visibilityChanged() override {
-        if(!isVisible()&&viewInitialized){rememberView();owner.saveSettings();}
+        if(!isVisible()&&viewInitialized){cancelGesture();stopAudition();hideSpeaker();rememberView();owner.saveSettings();}
     }
     bool keyPressed(const juce::KeyPress& key) override {
+        if(key==juce::KeyPress::escapeKey&&audition&&!dragging){stopAudition();return true;}
         if(key==juce::KeyPress::escapeKey&&(dragging||marquee||!selection.empty())){if(dragging||marquee)cancelGesture();else clearSelection();updateSelectedControls();canvas.repaint();return true;}
         return owner.workspaceShortcut(key);
     }
@@ -3081,7 +3182,14 @@ public:
     void paint(juce::Graphics& g) override {g.fillAll(juce::Colour(background));}
 private:
     void timerCallback() override {
-        if(viewProjectKey!=keyFor(owner.project()->id))return;
+        if(viewProjectKey!=keyFor(owner.project()->id)){stopAudition();return;}
+        if(audition&&(!owner.app.engine()->editor_preview_active(audition)||
+           auditionRevision!=owner.app.services().projects->state().revision||
+           projectionSession!=owner.app.pitch_session())){
+            if(owner.app.library_preview_state().failed)
+                statusLabel.setText("Audition failed | Check source audio",juce::dontSendNotification);
+            stopAudition();
+        }
         reloadClip();
         const auto state=owner.app.stretch_status();
         const bool pitchBusy=state.busy&&(state.message.find("Pitch")!=std::string::npos||state.message.find("pitch")!=std::string::npos);
@@ -3098,6 +3206,14 @@ private:
         }
         pollAnalysisLookups();
         updateProjection(state);
+        // Coalesce mouse motion at the editor timer rate. Only the grabbed
+        // note is auditioned, even for an atomic multi-clip drag.
+        if(liveAudition&&dragging&&dragNote&&gestureSession==projectionSession&&
+           (!lastDragPreview||*lastDragPreview!=dragDelta)){
+            if(std::abs(dragDelta)>1.e-6)previewNote(*dragNote,dragDelta);
+            else stopAudition();
+            lastDragPreview=dragDelta;
+        }
         if(clip.pitch)refreshAnalysis(state);
         else if(clip.stretch)statusLabel.setText("Reset native Time Stretch before enabling MR Pitch",juce::dontSendNotification);
         else if(pitchBusy)statusLabel.setText(juce::String::fromUTF8(state.message.c_str()),juce::dontSendNotification);
@@ -3268,6 +3384,17 @@ void pitchEditorSmoke(){
     check(bounds.size()==2&&editor.editable(neighbor)&&!editor.editable(reference),
         "MR Pitch explicit edit tracks exclude pinned references");
     const auto a=bounds[0].second.getCentre(),b=bounds[1].second.getCentre();
+    editor.hoverNote(a);
+    check(editor.listen.isVisible()&&editor.hovered==bounds[0].first,"MR Pitch speaker follows editable note");
+    editor.hideSpeaker();
+    {
+        auto trimmed=editor.clip;trimmed.source_offset=20;trimmed.length=55;
+        mrs::pitch::Analysis notes;notes.notes={{0,25,60.},{30,50,62.},{60,80,64.},{85,100,65.}};
+        check(editor.noteWindow(trimmed,notes,1,true)==std::pair<mrs::Sample,mrs::Sample>{20,75}&&
+              editor.noteWindow(trimmed,notes,1,false)==std::pair<mrs::Sample,mrs::Sample>{30,50}&&
+              editor.noteWindow(trimmed,notes,0,true)==std::pair<mrs::Sample,mrs::Sample>{20,50},
+              "MR Pitch context respects trim, immediate neighbours and isolated drag");
+    }
     editor.beginGesture(a);editor.endGesture();
     check(editor.selection.size()==1,"MR Pitch click selects one note");
     editor.beginGesture(b,true);

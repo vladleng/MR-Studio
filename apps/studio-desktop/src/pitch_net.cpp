@@ -552,7 +552,8 @@ Regions render_pitch_regions(const audio::AudioData& source,
                              const PreviousPitchRender& previous,
                              std::shared_ptr<const std::vector<std::uint8_t>>& labels,
                              PitchRenderStats* stats,std::stop_token stop,
-                             std::function<void(float)> progress) {
+                             std::function<void(float)> progress,
+                             Sample windowStart=0,Sample windowEnd=std::numeric_limits<Sample>::max()) {
     const auto grid=make_pitch_grid(source,analysis,instance);
     const auto regions=render_regions(instance,grid);
     const auto frames=source.frames();
@@ -582,7 +583,7 @@ Regions render_pitch_regions(const audio::AudioData& source,
         const auto begin=static_cast<Sample>(region.context.start)*grid.hop;
         const auto end=std::min(frames,static_cast<Sample>(region.context.end)*grid.hop);
         const auto count=end-begin;
-        if(count<=0)continue;
+        if(count<=0||end<=windowStart||begin>=windowEnd)continue;
         if(reuse[i]&&previous.cache->data->file){
             const auto& old=previous.cache->data->file->replacements;
             const auto found=std::find_if(old.begin(),old.end(),[&](const auto& block){
@@ -830,6 +831,26 @@ pitch::Analysis PitchNetProcessor::analyze(
         throw std::runtime_error("PitchNet source changed during analysis");
     if (progress) progress(1.0f);
     return result;
+}
+
+std::shared_ptr<const audio::AudioData> PitchNetProcessor::preview_note(
+    audio::AudioData source,const PitchInstance& instance,const pitch::Analysis& analysis,
+    Sample first,Sample end,std::stop_token stop) {
+    validate_source(source);
+    if(!source.file||first<0||first>=end||end>source.frames()||
+       instance.analysis!=analysis.key||analysis.key.recipe!=analysis_recipe())
+        throw std::invalid_argument("Invalid pitch audition source");
+    const auto fingerprint=audio::fingerprint_stretch_source(source,stop);
+    validate_key(source,instance.analysis,fingerprint);
+    const auto previous=impl_->previous(instance.analysis,source.channels);
+    auto labels=previous.labels;
+    auto file=std::make_shared<audio::WavFile>(*source.file);
+    file->replacements=render_pitch_regions(source,instance,analysis,previous,labels,nullptr,stop,{},first,end);
+    const auto after=audio::fingerprint_stretch_source(source,stop);
+    if(after.digest!=fingerprint.digest||after.time!=fingerprint.time||after.bytes!=fingerprint.bytes)
+        throw std::runtime_error("Pitch preview source changed");
+    source.file=std::move(file);
+    return std::make_shared<const audio::AudioData>(std::move(source));
 }
 
 std::shared_ptr<const audio::StretchCache> PitchNetProcessor::prepare_cache(
