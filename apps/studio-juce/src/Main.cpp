@@ -39,9 +39,28 @@ public:
                 juce::Logger::writeToLog("MR Design Lab layout rejected; legacy Track Header retained: "+error);
             else setName("MR Studio / Track Header JSON v1 preview");
         }
-        if(desktop&&!fixture&&!desktop->view.windowState.isEmpty())restoreWindowStateFromString(desktop->view.windowState);
-        setVisible(true);
+        const auto state=desktop&&!fixture?desktop->view.windowState:juce::String{};
+        // On Windows restoreWindowStateFromString("fs ...") calls ShowWindow itself.
+        // Keep the native peer hidden from the compositor until its first layout is painted.
+        const auto hwnd=static_cast<HWND>(getPeer()->getNativeHandle());
+        auto library=state.startsWithIgnoreCase("fs ")?LoadLibraryW(L"dwmapi.dll"):nullptr;
+        using Attribute=HRESULT(WINAPI *)(HWND,DWORD,LPCVOID,DWORD);
+        const auto set=library?std::bit_cast<Attribute>(GetProcAddress(library,"DwmSetWindowAttribute")):nullptr;
+        const BOOL enable=TRUE,disable=FALSE;
+        constexpr DWORD cloak=13,transitionsForcedDisabled=3;
+        if(set){
+            set(hwnd,transitionsForcedDisabled,&enable,sizeof(enable));
+            set(hwnd,cloak,&enable,sizeof(enable));
+        }
         ui::applyGraphiteWindowCaption(*this);
+        if(state.isNotEmpty())restoreWindowStateFromString(state);
+        setVisible(true);
+        if(set){
+            UpdateWindow(hwnd);
+            set(hwnd,cloak,&disable,sizeof(disable));
+            set(hwnd,transitionsForcedDisabled,&disable,sizeof(disable));
+        }
+        if(library)FreeLibrary(library);
         if(fixture&&desktop&&kitPilot)ui::setupReverbKitPreview(*desktop);
     }
     ~Window() override {auto* desktop=dynamic_cast<ui::Desktop*>(getContentComponent());if(desktop){desktop->view.windowState=getWindowStateAsString();try{desktop->saveSettings();}catch(...){} }}

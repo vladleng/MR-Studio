@@ -43,6 +43,11 @@ class EditorWindow final : public juce::DocumentWindow {
 public:
     EditorWindow(juce::String,juce::Component*,bool show=true);
     void closeButtonPressed() override;
+    std::function<void(juce::Point<int>)> onPosition;
+    void moved() override {
+        juce::DocumentWindow::moved();
+        if(onPosition&&isVisible()&&!isMinimised())onPosition(getPosition());
+    }
     void fitNativeEditor(int width,int height,int minimumContentWidth=1,int toolbarHeight=0);
     void setOwner(juce::Component&);
     std::function<void()> onClose;

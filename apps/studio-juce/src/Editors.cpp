@@ -683,23 +683,82 @@ void Desktop::refreshInsertEditors(){
         retirePluginWindow(*window);window->setVisible(false);if(static_cast<bool>(window->getProperties()["mrs-native-editor"]))window->removeFromDesktop();
     }
 }
+namespace {
+void placeInstrumentEditor(EditorWindow& window,Desktop& owner,const juce::String& id){
+    // PluginPanel::attach supplies the actual editor size. Never resize the vendor UI here.
+    const auto& displays=juce::Desktop::getInstance().getDisplays();
+    const auto saved=owner.view.nativeEditor(id).instrumentPosition;
+    const auto* display=displays.getDisplayForRect(owner.getScreenBounds());
+    bool restore=false;
+    if(saved){
+        const auto* previous=displays.getDisplayForPoint(saved->toFloat());
+        if(previous&&previous->userBounds.contains(saved->toFloat())){
+            display=previous;
+            restore=true;
+        }
+    }
+    if(display){
+        auto area=display->userBounds.toNearestInt();
+        if(auto* peer=window.getPeer())
+            if(const auto frame=peer->getFrameSizeIfPresent())frame->subtractFrom(area);
+        auto pos=area.getCentre()-window.getLocalBounds().getCentre();
+        if(restore)pos=*saved;
+        window.setTopLeftPosition(
+            juce::jlimit(area.getX(),juce::jmax(area.getX(),area.getRight()-window.getWidth()),pos.x),
+            juce::jlimit(area.getY(),juce::jmax(area.getY(),area.getBottom()-window.getHeight()),pos.y));
+    }
+    window.onPosition=[&owner,id](juce::Point<int> pos){owner.view.nativeEditor(id).instrumentPosition=pos;};
+}
+}
 void Desktop::openInsert(std::optional<mrs::Id> target,mrs::Id slot){run([&]{auto effects=chain(target);auto found=std::find_if(effects.begin(),effects.end(),[&](const auto& n){return n.id==slot;});if(found==effects.end())return;
     const auto key=label((target?target->value:"master")+":"+slot.value);for(auto& w:windows)if(w->isVisible()&&w->getProperties()["mrs-slot"].toString()==key){w->toFront(true);return;}
+    const auto model=project();
+    const bool instrument=!standaloneLive&&target&&found==effects.begin()&&
+        std::any_of(model->tracks.begin(),model->tracks.end(),[&](const auto& t){return t.id==*target&&t.kind==mrs::TrackKind::instrument;});
     closeUnpinnedEditors();editorGeneration=app.insert_generation();if(found->kind==mrs::InsertKind::vst3){auto* content=new PluginPanel(*this,target,slot);auto window=std::make_unique<EditorWindow>(label(found->plugin_name),content,false);window->setLookAndFeel(&theme);
         bool attached=false;try{attached=content->attach(*window);}catch(...){app.close_plugin_editor(target,slot);content->retire();throw;}
-        if(attached){window->setOwner(*this);window->setVisible(true);window->getProperties().set("mrs-slot",key);window->getProperties().set("mrs-native-editor",true);window->onClose=[this,content,target,slot]{app.close_plugin_editor(target,slot);content->retire();};windows.push_back(std::move(window));editorGeneration=app.insert_generation();return;}}
+        if(attached){window->setOwner(*this);
+            if(instrument)placeInstrumentEditor(*window,*this,label(slot.value));
+            window->setVisible(true);window->getProperties().set("mrs-slot",key);window->getProperties().set("mrs-native-editor",true);window->onClose=[this,content,target,slot]{app.close_plugin_editor(target,slot);content->retire();};windows.push_back(std::move(window));editorGeneration=app.insert_generation();return;}}
     const auto title=found->kind==mrs::InsertKind::rig?"MR Rig":found->kind==mrs::InsertKind::cab_collection?"MR Rig Models":found->kind==mrs::InsertKind::reverb?"MR Reverb":found->kind==mrs::InsertKind::channel_eq?"Channel EQ":found->kind==mrs::InsertKind::gain?"Gain":found->kind==mrs::InsertKind::highpass?"High pass":found->kind==mrs::InsertKind::lowpass?"Low pass":found->kind==mrs::InsertKind::eq?"EQ":found->kind==mrs::InsertKind::cab_ir?"Legacy Cab IR":"Plugin parameters";
     auto* content=new FxPanel(*this,target,slot);auto fx=std::make_unique<EditorWindow>(title,content,false);fx->setLookAndFeel(&theme);fx->onClose=[content]{content->retireSpace();};fx->getProperties().set("mrs-slot",key);windows.push_back(std::move(fx));editorGeneration=app.insert_generation();
     if(found->kind==mrs::InsertKind::rig){auto& window=*windows.back();window.setResizable(true,false);window.setResizeLimits(940,640,1800,1200);if(const auto* display=juce::Desktop::getInstance().getDisplays().getDisplayForRect(getScreenBounds())){const auto area=display->userArea.reduced(12);auto bounds=window.getBounds();bounds.setSize(juce::jmin(bounds.getWidth(),area.getWidth()),juce::jmin(bounds.getHeight(),area.getHeight()));window.setBounds(bounds.constrainedWithin(area));}}
     if(found->kind==mrs::InsertKind::cab_collection){auto& window=*windows.back();window.setName("MR Rig Models");window.setResizable(true,false);window.setResizeLimits(1000,500,1600,1100);}
     if(found->kind==mrs::InsertKind::reverb){auto& window=*windows.back();window.setName(reverbKitPilot?"MR Reverb / UDS Preview #207":"MR Reverb");window.setResizable(true,false);window.setResizeLimits(reverbKitPilot?900:760,reverbKitPilot?650:390,1500,1000);}
     windows.back()->setOwner(*this); // setResizable may recreate the native peer and discard its owner HWND.
+    if(instrument)placeInstrumentEditor(*windows.back(),*this,label(slot.value));
     content->attachSpace(*windows.back());windows.back()->setVisible(true);
 });}
 
 void nativeEditorSmoke(){
     const auto check=[](bool ok,const char* why){if(!ok)throw std::runtime_error(why);};
     Desktop owner(true);owner.setSize(1200,700);owner.addToDesktop(0);owner.setVisible(true);const auto track=owner.project()->tracks.front().id;
+    {
+        auto* testContent=new juce::Component();
+        testContent->setSize(760,520);
+        EditorWindow editor("Instrument placement",testContent,false);
+        editor.setContentComponentSize(850,450);
+        const auto id=label(mrs::new_id().value);
+        placeInstrumentEditor(editor,owner,id);
+        const auto* display=juce::Desktop::getInstance().getDisplays().getDisplayForRect(owner.getScreenBounds());
+        check(display!=nullptr,"instrument display");
+        auto area=display->userBounds.toNearestInt();
+        if(const auto frame=editor.getPeer()->getFrameSizeIfPresent())frame->subtractFrom(area);
+        if(area.getWidth()>910&&area.getHeight()>510){
+            check(editor.getBounds().getCentre()==area.getCentre(),"instrument centred after final size");
+            editor.setVisible(true);
+            const auto moved=editor.getPosition()+juce::Point<int>(15,12);
+            editor.setTopLeftPosition(moved);
+            editor.setVisible(false);
+            owner.view=ViewSettings::decode(owner.view.encode());
+            editor.setTopLeftPosition(0,0);
+            placeInstrumentEditor(editor,owner,id);
+            check(editor.getPosition()==moved,"instrument placement survives settings roundtrip");
+            owner.view.nativeEditor(id).instrumentPosition=juce::Point<int>{-100000,-100000};
+            placeInstrumentEditor(editor,owner,id);
+            check(editor.getBounds().getCentre()==area.getCentre(),"disconnected display fallback");
+        }
+    }
     const auto temporary=juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("mrs-native-editors-"+label(mrs::new_id().value));check(!temporary.exists()&&temporary.createDirectory().wasOk(),"native editor fixtures");struct Cleanup{juce::File folder;~Cleanup(){folder.deleteRecursively();}}cleanup{temporary};
     auto pump=[](){MSG msg{};int limit{};while(limit++<200&&PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){TranslateMessage(&msg);DispatchMessageW(&msg);}std::this_thread::sleep_for(std::chrono::milliseconds(1));};
     for(auto kind:{mrs::InsertKind::gain,mrs::InsertKind::highpass,mrs::InsertKind::lowpass,mrs::InsertKind::eq,mrs::InsertKind::channel_eq,mrs::InsertKind::cab_ir,mrs::InsertKind::reverb,mrs::InsertKind::cab_collection}){
