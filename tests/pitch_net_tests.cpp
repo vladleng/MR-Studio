@@ -686,7 +686,7 @@ void real_vocal_persistence_contract(const std::filesystem::path& wav) {
         for(int i=0;i<2000&&app.engine()->editor_preview_active(token);++i){
             app.engine()->process(nullptr,block.data(),128);
             if(std::any_of(block.begin(),block.end(),[](float v){return v!=0.f;})){
-                if(samples.empty())std::cout<<"Audition "<<(shift?"drag":"context")<<" first_signal_ms="
+                if(samples.empty())std::cout<<"Audition "<<(shift?(shift->second==0.?"press":"drag"):"context")<<" first_signal_ms="
                     <<std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count()<<"\n";
                 samples.insert(samples.end(),block.begin(),block.end());
             }
@@ -697,6 +697,8 @@ void real_vocal_persistence_contract(const std::filesystem::path& wav) {
         return samples;
     };
     const auto committed=audition(std::nullopt);
+    const auto press=audition(std::pair{index,0.});
+    require(press==committed,"Live press must start from the existing corrected note");
     const auto transient=audition(std::pair{index,1.75});
     require(committed!=transient&&app.services().projects->state().revision==before.revision&&
             *session->find(clip.id)==groups.front().expected,"Drag preview changed the project or played stale PCM");

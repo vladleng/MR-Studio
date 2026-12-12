@@ -2028,6 +2028,12 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
     std::uint64_t audition{},auditionRevision{};
     bool liveAudition{},scrubbing{true};
     std::optional<double> lastDragPreview;
+    double nextDragPreviewMs{};
+    struct DragTimer final:juce::Timer {
+        PitchClipPanel& panel;
+        explicit DragTimer(PitchClipPanel& p):panel(p){}
+        void timerCallback() override {stopTimer();panel.previewDrag();}
+    } dragTimer{*this};
     double lastScrubMs{-100.};
     std::vector<NoteKey> selection,marqueeBase;
     std::vector<mrs::Id> enabledTracks;
@@ -2112,6 +2118,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         auto& state=owner.view.pitchEditor(viewProjectKey);
         state.trackView=trackView;state.beatWidth=beatWidth;state.rowHeight=rowHeight;
         state.blobHeight=blobHeight;state.overviewVisible=overviewVisible;state.parametersVisible=parametersVisible;
+        state.liveAudition=liveAudition;
         state.midiVisible=midiVisible;state.midiEntireTrack=midiEntireTrack;
         state.midiSource=midiSource?keyFor(*midiSource):juce::String{};
         state.pinnedTracks.clear();state.enabledTracks.clear();
@@ -2135,6 +2142,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         trackView=state.trackView;beatWidth=static_cast<float>(state.beatWidth);rowHeight=static_cast<float>(state.rowHeight);
         blobHeight=static_cast<float>(state.blobHeight);blobHeightField.setValue(blobHeight);
         parametersVisible=state.parametersVisible;
+        liveAudition=state.liveAudition;
         overviewVisible=state.overviewVisible;overview.setVisible(overviewVisible);
         zoomAnchorFraction=.5f;manualNavigationTick.reset();
         midiVisible=state.midiVisible;midiEntireTrack=state.midiEntireTrack;
@@ -2167,7 +2175,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
     }
     void cancelGesture(){
         if(dragging)stopAudition();
-        dragNote.reset();lastDragPreview.reset();
+        dragTimer.stopTimer();dragNote.reset();lastDragPreview.reset();nextDragPreviewMs=0;
         if(marquee)selection=marqueeBase;
         marquee=false;dragging=false;dragDelta=0;marqueeBase.clear();
         gestureGroups.clear();gestureSession.reset();gestureAllowed.clear();
@@ -2364,7 +2372,10 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         };
         add(menu,"Clip only",[](auto& panel){panel.setTrackView(false);},true,!trackView);
         add(menu,"Entire track",[](auto& panel){panel.setTrackView(true);},true,trackView);
-        add(menu,"Live Audition",[](auto& panel){panel.liveAudition=!panel.liveAudition;},true,liveAudition);
+        add(menu,"Live Audition",[](auto& panel){
+            panel.liveAudition=!panel.liveAudition;
+            if(!panel.liveAudition&&!panel.playingNote)panel.stopAudition();
+        },true,liveAudition);
         add(menu,"Scrubbing",[](auto& panel){panel.scrubbing=!panel.scrubbing;},true,scrubbing);
         add(menu,"Show parameters",[](auto& panel){panel.toggleParameters();},true,parametersVisible);
         add(menu,"Show overview",[](auto& panel){
@@ -2594,6 +2605,21 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
             }else if(!shift)statusLabel.setText("Audition unavailable | Stop playback and check audio / pitch readiness",juce::dontSendNotification);
         });
     }
+    void previewDrag(){
+        if(!liveAudition||!dragging||!dragNote||gestureSession!=projectionSession||
+           lastDragPreview==dragDelta)return;
+        // Press and first motion are synchronous requests. Coalesce only
+        // subsequent motion, keeping the final fine adjustment.
+        const auto now=juce::Time::getMillisecondCounterHiRes();
+        if(now<nextDragPreviewMs){
+            if(!dragTimer.isTimerRunning())dragTimer.startTimer(static_cast<int>(std::ceil(nextDragPreviewMs-now)));
+            return;
+        }
+        dragTimer.stopTimer();
+        if(lastDragPreview)nextDragPreviewMs=now+20.;
+        lastDragPreview=dragDelta;
+        previewNote(*dragNote,dragDelta);
+    }
     void scrub(mrs::Sample position){
         if(!scrubbing||owner.app.engine()->state().playback==mrs::PlaybackState::playing)return;
         const auto now=juce::Time::getMillisecondCounterHiRes();
@@ -2683,6 +2709,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
             gestureGroups=selectedGroups();gestureAllowed=editableIds();
             gestureSession=owner.app.pitch_session();
             dragNote=hit;dragging=!gestureGroups.empty();dragStartY=point.y;
+            previewDrag();
         }else{
             marquee=true;marqueeToggle=toggle;
             marqueeBase=selection;marqueeStart=marqueeEnd=point;
@@ -2714,13 +2741,17 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
             }
             const auto delta=fine?raw*.1:(owner.view.pitchSnapToSemitone?std::round(raw):raw);
             dragDelta=low<=high?std::clamp(delta,low,high):0.0;
+            previewDrag();
         }else return;
         canvas.repaint();updateSelectedControls();
     }
     void endGesture(){
         if(marquee){marquee=false;marqueeBase.clear();updateSelectedControls();canvas.repaint();return;}
         if(!dragging)return;
-        stopAudition();dragNote.reset();lastDragPreview.reset();
+        // A short click must remain audible past mouse-up. A committed
+        // drag, cancellation or transport change still retires the preview.
+        if(std::abs(dragDelta)>1.e-6)stopAudition();
+        dragTimer.stopTimer();dragNote.reset();lastDragPreview.reset();nextDragPreviewMs=0;
         dragging=false;
         const auto delta=dragDelta;dragDelta=0;
         auto groups=std::move(gestureGroups);auto allowed=std::move(gestureAllowed);
@@ -3119,7 +3150,7 @@ public:
         viewInitialized=true;restoringViewport=false;layoutCanvas();startTimerHz(10);
     }
     ~PitchClipPanel() override {
-        stopAudition();rememberView();
+        dragTimer.stopTimer();stopAudition();rememberView();
         owner.saveSettings();
         if(extraLookup){extraLookup->stop.request_stop();if(extraLookup->result.valid())extraLookup->result.wait();}
         if(analysisLookup)analysisLookup->stop.request_stop();
@@ -3206,14 +3237,6 @@ private:
         }
         pollAnalysisLookups();
         updateProjection(state);
-        // Coalesce mouse motion at the editor timer rate. Only the grabbed
-        // note is auditioned, even for an atomic multi-clip drag.
-        if(liveAudition&&dragging&&dragNote&&gestureSession==projectionSession&&
-           (!lastDragPreview||*lastDragPreview!=dragDelta)){
-            if(std::abs(dragDelta)>1.e-6)previewNote(*dragNote,dragDelta);
-            else stopAudition();
-            lastDragPreview=dragDelta;
-        }
         if(clip.pitch)refreshAnalysis(state);
         else if(clip.stretch)statusLabel.setText("Reset native Time Stretch before enabling MR Pitch",juce::dontSendNotification);
         else if(pitchBusy)statusLabel.setText(juce::String::fromUTF8(state.message.c_str()),juce::dontSendNotification);
@@ -3264,7 +3287,7 @@ void pitchEditorSmoke(){
         ViewSettings settings;auto& state=settings.pitchEditor("project-test");
         state.trackView=true;state.midiVisible=true;state.midiEntireTrack=true;state.midiSource="midi-track";
         state.pinnedTracks.add("reference");state.enabledTracks.add("edit-track");state.beatWidth=96;state.rowHeight=24;
-        state.blobHeight=155;state.overviewVisible=false;state.parametersVisible=false;
+        state.blobHeight=155;state.overviewVisible=false;state.parametersVisible=false;state.liveAudition=true;
         auto& saved=state.clip("clip-test");saved.editorMode=1;saved.viewportValid=true;saved.pitchCentre=67.5;saved.xOffset=24;
         const auto restored=ViewSettings::decode(settings.encode());
         check(restored.pitchEditorViews.at("project-test")==state,"MR Pitch project-scoped view preferences roundtrip");
@@ -3395,6 +3418,13 @@ void pitchEditorSmoke(){
               editor.noteWindow(trimmed,notes,0,true)==std::pair<mrs::Sample,mrs::Sample>{20,50},
               "MR Pitch context respects trim, immediate neighbours and isolated drag");
     }
+    editor.liveAudition=true;
+    editor.beginGesture(a);
+    const bool liveOnPress=editor.lastDragPreview==0.;
+    editor.dragGesture({a.x,a.y-editor.rowHeight},false);
+    const bool liveOnMove=editor.lastDragPreview==1.;
+    editor.cancelGesture();
+    editor.liveAudition=false;
     editor.beginGesture(a);editor.endGesture();
     check(editor.selection.size()==1,"MR Pitch click selects one note");
     editor.beginGesture(b,true);
@@ -3490,11 +3520,14 @@ void pitchEditorSmoke(){
     editor.analysis.reset();editor.clip=*clip;editor.trackView=true;
     editor.pitchMin=36;editor.pitchMax=84;editor.beatWidth=96.f;editor.rowHeight=24.f;editor.blobHeight=135.f;
     editor.projectionDirty=true;editor.updateProjection(d.app.stretch_status());editor.layoutCanvas();
-    editor.toggleParameters();
+    editor.toggleParameters();editor.liveAudition=true;
     viewport->setViewPosition(0,200);editor.rememberView();
     const auto savedCentre=editor.viewportPitchCentre();
     {
         PitchClipPanel reopened(d,clip->id);reopened.setSize(720,420);
+        if(!reopened.liveAudition||!liveOnPress||!liveOnMove)
+            throw std::runtime_error(std::string("Live Audition reopen/press/move: ")+
+                (reopened.liveAudition?"PASS":"FAIL")+"/"+(liveOnPress?"PASS":"FAIL")+"/"+(liveOnMove?"PASS":"FAIL"));
         check(!reopened.parametersVisible&&!reopened.pitchCent.isVisible(),"MR Pitch restores hidden parameters");
         check(reopened.trackView&&reopened.beatWidth==96.f&&reopened.rowHeight==24.f&&reopened.blobHeight==135.f,
             "MR Pitch recreated editor restores project display mode and zoom");

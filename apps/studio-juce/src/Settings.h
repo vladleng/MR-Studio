@@ -63,6 +63,7 @@ struct ViewSettings {
         double beatWidth{72.0},rowHeight{20.0},blobHeight{100.0};
         bool overviewVisible{true};
         bool parametersVisible{true};
+        bool liveAudition{};
         juce::String midiSource;
         juce::StringArray pinnedTracks,enabledTracks;
         std::map<juce::String,PitchClipView> clips;
@@ -131,6 +132,7 @@ struct ViewSettings {
             entry->setProperty("beatWidth",state.beatWidth);entry->setProperty("rowHeight",state.rowHeight);
             entry->setProperty("blobHeight",state.blobHeight);entry->setProperty("overviewVisible",state.overviewVisible);
             entry->setProperty("parametersVisible",state.parametersVisible);
+            entry->setProperty("liveAudition",state.liveAudition);
             juce::Array<juce::var> refs,edits,clips;
             for(const auto& track:state.pinnedTracks)refs.add(track);
             for(const auto& track:state.enabledTracks)edits.add(track);
@@ -227,6 +229,7 @@ struct ViewSettings {
             };
             state.beatWidth=number("beatWidth",.01,240.0,72.0);state.rowHeight=number("rowHeight",1.0,36.0,20.0);
             state.blobHeight=number("blobHeight",25.0,200.0,100.0);
+            if(entry["liveAudition"].isBool())state.liveAudition=static_cast<bool>(entry["liveAudition"]);
             if(entry["parametersVisible"].isBool())state.parametersVisible=static_cast<bool>(entry["parametersVisible"]);
             if(entry["overviewVisible"].isBool())state.overviewVisible=static_cast<bool>(entry["overviewVisible"]);
             const auto readTracks=[&](const char* key,juce::StringArray& list){

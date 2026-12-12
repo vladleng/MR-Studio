@@ -25,7 +25,8 @@ void LibraryPreviewStream::play(std::filesystem::path path,std::uint32_t rate,do
     submit({0,std::move(path),rate,fraction});
 }
 std::uint64_t LibraryPreviewStream::play(PreviewRange range,std::uint32_t rate){
-    if(!range.prepare||range.first<0||range.end<=range.first||!rate)
+    if(!range.prepare||range.first<0||range.end<=range.first||!rate||
+       !std::isfinite(range.semitones)||std::abs(range.semitones)>48.)
         throw std::invalid_argument("Invalid editor preview range");
     return submit({0,{},rate,0,std::move(range)});
 }
@@ -140,8 +141,11 @@ void LibraryPreviewStream::worker(std::stop_token stop){
             const auto& wav=disk;
             if(wav.channels<1||wav.channels>2||wav.frame_count<=0)
                 throw std::runtime_error("Audition only supports mono/stereo WAV");
+            // The transient drag changes only the worker's read position.
+            // Neither analysis nor a new project render is needed to hear it.
+            const auto speed=std::exp2(request.range.semitones/12.);
             const auto total=static_cast<std::uint64_t>(
-                std::ceil(static_cast<double>(wav.frame_count)*request.output_rate/wav.sample_rate));
+                std::ceil(static_cast<double>(wav.frame_count)*request.output_rate/wav.sample_rate/speed));
             const auto first=static_cast<std::uint64_t>(request.fraction*total);
             if(generation_.load(std::memory_order_acquire)!=request.generation)continue;
             length_.store(total,std::memory_order_release);
@@ -164,7 +168,7 @@ void LibraryPreviewStream::worker(std::stop_token stop){
                 }
                 return cache[static_cast<std::size_t>(index-cacheBegin)*wav.channels+channel];
             };
-            const auto ratio=static_cast<double>(wav.sample_rate)/request.output_rate;
+            const auto ratio=static_cast<double>(wav.sample_rate)/request.output_rate*speed;
             for(std::uint64_t out=first;out<total&&!stop.stop_requested();){
                 if(generation_.load(std::memory_order_acquire)!=request.generation||
                     active_.load(std::memory_order_acquire)!=request.generation)break;

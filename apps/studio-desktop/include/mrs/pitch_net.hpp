@@ -45,11 +45,6 @@ public:
         std::stop_token stop = {},
         std::function<void(float)> progress = {});
 
-    // Worker only. Synthesize only regions intersecting this drag, without
-    // publishing a playback cache entry or building waveform peaks.
-    std::shared_ptr<const audio::AudioData> preview_note(audio::AudioData,
-        const PitchInstance&,const pitch::Analysis&,Sample first,Sample end,std::stop_token);
-
     std::shared_ptr<const audio::StretchCache> prepare_cache(
         std::shared_ptr<const audio::AudioData> source,
         const PitchInstance& instance,

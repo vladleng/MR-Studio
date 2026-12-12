@@ -454,6 +454,19 @@ void audition_mixes_single_device(){
     }
     check(audible==382&&!engine.editor_preview_active(current)&&engine.state().sample==0,
           "Editor must play only the bounded region with faded endpoints and leave transport still");
+    for(const double shift:{12.,-12.}){
+        const auto token=engine.play_editor_preview({512,896,prepare,shift});
+        int count=0;
+        for(int i=0;i<200&&engine.editor_preview_active(token);++i){
+            engine.process(nullptr,output.data(),128);
+            for(std::size_t n=0;n<output.size();n+=2){
+                check(output[n]<=0.f,"Drag preview lost corrected PCM or crossed its range");
+                if(output[n]<0.f)++count;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        check(count==(shift>0?192:768)-2,"Drag must shift the prepared note by exactly one octave");
+    }
     const auto interrupted=engine.play_editor_preview({0,48000,prepare});
     check(engine.enqueue({mrs::audio::ControlKind::play}),"Queue playback during editor audition");
     engine.process(nullptr,output.data(),128);

@@ -181,25 +181,16 @@ std::uint64_t Application::audition_pitch(const std::shared_ptr<pitch::Session>&
     if(!ready)return 0; // Never fall back to dry audio while a correction is pending.
     audio::PreviewRange range{first,end,[ready](std::stop_token){return ready;}};
     if(shift){
-        if(clip.pitch->bypass||pitch_job_)return 0;
-        auto analysis=session->find_analysis(clip.pitch->analysis);
-        if(!analysis)return 0;
-        const auto path=pitch_source_file(clip.id);
+        if(clip.pitch->bypass)return 0;
+        const auto analysis=session->find_analysis(clip.pitch->analysis);
         const auto [index,delta]=*shift;
-        if(!pitch_processor_)pitch_processor_=std::make_shared<PitchNetProcessor>();
-        range.prepare=[clip,analysis,source,path,index,delta,first,end,processor=pitch_processor_](std::stop_token stop){
-            Project scratch;
-            scratch.clips.push_back(clip);
-            pitch::EditSelectedNotes{{{clip,analysis,{index}}},delta}.apply(scratch);
-            const auto& changed=scratch.clips.front();
-            if(!pitch_processed(changed))return source;
-            auto input=audio::open_wav(path,0);
-            if(input.channels!=source->channels||input.sample_rate!=source->sample_rate||
-               input.frames()!=source->frames())throw std::runtime_error("Pitch preview source changed");
-            // Only synthesize from the existing analysis. Keep speculative
-            // edits out of the committed renderer's regional cache.
-            return processor->preview_note(std::move(input),*changed.pitch,*analysis,first,end,stop);
-        };
+        if(!analysis||index>=analysis->notes.size())return 0;
+        const auto& note=analysis->notes[index];
+        if(first<std::max(note.begin,clip.source_offset)||end>std::min(note.end,clip.source_offset+clip.length))
+            return 0;
+        // The current correction is already present in ready. Apply only
+        // the additional drag interval until the model edit is committed.
+        range.semitones=delta;
     }
     return engine_->play_editor_preview(std::move(range));
 }
