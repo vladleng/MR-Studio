@@ -1235,7 +1235,10 @@ void j2Smoke(Desktop& d,const juce::File& fixture){
         auto* row=mixerInsert(*d.mixer[1],eq.id);const auto visibleEditors=std::count_if(d.windows.begin(),d.windows.end(),[](const auto& w){return w->isVisible();});
         check(row->getComponentAt(row->bypass.getBounds().getCentre())==&row->bypass&&row->getComponentAt(row->editor.getBounds().getCentre())==&row->editor,"mixer bypass/editor hit regions are separate");
         check(row->bypass.getParentComponent()==&row->editor&&row->editor.getBounds()==row->getLocalBounds()&&row->bypass.getRight()<17,"power lies inside shared plugin surface before text inset");
-        check(row->bypass.getWidth()==13&&row->bypass.getHeight()==13&&row->bypass.getButtonText().isEmpty()&&row->bypass.iconColour()==juce::Colour(0xff3098ee)&&row->bypass.iconColour().getPerceivedBrightness()>juce::Colour(accent).getPerceivedBrightness(),"compact transparent power icon is brighter blue when active");
+        check(row->bypass.getWidth()==13&&row->bypass.getHeight()==13&&row->bypass.getButtonText().isEmpty()&&row->bypass.iconColour()==juce::Colour(0xff3098ee)&&row->bypass.iconColour().getPerceivedBrightness()>juce::Colour(0xff006dcc).getPerceivedBrightness(),"compact transparent power icon is brighter than the original mixer blue");
+        // Slate changed the global accent, not the power glyph or its reference blue.
+        const auto surfaceColour=row->editor.findColour(juce::TextButton::buttonColourId);
+        check(row->bypass.iconColour().getPerceivedBrightness()>surfaceColour.getPerceivedBrightness(),"active power icon contrasts with insert surface");
         row->bypass.triggerClick();pump();render();
         check(d.chain(second).front().bypass&&d.app.services().projects->state().revision==revision+1&&d.app.insert_generation()==generation,"native mixer bypass single Undo without graph rebuild");
         check(mixerInsert(*d.mixer[1],eq.id)->bypass.getToggleState()&&std::count_if(d.windows.begin(),d.windows.end(),[](const auto& w){return w->isVisible();})==visibleEditors,"mixer bypass reflects model and does not open editor");
@@ -1243,7 +1246,8 @@ void j2Smoke(Desktop& d,const juce::File& fixture){
         check(mrs::deserialize(mrs::serialize(*d.project()))==*d.project(),"mixer bypass project serialization round trip");
         d.action(10);check(!d.chain(second).front().bypass&&!mixerInsert(*d.mixer[1],eq.id)->bypass.getToggleState(),"mixer bypass Undo refresh");
         d.action(11);check(d.chain(second).front().bypass&&mixerInsert(*d.mixer[1],eq.id)->bypass.getToggleState(),"mixer bypass Redo refresh");d.action(10);
-        d.app.play();render();mixerInsert(*d.mixer[1],eq.id)->bypass.triggerClick();pump();render();
+        d.app.play();render();mixerInsert(*d.mixer[1],eq.id)->onPower(true);pump();render();
+        check(!d.chain(second).front().full_bypass&&mixerInsert(*d.mixer[1],eq.id)->bypass.iconColour()==juce::Colour(ConceptSkin::amber),"Ctrl+click keeps latency and shows yellow");
         check(d.chain(second).front().bypass&&d.app.engine()->state().playback==mrs::PlaybackState::playing,"native mixer bypass during playback");d.app.stop();render();d.action(10);
         auto busFx=eq;busFx.id=mrs::new_id();auto masterFx=eq;masterFx.id=mrs::new_id();d.applyChain(bus,{busFx});d.applyChain(std::nullopt,{masterFx});
         mixerInsert(*d.mixer[2],busFx.id)->bypass.triggerClick();pump();mixerInsert(*d.master,masterFx.id)->bypass.triggerClick();pump();render();
@@ -1383,11 +1387,22 @@ void j2Smoke(Desktop& d,const juce::File& fixture){
             check(d.app.insert_generation()==bypassGeneration&&GetWindow(hostOf(pinned),GW_CHILD)==bypassChild,"bypass retains graph and exact editor child");
             check(latency>=14,"fixture track plus Master PDC active");
             mixerInsert(*d.mixer[1],plugin.id)->bypass.triggerClick();pump();render();
-            check(d.chain(second).back().bypass&&d.app.engine()->compensation().output==latency,"mixer VST3 bypass rebuilds PDC");
+            check(d.chain(second).back().full_bypass&&d.app.plugin_latency(second,plugin.id)==0,"full bypass removes only the fixture contribution");
+            check(d.app.engine()->compensation().output<=latency,"full bypass does not increase global PDC");
+            mixerInsert(*d.mixer[1],plugin.id)->onPower(true);pump();render();
+            check(d.chain(second).back().bypass&&!d.chain(second).back().full_bypass&&d.app.engine()->compensation().output==latency,"yellow VST3 bypass retains PDC");
+            for(int wait=0;wait<20&&!static_cast<bool>(button(pinned,"plugin-bypass")->getProperties()["mrDelayedBypass"]);++wait)pump();
+            check(static_cast<bool>(button(pinned,"plugin-bypass")->getProperties()["mrDelayedBypass"])&&
+                  mixerInsert(*d.mixer[1],plugin.id)->bypass.iconColour()==juce::Colour(ConceptSkin::amber),
+                  "yellow bypass synchronized across mixer and editor");
+            referencePreview(*d.mixer[1],"insert-bypass-yellow");
+            mixerInsert(*d.mixer[1],plugin.id)->bypass.triggerClick();pump();render();
+            check(d.chain(second).back().full_bypass,"yellow to grey bypass");
             check(d.windows.size()==windowsBefore&&pinned->isVisible()&&other->isVisible()&&IsWindow(GetWindow(hostOf(pinned),GW_CHILD))&&IsWindow(GetWindow(hostOf(other),GW_CHILD)),"mixer bypass reconnects existing native views without opening editor");
             mixerInsert(*d.mixer[1],plugin.id)->bypass.triggerClick();pump();render();check(!d.chain(second).back().bypass&&d.app.engine()->compensation().output==latency,"mixer VST3 enable restores PDC");
             d.app.play();render();const auto playingRevision=d.app.services().projects->state().revision;
-            mixerInsert(*d.mixer[1],plugin.id)->bypass.triggerClick();pump();render();
+            mixerInsert(*d.mixer[1],plugin.id)->onPower(true);pump();render();
+            check(!d.chain(second).back().full_bypass&&d.app.engine()->compensation().output==latency,"playing yellow bypass retains PDC");
             check(d.chain(second).back().bypass&&mixerInsert(*d.mixer[1],plugin.id)->bypass.getToggleState()&&d.app.services().projects->state().revision==playingRevision+1&&d.message.isEmpty(),"playing VST3 bypass keeps processor and PDC");
             d.message.clear();d.app.stop();render();
         }
@@ -1403,7 +1418,13 @@ void j2Smoke(Desktop& d,const juce::File& fixture){
             d.app.set_track_monitoring(second,false);d.refresh(true);render();d.action(10);render();d.action(11);render();
             d.app.set_track_armed(second,false);d.app.set_track_monitoring(second,true);render();d.app.set_track_monitoring(second,false);render();d.refresh(true);pump();
             check(d.app.insert_generation()==generation&&pinned->isVisible()&&GetWindow(hostOf(pinned),GW_CHILD)==child,"I/R and monitor history retain exact native editor and processor");
-            auto* plus=control(*d.mixer[1],"mixer-add-insert");check(plus&&plus->getY()<24&&plus->getX()>=d.mixer[1]->nameBounds().getRight(),"add insert lives to right of channel title");
+            auto* plus=control(*d.mixer[1],"mixer-add-insert");
+            auto* power=control(*d.mixer[1],"mixer-inserts-power");
+            const auto title=d.mixer[1]->nameBounds();
+            check(plus&&power&&plus->isVisible()&&power->isVisible()&&plus->getY()<24&&
+                  plus->getX()>=power->getRight()&&plus->getRight()==d.mixer[1]->getWidth()-6&&
+                  title.getY()>plus->getBottom()&&title.getRight()==plus->getRight(),
+                  "insert header has power left and add right, aligned with the channel name below");
             for(auto* c:d.mixer[1]->getChildren())if(auto* b=dynamic_cast<juce::TextButton*>(c))check(!b->getButtonText().startsWith("Inserts"),"obsolete Inserts button removed");
             const auto area=d.mixer[1]->pluginDropArea();const auto middle=juce::Point<int>(area.getCentreX(),area.getY()+20);
             check(d.mixer[1]->pluginInsertionAt(middle)==1,"drop between first and second insert");
@@ -1412,11 +1433,25 @@ void j2Smoke(Desktop& d,const juce::File& fixture){
             d.mixer[1]->itemDragEnter(insertDrop);auto image=d.mixer[1]->createComponentSnapshot(d.mixer[1]->getLocalBounds(),true,1.f,juce::SoftwareImageType{});
             check(image.getPixelAt(area.getX()+2,area.getY()+20)==juce::Colour(accent),"drop insertion line visible over child buttons");
             check(image.getPixelAt(area.getX()+2,area.getBottom()-5)==noDropImage.getPixelAt(area.getX()+2,area.getBottom()-5),"drop leaves insert area unfilled");
-            d.browser->rebuild();auto* vendorNode=d.browser->tree.getRootItem()->getSubItem(0);check(vendorNode!=nullptr,"fixture vendor in browser");vendorNode->setOpen(true);auto* pluginNode=vendorNode->getSubItem(0);check(pluginNode!=nullptr,"fixture plugin in browser");pluginNode->setSelected(true,true);
+            d.browser->rebuild();
+            // Studio with ARA enabled lists ARA 2 before the VST3 vendors.
+            const auto childNamed=[](juce::TreeViewItem* parent,const std::string& name){
+                for(int i=0;i<parent->getNumSubItems();++i){
+                    auto* child=parent->getSubItem(i);
+                    if(child->getUniqueName()==juce::String::fromUTF8(name.c_str()))return child;
+                }
+                return static_cast<juce::TreeViewItem*>(nullptr);
+            };
+            auto* vendorNode=childNamed(d.browser->tree.getRootItem(),d.catalog.front().vendor);
+            check(vendorNode!=nullptr,"fixture vendor in browser");vendorNode->setOpen(true);
+            auto* pluginNode=childNamed(vendorNode,d.catalog.front().name);
+            check(pluginNode!=nullptr,"fixture plugin in browser");pluginNode->setSelected(true,true);
             check(pluginNode->isSelected(),"VST3 browser selection state");referencePreview(*d.browser,"vst3-theme");
             juce::Image selectedNode(juce::Image::ARGB,200,24,true);{juce::Graphics selectedGraphics(selectedNode);pluginNode->paintItem(selectedGraphics,200,24);}
             auto selectedStream=juce::File::getCurrentWorkingDirectory().getChildFile("juce-browser-selected-preview.png").createOutputStream();if(selectedStream)juce::PNGImageFormat().writeImageToStream(selectedNode,*selectedStream);
-            check(selectedNode.getPixelAt(198,12)==juce::Colour(accent),"VST3 browser selected name has accent background");
+            const auto* browserTheme=dynamic_cast<const Theme*>(&d.browser->tree.getLookAndFeel());
+            const auto selectionColour=browserTheme&&browserTheme->conceptSkin()?ConceptSkin::selection:accent;
+            check(selectedNode.getPixelAt(198,12)==juce::Colour(selectionColour),"VST3 browser selected name has accent background");
             for(float irPreviewScale:{1.f,1.5f}){auto stream=juce::File::getCurrentWorkingDirectory().getChildFile("juce-mixer-drop-"+juce::String(static_cast<int>(irPreviewScale*100))+"-preview.png").createOutputStream();if(stream){stream->setPosition(0);stream->truncate();juce::PNGImageFormat().writeImageToStream(d.mixer[1]->createComponentSnapshot(d.mixer[1]->getLocalBounds(),true,irPreviewScale,juce::SoftwareImageType{}),*stream);}}
 
             d.mixer[1]->itemDragExit(insertDrop);

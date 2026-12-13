@@ -191,7 +191,7 @@ public:
         if(hostIcon.isNotEmpty()){
             const auto key=("host-"+hostIcon).toStdString();const auto at=transport.find(key);if(at==transport.end())return;
             const bool active=hostIcon=="power"?!button.getToggleState():button.getToggleState();
-            auto colour=juce::Colour(active?ConceptSkin::selection:ConceptSkin::muted);if(hover||down)colour=colour.brighter(.15f);
+            auto colour=juce::Colour(static_cast<bool>(button.getProperties()["mrDelayedBypass"])?ConceptSkin::amber:active?ConceptSkin::selection:ConceptSkin::muted);if(hover||down)colour=colour.brighter(.15f);
             at->second->replaceColour(transportColours[key],colour);transportColours[key]=colour;
             const float hostSize=hostIcon=="count_off"?8.f:smallToolbar?14.f:18.f;const auto area=button.getLocalBounds().toFloat().withSizeKeepingCentre(hostSize,hostSize);
             if(active&&button.isEnabled())ConceptSkin::glow([&](juce::Point<float> p,float alpha){at->second->drawWithin(g,area.translated(p.x,p.y),juce::RectanglePlacement::centred,alpha);});
@@ -372,6 +372,18 @@ private:
 
 // Independent buttons prevent a bypass click from reaching the editor action.
 // Toggle state is a projection of NativeInsert.bypass, never a second state owner.
+inline void syncInsertPower(juce::TextButton& button,bool bypassed,bool full) {
+    const bool delayed=bypassed&&!full;
+    button.getProperties().set("mrDelayedBypass",delayed);
+    button.setToggleState(bypassed,juce::dontSendNotification);
+    const juce::String state=delayed?"Bypassed (latency kept)":full?"Full bypass (latency removed)":"Active";
+    const auto hint=state+" | Click: "+(full?"enable":"full bypass (remove latency)")
+        +" | Ctrl+click: "+(delayed?"enable":"bypass (keep latency)")
+        +" | Pause or stop to enter or leave full bypass";
+    button.setDescription(hint);
+    button.setTooltip(hint);
+    button.repaint();
+}
 class InsertPowerButton final : public juce::TextButton {
 public:
     void mouseDown(const juce::MouseEvent& e) override {if(!e.mods.isPopupMenu())juce::TextButton::mouseDown(e);}
@@ -380,11 +392,11 @@ public:
         glyph.addCentredArc(6.f,6.f,4.5f,4.5f,0.f,.65f,juce::MathConstants<float>::twoPi-.65f,true);
         glyph.startNewSubPath(6.f,.5f);glyph.lineTo(6.f,6.f);
     }
-    juce::Colour iconColour() const {return juce::Colour(getToggleState()?0xffbdc6cf:0xff3098ee);}
+    juce::Colour iconColour() const {return juce::Colour(static_cast<bool>(getProperties()["mrDelayedBypass"])?ConceptSkin::amber:getToggleState()?0xffbdc6cf:0xff3098ee);}
     void paint(juce::Graphics& g) override {
         if(getProperties()["mrHostIcon"].toString().isNotEmpty()){juce::TextButton::paint(g);return;}
         if(const auto* theme=dynamic_cast<const Theme*>(&getLookAndFeel());theme&&theme->conceptSkin()){
-            auto colour=juce::Colour(getToggleState()?ConceptSkin::muted:ConceptSkin::selection);
+            auto colour=juce::Colour(static_cast<bool>(getProperties()["mrDelayedBypass"])?ConceptSkin::amber:getToggleState()?ConceptSkin::muted:ConceptSkin::selection);
             if(isMouseOver()||isDown())colour=colour.brighter(.15f);
             const auto transform=juce::AffineTransform::translation((getWidth()-12.f)*.5f,(getHeight()-12.f)*.5f);
             if(isEnabled()&&(!getToggleState()||isDown()||hasKeyboardFocus(true)))
@@ -419,13 +431,18 @@ public:
 
 class MixerInsert final : public juce::Component {
 public:
-    MixerInsert(const juce::String& name,bool bypassed) {
+    MixerInsert(const juce::String& name,bool bypassed,std::optional<bool> full={}) {
         bypass.setComponentID("mixer-insert-bypass");editor.setComponentID("mixer-insert-editor");
         bypass.getProperties().set("stripFont",true);editor.getProperties().set("stripFont",true);
         editor.getProperties().set("flatMixerButton",true);
         bypass.setTitle((bypassed?"Enable ":"Disable ")+name);bypass.setDescription("Plugin power: blue is active, grey is bypassed. Toggle without opening the editor");
         bypass.setToggleState(bypassed,juce::dontSendNotification);
         bypass.setTooltip(bypassed?"Bypassed — click to enable; right click for menu":"Active — click to bypass; right click for menu");
+        if(full.has_value()){
+            bypass.onClick=[this]{if(onPower)onPower(juce::ModifierKeys::getCurrentModifiers().isCtrlDown());};
+            bypass.setTitle("Plugin power: "+name);
+            syncInsertPower(bypass,bypassed,*full);
+        }
         editor.setButtonText(name);editor.setTitle("Open "+name);editor.setTooltip(name+(bypassed?" — bypassed":" — active"));
         addAndMakeVisible(editor);editor.addAndMakeVisible(bypass);addMouseListener(this,true);
     }
@@ -435,6 +452,7 @@ public:
     void mouseDown(const juce::MouseEvent& e) override {dragged=false;if(e.mods.isPopupMenu()&&menu)menu(e.getScreenPosition());}
     void mouseDrag(const juce::MouseEvent& e) override {if(!dragged&&e.mods.isLeftButtonDown()&&e.eventComponent!=&bypass&&e.getDistanceFromDragStart()>5&&beginDrag){dragged=true;editor.setState(juce::Button::buttonNormal);beginDrag();}}
     void resized() override {editor.setBounds(getLocalBounds());const auto side=juce::jmin(13,juce::jmin(getWidth(),getHeight()));bypass.setBounds(2,(getHeight()-side)/2,side,side);}
+    std::function<void(bool)> onPower;
     InsertPowerButton bypass;
     InsertEditorButton editor;
 };

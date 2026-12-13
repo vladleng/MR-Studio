@@ -174,7 +174,32 @@ void scan(const std::filesystem::path& module,const std::filesystem::path& helpe
     // The second read must retain the fast unchanged-plugin scan path.
     start=std::chrono::steady_clock::now();CHECK(scan_vst3(folder,helper,cache)==list&&std::chrono::steady_clock::now()-start<std::chrono::seconds(2));
     std::filesystem::remove(copy);CHECK(scan_vst3(folder,helper,cache).empty());rejects([&]{scan_vst3(folder,dir.path/L"missing.exe",cache);});}
-void desktop_test(const NodeState& node){Directory dir;desktop::Application app;const auto id=app.services().projects->state().project->tracks.front().id;NativeInsert fx;fx.id={"vst-slot"};fx.kind=InsertKind::vst3;fx.class_id=node.plugin.class_id;fx.plugin_path=node.processor_id;fx.plugin_name="MRS Test Gain";app.set_inserts(id,{fx});auto device=std::make_unique<ManualDevice>();auto* driver=device.get();app.connect(std::move(device),{0,48000,128,{}, {0,1}});const auto stops=driver->stops;app.play();std::array<float,256> output{};app.engine()->process(nullptr,output.data(),128);CHECK(app.engine()->state().playback==PlaybackState::playing);app.set_plugin_parameter(id,fx.id,100,0.25f);app.engine()->process(nullptr,output.data(),128);CHECK(driver->stops==stops&&driver->opens==1);CHECK(app.undo());app.engine()->process(nullptr,output.data(),128);CHECK(driver->stops==stops);app.pause();app.engine()->process(nullptr,output.data(),128);auto parent=CreateWindowW(L"STATIC",L"editor",WS_OVERLAPPED,0,0,400,200,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);int w{},h{};CHECK(app.open_plugin_editor(id,fx.id,parent,w,h));SendMessageW(GetWindow(parent,GW_CHILD),WM_COMMAND,MAKEWPARAM(1,BN_CLICKED),0);app.engine()->process(nullptr,output.data(),128);app.close_plugin_editors();DestroyWindow(parent);
+void desktop_test(const NodeState& node){Directory dir;desktop::Application app;const auto id=app.services().projects->state().project->tracks.front().id;NativeInsert fx;fx.id={"vst-slot"};fx.kind=InsertKind::vst3;fx.class_id=node.plugin.class_id;fx.plugin_path=node.processor_id;fx.plugin_name="MRS Test Gain";app.set_inserts(id,{fx});auto device=std::make_unique<ManualDevice>();auto* driver=device.get();app.connect(std::move(device),{0,48000,128,{}, {0,1}});const auto stops=driver->stops;app.play();std::array<float,256> output{};app.engine()->process(nullptr,output.data(),128);CHECK(app.engine()->state().playback==PlaybackState::playing);
+    {
+        std::cout<<"VST3 playback: latency-preserving bypass\n";
+        auto slot=app.services().projects->state().project->tracks.front().inserts.front();
+        const auto generation=app.insert_generation();
+        slot.toggle_bypass(true);
+        app.set_inserts(id,{slot});
+        app.engine()->process(nullptr,output.data(),128);
+        const auto yellow=app.services().projects->state();
+        CHECK(yellow.project->tracks.front().inserts.front().bypass&&app.plugin_latency(id,fx.id)==7);
+        auto full=slot;full.toggle_bypass(false);
+        rejects([&]{app.set_inserts(id,{full});});
+        CHECK(app.services().projects->state().revision==yellow.revision);
+        CHECK(app.services().projects->state().project->tracks.front().inserts.front()==slot);
+        slot.toggle_bypass(true);
+        app.set_inserts(id,{slot});
+        app.engine()->process(nullptr,output.data(),128);
+        CHECK(!app.services().projects->state().project->tracks.front().inserts.front().bypass);
+        CHECK(driver->stops==stops&&app.insert_generation()==generation&&app.plugin_latency(id,fx.id)==7);
+        CHECK(app.engine()->state().playback==PlaybackState::playing);
+    }
+    std::cout<<"VST3 playback: parameter Undo\n";
+    app.set_plugin_parameter(id,fx.id,100,0.25f);app.engine()->process(nullptr,output.data(),128);CHECK(driver->stops==stops&&driver->opens==1);CHECK(app.undo());app.engine()->process(nullptr,output.data(),128);CHECK(driver->stops==stops);app.pause();app.engine()->process(nullptr,output.data(),128);
+    CHECK(app.engine()->state().playback!=PlaybackState::playing);
+    std::cout<<"VST3 paused: editor and chain edits\n";
+    auto parent=CreateWindowW(L"STATIC",L"editor",WS_OVERLAPPED,0,0,400,200,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);int w{},h{};CHECK(app.open_plugin_editor(id,fx.id,parent,w,h));SendMessageW(GetWindow(parent,GW_CHILD),WM_COMMAND,MAKEWPARAM(1,BN_CLICKED),0);app.engine()->process(nullptr,output.data(),128);app.close_plugin_editors();DestroyWindow(parent);
     const auto before_bad=app.services().projects->state();auto unavailable=fx;unavailable.id=new_id();unavailable.plugin_path+=".missing";const auto stops_before_bad=driver->stops;rejects([&]{app.set_inserts(id,{unavailable});});CHECK(app.services().projects->state().revision==before_bad.revision&&driver->stops>stops_before_bad&&driver->status().phase==audio::DevicePhase::running);
     auto heldModule=LoadLibraryW(std::filesystem::path(node.processor_id).c_str());CHECK(heldModule);
     const auto creations=reinterpret_cast<unsigned(*)()>(GetProcAddress(heldModule,"mrsFixtureCreations"));CHECK(creations);
@@ -182,6 +207,20 @@ void desktop_test(const NodeState& node){Directory dir;desktop::Application app;
     const auto other=app.add_audio_track("Unchanged chain proof"); // structural track creation is outside the optimized insert path
     const auto parent2=CreateWindowW(L"STATIC",L"retained",WS_OVERLAPPED,0,0,400,200,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);int w2{},h2{};
     CHECK(app.open_plugin_editor(id,fx.id,parent2,w2,h2));const auto child2=GetWindow(parent2,GW_CHILD);CHECK(child2);
+    {
+        const auto created=creations(),captured=captures();
+        const auto generation=app.insert_generation();
+        auto slot=app.services().projects->state().project->tracks.front().inserts.front();
+        for(bool ctrl:{false,true,false,false,true,true}){
+            slot.toggle_bypass(ctrl);
+            app.set_inserts(id,{slot});
+            app.engine()->process(nullptr,output.data(),128);
+            CHECK(app.plugin_latency(id,fx.id)==(slot.full_bypass?0u:7u));
+            CHECK(app.insert_generation()==generation&&creations()==created&&captures()==captured);
+            CHECK(IsWindow(child2)&&GetWindow(parent2,GW_CHILD)==child2);
+        }
+        CHECK(!slot.bypass);
+    }
     auto beforeCreates=creations();NativeInsert eq;eq.id=new_id();eq.kind=InsertKind::channel_eq;
     app.set_inserts(other,{eq});CHECK(creations()==beforeCreates&&IsWindow(child2)&&GetWindow(parent2,GW_CHILD)==child2);
     app.set_inserts(other,{});CHECK(creations()==beforeCreates&&IsWindow(child2));
@@ -212,7 +251,21 @@ void desktop_test(const NodeState& node){Directory dir;desktop::Application app;
     }
     app.close_plugin_editors();DestroyWindow(parent2);FreeLibrary(heldModule);
     auto chain=app.services().projects->state().project->tracks.front().inserts;chain.push_back({new_id(),InsertKind::gain,0.5f});app.set_inserts(id,chain);CHECK(app.plugin_parameters(id,fx.id).front().initial==0.75f);
-    app.set_plugin_parameter(id,fx.id,100,0.4f);app.save_project(dir.path/L"song.mrsproject");auto saved=persistence::load_project(dir.path/L"song.mrsproject");CHECK(!saved.project.tracks.front().inserts.front().component_state.empty());app.open_project(dir.path/L"song.mrsproject");app.connect(std::make_unique<ManualDevice>(),{0,48000,128,{}, {0,1}});CHECK(app.plugin_parameters(id,fx.id).size()==2);CHECK(std::abs(app.plugin_parameters(id,fx.id).front().initial-0.4f)<1e-6f);CHECK(app.plugin_latency(id,fx.id)==7);app.set_inserts(id,{});CHECK(app.services().projects->state().project->tracks.front().inserts.empty());}
+    app.set_plugin_parameter(id,fx.id,100,0.4f);
+    std::cout<<"VST3 full bypass: history and project round trip\n";
+    auto modes=app.services().projects->state().project->tracks.front().inserts;
+    const auto powerGeneration=app.insert_generation();
+    modes.front().toggle_bypass(false);app.set_inserts(id,modes);
+    CHECK(app.plugin_latency(id,fx.id)==0);
+    CHECK(app.undo()&&app.plugin_latency(id,fx.id)==7);
+    CHECK(app.redo()&&app.plugin_latency(id,fx.id)==0);
+    CHECK(app.insert_generation()==powerGeneration);
+    app.save_project(dir.path/L"song.mrsproject");auto saved=persistence::load_project(dir.path/L"song.mrsproject");CHECK(!saved.project.tracks.front().inserts.front().component_state.empty());app.open_project(dir.path/L"song.mrsproject");app.connect(std::make_unique<ManualDevice>(),{0,48000,128,{}, {0,1}});CHECK(app.plugin_parameters(id,fx.id).size()==2);CHECK(std::abs(app.plugin_parameters(id,fx.id).front().initial-0.4f)<1e-6f);CHECK(app.plugin_latency(id,fx.id)==0);
+    modes=app.services().projects->state().project->tracks.front().inserts;
+    CHECK(modes.front().full_bypass);
+    modes.front().toggle_bypass(false);app.set_inserts(id,modes);
+    CHECK(std::abs(app.plugin_parameters(id,fx.id).front().initial-0.4f)<1e-6f);
+    CHECK(app.plugin_latency(id,fx.id)==7);app.set_inserts(id,{});CHECK(app.services().projects->state().project->tracks.front().inserts.empty());}
 }
 int wmain(int argc,wchar_t** argv){CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);try{if(argc!=4)throw std::runtime_error("suite fixture helper expected");const auto module=std::filesystem::path(argv[2]);auto plugins=probe_vst3(utf8(module));CHECK(!plugins.empty());NodeState node;node.id={"vst-node"};node.format=ProcessorFormat::vst3;node.processor_id=plugins.front().path;node.plugin.class_id=plugins.front().class_id;std::wstring suite=argv[1];if(suite==L"compat"){
     PreparedGraph graph{snapshot(node),{48000,2,128},hosted_factory};std::array<float,256> audio{};

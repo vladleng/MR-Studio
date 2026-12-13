@@ -73,6 +73,25 @@ void presetSelectorSmoke(Desktop& owner,mrs::Id target,mrs::Id slot,const juce::
     selector->keyPressed(juce::KeyPress(juce::KeyPress::returnKey));pump();selector.reset();for(int pass=0;pass<200;++pass)pump();
     check(owner.message.isEmpty(),"async preset scan after editor retirement is harmless");
 }
+static bool studioFxSlot(Desktop& owner,const std::optional<mrs::Id>& target,const mrs::Id& slot){
+    if(owner.standaloneLive)return false;
+    if(!target)return true;
+    const auto model=owner.project();
+    return std::none_of(model->tracks.begin(),model->tracks.end(),[&](const auto& t){
+        return t.id==*target&&t.kind==mrs::TrackKind::instrument&&!t.inserts.empty()&&t.inserts.front().id==slot;
+    });
+}
+static void toggleEditorPower(mrs::NativeInsert& fx,bool dual){
+    if(dual)fx.toggle_bypass(juce::ModifierKeys::getCurrentModifiers().isCtrlDown());
+    else fx.bypass=!fx.bypass;
+}
+static void syncEditorPower(juce::TextButton& button,const mrs::NativeInsert& fx,bool dual){
+    if(dual)syncInsertPower(button,fx.bypass,fx.full_bypass);
+    else {
+        button.setToggleState(fx.bypass,juce::dontSendNotification);
+        button.setTooltip(fx.bypass?"Enable plugin processing":"Bypass plugin processing");
+    }
+}
 class FxPanel final : public juce::Component,private juce::Timer {
 public:
     FxPanel(Desktop& d,std::optional<mrs::Id> t,mrs::Id id):owner(d),target(t),slot(id),library(d,t,id){
@@ -94,7 +113,7 @@ public:
             else {if(gain.isEnabled())n.gain=n.kind==mrs::InsertKind::eq?gain.getText().getFloatValue():std::pow(10.f,gain.getText().getFloatValue()/20);if(frequency.isEnabled()){n.frequency=frequency.getText().getFloatValue();n.q=q.getText().getFloatValue();}if(n.kind==mrs::InsertKind::cab_ir){n.ir.mix=mix.getText().getFloatValue();n.ir.low_cut=n.frequency;n.ir.high_cut=n.q;}}
             commit(n);});};
         savePreset.onClick=[this]{owner.savePreset(target,slot);};loadPreset.onClick=[this]{owner.loadPreset(target,slot);};
-        bypass.onClick=[this]{owner.run([&]{auto n=current();n.bypass=!n.bypass;commit(n);});};
+        bypass.onClick=[this]{owner.run([&]{auto n=current();toggleEditorPower(n,studioFxSlot(owner,target,slot));commit(n);});};
         enabled.onClick=[this]{owner.run([&]{auto n=current();n.bands[band].enabled=!n.bands[band].enabled;commit(n);});};
         invert.onClick=[this]{owner.run([&]{auto n=current();n.ir.invert=!n.ir.invert;commit(n);});};
         presets.onChange=[this]{owner.run([&]{auto n=current();const auto p=presets.getSelectedId();n.gain=1;n.ir.mix=1;n.ir.invert=false;n.ir.low_cut=p==2?80.f:p==3?50.f:20.f;n.ir.high_cut=p==2?5000.f:p==3?10000.f:20000.f;commit(n);});};
@@ -157,7 +176,7 @@ public:
     mrs::NativeInsert current() const{auto effects=owner.chain(target);return effects[index(effects)];}
     bool compatible()const{if(retired||originalKind==mrs::InsertKind::vst3||projectIdentity!=owner.app.services().projects)return false;try{return current().kind==originalKind;}catch(const std::exception&){return false;}}
     void commit(const mrs::NativeInsert& n){auto effects=owner.chain(target);effects[index(effects)]=n;owner.applyChain(target,effects);sync();}
-    void sync(){if(retired)return;const auto power=current().bypass;bypass.setToggleState(power,juce::dontSendNotification);bypass.setTooltip(power?"Enable plugin processing":"Bypass plugin processing");if(rigPanel){rigPanel->refresh();return;}auto n=current();const bool eq=n.kind==mrs::InsertKind::channel_eq,cab=n.kind==mrs::InsertKind::cab_ir,vst=n.kind==mrs::InsertKind::vst3;
+    void sync(){if(retired)return;auto n=current();syncEditorPower(bypass,n,studioFxSlot(owner,target,slot));if(rigPanel){rigPanel->refresh();return;}const bool eq=n.kind==mrs::InsertKind::channel_eq,cab=n.kind==mrs::InsertKind::cab_ir,vst=n.kind==mrs::InsertKind::vst3;
         if(n.kind==mrs::InsertKind::cab_collection){for(auto* c:std::array<juce::Component*,12>{&apply,&enabled,&load,&bands,&parameters,&presets,&gain,&frequency,&q,&mix,&up,&down})c->setVisible(false);if(!drag){cabControls[0].setValue(20*std::log10(juce::jmax(.001f,n.gain)),juce::dontSendNotification);cabControls[1].setValue(n.ir.mix*100,juce::dontSendNotification);cabControls[2].setValue(n.ir.low_cut,juce::dontSendNotification);cabControls[3].setValue(n.ir.high_cut,juce::dontSendNotification);}invert.setButtonText(n.ir.invert?"Polarity -":"Polarity +");bypass.setButtonText(n.bypass?"Enable":"Bypass");return;}
         if(n.kind==mrs::InsertKind::reverb){for(auto* c:std::array<juce::Component*,13>{&apply,&enabled,&load,&invert,&bands,&parameters,&presets,&gain,&frequency,&q,&mix,&up,&down})c->setVisible(false);
             if(!drag){reverbControls[0].setValue(n.reverb.pre_delay,juce::dontSendNotification);reverbControls[1].setValue(n.reverb.tone,juce::dontSendNotification);reverbControls[2].setValue(n.reverb.mix*100,juce::dontSendNotification);reverbControls[3].setValue(n.reverb.gate_threshold,juce::dontSendNotification);gate.setToggleState(n.reverb.gate_enabled,juce::dontSendNotification);}
@@ -211,7 +230,17 @@ public:
     void focusLost(FocusChangeType) override {cancel();}
     void cancel(){if(reverbKit)reverbKit->cancel();if(rigPanel)rigPanel->cancelGesture();if(drag){drag.reset();owner.app.cancel_insert_preview();repaint();}}
 private:
-    void timerCallback() override {try{sync();}catch(const std::exception&){stopTimer();}}
+    void timerCallback() override {
+        try{
+            // A mixer bypass refresh must not replace uncommitted parameter text.
+            if(gain.hasKeyboardFocus(true)||frequency.hasKeyboardFocus(true)||
+               q.hasKeyboardFocus(true)||mix.hasKeyboardFocus(true)){
+                if(!retired)syncEditorPower(bypass,current(),studioFxSlot(owner,target,slot));
+                return;
+            }
+            sync();
+        }catch(const std::exception&){stopTimer();}
+    }
     std::unique_ptr<Theme> reverbTheme;
     std::unique_ptr<RigPanel> rigPanel;
     std::unique_ptr<CabBrowser> cabBrowser;std::unique_ptr<ToneBrowser> toneBrowser;juce::TextButton modelsButton{"Models"};bool showFiles{};std::array<juce::Slider,4> cabControls;std::array<juce::Label,4> cabLabels;
@@ -279,7 +308,7 @@ void Desktop::applyInsertChoice(std::optional<mrs::Id> target,mrs::Id slot,int c
     auto effects=chain(target);auto at=std::find_if(effects.begin(),effects.end(),[&](const auto& n){return n.id==slot;});
     if(at==effects.end())return;
     if(choice==2){openInsert(target,slot);return;}
-    if(choice==3){at->bypass=!at->bypass;applyChain(target,std::move(effects));return;}
+    if(choice==3){if(studioFxSlot(*this,target,at->id))at->toggle_bypass(at->bypass&&!at->full_bypass);else at->bypass=!at->bypass;applyChain(target,std::move(effects));return;}
     if(choice==1){if(app.recording()||app.engine()->state().playback==mrs::PlaybackState::playing)return;effects.erase(at);closeEditors();applyChain(target,std::move(effects));}
 }
 void Desktop::insertContextMenu(std::optional<mrs::Id> target,mrs::Id slot,juce::Point<int> point){
@@ -315,7 +344,7 @@ public:
         }
         bypass.setComponentID("plugin-bypass");bypass.getProperties().set("mrHostIcon","power");pin.setComponentID("plugin-pin");pin.getProperties().set("mrHostIcon","pin");pin.setClickingTogglesState(true);pin.setTooltip("Keep this editor open; remembered after restart");pin.setToggleState(owner.view.nativeEditor(label(slot.value)).pinned,juce::dontSendNotification);pin.onClick=[this]{owner.run([&]{owner.view.nativeEditor(label(slot.value)).pinned=pin.getToggleState();if(window)window->getProperties().set("mrs-pinned",pin.getToggleState());owner.saveSettings();});};
         save.onClick=[this]{owner.savePreset(target,slot);};load.onClick=[this]{owner.loadPreset(target,slot);};
-        bypass.onClick=[this]{owner.run([&]{auto effects=owner.chain(target);auto at=find(effects);at->bypass=!at->bypass;owner.applyChain(target,effects);sync();});};
+        bypass.onClick=[this]{owner.run([&]{auto effects=owner.chain(target);auto at=find(effects);toggleEditorPower(*at,studioFxSlot(owner,target,slot));owner.applyChain(target,effects);sync();});};
         auto structure=[this](int direction){owner.run([&]{auto effects=owner.chain(target);auto at=find(effects);auto pos=at-effects.begin();
             if(direction==0)effects.erase(at);else if((direction<0&&pos>0)||(direction>0&&pos+1<static_cast<std::ptrdiff_t>(effects.size())))std::iter_swap(at,at+direction);
             if(direction==0)owner.closeEditors();owner.applyChain(target,effects);});};
@@ -325,7 +354,7 @@ public:
     ~PluginPanel() override {retire();for(auto* button:{&save,&load,&bypass,&remove,&up,&down,&parameters,&pin})button->setLookAndFeel(nullptr);library.setLookAndFeel(nullptr);}
     void retire(){++spaceGeneration;spaceBridge.reset();stopTimer();if(host&&IsWindow(host))DestroyWindow(host);host=nullptr;}
     auto find(std::vector<mrs::NativeInsert>& effects){auto at=std::find_if(effects.begin(),effects.end(),[&](const auto& n){return n.id==slot;});if(at==effects.end())throw std::runtime_error("Insert no longer exists");return at;}
-    void sync(){auto effects=owner.chain(target);const bool inactive=find(effects)->bypass;bypass.setButtonText(inactive?"Enable":"Bypass");bypass.setToggleState(inactive,juce::dontSendNotification);bypass.setTooltip(inactive?"Insert bypassed — enable processing":"Insert active — bypass processing");repaint();}
+    void sync(){auto effects=owner.chain(target);const auto fx=find(effects);bypass.setButtonText(fx->bypass?"Enable":"Bypass");syncEditorPower(bypass,*fx,studioFxSlot(owner,target,slot));repaint();}
     bool attach(EditorWindow& w){window=&w;w.getProperties().set("mrs-pinned",pin.getToggleState());host=CreateWindowExW(0,L"STATIC",L"MR Studio plugin host",WS_CHILD|WS_VISIBLE|WS_CLIPCHILDREN,0,50,640,480,static_cast<HWND>(w.getPeer()->getNativeHandle()),nullptr,GetModuleHandleW(nullptr),nullptr);
         if(!host)throw std::runtime_error("Cannot create native plugin editor host");
         if(!owner.app.open_plugin_editor(target,slot,host,nativeWidth,nativeHeight))return false;

@@ -15,6 +15,10 @@
 namespace {
 std::atomic<bool> probing{};
 std::atomic<std::size_t> allocations{};
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+void release_test_memory(void* ptr) noexcept { std::free(ptr); }
 }
 void* operator new(std::size_t n) {
     if (probing) ++allocations;
@@ -22,10 +26,10 @@ void* operator new(std::size_t n) {
     throw std::bad_alloc{};
 }
 void* operator new[](std::size_t n) { return ::operator new(n); }
-void operator delete(void* p) noexcept { std::free(p); }
-void operator delete[](void* p) noexcept { std::free(p); }
-void operator delete(void* p, std::size_t) noexcept { std::free(p); }
-void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
+void operator delete(void* p) noexcept { release_test_memory(p); }
+void operator delete[](void* p) noexcept { release_test_memory(p); }
+void operator delete(void* p, std::size_t) noexcept { release_test_memory(p); }
+void operator delete[](void* p, std::size_t) noexcept { release_test_memory(p); }
 namespace {
 using namespace mrs::processing;
 void check(bool ok, const char* what) { if (!ok) throw std::runtime_error(what); }
@@ -164,6 +168,55 @@ public:
     }
 };
 void latency() {
+    {
+        auto project=mrs::demo_project();
+        mrs::NativeInsert fx;fx.id=mrs::new_id();fx.gain=0.5f;
+        // Six directed transitions, including switching directly between bypass modes.
+        for(const auto& [ctrl,mode]:std::array<std::pair<bool,int>,6>{{
+                {false,2},{true,1},{true,0},{true,1},{false,2},{false,0}}}){
+            fx.toggle_bypass(ctrl);
+            CHECK(fx.bypass==(mode!=0)&&fx.full_bypass==(mode==2));
+            project.master_inserts={fx};
+            const auto bytes=mrs::serialize(project);
+            CHECK(bytes.starts_with("MRS_CORE_SNAPSHOT 45\n")== (mode==2));
+            CHECK(mrs::deserialize(bytes)==project);
+        }
+    }
+    {
+        auto state=two_nodes();
+        for(auto& n:state.nodes){n.parameters.clear();n.processor_id="latency-fixture";}
+        int instances{};
+        PreparedGraph graph{snapshot(state),{48000,2,64,4096},[&](const auto& n){
+            ++instances;return std::make_unique<LatencyFixture>(n.id==mrs::Id{"gain"}?2880:480);
+        }};
+        const std::array<mrs::Id,2> ids{state.nodes[0].id,state.nodes[1].id};
+        std::array<mrs::NativeInsert,2> slots{};
+        slots[0].id=ids[0];slots[1].id=ids[1];
+        const auto impulse=[&](unsigned delay){
+            CHECK(graph.latency().output==delay&&graph.node_latency(ids[1])==480&&instances==2);
+            graph.panic();
+            std::array<float,128> block{};
+            const auto previous=allocations.load();
+            for(unsigned offset=0;offset<3520;offset+=64){
+                block.fill(0);if(!offset)block[0]=1.f;
+                probing=true;graph.process(block.data(),64);probing=false;
+                for(unsigned f=0;f<64;++f)CHECK(block[2*f]==(offset+f==delay?1.f:0.f));
+            }
+            CHECK(allocations.load()==previous);
+        };
+        impulse(3360);
+        state.nodes[0].bypass=true;
+        CHECK(graph.enqueue_parameters(state));impulse(3360);
+        state.nodes[0].bypass=false;
+        CHECK(graph.enqueue_parameters(state)); // still queued on entry to full bypass
+        slots[0].toggle_bypass(false);
+        graph.reorder_serial(ids,slots);impulse(480);
+        CHECK(graph.capture().nodes[0].full_bypass);
+        rejects([&]{graph.enqueue_parameters(state);});
+        slots[0].toggle_bypass(true);
+        graph.reorder_serial(ids,slots);impulse(3360);
+        CHECK(graph.enqueue_parameters(state));impulse(3360);
+    }
     {auto state=two_nodes();for(auto& node:state.nodes){node.parameters.clear();node.processor_id="latency-fixture";}
         int instances{};PreparedGraph graph{snapshot(state),{48000,2,17,128},[&](const auto& node){++instances;return std::make_unique<LatencyFixture>(node.id==mrs::Id{"gain"}?7:11);}};
         const std::array<mrs::Id,2> reverse{{{"second"},{"gain"}}},original{{{"gain"},{"second"}}},invalid{{{"gain"},{"gain"}}};
@@ -247,7 +300,7 @@ void realtime() {
 void filters() {
     using namespace mrs;
     const auto response=[](InsertKind kind,float db,double hz) {
-        NativeInsert fx{new_id(),kind,db,1000,0.70710678f};
+        NativeInsert fx;fx.id=new_id();fx.kind=kind;fx.gain=db;
         PreparedGraph graph{snapshot(insert_graph(std::array{fx})),{48000,2,128}};
         std::array<float,256> audio{}; double sum{},reference{};
         for (int block=0;block<96;++block) {
@@ -262,7 +315,7 @@ void filters() {
     CHECK(response(InsertKind::highpass,1,100)<0.03); CHECK(response(InsertKind::highpass,1,8000)>0.95);
     CHECK(std::abs(response(InsertKind::eq,6,1000)-std::pow(10.0,6.0/20))<0.03);
     CHECK(std::abs(response(InsertKind::eq,0,1000)-1)<0.001);
-    NativeInsert bypass{new_id(),InsertKind::lowpass,1,20,10,true}; PreparedGraph wire{snapshot(insert_graph(std::array{bypass})),{8000,2,128}};
+    NativeInsert bypass;bypass.id=new_id();bypass.kind=InsertKind::lowpass;bypass.frequency=20;bypass.q=10;bypass.bypass=true; PreparedGraph wire{snapshot(insert_graph(std::array{bypass})),{8000,2,128}};
     std::array<float,256> audio{}; audio[0]=.25f; audio[1]=-.75f; const auto exact=audio; wire.process(audio.data(),128); CHECK(audio==exact);
     bypass.bypass=false; bypass.frequency=20000; PreparedGraph low_rate{snapshot(insert_graph(std::array{bypass})),{8000,2,128}};
     for (int n=0;n<8;++n) { low_rate.process(audio.data(),128); for (auto sample:audio) CHECK(std::isfinite(sample)); }
@@ -295,7 +348,8 @@ void cab_ir(){
     fx.ir.channels=1;fx.ir.samples.resize(531);for(std::size_t j=0;j<fx.ir.samples.size();++j)fx.ir.samples[j]=static_cast<float>(.02*std::cos(j*.13)*std::exp(-static_cast<double>(j)/100.));
     PreparedGraph dense{snapshot(insert_graph(std::array{fx})),{48000,2,113}};std::vector<float> input(1700),expected(1700);for(std::size_t f=0;f<400;++f)input[f*2]=static_cast<float>(.2*std::sin(f*.37));
     for(std::size_t f=0;f<850;++f){double value{};for(std::size_t j=0;j<fx.ir.samples.size()&&j<=f;++j)value+=fx.ir.samples[j]*input[(f-j)*2];expected[f*2]=static_cast<float>(value);}
-    for(std::size_t f=0;f<850;f+=113)dense.process(input.data()+f*2,static_cast<std::uint32_t>(std::min<std::size_t>(113,850-f)));for(std::size_t j=0;j<input.size();++j)CHECK(std::abs(input[j]-expected[j])<2e-6f);
+    for(std::size_t f=0;f<850;f+=113)dense.process(input.data()+f*2,static_cast<std::uint32_t>(std::min<std::size_t>(113,850-f)));
+    for(std::size_t j=0;j<input.size();++j)CHECK(std::abs(input[j]-expected[j])<2e-6f);
     auto captured=dense.capture();PreparedGraph restored{snapshot(captured),{48000,2,128}};CHECK(restored.latency().output==0);
     fx.ir.mix=0;PreparedGraph dry{snapshot(insert_graph(std::array{fx})),{48000,2,128}};std::array<float,256> buffer{};buffer.fill(.25f);dry.process(buffer.data(),128);for(auto v:buffer)CHECK(v==.25f);
     fx.ir.mix=1;fx.ir.invert=true;fx.gain=2;fx.ir.samples={.5f};PreparedGraph inverted{snapshot(insert_graph(std::array{fx})),{48000,2,128}};buffer.fill(.25f);inverted.process(buffer.data(),128);for(auto v:buffer)CHECK(std::abs(v+.25f)<1e-6f);

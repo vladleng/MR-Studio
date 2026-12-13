@@ -40,7 +40,7 @@ struct PreparedGraph::Impl {
         MidiBuffer midi, output;
         std::array<ParameterChange,event_capacity> parameters{};
         std::size_t parameter_count{};
-        bool bypass{};
+        bool bypass{}, full_bypass{};
         CompensationDelay bypass_delay;
     };
     GraphSnapshot snapshot;
@@ -72,6 +72,12 @@ struct PreparedGraph::Impl {
     audio::SpscQueue<ParamCommand,1024> parameter_queue;
     audio::SpscQueue<ParamBatch,64> batch_queue;
     audio::SpscQueue<MidiOutput,4096> output_queue;
+    // Quiescent only. A queued yellow/active command must not overwrite a later PDC edit.
+    void drain_controls() {
+        const auto apply=[&](const auto& c){auto& n=nodes[c.node];if(c.event.id==UINT32_MAX)n.bypass=c.event.value>=0.5f;else {n.processor->set_parameter(c.event.id,c.event.value);n.processor->sync_controller(c.event.id,c.event.value);}};
+        ParamCommand command;for(int i=0;i<1023&&parameter_queue.pop(command);++i)apply(command);
+        ParamBatch batch;for(int i=0;i<63&&batch_queue.pop(batch);++i)for(std::size_t j=0;j<batch.size;++j)apply(batch.changes[j]);
+    }
     std::atomic<bool> panic_requested{};
     std::atomic<std::uint64_t> control_revision{};
     std::atomic<bool> external_schedule{};
@@ -125,7 +131,7 @@ PreparedGraph::PreparedGraph(GraphSnapshot snapshot, ProcessConfig config, Proce
     for (std::size_t i = 0; i < state.nodes.size(); ++i) p.index.emplace(state.nodes[i].id.value,i);
     for (std::size_t i = 0; i < state.nodes.size(); ++i) {
         auto& node = p.nodes[i]; const auto& saved = state.nodes[i];
-        node.bypass = saved.bypass;
+        node.bypass = saved.bypass; node.full_bypass = saved.full_bypass;
         p.last_parameters[saved.id.value]=saved.parameters;
         if(i==0&&p.instrument_source) {
             node.processor=p.instrument_source->impl_->nodes.front().processor;
@@ -195,8 +201,9 @@ PreparedGraph::PreparedGraph(GraphSnapshot snapshot, ProcessConfig config, Proce
             if (first && *first != latency) p.report.parallel_paths_need_compensation = true;
             first = latency; upstream = std::max(upstream,latency);
         }
-        const auto own = node.processor->latency();
-        node.bypass_delay.prepare(own,config.channels,delay_budget);
+        const auto latency = node.processor->latency();
+        const auto own = node.full_bypass ? 0u : latency;
+        node.bypass_delay.prepare(latency,config.channels,delay_budget);
         for(auto& edge:node.inputs)edge.delay.prepare(upstream-(edge.from?paths[*edge.from]:0),config.channels,delay_budget);
         paths[index] = upstream + own;
         if(paths[index]>262144)throw std::invalid_argument("PDC processor path exceeds 262144 samples");
@@ -218,7 +225,8 @@ PreparedGraph::PreparedGraph(GraphSnapshot snapshot, ProcessConfig config, Proce
         p.report.live_safe = false;
 }
 PreparedGraph::~PreparedGraph() = default;
-void PreparedGraph::reorder_serial(std::span<const Id> ids) {
+void PreparedGraph::reorder_serial(std::span<const Id> ids, std::span<const NativeInsert> slots) {
+    if(!slots.empty() && slots.size()!=ids.size())throw std::invalid_argument("invalid serial bypass settings");
     auto& p=*impl_;
     if(ids.size()!=p.nodes.size()||ids.empty())throw std::invalid_argument("invalid insert permutation");
     if(p.outputs.size()!=1||p.outputs.front()!=p.order.back())throw std::invalid_argument("reorder requires a serial chain");
@@ -237,7 +245,13 @@ void PreparedGraph::reorder_serial(std::span<const Id> ids) {
         const auto from=i?std::optional<std::size_t>{order[i-1]}:std::nullopt;
         inputs[index].push_back({from,1,{}});
         next->edges.push_back({i?std::optional<Id>{ids[i-1]}:std::nullopt,ids[i],1});
-        const auto own=p.nodes[index].processor->latency();path+=own;
+        auto& saved=next->nodes[index];
+        if(!slots.empty()){
+            if(slots[i].id!=ids[i])throw std::invalid_argument("serial bypass slot mismatch");
+            saved.bypass=slots[i].bypass;
+            saved.full_bypass=slots[i].full_bypass;
+        }
+        const auto own=saved.full_bypass?0u:p.nodes[index].processor->latency();path+=own;
         if(path>262144)throw std::invalid_argument("PDC processor path exceeds 262144 samples");
         const auto safe=p.nodes[index].processor->live_safe();
         report.nodes.push_back({ids[i],own,path,safe});report.live_safe=report.live_safe&&safe;
@@ -245,6 +259,13 @@ void PreparedGraph::reorder_serial(std::span<const Id> ids) {
     report.output=path;report.live_safe=report.live_safe&&path<=p.config.live_latency_budget;
     next->validate();
     std::vector<std::size_t> outputs{order.back()};std::vector<CompensationDelay> delays(1);
+    if(!slots.empty()){
+        p.drain_controls();
+        for(std::size_t i=0;i<p.nodes.size();++i){
+            p.nodes[i].bypass=next->nodes[i].bypass;
+            p.nodes[i].full_bypass=next->nodes[i].full_bypass;
+        }
+    }
     // Commit only after every allocating/validating operation succeeds. Existing
     // per-node bypass delays and all processor-owned memory remain untouched.
     for(std::size_t i=0;i<p.nodes.size();++i)p.nodes[i].inputs.swap(inputs[i]);
@@ -296,6 +317,8 @@ bool PreparedGraph::enqueue_parameter(const Id& node, ParameterChange change) {
 bool PreparedGraph::enqueue_parameters(const GraphState& state,bool compare_current) {
     ParamBatch batch;
     for(const auto& saved:state.nodes){const auto at=impl_->index.find(saved.id.value);if(at==impl_->index.end())throw std::invalid_argument("unknown insert node");
+        if(saved.full_bypass!=impl_->nodes[at->second].full_bypass)
+            throw std::invalid_argument("Full bypass requires quiescent PDC update");
         if(batch.size>=batch.changes.size())throw std::invalid_argument("parameter transaction too large");
         batch.changes[batch.size++]={static_cast<std::uint16_t>(at->second),{0,UINT32_MAX,saved.bypass?1.f:0.f}};
         for(const auto& v:saved.parameters){
@@ -505,8 +528,8 @@ void PreparedGraph::process(float* audio, std::uint32_t frames,Sample position,b
         sort_offsets(node.midi.events.data(),node.midi.size);
         sort_offsets(node.parameters.data(),node.parameter_count);
         // Keep the dry compensation history warm even while processing wet.
-        // Bypass preserves graph latency and never reloads the processor.
-        for(std::uint32_t f=0;f<frames;++f)for(std::uint32_t ch=0;ch<p.config.channels;++ch){const auto at=static_cast<std::size_t>(f)*p.config.channels+ch;const auto dry=node.bypass_delay.sample(node.audio[at],ch);if(node.bypass)node.audio[at]=dry;}
+        // Only latency-preserving bypass substitutes the delayed dry signal.
+        for(std::uint32_t f=0;f<frames;++f)for(std::uint32_t ch=0;ch<p.config.channels;++ch){const auto at=static_cast<std::size_t>(f)*p.config.channels+ch;const auto dry=node.bypass_delay.sample(node.audio[at],ch);if(node.bypass&&!node.full_bypass)node.audio[at]=dry;}
         if (node.bypass) {
             for (std::size_t i = 0; i < node.parameter_count; ++i)
                 (void)node.processor->set_parameter(node.parameters[i].id,node.parameters[i].value);
@@ -556,9 +579,7 @@ GraphMetrics PreparedGraph::metrics() const noexcept {
 GraphState PreparedGraph::capture() const {
     // Capture is quiescent. Apply queued controls before taking opaque state so
     // Save immediately after a gesture cannot lose an edit waiting for a callback.
-    const auto apply=[&](const auto& c){auto& n=impl_->nodes[c.node];if(c.event.id==UINT32_MAX)n.bypass=c.event.value>=0.5f;else {n.processor->set_parameter(c.event.id,c.event.value);n.processor->sync_controller(c.event.id,c.event.value);}};
-    ParamCommand command;for(int i=0;i<1023&&impl_->parameter_queue.pop(command);++i)apply(command);
-    ParamBatch batch;for(int i=0;i<63&&impl_->batch_queue.pop(batch);++i)for(std::size_t j=0;j<batch.size;++j)apply(batch.changes[j]);
+    impl_->drain_controls();
     auto saved = *impl_->snapshot.graph;
     for (std::size_t i = 0; i < saved.nodes.size(); ++i) {
         const auto& processor = impl_->nodes[i].processor;
@@ -575,7 +596,7 @@ GraphState PreparedGraph::capture() const {
     }
     saved.validate(); return saved;
 }
-std::uint32_t PreparedGraph::node_latency(const Id& id) const{auto it=impl_->index.find(id.value);return it==impl_->index.end()?0:impl_->nodes[it->second].processor->latency();}
+std::uint32_t PreparedGraph::node_latency(const Id& id) const{auto it=impl_->index.find(id.value);return it==impl_->index.end()||impl_->nodes[it->second].full_bypass?0:impl_->nodes[it->second].processor->latency();}
 std::optional<std::uint32_t> PreparedGraph::node_tail(const Id& id) const noexcept {
     const auto it=impl_->index.find(id.value);
     return it==impl_->index.end()?std::nullopt:impl_->nodes[it->second].processor->quiescent_tail();
@@ -592,7 +613,7 @@ void PreparedGraph::restore_settings(const GraphState& target,bool& rollbackFail
         throw std::invalid_argument("Sub-patch changes graph structure");
     for(std::size_t i=0;i<target.nodes.size();++i) {
         const auto& a=target.nodes[i];const auto& b=original.nodes[i];
-        if(a.id!=b.id || a.format!=b.format || a.processor_id!=b.processor_id ||
+        if(a.full_bypass!=b.full_bypass || a.id!=b.id || a.format!=b.format || a.processor_id!=b.processor_id ||
            (a.format==ProcessorFormat::vst3 && a.plugin.class_id!=b.plugin.class_id))
             throw std::invalid_argument("Sub-patch changes insert slot, order, type or plugin class");
     }
@@ -646,7 +667,7 @@ void PreparedGraph::restore_node(const NodeState& state) {
     auto& p=*impl_;const auto found=p.index.find(state.id.value);
     if(found==p.index.end())throw std::invalid_argument("unknown preset processor");
     const auto index=found->second;const auto& original=p.snapshot.graph->nodes[index];
-    if(state.format!=ProcessorFormat::vst3||state.processor_id!=original.processor_id||state.plugin.class_id!=original.plugin.class_id)throw std::invalid_argument("preset changes processor structure");
+    if(state.full_bypass!=original.full_bypass||state.format!=ProcessorFormat::vst3||state.processor_id!=original.processor_id||state.plugin.class_id!=original.plugin.class_id)throw std::invalid_argument("preset changes processor structure");
     auto saved=capture();auto next=std::make_shared<GraphState>(*p.snapshot.graph);next->nodes[index]=state;next->validate();
     auto& node=p.nodes[index];const auto latency=node.processor->latency();
     try {
