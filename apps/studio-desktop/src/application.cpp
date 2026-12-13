@@ -1792,7 +1792,12 @@ void Application::edit(const ICommand& command,std::optional<Id> authoritative,b
             ++streamed; bytes += 8*8192*static_cast<std::size_t>(data->channels)*sizeof(float);
         }
     }
-    require(streamed <= 32,"Edit exceeds 32 prepared disk readers");
+    // SetInserts keeps the existing media. Rebuilding Studio PDC must accept
+    // the same reader count as the running graph, even after a project reopen.
+    const bool studioInserts=workspace_!=Workspace::live&&!performance_plan_&&
+        dynamic_cast<const SetInserts*>(&command)!=nullptr&&candidate.clips==original->clips;
+    if(studioInserts)require(streamed<=audio::max_disk_readers,"Studio insert edit exceeds prepared disk reader capacity");
+    else require(streamed<=32,"Edit exceeds 32 prepared disk readers");
     require(bytes <= 256*1024*1024,"Disk read-ahead exceeds 256 MiB");
     class PreparedEdit final:public ICommand{Project project_;std::string name_;public:PreparedEdit(Project p,std::string_view name):project_(std::move(p)),name_(name){}std::string_view name() const override{return name_;}void apply(Project& p) const override{p=project_;}};
     services_.projects->execute(PreparedEdit{std::move(candidate),command.name()}); sync_arm(); rebuild_audio(retain_inserts);

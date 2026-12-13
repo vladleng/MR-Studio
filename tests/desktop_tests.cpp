@@ -3,6 +3,13 @@
 #include <mrs/offline_device.hpp>
 #include <mrs/ahead_renderer.hpp>
 #include <mrs/wav_resample.hpp>
+#ifdef MRS_HAS_VST3
+#include <mrs/vst3.hpp>
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <objbase.h>
+#endif
 #include "audio_state_test_access.hpp"
 #include <array>
 #include <chrono>
@@ -1751,7 +1758,7 @@ void waveform() {
     CHECK(fractional);CHECK(smooth.display(0,32,0).maximum==1&&smooth.display(0,32,0).minimum==0);
     CHECK(smooth.range(16,17,0).maximum==1); // smoothing never changes conservative extrema
 }
-void streaming() {
+void streaming(NativeInsert master={}) {
     Directory dir; const auto file = dir.path / "long.wav";
     constexpr std::uint32_t frames = 40'000'003;
     {
@@ -1789,6 +1796,61 @@ void streaming() {
     app.connect(std::make_unique<ManualDevice>(),{0,44100,128,{}, {0,1}});
     CHECK(app.services().projects->state().project->clips.front().length == frames);
     CHECK(app.engine()->metrics().disk_underruns == 0);
+    // #134: opening a large arrangement is supported even when a new batch
+    // import of this size is not. Bypass must not re-admit the existing WAVs.
+    auto large=app.snapshot();
+    const auto sourceClip=large.project.clips.front();
+    for(const Sample clipCount:{33,92}){
+        large.project.clips.clear();
+        for(Sample i=0;i<clipCount;++i){
+            auto part=sourceClip;
+            part.id=new_id();part.start=i*4096;part.source_offset=i*4096;part.length=4096;
+            large.project.clips.push_back(part);
+        }
+        NativeInsert slot;slot.id=new_id();slot.gain=.5f;
+        const auto track=large.project.tracks.front().id;
+        large.project.tracks.front().inserts={slot};
+        master.id=new_id();
+        large.project.master_inserts={master};
+        persistence::save_project(saved,large);
+        app.open_project(saved);
+        app.connect(std::make_unique<ManualDevice>(),{0,44100,128,{}, {0,1}});
+        app.play();app.engine()->process(nullptr,out.data(),128);
+        app.stop();app.engine()->process(nullptr,out.data(),128);
+        CHECK(app.engine()->state().playback==PlaybackState::stopped);
+        const auto generation=app.insert_generation();
+        const auto latency=app.plugin_latency({},master.id);
+        const auto initialMaster=app.engine()->compensation().master;
+        const auto initialOutput=app.engine()->compensation().output;
+        CHECK(initialMaster>=latency&&initialOutput>=initialMaster);
+        if(master.kind==InsertKind::vst3)CHECK(!app.plugin_parameters({},master.id).empty());
+        for(const auto& target:{std::optional<Id>{track},std::optional<Id>{}}){
+            const auto current=[&]{
+                const auto project=app.services().projects->state().project;
+                return target?project->tracks.front().inserts.front():project->master_inserts.front();
+            };
+            auto fx=current();
+            for(bool ctrl:{false,true,true,true,false,false}){
+                fx.toggle_bypass(ctrl);
+                app.set_inserts(target,{fx});
+                app.engine()->process(nullptr,out.data(),128);
+                CHECK(current()==fx&&app.insert_generation()==generation);
+                CHECK(!app.plugin_failed());
+                const auto removed=!target&&fx.full_bypass?latency:0u;
+                CHECK(app.plugin_latency({},master.id)==latency-removed);
+                CHECK(app.engine()->compensation().master==initialMaster-removed);
+                CHECK(app.engine()->compensation().output==initialOutput-removed);
+                CHECK(app.engine()->state().playback==PlaybackState::stopped);
+            }
+            CHECK(!current().bypass);
+            CHECK(app.undo()&&current().full_bypass);
+            CHECK(app.engine()->compensation().output==initialOutput-(target?0u:latency));
+            CHECK(app.redo()&&!current().bypass);
+            CHECK(app.engine()->compensation().output==initialOutput);
+            CHECK(app.services().projects->state().project->clips==large.project.clips);
+        }
+        std::cout<<"PASS stopped bypass: "<<clipCount<<" clips, track and master, latency="<<latency<<" samples\n";
+    }
     app.new_project(); // cancels the long waveform scan before clearing retained media
     CHECK(app.services().projects->state().project->clips.empty());
 }
@@ -2331,6 +2393,20 @@ void cab_ir(){
 }
 int main(int argc, char** argv) {
     try {
+#ifdef MRS_HAS_VST3
+        if(argc==3&&std::string_view(argv[1])=="streaming_vst3"){
+            CHECK(SUCCEEDED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED)));
+            struct ComScope { ~ComScope(){CoUninitialize();} } scope;
+            const auto plugins=processing::probe_vst3(argv[2]);
+            CHECK(!plugins.empty());
+            NativeInsert master;master.kind=InsertKind::vst3;
+            master.plugin_path=plugins.front().path;master.class_id=plugins.front().class_id;
+            master.plugin_name=plugins.front().name;
+            std::cout<<"Master VST3: "<<master.plugin_name<<std::endl;
+            streaming(master);
+            return 0;
+        }
+#endif
         if(argc==3&&std::string_view(argv[1])=="cab_combo_real"){cab_combo_real(std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(argv[2]))));return 0;}
         if (argc != 2) throw std::runtime_error("expected suite");
         std::string name = argv[1];
