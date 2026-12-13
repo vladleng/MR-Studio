@@ -405,7 +405,9 @@ public:
     // Called on gesture commit, never from mouse move or the audio callback.
     void edit_pitch_notes(const std::shared_ptr<pitch::Session>& expected_session,
         const std::vector<Id>& editable_clips,std::vector<pitch::NoteSelection> selection,
-        std::optional<double> relative_semitones);
+        std::optional<double> relative_semitones,std::optional<pitch::PitchCorrection> correction={});
+    std::uint64_t audition_pitch_correction(const std::shared_ptr<pitch::Session>&,
+        const pitch::NoteSelection&,pitch::PitchCorrection);
     std::shared_ptr<const pitch::Analysis> pitch_analysis(const Id&) const;
     // Source coordinates, exclusive end. A transient shift applies only to
     // this note and never publishes to ProjectStore or the playback graph.

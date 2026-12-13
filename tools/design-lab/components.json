@@ -165,6 +165,7 @@
         "Context Audition speaker and stop",
         "Live Audition and ruler scrubbing toggles",
         "Restore Original selected notes",
+        "Correct Pitch / Center and Drift strengths / Preview / Apply / Cancel",
         "Compact View / Tracks menu and persistent project UI settings",
         "Active track dropdown",
         "Uniform active-track clip waveform / pitch curve and dimmed gaps",

@@ -355,7 +355,12 @@ void Project::validate() const {
                 require(note.begin>=previous_end&&note.end>note.begin&&note.end<=key.source_frames&&
                         std::isfinite(note.original_pitch)&&note.original_pitch>=0&&note.original_pitch<=127&&
                         std::isfinite(note.semitones)&&note.semitones>=-48&&note.semitones<=48&&
-                        note.original_pitch+note.semitones>=0&&note.original_pitch+note.semitones<=127,"Invalid MR Pitch note edit");
+                        note.original_pitch+note.semitones>=0&&note.original_pitch+note.semitones<=127&&
+                        std::isfinite(note.center_offset)&&std::abs(note.center_offset)<=0.5&&
+                        note.pitch_shift()>=-48&&note.pitch_shift()<=48&&
+                        note.original_pitch+note.pitch_shift()>=0&&note.original_pitch+note.pitch_shift()<=127&&
+                        std::isfinite(note.drift_correction)&&note.drift_correction>=0&&note.drift_correction<=1,
+                        "Invalid MR Pitch note edit");
                 previous_end=note.end;
             }
         }

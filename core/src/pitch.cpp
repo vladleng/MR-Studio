@@ -141,6 +141,11 @@ void SetInstance::apply(Project& project) const{
 void EditSelectedNotes::apply(Project& project) const{
     if(selection_.empty()||(relative_semitones_&&!std::isfinite(*relative_semitones_)))
         throw std::invalid_argument("Invalid MR Pitch group selection or shift");
+    const auto valid_strength=[](std::optional<double> value){
+        return !value||(std::isfinite(*value)&&*value>=0&&*value<=1);
+    };
+    if(correction_&&(relative_semitones_||!valid_strength(correction_->center)||!valid_strength(correction_->drift)))
+        throw std::invalid_argument("Invalid MR Pitch correction strength");
     std::set<std::string> clips;
     for(const auto& group:selection_){
         const auto& clip=group.expected;
@@ -162,18 +167,35 @@ void EditSelectedNotes::apply(Project& project) const{
             const auto at=edits.find(note.begin);
             if(at!=edits.end()&&(at->second.end!=note.end||at->second.original_pitch!=note.midi_pitch))
                 throw std::invalid_argument("MR Pitch selected note changed; retry edit");
-            if(!relative_semitones_){
+            if(!relative_semitones_&&!correction_){
                 if(at!=edits.end())edits.erase(at);
                 continue;
             }
-            const auto previous=at==edits.end()?0.0:at->second.semitones;
-            const auto shift=previous+*relative_semitones_;
+            auto edit=at==edits.end()?PitchNoteEdit{note.begin,note.end,note.midi_pitch}:at->second;
+            if(correction_){
+                if(correction_->center){
+                    // Match PitchNet's chromatic macro: strength reduces the
+                    // permitted deviation from 50 cents down to zero.
+                    const auto center=note.midi_pitch+edit.semitones;
+                    const auto deviation=center-std::round(center);
+                    const auto tolerance=(1.0-*correction_->center)*0.5;
+                    const auto adjustment=std::clamp(deviation,-tolerance,tolerance)-deviation;
+                    edit.center_offset=std::clamp(edit.semitones+adjustment,-48.0,48.0)-edit.semitones;
+                }
+                if(correction_->drift)edit.drift_correction=*correction_->drift;
+            }else if(*relative_semitones_!=0.0){
+                const auto shift=edit.pitch_shift()+*relative_semitones_;
+                // A manual drag establishes a new baseline for the macro.
+                edit.semitones=shift;
+                edit.center_offset=0.0;
+            }
+            const auto shift=edit.pitch_shift();
             if(!std::isfinite(shift)||shift< -48||shift>48||
                note.midi_pitch+shift<0||note.midi_pitch+shift>127)
                 throw std::invalid_argument("MR Pitch group shift exceeds note range");
-            if(shift==0.0){
+            if(edit.semitones==0.0&&edit.center_offset==0.0&&edit.drift_correction==0.0){
                 if(at!=edits.end())edits.erase(at);
-            }else edits.insert_or_assign(note.begin,PitchNoteEdit{note.begin,note.end,note.midi_pitch,shift});
+            }else edits.insert_or_assign(note.begin,edit);
         }
         next.edits.clear();
         next.edits.reserve(edits.size());

@@ -19,7 +19,7 @@ bool processed(const Clip& c) { return c.stretch && !stretch::neutral(c.stretch-
 bool pitch_processed(const Clip& c) {
     return c.pitch && !c.pitch->bypass &&
         std::any_of(c.pitch->edits.begin(), c.pitch->edits.end(),
-            [](const auto& edit) { return std::abs(edit.semitones) > 1.0e-9; });
+            pitch::affects_audio);
 }
 std::string pitch_key(const Clip& c, std::uint32_t channels) {
     if (!c.pitch) return {};
@@ -27,6 +27,19 @@ std::string pitch_key(const Clip& c, std::uint32_t channels) {
     // overlay must retain the actual source backing this clip, not another
     // file which happens to have the same digest.
     return "mr-pitch:" + PitchNetProcessor::render_cache_key(*c.pitch, channels) + "|" + c.source;
+}
+std::shared_ptr<const audio::AudioData> open_pitch_source(const std::filesystem::path& path,
+    const std::shared_ptr<const audio::AudioData>& asset) {
+    // The analysis key hashes the source WAV, including when its ordinary
+    // engine asset was preloaded as decoded PCM.
+    auto input=audio::open_wav(path,0);
+    if(!input.file||input.sample_rate!=asset->sample_rate||input.channels!=asset->channels||
+       input.frames()!=asset->frames())
+        throw std::runtime_error("PitchNet source geometry changed");
+    auto file=std::make_shared<audio::WavFile>(*input.file);
+    file->lifetime=asset;
+    input.file=std::move(file);
+    return std::make_shared<const audio::AudioData>(std::move(input));
 }
 #endif
 }
@@ -217,9 +230,55 @@ std::uint64_t Application::audition_pitch(const std::shared_ptr<pitch::Session>&
     return engine_->play_editor_preview(std::move(range));
 }
 
+std::uint64_t Application::audition_pitch_correction(const std::shared_ptr<pitch::Session>& session,
+    const pitch::NoteSelection& group,pitch::PitchCorrection correction) {
+    require_ai_owner();
+    if(workspace_==Workspace::live||!session||session!=pitch_session_||session->closed()||
+       !device_config_||audio_name_=="Offline clock (no sound)"||!audio_running()||recording()||
+       export_active()||engine_->state().playback==PlaybackState::playing)return 0;
+    const auto& clip=group.expected;
+    const auto current=session->find(clip.id);
+    if(!current||*current!=clip||!clip.pitch||clip.pitch->bypass||!group.analysis||
+       group.analysis!=session->find_analysis(clip.pitch->analysis))return 0;
+    const auto input=assets_.find(clip.source);
+    if(input==assets_.end())return 0;
+
+    Project preview;
+    preview.clips.push_back(clip);
+    pitch::EditSelectedNotes{{group},std::nullopt,correction}.apply(preview);
+    auto instance=std::move(*preview.clips.front().pitch);
+    auto first=clip.source_offset+clip.length;
+    auto end=clip.source_offset;
+    for(const auto index:group.notes){
+        const auto& note=group.analysis->notes[index];
+        first=std::min(first,std::max(clip.source_offset,note.begin));
+        end=std::max(end,std::min(clip.source_offset+clip.length,note.end));
+    }
+    if(instance==*clip.pitch)
+        return audition_pitch(session,clip,first,end);
+
+    // The existing editor-preview worker owns temporary synthesis. It never
+    // publishes this instance or its PCM to the project or playback graph.
+    const auto session_stop=session->stop_token();
+    auto prepare=[processor=pitch_processor_,asset=input->second.data,path=pitch_source_file(clip.id),analysis=group.analysis,
+                  instance=std::move(instance),session_stop](std::stop_token preview_stop){
+        std::stop_source stop;
+        std::stop_callback from_preview(preview_stop,[&]{stop.request_stop();});
+        std::stop_callback from_session(session_stop,[&]{stop.request_stop();});
+        if(stop.stop_requested())return std::shared_ptr<const audio::AudioData>{};
+        const auto source=open_pitch_source(path,asset);
+        const auto renderer=processor?processor:std::make_shared<PitchNetProcessor>();
+        const auto cache=renderer->prepare_cache(source,instance,*analysis,{},stop.get_token());
+        if(!cache&&make_pitch_analysis_key(path,instance.analysis.recipe,stop.get_token())!=instance.analysis)
+            throw std::runtime_error("PitchNet source changed; re-analyze the clip");
+        return cache?cache->data:source;
+    };
+    return engine_->play_editor_preview({first,end,std::move(prepare)});
+}
+
 void Application::edit_pitch_notes(const std::shared_ptr<pitch::Session>& expected_session,
     const std::vector<Id>& editable_clips,std::vector<pitch::NoteSelection> selection,
-    std::optional<double> relative_semitones) {
+    std::optional<double> relative_semitones,std::optional<pitch::PitchCorrection> correction) {
     require_ai_owner();
     require_not_playing();
     if(export_active())throw std::runtime_error("Finish export or Freeze before editing MR Pitch");
@@ -240,7 +299,7 @@ void Application::edit_pitch_notes(const std::shared_ptr<pitch::Session>& expect
            group.analysis!=expected_session->find_analysis(clip.pitch->analysis))
             throw std::invalid_argument("MR Pitch selection changed; retry edit");
     }
-    const pitch::EditSelectedNotes command{selection,relative_semitones};
+    const pitch::EditSelectedNotes command{selection,relative_semitones,correction};
     auto candidate=*before;
     command.apply(candidate);
     candidate.validate();
@@ -587,20 +646,7 @@ void Application::poll_stretch() {
                             if (token.stop_requested() || sessionStop.stop_requested())
                                 throw std::runtime_error("PitchNet preparation cancelled");
                             const auto& request = requests[i];
-                            // Even preloaded assets have a file-content analysis identity.
-                            // Open the immutable file-backed geometry on this worker; keep
-                            // the original asset alive for its backing-file lifetime.
-                            auto input = audio::open_wav(request.source_path, 0);
-                            if (input.sample_rate != request.source->sample_rate ||
-                                input.channels != request.source->channels ||
-                                input.frames() != request.source->frames())
-                                throw std::runtime_error("PitchNet source geometry changed");
-                            if (input.file) {
-                                auto file = std::make_shared<audio::WavFile>(*input.file);
-                                file->lifetime = request.source;
-                                input.file = std::move(file);
-                            }
-                            auto source = std::make_shared<const audio::AudioData>(std::move(input));
+                            auto source=open_pitch_source(request.source_path,request.source);
                             auto analysis = analysisCache->find(request.clip.pitch->analysis);
                             const bool needsAnalysis = !analysis;
                             const bool needsRender = request.render && !entries.contains(request.render_key);

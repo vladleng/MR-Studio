@@ -140,6 +140,34 @@ void pitch_model(){
     auto other_source=key;other_source.source_sha256=std::string(64,'d');
     CHECK(!cache.find(other_source));
     cache.clear();CHECK(!cache.find(key)&&shared->notes.size()==2);
+    {
+        auto with_chord=*prepared;
+        with_chord.chords.push_back({new_id(),"C",0,ppq,{},ChordHarmony{0,145,{}}});
+        CHECK(serialize(with_chord).starts_with("MRS_CORE_SNAPSHOT 46\n"));
+        ProjectStore correction(with_chord);
+        const std::vector<NoteSelection> targets{{with_chord.clips[0],shared,{0}},
+            {with_chord.clips[2],shared,{1}}};
+        auto neutral=with_chord;
+        EditSelectedNotes{targets,std::nullopt,PitchCorrection{0,0}}.apply(neutral);
+        CHECK(neutral==with_chord);
+        correction.execute(EditSelectedNotes{targets,std::nullopt,PitchCorrection{1,0.5}});
+        const auto corrected=correction.state().project;
+        CHECK(corrected->clips[0].pitch->edits[0]==PitchNoteEdit{100,500,60.25,1.0,0.5,-0.25});
+        CHECK(corrected->clips[0].pitch->edits[1]==instance.edits[1]);
+        CHECK(corrected->clips[2].pitch->edits[1]==PitchNoteEdit{600,1000,64,-0.5,0.5,0.5});
+        CHECK(corrected->clips[1]==with_chord.clips[1]&&corrected->chords==with_chord.chords);
+        const auto encoded=serialize(*corrected);
+        CHECK(encoded.starts_with("MRS_CORE_SNAPSHOT 47\n")&&deserialize(encoded)==*corrected);
+        CHECK(correction.undo()&&*correction.state().project==with_chord&&!correction.state().can_undo);
+        CHECK(correction.redo()&&*correction.state().project==*corrected);
+        auto half=*corrected;
+        EditSelectedNotes{{{half.clips[2],shared,{1}}},std::nullopt,PitchCorrection{0.5,std::nullopt}}.apply(half);
+        CHECK(half.clips[2].pitch->edits[1]==PitchNoteEdit{600,1000,64,-0.5,0.5,0.25});
+        EditSelectedNotes{{{half.clips[2],shared,{1}}},std::nullopt,PitchCorrection{0,0}}.apply(half);
+        CHECK(half.clips[2].pitch->edits==instance.edits);
+        correction.execute(EditSelectedNotes{{{corrected->clips[2],shared,{1}}},1.0});
+        CHECK(correction.state().project->clips[2].pitch->edits[1]==PitchNoteEdit{600,1000,64,1,0.5});
+    }
     // Stage 5: explicit group targets, same source but independent instances,
     // a reference-only clip, and a single atomic history transaction.
     {

@@ -85,7 +85,7 @@ std::vector<NativeInsert> read_inserts(std::istream& in, std::uint32_t version) 
     }
     return result;
 }
-void write_clip(std::ostream& out,const Clip& clip,bool clip_mute,bool fade_curves,bool pitch_wire){
+void write_clip(std::ostream& out,const Clip& clip,bool clip_mute,bool fade_curves,bool pitch_wire,bool drift_wire){
     out << std::quoted(clip.id.value) << ' ' << std::quoted(clip.track.value) << ' '
         << std::quoted(clip.name) << ' ' << clip.start << ' ' << clip.length << ' '
         << clip.source_offset << ' ' << std::quoted(clip.source) << '\n';
@@ -101,7 +101,11 @@ void write_clip(std::ostream& out,const Clip& clip,bool clip_mute,bool fade_curv
         if(clip.pitch){
             const auto& p=*clip.pitch;const auto& k=p.analysis;
             out<<std::quoted(k.source_sha256)<<' '<<std::quoted(k.recipe)<<' '<<k.sample_rate<<' '<<k.source_frames<<' '<<p.bypass<<' '<<p.edits.size()<<'\n';
-            for(const auto& n:p.edits)out<<n.begin<<' '<<n.end<<' '<<n.original_pitch<<' '<<n.semitones<<'\n';
+            for(const auto& n:p.edits){
+                out<<n.begin<<' '<<n.end<<' '<<n.original_pitch<<' '<<n.semitones;
+                if(drift_wire)out<<' '<<n.drift_correction<<' '<<n.center_offset;
+                out<<'\n';
+            }
         }
     }
 }
@@ -129,7 +133,13 @@ Clip read_clip(std::istream& in,unsigned input_version){
             if(bypass!=0&&bypass!=1)throw std::invalid_argument("Invalid MR Pitch bypass");
             p.bypass=bypass!=0;const auto n=count(in);
             if(n>max_pitch_notes_per_clip)throw std::invalid_argument("Too many MR Pitch edits");
-            for(std::size_t i=0;i<n;++i){PitchNoteEdit edit;in>>edit.begin>>edit.end>>edit.original_pitch>>edit.semitones;check_stream(in);p.edits.push_back(edit);}
+            for(std::size_t i=0;i<n;++i){
+                PitchNoteEdit edit;
+                in>>edit.begin>>edit.end>>edit.original_pitch>>edit.semitones;
+                if(input_version>=47)in>>edit.drift_correction>>edit.center_offset;
+                check_stream(in);
+                p.edits.push_back(edit);
+            }
             clip.pitch=std::move(p);
         }
     }
@@ -157,14 +167,22 @@ std::string serialize(const Project& p) {
     // Retain the previous wire format unless a slot needs the third state.
     const auto full=[](const auto& slots){return std::any_of(slots.begin(),slots.end(),[](const auto& fx){return fx.full_bypass;});};
     const auto full_chain=[&](const auto& row){return full(row.inserts);};
-    const bool harmony_wire = std::any_of(p.chords.begin(), p.chords.end(),
+    const auto has_drift=[](const Clip& clip){
+        return clip.pitch&&std::any_of(clip.pitch->edits.begin(),clip.pitch->edits.end(),
+            [](const PitchNoteEdit& edit){return edit.drift_correction!=0.0||edit.center_offset!=0.0;});
+    };
+    const bool drift_wire=std::any_of(p.clips.begin(),p.clips.end(),has_drift)||
+        std::any_of(p.instrument_freezes.begin(),p.instrument_freezes.end(),[&](const auto& f){
+            return std::any_of(f.originals.begin(),f.originals.end(),has_drift);
+        });
+    const bool harmony_wire = drift_wire || std::any_of(p.chords.begin(), p.chords.end(),
         [](const Chord& chord) { return chord.harmony.has_value(); });
     const bool full_wire=harmony_wire||full(p.master_inserts)||std::any_of(p.tracks.begin(),p.tracks.end(),full_chain)||
         std::any_of(p.instrument_freezes.begin(),p.instrument_freezes.end(),full_chain);
     const bool pitch_wire=full_wire||std::any_of(p.clips.begin(),p.clips.end(),has_pitch)||
         std::any_of(p.instrument_freezes.begin(),p.instrument_freezes.end(),[&](const auto& f){return std::any_of(f.originals.begin(),f.originals.end(),has_pitch);});
     const bool wire40=fade_curves||has_freeze||pitch_wire;
-    out << "MRS_CORE_SNAPSHOT " << (harmony_wire ? 46 : full_wire ? 45 : pitch_wire ? 44 : has_freeze ? (audio_freeze ? 43 : freeze_chain ? 42 : 41) : fade_curves ? 40 : clip_mute ? 39 : note_color_views ? 38 : drum_views ? 37 : drum_maps ? 36 : !p.transcription_results.empty()?35:p.separation_results.empty()?32:std::all_of(p.separation_results.begin(),p.separation_results.end(),legacy_separation)?33:34) << '\n';
+    out << "MRS_CORE_SNAPSHOT " << (drift_wire ? 47 : harmony_wire ? 46 : full_wire ? 45 : pitch_wire ? 44 : has_freeze ? (audio_freeze ? 43 : freeze_chain ? 42 : 41) : fade_curves ? 40 : clip_mute ? 39 : note_color_views ? 38 : drum_views ? 37 : drum_maps ? 36 : !p.transcription_results.empty()?35:p.separation_results.empty()?32:std::all_of(p.separation_results.begin(),p.separation_results.end(),legacy_separation)?33:34) << '\n';
     out << "PROJECT " << std::quoted(p.id.value) << ' ' << std::quoted(p.title) << ' '
         << std::quoted(p.artist) << ' ' << p.sample_rate << '\n';
     section(out, "TEMPOS", p.time.tempos);
@@ -194,7 +212,7 @@ std::string serialize(const Project& p) {
         out << "TRACKCOLOR " << (track.color?1:0) << ' ' << track.color.value_or(0) << '\n';
     }
     section(out, "CLIPS", p.clips);
-    for(const auto& clip:p.clips)write_clip(out,clip,clip_mute||wire40,wire40,pitch_wire);
+    for(const auto& clip:p.clips)write_clip(out,clip,clip_mute||wire40,wire40,pitch_wire,drift_wire);
     section(out, "MARKERS", p.markers);
     for (const auto& marker : p.markers)
         out << std::quoted(marker.id.value) << ' ' << std::quoted(marker.name) << ' '
@@ -269,7 +287,7 @@ std::string serialize(const Project& p) {
             out<<'\n';
             write_inserts(out,f.inserts);
             section(out,f.originals.front().midi?"ORIGINAL_MIDI":"ORIGINAL_AUDIO",f.originals);
-            for(const auto& clip:f.originals)write_clip(out,clip,true,true,pitch_wire);
+            for(const auto& clip:f.originals)write_clip(out,clip,true,true,pitch_wire,drift_wire);
         }
     }
     out << "END\n";

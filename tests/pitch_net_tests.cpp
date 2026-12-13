@@ -677,9 +677,11 @@ void real_vocal_persistence_contract(const std::filesystem::path& wav) {
     const auto before=app.services().projects->state();
     const auto total=clip.start+3*clip.length;
     const auto beforeAudio=export_clip(app,total);
-    const auto audition=[&](std::optional<std::pair<std::size_t,double>> shift,bool afterDrag=false){
+    const auto audition=[&](std::optional<std::pair<std::size_t,double>> shift,bool afterDrag=false,
+                            std::optional<mrs::pitch::PitchCorrection> correction={}){
         const auto start=std::chrono::steady_clock::now();
-        const auto token=app.audition_pitch(session,*session->find(clip.id),selected->begin,selected->end,shift,afterDrag);
+        const auto token=correction?app.audition_pitch_correction(session,groups.front(),*correction):
+            app.audition_pitch(session,*session->find(clip.id),selected->begin,selected->end,shift,afterDrag);
         require(token!=0,"Real vocal audition request rejected");
         std::vector<float> samples;
         std::array<float,256> block{};
@@ -721,13 +723,32 @@ void real_vocal_persistence_contract(const std::filesystem::path& wav) {
             *session->find(clip.id)==groups.front().expected,"Drag preview changed the project or played stale PCM");
     same_pcm(beforeAudio,export_clip(app,total),"Preview contaminated subsequent export");
     std::cout<<"Real vocal context / transient drag / unchanged export PASS\n";
+    const mrs::pitch::PitchCorrection correction{1.0,0.65};
+    const auto preview=audition(std::nullopt,false,correction);
+    require(preview!=committed&&app.services().projects->state().revision==before.revision,
+        "Correct Pitch preview was dry or changed project history");
+    same_pcm(beforeAudio,export_clip(app,total),"Correct Pitch preview changed export");
+    app.edit_pitch_notes(session,allowed,groups,std::nullopt,correction);
+    const auto corrected=app.services().projects->state();
+    require(corrected.revision==before.revision+1&&
+        session->find(clip.id)->pitch->edits.front().drift_correction==correction.drift&&
+        session->find(second)->pitch->edits.front().drift_correction==correction.drift&&
+        *session->find(reference)->pitch==*groups.front().expected.pitch,
+        "Correct Pitch lost drift, edited the reference or created multiple history entries");
+    require(export_clip(app,total)!=beforeAudio,"Correct Pitch export used stale PCM");
+    require(preview==audition(std::nullopt),"Correct Pitch preview differed from applied audition");
+    require(app.undo()&&*app.services().projects->state().project==*before.project,
+        "Correct Pitch Undo did not restore both clips");
+    same_pcm(beforeAudio,export_clip(app,total),"Correct Pitch Undo exported stale PCM");
+    std::cout<<"Real vocal Correct Pitch preview, grouped apply, Undo and export PASS\n";
     rejects([&]{app.edit_pitch_notes(session,allowed,{{*session->find(reference),guide,{index}}},1.75);},
         "Group edit accepted a reference-only clip");
-    require(app.services().projects->state().revision==before.revision,
+    const auto restoredRevision=app.services().projects->state().revision;
+    require(restoredRevision==before.revision+2,
         "Rejected reference edit changed project history");
     app.edit_pitch_notes(session,allowed,groups,1.75);
     const auto grouped=app.services().projects->state();
-    require(grouped.revision==before.revision+1,"Group gesture created multiple project revisions");
+    require(grouped.revision==restoredRevision+1,"Group gesture created multiple project revisions");
     require(session->find(clip.id)->pitch->edits.front().semitones==-3.25&&
         session->find(second)->pitch->edits.front().semitones==3.0&&
         *session->find(reference)->pitch==*groups.front().expected.pitch,
@@ -1287,6 +1308,54 @@ int main(int argc, char** argv) {
         auto zero=instance;zero.edits.front().semitones=0.0;
         require(!processor.prepare_cache(source, zero, analysis),
                 "Zero PitchNet edit unexpectedly rendered PCM");
+        {
+            // A known slow trend and a faster vibrato in one voiced note.
+            // Measure actual synthesized cycles rather than an estimate from
+            // the same pitch analysis used to drive the renderer.
+            constexpr int rate=44100;
+            constexpr double twoPi=6.283185307179586;
+            auto drifting=std::make_shared<mrs::audio::AudioData>();
+            drifting->sample_rate=rate;drifting->channels=1;drifting->samples.resize(rate*2);
+            mrs::pitch::Analysis known;
+            const auto pitchAt=[](int frame){
+                const double t=static_cast<double>(frame)/rate;
+                return 0.9*std::sin(twoPi*t)+0.3*std::sin(twoPi*7.0*t);
+            };
+            double phase{};
+            for(int i=0;i<rate*2;++i){
+                const auto hz=220.0*std::exp2(pitchAt(i)/12.0);
+                phase+=twoPi*hz/rate;
+                drifting->samples[static_cast<std::size_t>(i)]=static_cast<float>(0.35*std::sin(phase));
+                if(i%128==0)known.frames.push_back({i,static_cast<float>(hz),1.0f});
+            }
+            known.key={mrs::audio::fingerprint_stretch_source(*drifting).digest,key.recipe,rate,rate*2};
+            known.notes.push_back({0,rate*2,57.0});
+            const mrs::PitchInstance drift{known.key,{{0,rate*2,57.0,0.0,1.0}},false};
+            const auto flattened=processor.prepare_cache(drifting,drift,known);
+            require(flattened&&flattened->data->frames()==drifting->frames(),
+                "Drift-only correction failed to render or changed duration");
+            const auto bands=[&](const std::vector<float>& audio){
+                double slow{},vibrato{},previous=-1;
+                for(int i=1;i<rate*2;++i){
+                    const auto a=audio[static_cast<std::size_t>(i-1)],b=audio[static_cast<std::size_t>(i)];
+                    if(a>0.f||b<=0.f)continue;
+                    const auto crossing=i-1-static_cast<double>(a)/(b-a);
+                    if(previous>=rate/4&&crossing<=rate*7/4){
+                        const auto t=(crossing+previous)/(2.0*rate);
+                        const auto cents=1200.0*std::log2(rate/((crossing-previous)*220.0));
+                        slow+=cents*std::sin(twoPi*t);
+                        vibrato+=cents*std::sin(twoPi*7.0*t);
+                    }
+                    previous=crossing;
+                }
+                return std::pair{slow,vibrato};
+            };
+            const auto [drySlow,dryVibrato]=bands(drifting->samples);
+            const auto [wetSlow,wetVibrato]=bands(flattened->data->samples);
+            require(std::abs(wetSlow)<0.55*std::abs(drySlow)&&wetVibrato>0.6*dryVibrato,
+                "Drift correction did not reduce the slow trend while preserving vibrato");
+            std::cout<<"PitchNet synthetic drift-only A/B PASS\n";
+        }
         // Verify real model output passes the project analysis validation.
         mrs::pitch::AnalysisCache analysis_cache;
         const auto published=analysis_cache.publish(analysis);

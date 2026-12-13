@@ -2009,6 +2009,13 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
     kit::MRButton analyze{"Analyze"},bypass{"Bypass"},reset{"Reset"},attach{"Detach"},zoomOut{"-"},zoomIn{"+"},follow{"Follow"},snap{"Snap"},cancel{"Cancel"};
     kit::MRButton restoreSelected{"Restore Original"},viewMenu{"View / Tracks"};
     kit::MRValueField pitchShift{pitchShiftSpec()},pitchCent{pitchCentSpec()};
+    kit::MRButton correctPitch{"Correct Pitch"},correctionPreview{"Preview"},
+        correctionApply{"Apply"},correctionCancel{"Cancel"};
+    kit::MRButton correctCenter{"Pitch Center"},correctDrift{"Pitch Drift"};
+    kit::MRValueField centerStrength{{"pitch-correction-center","Pitch Center",kit::Unit::percent,0,100,100,1,kit::Mapping::linear,0}},
+        driftStrength{{"pitch-correction-drift","Pitch Drift",kit::Unit::percent,0,100,0,1,kit::Mapping::linear,0}};
+    std::vector<mrs::pitch::NoteSelection> correctionGroups;
+    std::uint64_t correctionRevision{};
     struct NoteKey {
         mrs::Id clip;
         std::size_t index{};
@@ -2213,12 +2220,16 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         });
         return groups;
     }
-    static double shiftForClip(const mrs::Clip& c,const mrs::pitch::AnalysisNote& note){
-        if(!c.pitch)return 0.0;
+    static const mrs::PitchNoteEdit* editForClip(const mrs::Clip& c,const mrs::pitch::AnalysisNote& note){
+        if(!c.pitch)return nullptr;
         const auto& edits=c.pitch->edits;
         const auto at=std::lower_bound(edits.begin(),edits.end(),note.begin,
             [](const auto& e,mrs::Sample sample){return e.begin<sample;});
-        return at!=edits.end()&&at->begin==note.begin&&at->end==note.end?at->semitones:0.0;
+        return at!=edits.end()&&at->begin==note.begin&&at->end==note.end?&*at:nullptr;
+    }
+    static double shiftForClip(const mrs::Clip& c,const mrs::pitch::AnalysisNote& note){
+        const auto* edit=editForClip(c,note);
+        return edit?edit->pitch_shift():0.0;
     }
     void updateProjection(const mrs::desktop::Application::StretchStatus& state){
         const auto session=owner.app.pitch_session();
@@ -2441,7 +2452,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
     }
     void rebuildEditShiftCache(){
         editShifts.clear();
-        if(clip.pitch)for(const auto& edit:clip.pitch->edits)editShifts[edit.begin]=edit.semitones;
+        if(clip.pitch)for(const auto& edit:clip.pitch->edits)editShifts[edit.begin]=edit.pitch_shift();
     }
     double shiftFor(const mrs::pitch::AnalysisNote& note) const {
         const auto found=editShifts.find(note.begin);
@@ -2515,8 +2526,9 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         bypass.setEnabled(clip.pitch.has_value()&&static_cast<bool>(analysis));
         reset.setEnabled(clip.pitch.has_value()&&(!clip.pitch->edits.empty()||clip.pitch->bypass));
         const auto count=selection.size();
-        const bool valid=count>0&&!dragging&&!marquee;
+        const bool valid=count>0&&!dragging&&!marquee&&correctionGroups.empty();
         pitchShift.setEnabled(valid);pitchCent.setEnabled(valid);restoreSelected.setEnabled(valid);
+        correctPitch.setEnabled(valid);
         if(!pitchShift.hasKeyboardFocus(true)||!valid)pitchShift.setValue(0.0);
         if(!pitchCent.hasKeyboardFocus(true)||!valid)pitchCent.setValue(0.0);
         pitchShift.setTooltip("Relative shift in semitones");
@@ -2540,12 +2552,13 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
     }
     void commitGroups(const std::shared_ptr<mrs::pitch::Session>& session,
                       const std::vector<mrs::Id>& allowed,
-                      std::vector<mrs::pitch::NoteSelection> groups,std::optional<double> delta){
+                      std::vector<mrs::pitch::NoteSelection> groups,std::optional<double> delta,
+                      std::optional<mrs::pitch::PitchCorrection> correction={}){
         if(groups.empty())return;
         const auto keep=selection;
         bool committed=false;
         owner.run([&]{
-            owner.app.edit_pitch_notes(session,allowed,std::move(groups),delta);
+            owner.app.edit_pitch_notes(session,allowed,std::move(groups),delta,correction);
             committed=true;
         });
         reloadClip();projectionDirty=true;
@@ -2559,6 +2572,79 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
             clearSelection();updateSelectedControls();canvas.repaint();return;
         }
         commitGroups(owner.app.pitch_session(),editableIds(),selectedGroups(),delta);
+    }
+    void beginCorrection(){
+        if(selectionRevision!=owner.app.services().projects->state().revision||
+           !correctionGroups.empty())return;
+        auto groups=selectedGroups();
+        if(groups.empty())return;
+        if(std::any_of(groups.begin(),groups.end(),[](const auto& group){return group.expected.pitch->bypass;})){
+            statusLabel.setText("Turn off Bypass on the selected clips to correct pitch",juce::dontSendNotification);
+            return;
+        }
+        stopAudition();hideSpeaker();
+        correctionGroups=std::move(groups);
+        correctionRevision=selectionRevision;
+        double existingDrift{};
+        for(const auto& group:correctionGroups)
+            for(const auto index:group.notes)
+                if(const auto* edit=editForClip(group.expected,group.analysis->notes[index]))
+                    existingDrift=std::max(existingDrift,edit->drift_correction);
+        centerStrength.setValue(100);driftStrength.setValue(100*existingDrift);
+        correctCenter.setToggleState(true,juce::dontSendNotification);
+        correctDrift.setToggleState(false,juce::dontSendNotification);
+        updateCorrectionControls();
+        canvas.setEnabled(false);
+        pitchShift.setEnabled(false);pitchCent.setEnabled(false);restoreSelected.setEnabled(false);
+        correctPitch.setEnabled(false);
+        resized();
+    }
+    void closeCorrection(){
+        if(correctionGroups.empty())return;
+        stopAudition();correctionGroups.clear();
+        canvas.setEnabled(true);
+        updateSelectedControls();resized();
+    }
+    mrs::pitch::PitchCorrection correctionStrength() const{
+        mrs::pitch::PitchCorrection result;
+        if(correctCenter.getToggleState())result.center=centerStrength.value()/100.0;
+        if(correctDrift.getToggleState())result.drift=driftStrength.value()/100.0;
+        return result;
+    }
+    void updateCorrectionControls(){
+        const auto center=correctCenter.getToggleState();
+        const auto drift=correctDrift.getToggleState();
+        centerStrength.setEnabled(center);driftStrength.setEnabled(drift);
+        correctionPreview.setEnabled(center||drift);correctionApply.setEnabled(center||drift);
+    }
+    bool commitCorrectionStrengths(){
+        return (!correctCenter.getToggleState()||centerStrength.commitText())&&
+               (!correctDrift.getToggleState()||driftStrength.commitText());
+    }
+    void previewCorrection(){
+        if(correctionGroups.empty()||correctionRevision!=owner.app.services().projects->state().revision)return;
+        if(!commitCorrectionStrengths())return;
+        stopAudition();
+        const auto active=std::find_if(correctionGroups.begin(),correctionGroups.end(),
+            [&](const auto& group){return group.expected.id==id;});
+        const auto& group=active==correctionGroups.end()?correctionGroups.front():*active;
+        try{
+            audition=owner.app.audition_pitch_correction(projectionSession,group,correctionStrength());
+            auditionRevision=correctionRevision;
+            if(!audition)statusLabel.setText("Preview unavailable | Stop playback and check audio",
+                juce::dontSendNotification);
+        }catch(const std::exception& e){
+            statusLabel.setText(juce::String::fromUTF8(e.what()),juce::dontSendNotification);
+        }
+    }
+    void applyCorrection(){
+        if(correctionGroups.empty())return;
+        if(correctionRevision!=owner.app.services().projects->state().revision){closeCorrection();return;}
+        if(!commitCorrectionStrengths())return;
+        const auto strength=correctionStrength();
+        auto groups=correctionGroups;
+        closeCorrection();
+        commitGroups(projectionSession,editableIds(),std::move(groups),std::nullopt,strength);
     }
     void hideSpeaker(){hovered.reset();listen.setVisible(false);}
     void stopAudition(){
@@ -3135,6 +3221,31 @@ public:
         restoreSelected.setComponentID("mr-pitch-restore-selected");pitchCent.setComponentID("mr-pitch-cent");
         restoreSelected.setTooltip("Restore original pitch of selected notes only");
         restoreSelected.onClick=[this]{commitShift(std::nullopt);};
+        correctPitch.setComponentID("mr-pitch-correct");
+        correctPitch.setTooltip("Correct selected notes to the nearest chromatic pitch");
+        correctPitch.onClick=[this]{beginCorrection();};
+        addAndMakeVisible(correctPitch);
+        correctCenter.setComponentID("mr-pitch-correction-center-enabled");
+        correctDrift.setComponentID("mr-pitch-correction-drift-enabled");
+        for(auto* toggle:{&correctCenter,&correctDrift}){
+            toggle->setClickingTogglesState(true);
+            toggle->onClick=[this]{stopAudition();updateCorrectionControls();};
+        }
+        centerStrength.setComponentID("mr-pitch-correction-center");
+        driftStrength.setComponentID("mr-pitch-correction-drift");
+        correctionPreview.setComponentID("mr-pitch-correction-preview");
+        correctionApply.setComponentID("mr-pitch-correction-apply");
+        correctionCancel.setComponentID("mr-pitch-correction-cancel");
+        correctionPreview.setTooltip("Hear corrected notes in the active selected clip");
+        correctionPreview.onClick=[this]{previewCorrection();};
+        correctionApply.onClick=[this]{applyCorrection();};
+        correctionCancel.onClick=[this]{closeCorrection();};
+        centerStrength.onCommit=[this](double){stopAudition();};
+        driftStrength.onCommit=[this](double){stopAudition();};
+        centerStrength.onCancel=[this]{closeCorrection();};
+        driftStrength.onCancel=[this]{closeCorrection();};
+        for(auto* control:std::array<juce::Component*,7>{&correctCenter,&centerStrength,&correctDrift,&driftStrength,
+                &correctionPreview,&correctionApply,&correctionCancel})addChildComponent(control);
         pitchShift.setTooltip("Relative semitone shift for every selected note");
         pitchCent.setTooltip("Relative cent shift for every selected note");
         projectionSession=owner.app.pitch_session();
@@ -3172,9 +3283,10 @@ public:
         viewport.changed={};viewport.setViewedComponent(nullptr,false);setLookAndFeel(nullptr);
     }
     void visibilityChanged() override {
-        if(!isVisible()&&viewInitialized){cancelGesture();stopAudition();hideSpeaker();rememberView();owner.saveSettings();}
+        if(!isVisible()&&viewInitialized){closeCorrection();cancelGesture();stopAudition();hideSpeaker();rememberView();owner.saveSettings();}
     }
     bool keyPressed(const juce::KeyPress& key) override {
+        if(key==juce::KeyPress::escapeKey&&!correctionGroups.empty()){closeCorrection();return true;}
         if(key==juce::KeyPress::escapeKey&&audition&&!dragging){stopAudition();return true;}
         if(key==juce::KeyPress::escapeKey&&(dragging||marquee||!selection.empty())){if(dragging||marquee)cancelGesture();else clearSelection();updateSelectedControls();canvas.repaint();return true;}
         return owner.workspaceShortcut(key);
@@ -3184,6 +3296,7 @@ public:
         analyze.setBounds(x,y,82,26);x+=86;bypass.setBounds(x,y,72,26);x+=76;reset.setBounds(x,y,64,26);x+=68;
         attach.setBounds(x,y,72,26);x+=76;zoomOut.setBounds(x,y,30,26);x+=34;zoomIn.setBounds(x,y,30,26);x+=34;
         follow.setBounds(x,y,52,26);x+=56;snap.setBounds(x,y,50,26);x+=54;
+        correctPitch.setBounds(x,y,92,26);x+=96;
         viewMenu.setBounds(std::max(x,getWidth()-116),y,108,26);
         selectedLabel.setBounds(x,y,std::max(0,viewMenu.getX()-x-4),26);
         const auto left=juce::jlimit(132,320,getWidth()-408);
@@ -3195,9 +3308,18 @@ public:
         for(auto* control:std::array<juce::Component*,5>{&noteDeltaLabel,&pitchShift,&centDeltaLabel,&pitchCent,&restoreSelected})
             control->setVisible(parametersVisible);
         // Keep track selection available when the status shares its row.
-        const int statusX=parametersVisible?8:activeTrack.getRight()+6;
-        const int statusY=parametersVisible?61:39;
-        const int editorTop=activeTrack.getBottom()+ (parametersVisible?24:6);
+        const bool correcting=!correctionGroups.empty();
+        const int statusX=parametersVisible||correcting?8:activeTrack.getRight()+6;
+        auto correctionRow=juce::Rectangle<int>{8,62,std::max(0,getWidth()-16),24};
+        const std::array<juce::Component*,7> controls{&correctCenter,&centerStrength,&correctDrift,&driftStrength,
+            &correctionPreview,&correctionApply,&correctionCancel};
+        const std::array<int,7> widths{83,56,70,56,75,60,62};
+        for(std::size_t i=0;i<controls.size();++i){
+            controls[i]->setBounds(correctionRow.removeFromLeft(widths[i]).reduced(2,0));
+            controls[i]->setVisible(correcting);
+        }
+        const int statusY=correcting?89:(parametersVisible?61:39);
+        const int editorTop=correcting?112:activeTrack.getBottom()+(parametersVisible?24:6);
         statusLabel.setBounds(statusX,statusY,std::max(0,getWidth()-statusX-86),17);
         cancel.setBounds(getWidth()-80,statusY-1,72,20);
         progress.setBounds(8,editorTop-5,std::max(0,getWidth()-16),3);
@@ -3225,6 +3347,8 @@ public:
     void paint(juce::Graphics& g) override {g.fillAll(juce::Colour(background));}
 private:
     void timerCallback() override {
+        if(!correctionGroups.empty()&&(correctionRevision!=owner.app.services().projects->state().revision||
+           projectionSession!=owner.app.pitch_session()))closeCorrection();
         if(viewProjectKey!=keyFor(owner.project()->id)){stopAudition();return;}
         if(audition&&(!owner.app.engine()->editor_preview_active(audition)||
            auditionRevision!=owner.app.services().projects->state().revision||
@@ -3459,6 +3583,19 @@ void pitchEditorSmoke(){
     editor.beginGesture(area.getTopLeft());
     editor.dragGesture(area.getBottomRight(),false);editor.endGesture();
     check(editor.selection.size()==2&&editor.selectedGroups().size()==2,"MR Pitch marquee selects editable clips only");
+    editor.correctPitch.onClick();
+    check(editor.correctionGroups.size()==2&&editor.centerStrength.isVisible()&&editor.correctionApply.isVisible()&&
+        !editor.canvas.isEnabled()&&editor.correctionStrength().center==1.0&&!editor.correctionStrength().drift,
+        "Correct Pitch captures both editable clips and shows independent strengths");
+    editor.correctCenter.setToggleState(false,juce::dontSendNotification);editor.correctCenter.onClick();
+    editor.correctDrift.setToggleState(true,juce::dontSendNotification);editor.correctDrift.onClick();
+    editor.driftStrength.setValue(75);
+    check(!editor.correctionStrength().center&&editor.correctionStrength().drift==.75,
+        "Correct Pitch can preview drift without applying center correction");
+    editor.correctionCancel.onClick();
+    check(editor.correctionGroups.empty()&&!editor.correctionApply.isVisible()&&editor.canvas.isEnabled()&&
+        editor.selection.size()==2&&d.app.services().projects->state().revision==revision,
+        "Cancelling Correct Pitch preserves selection and history");
     editor.beginGesture(a);
     editor.dragGesture({a.x,a.y-editor.rowHeight*2.f},false);
     check(editor.dragging&&editor.gestureGroups.size()==2&&std::abs(editor.dragDelta-2.0)<1.0e-6,

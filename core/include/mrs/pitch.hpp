@@ -1,9 +1,13 @@
 #pragma once
 #include <mrs/core.hpp>
+#include <cmath>
 #include <stop_token>
 #include <mutex>
 
 namespace mrs::pitch {
+inline bool affects_audio(const PitchNoteEdit& edit) noexcept {
+    return std::abs(edit.pitch_shift())>1.0e-9||edit.drift_correction>0.0;
+}
 // Immutable runtime analysis; never mutated by a clip edit. Caller provides
 // content and recipe digests (including model, preprocessing and parameters).
 struct AnalysisNote {
@@ -106,19 +110,25 @@ struct NoteSelection {
     std::shared_ptr<const Analysis> analysis;
     std::vector<std::size_t> notes;
 };
+struct PitchCorrection {
+    std::optional<double> center, drift; // Strengths in [0, 1]; absent retains the prior setting.
+};
 // A common relative shift preserves intervals; nullopt restores only the
 // selected notes' original pitch. Execute once through ProjectStore for one
 // Undo/Redo step, including when selections span independent clips/tracks.
 class EditSelectedNotes final : public ICommand {
 public:
-    EditSelectedNotes(std::vector<NoteSelection> selection,std::optional<double> relative_semitones)
-        :selection_(std::move(selection)),relative_semitones_(relative_semitones){}
+    EditSelectedNotes(std::vector<NoteSelection> selection,std::optional<double> relative_semitones,
+                      std::optional<PitchCorrection> correction={})
+        :selection_(std::move(selection)),relative_semitones_(relative_semitones),correction_(correction){}
     std::string_view name() const override {
+        if(correction_)return "MR Pitch Correct Pitch";
         return relative_semitones_?"MR Pitch group shift":"MR Pitch restore selected notes";
     }
     void apply(Project&) const override;
 private:
     std::vector<NoteSelection> selection_;
     std::optional<double> relative_semitones_;
+    std::optional<PitchCorrection> correction_;
 };
 } // namespace mrs::pitch

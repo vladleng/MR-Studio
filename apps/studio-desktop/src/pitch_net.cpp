@@ -56,7 +56,7 @@ double diagnostic_elapsed_ms(DiagnosticClock::time_point begin) {
 
 bool has_effective_edits(const PitchInstance& instance) {
     return !instance.bypass && std::any_of(instance.edits.begin(), instance.edits.end(),
-        [](const auto& edit) { return std::abs(edit.semitones) > 1.0e-9; });
+        pitch::affects_audio);
 }
 
 void validate_source(const audio::AudioData& source) {
@@ -319,6 +319,8 @@ PitchGrid make_pitch_grid(const audio::AudioData& source, const pitch::Analysis&
     // a second full base curve. Gaps keep the analysed pitch.
     std::vector<std::uint8_t> covered(static_cast<std::size_t>(frame_count), std::uint8_t{0});
     std::vector<float> shifts(static_cast<std::size_t>(frame_count), 0.0f);
+    std::vector<float> drift_shifts;
+    std::vector<double> drift_weights;
     const auto visit = [&](Sample begin, Sample end, auto&& fn) {
         const auto first = std::max<Sample>(0, begin / hop);
         const auto last = std::min<Sample>(frame_count, (end + hop - 1) / hop);
@@ -335,20 +337,53 @@ PitchGrid make_pitch_grid(const audio::AudioData& source, const pitch::Analysis&
     Sample previous_end{};
     for (const auto& edit : edits) {
         if (edit.begin < 0 || edit.begin >= edit.end || edit.end > source.frames() ||
-            !std::isfinite(edit.semitones) || !std::isfinite(edit.original_pitch))
+            !std::isfinite(edit.pitch_shift()) || !std::isfinite(edit.original_pitch) ||
+            !std::isfinite(edit.drift_correction) || edit.drift_correction<0 || edit.drift_correction>1)
             throw std::invalid_argument("Invalid MR Pitch note edit");
         if (edit.begin < previous_end)
             throw std::invalid_argument("Overlapping MR Pitch note edits are not supported by this render pass");
         previous_end = edit.end;
-        if (std::abs(edit.semitones) <= 1.0e-9) continue;
+        if (!pitch::affects_audio(edit)) continue;
         bool has_voiced{};
+        auto first=static_cast<std::size_t>(frame_count);
+        std::size_t end{};
         visit(edit.begin, edit.end, [&](std::size_t i) {
+            first=std::min(first,i);
+            end=i+1;
             covered[i] = std::uint8_t{1};
-            shifts[i] = static_cast<float>(edit.semitones);
+            shifts[i] = static_cast<float>(edit.pitch_shift());
             has_voiced = has_voiced || grid.voiced[i] != 0;
         });
         if (!has_voiced)
             throw std::runtime_error("PitchNet found no voiced frames inside an edited note");
+        if(edit.drift_correction<=0||end-first<2)continue;
+        if(drift_weights.empty()){
+            // PitchNet scalePitchDrift uses a symmetric 2 Hz Gaussian with
+            // edge normalization and measures the residual around the blob.
+            constexpr double two_pi=6.283185307179586;
+            const auto sigma=std::sqrt(std::log(2.0))/(two_pi*2.0)*source.sample_rate/static_cast<double>(hop);
+            const auto radius=static_cast<std::size_t>(std::ceil(3.0*sigma));
+            drift_weights.resize(radius+1);
+            for(std::size_t i=0;i<drift_weights.size();++i){
+                const double distance=static_cast<double>(i)/sigma;
+                drift_weights[i]=std::exp(-0.5*distance*distance);
+            }
+            drift_shifts.resize(static_cast<std::size_t>(frame_count));
+        }
+        std::vector<double> residual(end-first);
+        for(std::size_t i=first;i<end;++i)
+            residual[i-first]=69.0+12.0*std::log2(grid.f0[i]/440.0)-edit.original_pitch;
+        const auto radius=drift_weights.size()-1;
+        for(std::size_t i=first;i<end;++i){
+            if(!grid.voiced[i])continue;
+            double sum=0.0,weight=0.0;
+            for(auto j=i-std::min(radius,i-first);j<=std::min(end-1,i+radius);++j){
+                const auto w=drift_weights[std::max(i,j)-std::min(i,j)];
+                sum+=w*residual[j-first];
+                weight+=w;
+            }
+            drift_shifts[i]=static_cast<float>(-edit.drift_correction*sum/weight);
+        }
     }
     std::vector<BasePitchCurve::NoteSegment> segments;
     for (int i = 0; i < frame_count;) {
@@ -363,7 +398,7 @@ PitchGrid make_pitch_grid(const audio::AudioData& source, const pitch::Analysis&
     if (curve.size() != grid.ratios.size())
         throw std::runtime_error("PitchNet base pitch curve generation failed");
     for (std::size_t i = 0; i < grid.ratios.size(); ++i)
-        if (covered[i]) grid.ratios[i] = std::pow(2.0f, curve[i] / 12.0f);
+        if (covered[i]) grid.ratios[i] = std::pow(2.0f,(curve[i]+(drift_shifts.empty()?0.0f:drift_shifts[i]))/12.0f);
     return grid;
 }
 
@@ -386,7 +421,7 @@ std::vector<RenderRegion> render_regions(const PitchInstance& instance, const Pi
     const int total = static_cast<int>(grid.voiced.size());
     std::vector<RenderRegion> result;
     for (const auto& edit : instance.edits) {
-        if (std::abs(edit.semitones) <= 1.0e-9) continue;
+        if (!pitch::affects_audio(edit)) continue;
         const int dirtyStart = static_cast<int>(edit.begin / grid.hop);
         const int dirtyEnd = static_cast<int>((edit.end + grid.hop - 1) / grid.hop);
         FrameRange commit{std::max(0, dirtyStart - transition_reach),
@@ -756,7 +791,9 @@ std::string PitchNetProcessor::render_cache_key(const PitchInstance& instance,
     for (const auto& edit : instance.edits) {
         key << '|' << edit.begin << ':' << edit.end << ':'
             << std::hex << std::bit_cast<std::uint64_t>(edit.original_pitch) << ':'
-            << std::bit_cast<std::uint64_t>(edit.semitones) << std::dec;
+            << std::bit_cast<std::uint64_t>(edit.pitch_shift()) << std::dec;
+        if(edit.drift_correction!=0.0)
+            key << ':' << std::hex << std::bit_cast<std::uint64_t>(edit.drift_correction) << std::dec;
     }
     return sha256(key.str());
 }
