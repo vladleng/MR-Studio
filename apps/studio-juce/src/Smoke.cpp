@@ -1243,7 +1243,8 @@ void j2Smoke(Desktop& d,const juce::File& fixture){
         check(mrs::deserialize(mrs::serialize(*d.project()))==*d.project(),"mixer bypass project serialization round trip");
         d.action(10);check(!d.chain(second).front().bypass&&!mixerInsert(*d.mixer[1],eq.id)->bypass.getToggleState(),"mixer bypass Undo refresh");
         d.action(11);check(d.chain(second).front().bypass&&mixerInsert(*d.mixer[1],eq.id)->bypass.getToggleState(),"mixer bypass Redo refresh");d.action(10);
-        d.app.play();render();mixerInsert(*d.mixer[1],eq.id)->bypass.triggerClick();pump();render();
+        d.app.play();render();mixerInsert(*d.mixer[1],eq.id)->onPower(true);pump();render();
+        check(!d.chain(second).front().full_bypass&&mixerInsert(*d.mixer[1],eq.id)->bypass.iconColour()==juce::Colour(ConceptSkin::amber),"Ctrl+click keeps latency and shows yellow");
         check(d.chain(second).front().bypass&&d.app.engine()->state().playback==mrs::PlaybackState::playing,"native mixer bypass during playback");d.app.stop();render();d.action(10);
         auto busFx=eq;busFx.id=mrs::new_id();auto masterFx=eq;masterFx.id=mrs::new_id();d.applyChain(bus,{busFx});d.applyChain(std::nullopt,{masterFx});
         mixerInsert(*d.mixer[2],busFx.id)->bypass.triggerClick();pump();mixerInsert(*d.master,masterFx.id)->bypass.triggerClick();pump();render();
@@ -1383,11 +1384,17 @@ void j2Smoke(Desktop& d,const juce::File& fixture){
             check(d.app.insert_generation()==bypassGeneration&&GetWindow(hostOf(pinned),GW_CHILD)==bypassChild,"bypass retains graph and exact editor child");
             check(latency>=14,"fixture track plus Master PDC active");
             mixerInsert(*d.mixer[1],plugin.id)->bypass.triggerClick();pump();render();
-            check(d.chain(second).back().bypass&&d.app.engine()->compensation().output==latency,"mixer VST3 bypass rebuilds PDC");
+            check(d.chain(second).back().full_bypass&&d.app.plugin_latency(second,plugin.id)==0,"full bypass removes only the fixture contribution");
+            check(d.app.engine()->compensation().output<=latency,"full bypass does not increase global PDC");
+            mixerInsert(*d.mixer[1],plugin.id)->onPower(true);pump();render();
+            check(d.chain(second).back().bypass&&!d.chain(second).back().full_bypass&&d.app.engine()->compensation().output==latency,"yellow VST3 bypass retains PDC");
+            mixerInsert(*d.mixer[1],plugin.id)->bypass.triggerClick();pump();render();
+            check(d.chain(second).back().full_bypass,"yellow to grey bypass");
             check(d.windows.size()==windowsBefore&&pinned->isVisible()&&other->isVisible()&&IsWindow(GetWindow(hostOf(pinned),GW_CHILD))&&IsWindow(GetWindow(hostOf(other),GW_CHILD)),"mixer bypass reconnects existing native views without opening editor");
             mixerInsert(*d.mixer[1],plugin.id)->bypass.triggerClick();pump();render();check(!d.chain(second).back().bypass&&d.app.engine()->compensation().output==latency,"mixer VST3 enable restores PDC");
             d.app.play();render();const auto playingRevision=d.app.services().projects->state().revision;
-            mixerInsert(*d.mixer[1],plugin.id)->bypass.triggerClick();pump();render();
+            mixerInsert(*d.mixer[1],plugin.id)->onPower(true);pump();render();
+            check(!d.chain(second).back().full_bypass&&d.app.engine()->compensation().output==latency,"playing yellow bypass retains PDC");
             check(d.chain(second).back().bypass&&mixerInsert(*d.mixer[1],plugin.id)->bypass.getToggleState()&&d.app.services().projects->state().revision==playingRevision+1&&d.message.isEmpty(),"playing VST3 bypass keeps processor and PDC");
             d.message.clear();d.app.stop();render();
         }

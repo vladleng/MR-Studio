@@ -212,7 +212,20 @@ void desktop_test(const NodeState& node){Directory dir;desktop::Application app;
     }
     app.close_plugin_editors();DestroyWindow(parent2);FreeLibrary(heldModule);
     auto chain=app.services().projects->state().project->tracks.front().inserts;chain.push_back({new_id(),InsertKind::gain,0.5f});app.set_inserts(id,chain);CHECK(app.plugin_parameters(id,fx.id).front().initial==0.75f);
-    app.set_plugin_parameter(id,fx.id,100,0.4f);app.save_project(dir.path/L"song.mrsproject");auto saved=persistence::load_project(dir.path/L"song.mrsproject");CHECK(!saved.project.tracks.front().inserts.front().component_state.empty());app.open_project(dir.path/L"song.mrsproject");app.connect(std::make_unique<ManualDevice>(),{0,48000,128,{}, {0,1}});CHECK(app.plugin_parameters(id,fx.id).size()==2);CHECK(std::abs(app.plugin_parameters(id,fx.id).front().initial-0.4f)<1e-6f);CHECK(app.plugin_latency(id,fx.id)==7);app.set_inserts(id,{});CHECK(app.services().projects->state().project->tracks.front().inserts.empty());}
+    app.set_plugin_parameter(id,fx.id,100,0.4f);
+    auto modes=app.services().projects->state().project->tracks.front().inserts;
+    const auto powerGeneration=app.insert_generation();
+    modes.front().toggle_bypass(false);app.set_inserts(id,modes);
+    CHECK(app.plugin_latency(id,fx.id)==0);
+    CHECK(app.undo()&&app.plugin_latency(id,fx.id)==7);
+    CHECK(app.redo()&&app.plugin_latency(id,fx.id)==0);
+    CHECK(app.insert_generation()==powerGeneration);
+    app.save_project(dir.path/L"song.mrsproject");auto saved=persistence::load_project(dir.path/L"song.mrsproject");CHECK(!saved.project.tracks.front().inserts.front().component_state.empty());app.open_project(dir.path/L"song.mrsproject");app.connect(std::make_unique<ManualDevice>(),{0,48000,128,{}, {0,1}});CHECK(app.plugin_parameters(id,fx.id).size()==2);CHECK(std::abs(app.plugin_parameters(id,fx.id).front().initial-0.4f)<1e-6f);CHECK(app.plugin_latency(id,fx.id)==0);
+    modes=app.services().projects->state().project->tracks.front().inserts;
+    CHECK(modes.front().full_bypass);
+    modes.front().toggle_bypass(false);app.set_inserts(id,modes);
+    CHECK(std::abs(app.plugin_parameters(id,fx.id).front().initial-0.4f)<1e-6f);
+    CHECK(app.plugin_latency(id,fx.id)==7);app.set_inserts(id,{});CHECK(app.services().projects->state().project->tracks.front().inserts.empty());}
 }
 int wmain(int argc,wchar_t** argv){CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);try{if(argc!=4)throw std::runtime_error("suite fixture helper expected");const auto module=std::filesystem::path(argv[2]);auto plugins=probe_vst3(utf8(module));CHECK(!plugins.empty());NodeState node;node.id={"vst-node"};node.format=ProcessorFormat::vst3;node.processor_id=plugins.front().path;node.plugin.class_id=plugins.front().class_id;std::wstring suite=argv[1];if(suite==L"compat"){
     PreparedGraph graph{snapshot(node),{48000,2,128},hosted_factory};std::array<float,256> audio{};

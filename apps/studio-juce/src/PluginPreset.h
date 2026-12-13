@@ -67,7 +67,7 @@ inline mrs::NativeInsert decodePreset(const juce::String& bytes,const mrs::Nativ
     if(p.tracks.size()!=1||p.tracks.front().inserts.size()!=1||!p.clips.empty()||!p.master_inserts.empty())throw std::runtime_error("Invalid plugin preset contents");
     auto saved=p.tracks.front().inserts.front();
     if(saved.kind!=target.kind||(saved.kind==mrs::InsertKind::vst3&&saved.class_id!=target.class_id))throw std::runtime_error("Preset belongs to a different plugin");
-    saved.id=target.id;if(saved.kind!=mrs::InsertKind::reverb&&!mrs::wav_core(saved.kind))saved.bypass=target.bypass;
+    saved.id=target.id;if(saved.kind!=mrs::InsertKind::reverb&&!mrs::wav_core(saved.kind)){saved.bypass=target.bypass;saved.full_bypass=target.full_bypass;}
     if(saved.kind==mrs::InsertKind::vst3){saved.plugin_path=target.plugin_path;saved.plugin_name=target.plugin_name;}
     saved.validate();return saved;
 }

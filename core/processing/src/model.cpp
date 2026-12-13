@@ -44,7 +44,7 @@ void GraphState::validate() const {
     std::unordered_map<std::string,std::size_t> index;
     for (std::size_t i = 0; i < nodes.size(); ++i) {
         const auto& n = nodes[i];
-        if (n.id.value.empty() || n.id.value.size() > 128 || n.id == id ||
+        if ((n.full_bypass && !n.bypass) || n.id.value.empty() || n.id.value.size() > 128 || n.id == id ||
             !index.emplace(n.id.value,i).second || n.processor_id.empty() ||
             (n.format != ProcessorFormat::native && n.format != ProcessorFormat::vst3) ||
             n.parameters.size() > 4096 || n.plugin.component.size() > PluginState::maximum_bytes ||
@@ -124,7 +124,7 @@ GraphState insert_graph(std::span<const NativeInsert> inserts) {
     GraphState graph; graph.id={"native-chain"}; graph.patch_name="Inserts";
     std::optional<Id> previous;
     for (const auto& fx : inserts) {
-        fx.validate(); NodeState node; node.id=fx.id; node.bypass=fx.bypass;
+        fx.validate(); NodeState node; node.id=fx.id; node.bypass=fx.bypass; node.full_bypass=fx.full_bypass;
         if(fx.kind==InsertKind::vst3) {node.format=ProcessorFormat::vst3;node.processor_id=fx.plugin_path;node.plugin={fx.class_id,fx.component_state,fx.controller_state};for(const auto& p:fx.parameters)node.parameters.push_back({p.id,p.value});}
         else if(fx.kind==InsertKind::cab_ir){node.processor_id="mrs.cab-ir";node.plugin=cab_ir_state(fx.ir);node.parameters={{0,fx.gain},{1,fx.ir.mix},{2,fx.ir.low_cut},{3,fx.ir.high_cut},{4,fx.ir.invert?1.f:0.f}};}
         else if(fx.kind==InsertKind::rig){node.processor_id="mrs.rig";node.plugin.class_id="mrs.rig";node.parameters={{0,fx.gain},{1,fx.ir.mix},{2,fx.ir.low_cut},{3,fx.ir.high_cut},{4,fx.ir.invert?1.f:0.f},{5,fx.rig.input_gain},{6,fx.rig.output_gain}};

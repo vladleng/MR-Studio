@@ -123,6 +123,7 @@ void RigState::validate() const {
     require(artwork.empty()||(!artwork_rights.empty()&&std::filesystem::path(std::u8string(artwork.begin(),artwork.end())).is_absolute()),"Rig artwork needs an absolute path and rights note");
 }
 void NativeInsert::validate() const {
+    require(!full_bypass || bypass, "invalid full bypass state");
     require(kind==InsertKind::rig||rig==RigState{},"RigState belongs to MR Rig only");
     if(kind==InsertKind::rig){rig.validate();require(ir.samples.empty()&&component_state.empty()&&controller_state.empty(),"Rig media stays external");}
     validate_cab_metadata(cab_metadata);

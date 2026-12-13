@@ -92,6 +92,7 @@ struct NodeState {
     PluginState plugin;
     std::vector<ParameterValue> parameters;
     bool bypass{};
+    bool full_bypass{};
     bool operator==(const NodeState&) const = default;
 };
 struct AudioEdge {
@@ -271,7 +272,7 @@ public:
     std::uint64_t instance_identity() const noexcept;
     // NON-RT, every DSP owner stopped/joined. Serial insert chains only;
     // retain node indices, processors, editors and pending parameter queues.
-    void reorder_serial(std::span<const Id>);
+    void reorder_serial(std::span<const Id>, std::span<const NativeInsert> slots = {});
     bool consume_edits() noexcept;
     bool failed() const noexcept;
     bool anticipation_safe() const noexcept;

@@ -42,7 +42,7 @@ void write_inserts(std::ostream& out, const std::vector<NativeInsert>& inserts) 
     out << "INSERTS " << inserts.size() << '\n';
     const auto blob=[&](const std::vector<std::byte>& data) { static constexpr char hex[]="0123456789abcdef"; std::string s; for(auto b:data) { auto v=std::to_integer<unsigned>(b);s+=hex[v>>4];s+=hex[v&15]; } out<<std::quoted(s)<<' '; };
     for (const auto& fx : inserts) {
-        out << std::quoted(fx.id.value) << ' ' << static_cast<int>(fx.kind) << ' ' << fx.gain << ' ' << fx.frequency << ' ' << fx.q << ' ' << fx.bypass << '\n';
+        out << std::quoted(fx.id.value) << ' ' << static_cast<int>(fx.kind) << ' ' << fx.gain << ' ' << fx.frequency << ' ' << fx.q << ' ' << (fx.full_bypass ? 2 : int(fx.bypass)) << '\n';
         for(const auto& b:fx.bands){out<<b.frequency<<' '<<b.gain<<' '<<b.q<<' '<<b.enabled<<' ';}
         out<<'\n';
         out<<std::quoted(fx.plugin_path)<<' '<<std::quoted(fx.class_id)<<' '<<std::quoted(fx.plugin_name)<<' ';blob(fx.component_state);blob(fx.controller_state);out<<fx.parameters.size();for(const auto& p:fx.parameters) out<<' '<<p.id<<' '<<p.value;out<<'\n';
@@ -62,8 +62,8 @@ std::vector<NativeInsert> read_inserts(std::istream& in, std::uint32_t version) 
     for (std::size_t i=0;i<n;++i) {
         NativeInsert fx; fx.id={quoted(in)}; int kind{},bypass{};
         in >> kind >> fx.gain >> fx.frequency >> fx.q >> bypass; check_stream(in);
-        if (kind<0 || kind>(version>=24 ? 9 : version>=23 ? 8 : version>=16 ? 7 : version>=10 ? 6 : version>=9 ? 5 : 3) || (bypass!=0 && bypass!=1)) throw std::invalid_argument("invalid insert kind/bypass");
-        fx.kind=static_cast<InsertKind>(kind); fx.bypass=bypass!=0;
+        if (kind<0 || kind>(version>=24 ? 9 : version>=23 ? 8 : version>=16 ? 7 : version>=10 ? 6 : version>=9 ? 5 : 3) || (bypass<0 || bypass>(version>=45?2:1))) throw std::invalid_argument("invalid insert kind/bypass");
+        fx.kind=static_cast<InsertKind>(kind); fx.bypass=bypass!=0; fx.full_bypass=bypass==2;
         if(version>=9) {
             for(auto& b:fx.bands) {int enabled{};in>>b.frequency>>b.gain>>b.q>>enabled;check_stream(in);if(enabled!=0 && enabled!=1) throw std::invalid_argument("invalid EQ enable");b.enabled=enabled!=0;}
             fx.plugin_path=quoted(in);fx.class_id=quoted(in);fx.plugin_name=quoted(in);
@@ -154,10 +154,15 @@ std::string serialize(const Project& p) {
     const bool audio_freeze=std::any_of(p.instrument_freezes.begin(),p.instrument_freezes.end(),[](const auto& f){return !f.originals.front().midi;});
     const bool freeze_chain=audio_freeze||std::any_of(p.instrument_freezes.begin(),p.instrument_freezes.end(),[](const auto& f){return f.mode==FreezeMode::with_inserts;});
     const auto has_pitch=[](const Clip& c){return c.pitch.has_value();};
-    const bool pitch_wire=std::any_of(p.clips.begin(),p.clips.end(),has_pitch)||
+    // Retain the previous wire format unless a slot needs the third state.
+    const auto full=[](const auto& slots){return std::any_of(slots.begin(),slots.end(),[](const auto& fx){return fx.full_bypass;});};
+    const auto full_chain=[&](const auto& row){return full(row.inserts);};
+    const bool full_wire=full(p.master_inserts)||std::any_of(p.tracks.begin(),p.tracks.end(),full_chain)||
+        std::any_of(p.instrument_freezes.begin(),p.instrument_freezes.end(),full_chain);
+    const bool pitch_wire=full_wire||std::any_of(p.clips.begin(),p.clips.end(),has_pitch)||
         std::any_of(p.instrument_freezes.begin(),p.instrument_freezes.end(),[&](const auto& f){return std::any_of(f.originals.begin(),f.originals.end(),has_pitch);});
     const bool wire40=fade_curves||has_freeze||pitch_wire;
-    out << "MRS_CORE_SNAPSHOT " << (pitch_wire ? 44 : has_freeze ? (audio_freeze ? 43 : freeze_chain ? 42 : 41) : fade_curves ? 40 : clip_mute ? 39 : note_color_views ? 38 : drum_views ? 37 : drum_maps ? 36 : !p.transcription_results.empty()?35:p.separation_results.empty()?32:std::all_of(p.separation_results.begin(),p.separation_results.end(),legacy_separation)?33:34) << '\n';
+    out << "MRS_CORE_SNAPSHOT " << (full_wire ? 45 : pitch_wire ? 44 : has_freeze ? (audio_freeze ? 43 : freeze_chain ? 42 : 41) : fade_curves ? 40 : clip_mute ? 39 : note_color_views ? 38 : drum_views ? 37 : drum_maps ? 36 : !p.transcription_results.empty()?35:p.separation_results.empty()?32:std::all_of(p.separation_results.begin(),p.separation_results.end(),legacy_separation)?33:34) << '\n';
     out << "PROJECT " << std::quoted(p.id.value) << ' ' << std::quoted(p.title) << ' '
         << std::quoted(p.artist) << ' ' << p.sample_rate << '\n';
     section(out, "TEMPOS", p.time.tempos);
