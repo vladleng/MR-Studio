@@ -22,7 +22,7 @@ inline constexpr Tick ppq = 960;
 inline constexpr std::size_t max_project_midi_notes = 32768;
 inline constexpr Tick max_tick = 1'000'000'000'000;
 inline constexpr Sample max_sample = 4'503'599'627'370'496;
-inline constexpr std::uint32_t schema_version = 44;
+inline constexpr std::uint32_t schema_version = 45;
 struct Id {
     std::string value;
     bool operator==(const Id&) const = default;
@@ -167,6 +167,13 @@ struct NativeInsert {
     std::map<std::string,std::string> cab_metadata; // Selected external IR role/capture; survives absent catalog.
     std::string preset_name; // Last MR preset saved/loaded; library label, not a file dependency.
     RigState rig;
+    // Legacy bypass=true keeps latency. Full bypass also removes this slot from PDC.
+    bool full_bypass{};
+    void toggle_bypass(bool ctrl) {
+        const bool enable = bypass && (ctrl != full_bypass);
+        bypass = !enable;
+        full_bypass = bypass && !ctrl;
+    }
     void validate() const;
     bool operator==(const NativeInsert&) const = default;
 };

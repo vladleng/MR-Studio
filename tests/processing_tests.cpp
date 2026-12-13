@@ -164,6 +164,55 @@ public:
     }
 };
 void latency() {
+    {
+        auto project=mrs::demo_project();
+        mrs::NativeInsert fx{mrs::new_id(),mrs::InsertKind::gain,0.5f};
+        // Six directed transitions, including switching directly between bypass modes.
+        for(const auto& [ctrl,mode]:std::array<std::pair<bool,int>,6>{{
+                {false,2},{true,1},{true,0},{true,1},{false,2},{false,0}}}){
+            fx.toggle_bypass(ctrl);
+            CHECK(fx.bypass==(mode!=0)&&fx.full_bypass==(mode==2));
+            project.master_inserts={fx};
+            const auto bytes=mrs::serialize(project);
+            CHECK(bytes.starts_with("MRS_CORE_SNAPSHOT 45\n")== (mode==2));
+            CHECK(mrs::deserialize(bytes)==project);
+        }
+    }
+    {
+        auto state=two_nodes();
+        for(auto& n:state.nodes){n.parameters.clear();n.processor_id="latency-fixture";}
+        int instances{};
+        PreparedGraph graph{snapshot(state),{48000,2,64,4096},[&](const auto& n){
+            ++instances;return std::make_unique<LatencyFixture>(n.id==mrs::Id{"gain"}?2880:480);
+        }};
+        const std::array<mrs::Id,2> ids{state.nodes[0].id,state.nodes[1].id};
+        std::array<mrs::NativeInsert,2> slots{};
+        slots[0].id=ids[0];slots[1].id=ids[1];
+        const auto impulse=[&](unsigned delay){
+            CHECK(graph.latency().output==delay&&graph.node_latency(ids[1])==480&&instances==2);
+            graph.panic();
+            std::array<float,128> block{};
+            const auto previous=allocations.load();
+            for(unsigned offset=0;offset<3520;offset+=64){
+                block.fill(0);if(!offset)block[0]=1.f;
+                probing=true;graph.process(block.data(),64);probing=false;
+                for(unsigned f=0;f<64;++f)CHECK(block[2*f]==(offset+f==delay?1.f:0.f));
+            }
+            CHECK(allocations.load()==previous);
+        };
+        impulse(3360);
+        state.nodes[0].bypass=true;
+        CHECK(graph.enqueue_parameters(state));impulse(3360);
+        state.nodes[0].bypass=false;
+        CHECK(graph.enqueue_parameters(state)); // still queued on entry to full bypass
+        slots[0].toggle_bypass(false);
+        graph.reorder_serial(ids,slots);impulse(480);
+        CHECK(graph.capture().nodes[0].full_bypass);
+        rejects([&]{graph.enqueue_parameters(state);});
+        slots[0].toggle_bypass(true);
+        graph.reorder_serial(ids,slots);impulse(3360);
+        CHECK(graph.enqueue_parameters(state));impulse(3360);
+    }
     {auto state=two_nodes();for(auto& node:state.nodes){node.parameters.clear();node.processor_id="latency-fixture";}
         int instances{};PreparedGraph graph{snapshot(state),{48000,2,17,128},[&](const auto& node){++instances;return std::make_unique<LatencyFixture>(node.id==mrs::Id{"gain"}?7:11);}};
         const std::array<mrs::Id,2> reverse{{{"second"},{"gain"}}},original{{{"gain"},{"second"}}},invalid{{{"gain"},{"gain"}}};

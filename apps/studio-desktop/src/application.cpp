@@ -868,8 +868,23 @@ void Application::set_live_hardware_output(const Id& track,std::vector<int> outp
     applied_mix_revision_=services_.projects->state().revision;poll();
 }
 namespace {
+// Full bypass alters PDC, but like a permutation can reuse every prepared processor.
+bool serial_pdc_edit(const std::vector<NativeInsert>& old,const std::vector<NativeInsert>& next){
+    if(old.size()!=next.size())return false;
+    bool changed=false;
+    for(std::size_t i=0;i<old.size();++i){
+        if(old[i]==next[i])continue;
+        if(old[i].full_bypass==next[i].full_bypass)return false;
+        auto fx=old[i];
+        fx.bypass=next[i].bypass;
+        fx.full_bypass=next[i].full_bypass;
+        if(fx!=next[i])return false;
+        changed=true;
+    }
+    return changed;
+}
 bool insert_order_only(Project before,const Project& after){
-    const auto permutation=[](const auto& a,const auto& b){return a.size()==b.size()&&std::all_of(a.begin(),a.end(),[&](const auto& fx){return std::find(b.begin(),b.end(),fx)!=b.end();});};
+    const auto permutation=[](const auto& a,const auto& b){return serial_pdc_edit(a,b)||(a.size()==b.size()&&std::all_of(a.begin(),a.end(),[&](const auto& fx){return std::find(b.begin(),b.end(),fx)!=b.end();}));};
     if(!permutation(before.master_inserts,after.master_inserts)||before.tracks.size()!=after.tracks.size())return false;
     before.master_inserts=after.master_inserts;
     for(std::size_t i=0;i<before.tracks.size();++i){if(!permutation(before.tracks[i].inserts,after.tracks[i].inserts))return false;before.tracks[i].inserts=after.tracks[i].inserts;}
@@ -1007,13 +1022,20 @@ void Application::set_inserts(std::optional<Id> track, std::vector<NativeInsert>
     if(old==inserts){cancel_insert_preview();return;}
     const bool permutation=old.size()==inserts.size()&&std::all_of(old.begin(),old.end(),[&](const auto& fx){return std::find(inserts.begin(),inserts.end(),fx)!=inserts.end();});
     const auto runtime=insert_runtime_.find(track?track->value:std::string{});
-    if(permutation&&runtime!=insert_runtime_.end()&&runtime->second.graph){
+    const bool pdc_edit=serial_pdc_edit(old,inserts);
+    if(pdc_edit)require(!recording()&&engine_->state().playback!=PlaybackState::playing,
+        "Pause or stop before changing full bypass (PDC). Ctrl+click for latency-preserving bypass while active.");
+    if((permutation||pdc_edit)&&runtime!=insert_runtime_.end()&&runtime->second.graph){
         require_not_playing();auto candidate=*p;SetInserts{track,inserts}.apply(candidate);candidate.validate();
         std::vector<Id> ids,previous;for(const auto& fx:inserts)ids.push_back(fx.id);for(const auto& fx:old)previous.push_back(fx.id);
         if(device_)device_->stop();
         engine_->quiesce();
-        try{runtime->second.graph->reorder_serial(ids);edit(SetInserts{track,std::move(inserts)},{},true);}
-        catch(...){if(services_.projects->state().project==p){runtime->second.graph->reorder_serial(previous);if(device_)device_->start();}throw;}
+        try{
+            runtime->second.graph->reorder_serial(ids,inserts);
+            if(runtime->second.pending)runtime->second.pending=processing::insert_graph(inserts);
+            edit(SetInserts{track,std::move(inserts)},{},true);
+        }
+        catch(...){if(services_.projects->state().project==p){runtime->second.graph->reorder_serial(previous,old);if(runtime->second.pending)runtime->second.pending=processing::insert_graph(old);if(device_)device_->start();}throw;}
         return;
     }
     if(parameter_only(insert_chain(*p,track),inserts)){auto candidate=*p;SetInserts{track,inserts}.apply(candidate);candidate.validate();preview_inserts(track,inserts);services_.projects->execute(SetInserts{track,std::move(inserts)});}
@@ -1093,6 +1115,8 @@ void Application::load_insert_preset(std::optional<Id> track,NativeInsert preset
     require(preset.kind!=InsertKind::vst3||(at->class_id==preset.class_id&&at->plugin_path==preset.plugin_path),"preset plugin mismatch");
     const auto id=preset.id;
     if(preset.kind==InsertKind::vst3){
+        preset.bypass=at->bypass;
+        preset.full_bypass=at->full_bypass;
         auto runtime=insert_runtime_.find(track?track->value:std::string{});
         require(device_&&runtime!=insert_runtime_.end()&&runtime->second.graph,"Plugin is not prepared; connect audio or offline clock");
         auto candidate=*services_.projects->state().project;*at=preset;SetInserts{track,effects}.apply(candidate);candidate.validate();
@@ -2211,16 +2235,26 @@ bool Application::history(bool redo) {
     }
     if(before!=after&&insert_order_only(before,after)&&!insert_runtime_.empty()){
         require_not_playing();
-        struct Order {std::shared_ptr<processing::PreparedGraph> graph;std::vector<Id> before,after;};std::vector<Order> orders;
+        struct Order {
+            InsertRuntime* runtime;
+            std::vector<Id> before,after;
+            const std::vector<NativeInsert>& old_slots;
+            const std::vector<NativeInsert>& new_slots;
+            void apply(bool forward){
+                const auto& slots=forward?new_slots:old_slots;
+                runtime->graph->reorder_serial(forward?after:before,slots);
+                if(runtime->pending)runtime->pending=processing::insert_graph(slots);
+            }
+        };std::vector<Order> orders;
         const auto add=[&](std::optional<Id> id){const auto& old=insert_chain(before,id);const auto& next=insert_chain(after,id);if(old==next)return;
             const auto at=insert_runtime_.find(id?id->value:std::string{});require(at!=insert_runtime_.end()&&at->second.graph,"Missing insert runtime");
-            Order order{at->second.graph,{},{}};for(const auto& fx:old)order.before.push_back(fx.id);for(const auto& fx:next)order.after.push_back(fx.id);orders.push_back(std::move(order));};
+            Order order{&at->second,{},{},old,next};for(const auto& fx:old)order.before.push_back(fx.id);for(const auto& fx:next)order.after.push_back(fx.id);orders.push_back(std::move(order));};
         add({});for(const auto& t:before.tracks)if(t.kind!=TrackKind::midi)add(t.id);
         if(device_)device_->stop();
         engine_->quiesce();std::size_t applied{};
-        try{for(auto& order:orders){order.graph->reorder_serial(order.after);++applied;}
+        try{for(auto& order:orders){order.apply(true);++applied;}
             const bool changed=redo?services_.projects->redo():services_.projects->undo();rebuild_audio(true);return changed;
-        }catch(...){if(*services_.projects->state().project==before){while(applied){auto& order=orders[--applied];order.graph->reorder_serial(order.before);}if(device_)device_->start();}throw;}
+        }catch(...){if(*services_.projects->state().project==before){while(applied){auto& order=orders[--applied];order.apply(false);}if(device_)device_->start();}throw;}
     }
     auto midi_before=before,midi_after=after;midi_before.markers=midi_after.markers;
     std::erase_if(midi_before.clips,[](const auto& clip){return clip.midi.has_value();});std::erase_if(midi_after.clips,[](const auto& clip){return clip.midi.has_value();});

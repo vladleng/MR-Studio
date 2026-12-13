@@ -576,7 +576,7 @@ public:
     bool insertDropAllowed(std::optional<mrs::Id>) const;
     struct InsertDrag {std::shared_ptr<mrs::IProjectStore> store;std::uint64_t revision{};std::optional<mrs::Id> source;mrs::Id slot;};
     std::optional<InsertDrag> insertDrag;
-    std::map<std::string,std::map<std::string,bool>> insertPowerRecall;
+    std::map<std::string,std::map<std::string,std::pair<bool,bool>>> insertPowerRecall;
     std::shared_ptr<mrs::IProjectStore> insertPowerProject;
     void scan(const juce::File&);
     void setWorkspace(mrs::desktop::Workspace);

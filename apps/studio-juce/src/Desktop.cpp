@@ -356,18 +356,18 @@ private:
         insertButtons.clear();
         const auto source=targetTrack;const auto store=owner.app.services().projects;
         for(std::size_t slotIndex=start;slotIndex<chain.size();++slotIndex){const auto& fx=chain[slotIndex];
-            auto chip=std::make_unique<MixerInsert>(insertName(fx),fx.bypass);const auto slot=fx.id;
+            auto chip=std::make_unique<MixerInsert>(insertName(fx),fx.bypass,fx.full_bypass);const auto slot=fx.id;
             chip->setComponentID("inspector-insert:"+label(slot.value));
             juce::Component::SafePointer<MixerInsert> control(chip.get());
             chip->editor.onClick=[this,slot,control,source]{if(control&&!control->dragged)owner.openInsert(source,slot);};
             chip->beginDrag=[this,slot,control,source,store]{if(!control||owner.isDragAndDropActive()||owner.app.recording())return;
                 owner.insertDrag=Desktop::InsertDrag{store,store->state().revision,source,slot};owner.startDragging("mrs-insert:"+label(slot.value),control.getComponent());};
             chip->menu=[this,slot,source](juce::Point<int> point){owner.insertContextMenu(source,slot,point);};
-            chip->bypass.onClick=[this,slot,source,store]{
+            chip->onPower=[this,slot,source,store](bool ctrl){
                 juce::Component::SafePointer<ChannelInspector> safe(this);
-                juce::MessageManager::callAsync([safe,source,slot,store]{if(!safe||safe->owner.app.services().projects!=store)return;
+                juce::MessageManager::callAsync([safe,source,slot,store,ctrl]{if(!safe||safe->owner.app.services().projects!=store)return;
                     safe->owner.run([&]{auto effects=safe->owner.chain(source);auto at=std::find_if(effects.begin(),effects.end(),[&](const auto& fx){return fx.id==slot;});
-                        if(at==effects.end())return;at->bypass=!at->bypass;safe->owner.applyChain(source,std::move(effects));});});};
+                        if(at==effects.end())return;at->toggle_bypass(ctrl);safe->owner.applyChain(source,std::move(effects));});});};
             insertBody.addAndMakeVisible(*chip);insertButtons.push_back(std::move(chip));}
     }
     void sendList(){
@@ -2030,7 +2030,7 @@ void Strip::insertList(){const auto insertSnapshot=owner.project();const auto& c
     allPower.setVisible(!mini);allPower.setEnabled(!locked&&shown.size()>start&&!owner.app.recording());allPower.setToggleState(allOff,juce::dontSendNotification);
     const bool mixed=!allOff&&shown.size()>start&&std::any_of(shown.begin()+static_cast<std::ptrdiff_t>(start),shown.end(),[](const auto& fx){return fx.bypass;});
     allPower.getProperties().set("mrMixedPower",mixed);allPower.setTooltip(locked?"Unfreeze to change the baked insert chain":allOff?"Restore insert FX power states":mixed?"Mixed FX power states — bypass all insert FX":"Bypass all insert FX (instrument unchanged)");insertButtons.clear();if(mini)return;
-    for(std::size_t slotIndex=start;slotIndex<shown.size();++slotIndex){const auto& n=shown[slotIndex];auto b=std::make_unique<MixerInsert>(insertName(n),n.bypass);const auto slot=n.id;
+    for(std::size_t slotIndex=start;slotIndex<shown.size();++slotIndex){const auto& n=shown[slotIndex];auto b=std::make_unique<MixerInsert>(insertName(n),n.bypass,n.full_bypass);const auto slot=n.id;
         if(locked){
             b->setEnabled(false);b->editor.setTooltip("Baked into the Freeze render — Unfreeze to edit");b->bypass.setTooltip("Baked into the Freeze render — Unfreeze to edit");
             insertBody.addAndMakeVisible(*b);insertButtons.push_back(std::move(b));continue;
@@ -2040,12 +2040,12 @@ void Strip::insertList(){const auto insertSnapshot=owner.project();const auto& c
             const auto store=owner.app.services().projects;owner.insertDrag=Desktop::InsertDrag{store,store->state().revision,target,slot};owner.startDragging("mrs-insert:"+label(slot.value),control.getComponent());};
         juce::Component::SafePointer<Strip> safe(this);const auto store=owner.app.services().projects;
         b->menu=[safe,store,slot](juce::Point<int> point){if(safe&&safe->owner.app.services().projects==store)safe->owner.insertContextMenu(safe->target,slot,point);};
-        b->bypass.onClick=[safe,store,slot]{
+        b->onPower=[safe,store,slot](bool ctrl){
             // applyChain refreshes and replaces these buttons. Run after the click
             // returns; reject actions queued for a closed strip or different project.
-            juce::MessageManager::callAsync([safe,store,slot]{if(!safe||safe->owner.app.services().projects!=store)return;
+            juce::MessageManager::callAsync([safe,store,slot,ctrl]{if(!safe||safe->owner.app.services().projects!=store)return;
                 safe->owner.run([&]{auto effects=safe->owner.chain(safe->target);auto at=std::find_if(effects.begin(),effects.end(),[&](const auto& effect){return effect.id==slot;});
-                    if(at==effects.end())return;at->bypass=!at->bypass;safe->owner.applyChain(safe->target,std::move(effects));});
+                    if(at==effects.end())return;at->toggle_bypass(ctrl);safe->owner.applyChain(safe->target,std::move(effects));});
             });
         };
         insertBody.addAndMakeVisible(*b);insertButtons.push_back(std::move(b));}
@@ -3587,8 +3587,9 @@ void Desktop::toggleInsertPower(std::optional<mrs::Id> target){
     auto effects=chain(target);const auto p=project();const bool instrument=target&&std::any_of(p->tracks.begin(),p->tracks.end(),[&](const auto& t){return t.id==target&&t.kind==mrs::TrackKind::instrument;});const std::size_t start=instrument?1:0;if(effects.size()<=start)return;
     const auto key=target?target->value:std::string{};const bool off=std::all_of(effects.begin()+static_cast<std::ptrdiff_t>(start),effects.end(),[](const auto& fx){return fx.bypass;});
     auto recall=insertPowerRecall[key];
-    if(off){for(std::size_t i=start;i<effects.size();++i){const auto at=recall.find(effects[i].id.value);effects[i].bypass=at!=recall.end()?at->second:false;}}
-    else{recall.clear();for(std::size_t i=start;i<effects.size();++i){recall[effects[i].id.value]=effects[i].bypass;effects[i].bypass=true;}}
+    if(off){for(std::size_t i=start;i<effects.size();++i){const auto at=recall.find(effects[i].id.value);effects[i].bypass=at!=recall.end()&&at->second.first;
+        effects[i].full_bypass=at!=recall.end()&&at->second.second;}}
+    else{recall.clear();for(std::size_t i=start;i<effects.size();++i){recall[effects[i].id.value]={effects[i].bypass,effects[i].full_bypass};effects[i].bypass=true;}}
     // The actual bypass remains project/Undo state. Recall is a session utility,
     // separate from parameters and presets; new FX keep their own power state.
     app.set_inserts(target,std::move(effects));insertPowerRecall[key]=std::move(recall);editorGeneration=app.insert_generation();refresh(true);

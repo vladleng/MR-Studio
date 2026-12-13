@@ -97,7 +97,7 @@ void graph(Writer& w, const GraphState& g) {
     w.id(g.id); w.str(g.patch_name); w.size(g.nodes.size());
     for (const auto& n : g.nodes) {
         w.id(n.id); w.str(n.processor_id); w.u32(static_cast<std::uint32_t>(n.format));
-        w.str(n.plugin.class_id); w.blob(n.plugin.component); w.blob(n.plugin.controller); w.boolean(n.bypass);
+        w.str(n.plugin.class_id); w.blob(n.plugin.component); w.blob(n.plugin.controller); w.u32(n.full_bypass ? 2u : unsigned(n.bypass));
         w.size(n.parameters.size()); for (const auto& p : n.parameters) { w.u32(p.id); w.number(p.value); }
     }
     w.size(g.edges.size()); for (const auto& e : g.edges) { w.optional(e.from); w.id(e.to); w.number(e.gain); }
@@ -111,7 +111,8 @@ GraphState graph(Reader& r) {
     for (std::size_t i = 0; i < count; ++i) {
         NodeState n; n.id = r.id(); n.processor_id = r.str();
         auto format = r.u32(); require(format <= 1, "unknown processor format"); n.format = static_cast<ProcessorFormat>(format);
-        n.plugin.class_id = r.str(); n.plugin.component = r.blob(); n.plugin.controller = r.blob(); n.bypass = r.boolean();
+        n.plugin.class_id = r.str(); n.plugin.component = r.blob(); n.plugin.controller = r.blob(); const auto mode = r.u32();
+        require(mode <= 2, "invalid insert bypass"); n.bypass = mode != 0; n.full_bypass = mode == 2;
         const auto parameters = r.size();
         for (std::size_t j = 0; j < parameters; ++j) { auto id = r.u32(); auto value = r.number(); n.parameters.push_back({id,value}); }
         g.nodes.push_back(std::move(n));
