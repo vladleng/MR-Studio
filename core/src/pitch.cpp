@@ -138,6 +138,14 @@ void SetInstance::apply(Project& project) const{
         throw std::invalid_argument("Render in Place or reset native Time / Pitch before enabling MR Pitch");
     at->pitch=next_;
 }
+double chromatic_center_offset(double original_pitch,double manual_shift,double strength) noexcept {
+    // At 0% the chromatic macro permits 50 cents of deviation; at 100% none.
+    const auto center=original_pitch+manual_shift;
+    const auto deviation=center-std::round(center);
+    const auto tolerance=(1.0-strength)*0.5;
+    const auto adjustment=std::clamp(deviation,-tolerance,tolerance)-deviation;
+    return std::clamp(manual_shift+adjustment,-48.0,48.0)-manual_shift;
+}
 void EditSelectedNotes::apply(Project& project) const{
     if(selection_.empty()||(relative_semitones_&&!std::isfinite(*relative_semitones_)))
         throw std::invalid_argument("Invalid MR Pitch group selection or shift");
@@ -173,15 +181,8 @@ void EditSelectedNotes::apply(Project& project) const{
             }
             auto edit=at==edits.end()?PitchNoteEdit{note.begin,note.end,note.midi_pitch}:at->second;
             if(correction_){
-                if(correction_->center){
-                    // Match PitchNet's chromatic macro: strength reduces the
-                    // permitted deviation from 50 cents down to zero.
-                    const auto center=note.midi_pitch+edit.semitones;
-                    const auto deviation=center-std::round(center);
-                    const auto tolerance=(1.0-*correction_->center)*0.5;
-                    const auto adjustment=std::clamp(deviation,-tolerance,tolerance)-deviation;
-                    edit.center_offset=std::clamp(edit.semitones+adjustment,-48.0,48.0)-edit.semitones;
-                }
+                if(correction_->center)
+                    edit.center_offset=chromatic_center_offset(note.midi_pitch,edit.semitones,*correction_->center);
                 if(correction_->drift)edit.drift_correction=*correction_->drift;
             }else if(*relative_semitones_!=0.0){
                 const auto shift=edit.pitch_shift()+*relative_semitones_;

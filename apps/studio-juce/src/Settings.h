@@ -58,6 +58,11 @@ struct ViewSettings {
         int xOffset{}; // relative to the focused clip, not absolute canvas origin
         bool operator==(const PitchClipView&)const=default;
     };
+    struct PitchCorrectionView {
+        int center{100},drift{};
+        bool centerEnabled{true},driftEnabled{};
+        bool operator==(const PitchCorrectionView&)const=default;
+    };
     struct PitchEditorView {
         bool trackView{},midiVisible{},midiEntireTrack{};
         double beatWidth{72.0},rowHeight{20.0},blobHeight{100.0};
@@ -67,6 +72,12 @@ struct ViewSettings {
         juce::String midiSource;
         juce::StringArray pinnedTracks,enabledTracks;
         std::map<juce::String,PitchClipView> clips;
+        std::map<juce::String,PitchCorrectionView> trackCorrections;
+        void rememberCorrection(const juce::String& track,PitchCorrectionView correction){
+            if(!trackCorrections.contains(track)&&trackCorrections.size()>=256)
+                trackCorrections.erase(trackCorrections.begin());
+            trackCorrections.insert_or_assign(track,correction);
+        }
         PitchClipView& clip(const juce::String& id){
             if(!clips.contains(id)&&clips.size()>=256)clips.erase(clips.begin());
             return clips[id];
@@ -133,7 +144,7 @@ struct ViewSettings {
             entry->setProperty("blobHeight",state.blobHeight);entry->setProperty("overviewVisible",state.overviewVisible);
             entry->setProperty("parametersVisible",state.parametersVisible);
             entry->setProperty("liveAudition",state.liveAudition);
-            juce::Array<juce::var> refs,edits,clips;
+            juce::Array<juce::var> refs,edits,clips,corrections;
             for(const auto& track:state.pinnedTracks)refs.add(track);
             for(const auto& track:state.enabledTracks)edits.add(track);
             for(const auto& [clipId,view]:state.clips){
@@ -143,6 +154,15 @@ struct ViewSettings {
                 clips.add(juce::var(item));
             }
             entry->setProperty("pinnedTracks",refs);entry->setProperty("enabledTracks",edits);
+            for(const auto& [track,correction]:state.trackCorrections){
+                auto* item=new juce::DynamicObject;
+                item->setProperty("track",track);
+                item->setProperty("center",correction.center);item->setProperty("drift",correction.drift);
+                item->setProperty("centerEnabled",correction.centerEnabled);
+                item->setProperty("driftEnabled",correction.driftEnabled);
+                corrections.add(juce::var(item));
+            }
+            entry->setProperty("trackCorrections",corrections);
             entry->setProperty("clips",clips);pitchViews.add(juce::var(entry));
         }
         object->setProperty("pitchEditorViews",pitchViews);
@@ -239,6 +259,17 @@ struct ViewSettings {
                 }
             };
             readTracks("pinnedTracks",state.pinnedTracks);readTracks("enabledTracks",state.enabledTracks);
+            if(const auto* corrections=entry["trackCorrections"].getArray())for(const auto& item:*corrections){
+                if(state.trackCorrections.size()>=256)break;
+                const auto track=item["track"].toString();
+                if(!item.isObject()||!item["track"].isString()||track.isEmpty()||track.length()>256||
+                   !item["center"].isInt()||!item["drift"].isInt()||
+                   !item["centerEnabled"].isBool()||!item["driftEnabled"].isBool())continue;
+                state.trackCorrections.emplace(track,PitchCorrectionView{
+                    juce::jlimit(0,100,static_cast<int>(item["center"])),
+                    juce::jlimit(0,100,static_cast<int>(item["drift"])),
+                    static_cast<bool>(item["centerEnabled"]),static_cast<bool>(item["driftEnabled"])});
+            }
             if(const auto* clips=entry["clips"].getArray())for(const auto& item:*clips){
                 if(state.clips.size()>=256)break;const auto clipId=item["id"].toString();
                 if(!item.isObject()||clipId.isEmpty()||clipId.length()>256)continue;

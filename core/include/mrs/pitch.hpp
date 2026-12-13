@@ -113,6 +113,7 @@ struct NoteSelection {
 struct PitchCorrection {
     std::optional<double> center, drift; // Strengths in [0, 1]; absent retains the prior setting.
 };
+double chromatic_center_offset(double original_pitch,double manual_shift,double strength) noexcept;
 // A common relative shift preserves intervals; nullopt restores only the
 // selected notes' original pitch. Execute once through ProjectStore for one
 // Undo/Redo step, including when selections span independent clips/tracks.
