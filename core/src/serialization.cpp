@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cmath>
 #include <mrs/drum_maps.hpp>
 #include <iomanip>
 #include <limits>
@@ -138,6 +139,8 @@ Clip read_clip(std::istream& in,unsigned input_version){
                 in>>edit.begin>>edit.end>>edit.original_pitch>>edit.semitones;
                 if(input_version>=47)in>>edit.drift_correction>>edit.center_offset;
                 check_stream(in);
+                if(input_version==47&&std::abs(edit.center_offset)>0.5)
+                    throw std::invalid_argument("Invalid chromatic pitch offset in snapshot");
                 p.edits.push_back(edit);
             }
             clip.pitch=std::move(p);
@@ -167,14 +170,20 @@ std::string serialize(const Project& p) {
     // Retain the previous wire format unless a slot needs the third state.
     const auto full=[](const auto& slots){return std::any_of(slots.begin(),slots.end(),[](const auto& fx){return fx.full_bypass;});};
     const auto full_chain=[&](const auto& row){return full(row.inserts);};
-    const auto has_drift=[](const Clip& clip){
-        return clip.pitch&&std::any_of(clip.pitch->edits.begin(),clip.pitch->edits.end(),
-            [](const PitchNoteEdit& edit){return edit.drift_correction!=0.0||edit.center_offset!=0.0;});
+    const auto any_pitch_edit=[&](auto predicate){
+        const auto matches=[&](const Clip& clip){
+            return clip.pitch&&std::any_of(clip.pitch->edits.begin(),clip.pitch->edits.end(),predicate);
+        };
+        return std::any_of(p.clips.begin(),p.clips.end(),matches)||
+            std::any_of(p.instrument_freezes.begin(),p.instrument_freezes.end(),[&](const auto& f){
+                return std::any_of(f.originals.begin(),f.originals.end(),matches);
+            });
     };
-    const bool drift_wire=std::any_of(p.clips.begin(),p.clips.end(),has_drift)||
-        std::any_of(p.instrument_freezes.begin(),p.instrument_freezes.end(),[&](const auto& f){
-            return std::any_of(f.originals.begin(),f.originals.end(),has_drift);
-        });
+    // Schema 47 readers accept center offsets up to half a semitone.
+    const bool guided_wire=any_pitch_edit([](const PitchNoteEdit& edit){return std::abs(edit.center_offset)>0.5;});
+    const bool drift_wire=guided_wire||any_pitch_edit([](const PitchNoteEdit& edit){
+        return edit.drift_correction!=0.0||edit.center_offset!=0.0;
+    });
     const bool harmony_wire = drift_wire || std::any_of(p.chords.begin(), p.chords.end(),
         [](const Chord& chord) { return chord.harmony.has_value(); });
     const bool full_wire=harmony_wire||full(p.master_inserts)||std::any_of(p.tracks.begin(),p.tracks.end(),full_chain)||
@@ -182,7 +191,7 @@ std::string serialize(const Project& p) {
     const bool pitch_wire=full_wire||std::any_of(p.clips.begin(),p.clips.end(),has_pitch)||
         std::any_of(p.instrument_freezes.begin(),p.instrument_freezes.end(),[&](const auto& f){return std::any_of(f.originals.begin(),f.originals.end(),has_pitch);});
     const bool wire40=fade_curves||has_freeze||pitch_wire;
-    out << "MRS_CORE_SNAPSHOT " << (drift_wire ? 47 : harmony_wire ? 46 : full_wire ? 45 : pitch_wire ? 44 : has_freeze ? (audio_freeze ? 43 : freeze_chain ? 42 : 41) : fade_curves ? 40 : clip_mute ? 39 : note_color_views ? 38 : drum_views ? 37 : drum_maps ? 36 : !p.transcription_results.empty()?35:p.separation_results.empty()?32:std::all_of(p.separation_results.begin(),p.separation_results.end(),legacy_separation)?33:34) << '\n';
+    out << "MRS_CORE_SNAPSHOT " << (guided_wire ? 48 : drift_wire ? 47 : harmony_wire ? 46 : full_wire ? 45 : pitch_wire ? 44 : has_freeze ? (audio_freeze ? 43 : freeze_chain ? 42 : 41) : fade_curves ? 40 : clip_mute ? 39 : note_color_views ? 38 : drum_views ? 37 : drum_maps ? 36 : !p.transcription_results.empty()?35:p.separation_results.empty()?32:std::all_of(p.separation_results.begin(),p.separation_results.end(),legacy_separation)?33:34) << '\n';
     out << "PROJECT " << std::quoted(p.id.value) << ' ' << std::quoted(p.title) << ' '
         << std::quoted(p.artist) << ' ' << p.sample_rate << '\n';
     section(out, "TEMPOS", p.time.tempos);

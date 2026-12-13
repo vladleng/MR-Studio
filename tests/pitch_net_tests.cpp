@@ -678,9 +678,10 @@ void real_vocal_persistence_contract(const std::filesystem::path& wav) {
     const auto total=clip.start+3*clip.length;
     const auto beforeAudio=export_clip(app,total);
     const auto audition=[&](std::optional<std::pair<std::size_t,double>> shift,bool afterDrag=false,
-                            std::optional<mrs::pitch::PitchCorrection> correction={}){
+                            std::optional<mrs::pitch::PitchCorrection> correction={},
+                            const mrs::pitch::NoteSelection* targetGroup=nullptr){
         const auto start=std::chrono::steady_clock::now();
-        const auto token=correction?app.audition_pitch_correction(session,groups.front(),*correction):
+        const auto token=correction?app.audition_pitch_correction(session,targetGroup?*targetGroup:groups.front(),*correction):
             app.audition_pitch(session,*session->find(clip.id),selected->begin,selected->end,shift,afterDrag);
         require(token!=0,"Real vocal audition request rejected");
         std::vector<float> samples;
@@ -741,10 +742,26 @@ void real_vocal_persistence_contract(const std::filesystem::path& wav) {
         "Correct Pitch Undo did not restore both clips");
     same_pcm(beforeAudio,export_clip(app,total),"Correct Pitch Undo exported stale PCM");
     std::cout<<"Real vocal Correct Pitch preview, grouped apply, Undo and export PASS\n";
+    auto guidedGroups=groups;
+    const auto targetMidi=static_cast<int>(std::round(selected->midi_pitch))+2;
+    guidedGroups.front().center_targets.emplace(index,targetMidi);
+    const mrs::pitch::PitchCorrection midiCorrection{1.0,std::nullopt,mrs::pitch::TargetMode::midi_reference};
+    const auto guidedPreview=audition(std::nullopt,false,midiCorrection,&guidedGroups.front());
+    same_pcm(beforeAudio,export_clip(app,total),"Guide preview changed the exported audio");
+    app.edit_pitch_notes(session,allowed,guidedGroups,std::nullopt,midiCorrection);
+    const auto guidedEdit=session->find(clip.id)->pitch->edits.front();
+    require(std::abs(guidedEdit.original_pitch+guidedEdit.pitch_shift()-targetMidi)<1e-8&&
+        std::abs(guidedEdit.center_offset)>.5&&*session->find(second)==guidedGroups[1].expected,
+        "MIDI correction missed its target or changed the note in a guide gap");
+    require(export_clip(app,total)!=beforeAudio&&guidedPreview==audition(std::nullopt),
+        "MIDI correction preview and applied PCM differ");
+    require(app.undo()&&*app.services().projects->state().project==*before.project,
+        "One Undo did not restore MIDI correction");
+    std::cout<<"Real vocal MIDI guide, preview, gap and Undo PASS\n";
+    const auto restoredRevision=app.services().projects->state().revision;
     rejects([&]{app.edit_pitch_notes(session,allowed,{{*session->find(reference),guide,{index}}},1.75);},
         "Group edit accepted a reference-only clip");
-    const auto restoredRevision=app.services().projects->state().revision;
-    require(restoredRevision==before.revision+2,
+    require(app.services().projects->state().revision==restoredRevision,
         "Rejected reference edit changed project history");
     app.edit_pitch_notes(session,allowed,groups,1.75);
     const auto grouped=app.services().projects->state();

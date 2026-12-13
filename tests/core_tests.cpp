@@ -168,6 +168,24 @@ void pitch_model(){
         correction.execute(EditSelectedNotes{{{corrected->clips[2],shared,{1}}},1.0});
         CHECK(correction.state().project->clips[2].pitch->edits[1]==PitchNoteEdit{600,1000,64,1,0.5});
     }
+    CHECK(nearest_scale_pitch(61.1,0,0x0ab5)==62);
+    CHECK(nearest_scale_pitch(61.0,0,0x0ab5)==62);
+    CHECK(nearest_scale_pitch(63.1,10,0x0ab5)==63);
+    CHECK(!nearest_scale_pitch(60,0,0));
+    {
+        ProjectStore guided(*prepared);
+        NoteSelection group{prepared->clips[0],shared,{0,1},{{0,64}}};
+        guided.execute(EditSelectedNotes{{group},std::nullopt,PitchCorrection{0.5,std::nullopt,TargetMode::scale}});
+        const auto corrected=guided.state().project;
+        CHECK(corrected->clips[0].pitch->edits[0].pitch_shift()==2.375);
+        CHECK(corrected->clips[0].pitch->edits[1]==instance.edits[1]);
+        const auto encoded=serialize(*corrected);
+        CHECK(encoded.starts_with("MRS_CORE_SNAPSHOT 48\n")&&deserialize(encoded)==*corrected);
+        auto wrong_version=encoded;wrong_version.replace(18,2,"47");
+        rejects([&]{(void)deserialize(wrong_version);});
+        CHECK(guided.undo()&&*guided.state().project==*prepared);
+        CHECK(guided.redo()&&*guided.state().project==*corrected);
+    }
     // Stage 5: explicit group targets, same source but independent instances,
     // a reference-only clip, and a single atomic history transaction.
     {

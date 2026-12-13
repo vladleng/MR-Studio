@@ -1,6 +1,7 @@
 #pragma once
 #include <mrs/core.hpp>
 #include <cmath>
+#include <map>
 #include <stop_token>
 #include <mutex>
 
@@ -109,11 +110,16 @@ struct NoteSelection {
     Clip expected;
     std::shared_ptr<const Analysis> analysis;
     std::vector<std::size_t> notes;
+    std::map<std::size_t,int> center_targets{}; // Resolved guide pitches for the captured notes.
 };
+enum class TargetMode { chromatic, scale, midi_reference };
 struct PitchCorrection {
     std::optional<double> center, drift; // Strengths in [0, 1]; absent retains the prior setting.
+    TargetMode mode{TargetMode::chromatic};
 };
 double chromatic_center_offset(double original_pitch,double manual_shift,double strength) noexcept;
+double guided_center_offset(double original_pitch,double manual_shift,double strength,int target) noexcept;
+std::optional<int> nearest_scale_pitch(double pitch,int root,std::uint16_t intervals) noexcept;
 // A common relative shift preserves intervals; nullopt restores only the
 // selected notes' original pitch. Execute once through ProjectStore for one
 // Undo/Redo step, including when selections span independent clips/tracks.

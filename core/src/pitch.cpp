@@ -146,6 +146,22 @@ double chromatic_center_offset(double original_pitch,double manual_shift,double 
     const auto adjustment=std::clamp(deviation,-tolerance,tolerance)-deviation;
     return std::clamp(manual_shift+adjustment,-48.0,48.0)-manual_shift;
 }
+double guided_center_offset(double original_pitch,double manual_shift,double strength,int target) noexcept {
+    const auto adjustment=(target-original_pitch-manual_shift)*strength;
+    return std::clamp(manual_shift+adjustment,-48.0,48.0)-manual_shift;
+}
+std::optional<int> nearest_scale_pitch(double pitch,int root,std::uint16_t intervals) noexcept {
+    if(!std::isfinite(pitch)||pitch<0||pitch>127||root<0||root>11||!(intervals&0x0fff))return {};
+    // A nonempty scale repeats every 12 steps. Visit higher pitches first
+    // so equidistant notes use the same tie direction as chromatic rounding.
+    const auto center=static_cast<int>(std::floor(pitch));
+    std::optional<int> nearest;
+    for(int key=std::min(127,center+12);key>=std::max(0,center-11);--key){
+        if(!(intervals&(1u<<((key-root+12)%12))))continue;
+        if(!nearest||std::abs(pitch-key)<std::abs(pitch-*nearest))nearest=key;
+    }
+    return nearest;
+}
 void EditSelectedNotes::apply(Project& project) const{
     if(selection_.empty()||(relative_semitones_&&!std::isfinite(*relative_semitones_)))
         throw std::invalid_argument("Invalid MR Pitch group selection or shift");
@@ -181,8 +197,15 @@ void EditSelectedNotes::apply(Project& project) const{
             }
             auto edit=at==edits.end()?PitchNoteEdit{note.begin,note.end,note.midi_pitch}:at->second;
             if(correction_){
-                if(correction_->center)
-                    edit.center_offset=chromatic_center_offset(note.midi_pitch,edit.semitones,*correction_->center);
+                if(correction_->center){
+                    if(const auto target=group.center_targets.find(index);target!=group.center_targets.end()){
+                        if(target->second<0||target->second>127||std::abs(target->second-note.midi_pitch)>48)
+                            throw std::invalid_argument("MR Pitch correction target is outside the note range");
+                        edit.center_offset=guided_center_offset(note.midi_pitch,edit.semitones,*correction_->center,target->second);
+                    }else if(correction_->mode==TargetMode::chromatic){
+                        edit.center_offset=chromatic_center_offset(note.midi_pitch,edit.semitones,*correction_->center);
+                    }
+                }
                 if(correction_->drift)edit.drift_correction=*correction_->drift;
             }else if(*relative_semitones_!=0.0){
                 const auto shift=edit.pitch_shift()+*relative_semitones_;

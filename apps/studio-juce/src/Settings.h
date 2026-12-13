@@ -69,6 +69,7 @@ struct ViewSettings {
         bool overviewVisible{true};
         bool parametersVisible{true};
         bool liveAudition{};
+        int pitchTargetMode{},pitchScaleRoot{},pitchScaleMode{};
         juce::String midiSource;
         juce::StringArray pinnedTracks,enabledTracks;
         std::map<juce::String,PitchClipView> clips;
@@ -144,6 +145,9 @@ struct ViewSettings {
             entry->setProperty("blobHeight",state.blobHeight);entry->setProperty("overviewVisible",state.overviewVisible);
             entry->setProperty("parametersVisible",state.parametersVisible);
             entry->setProperty("liveAudition",state.liveAudition);
+            entry->setProperty("pitchTargetMode",state.pitchTargetMode);
+            entry->setProperty("pitchScaleRoot",state.pitchScaleRoot);
+            entry->setProperty("pitchScaleMode",state.pitchScaleMode);
             juce::Array<juce::var> refs,edits,clips,corrections;
             for(const auto& track:state.pinnedTracks)refs.add(track);
             for(const auto& track:state.enabledTracks)edits.add(track);
@@ -250,6 +254,9 @@ struct ViewSettings {
             state.beatWidth=number("beatWidth",.01,240.0,72.0);state.rowHeight=number("rowHeight",1.0,36.0,20.0);
             state.blobHeight=number("blobHeight",25.0,200.0,100.0);
             if(entry["liveAudition"].isBool())state.liveAudition=static_cast<bool>(entry["liveAudition"]);
+            state.pitchTargetMode=juce::jlimit(0,2,static_cast<int>(entry["pitchTargetMode"]));
+            state.pitchScaleRoot=juce::jlimit(0,11,static_cast<int>(entry["pitchScaleRoot"]));
+            state.pitchScaleMode=juce::jlimit(0,13,static_cast<int>(entry["pitchScaleMode"]));
             if(entry["parametersVisible"].isBool())state.parametersVisible=static_cast<bool>(entry["parametersVisible"]);
             if(entry["overviewVisible"].isBool())state.overviewVisible=static_cast<bool>(entry["overviewVisible"]);
             const auto readTracks=[&](const char* key,juce::StringArray& list){
