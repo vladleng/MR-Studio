@@ -1897,6 +1897,21 @@ void chordTrackSmoke(){
     lane.edit({},8*mrs::ppq);save("C/G",8*mrs::ppq,12*mrs::ppq);
     auto stored=[&](mrs::Id id){for(const auto& c:d.project()->chords)if(c.id==id)return c;throw std::runtime_error("chord missing");};
     const auto c=d.project()->chords.front();const auto clips=d.project()->clips;
+    check(c.harmony && c.harmony->root==9,"selector persists authored harmony");
+    const auto slash=d.project()->chords.back();
+    check(slash.harmony && slash.harmony->root==0 && slash.harmony->bass==7,"selector persists slash bass");
+    lane.edit(c,c.start);
+    auto* selector=form();
+    selector->getComboBoxComponent("root")->setSelectedItemIndex(7,juce::sendNotificationSync);
+    selector->getComboBoxComponent("quality")->setSelectedItemIndex(8,juce::sendNotificationSync);
+    selector->getComboBoxComponent("extension")->setSelectedItemIndex(1,juce::sendNotificationSync);
+    check(selector->getTextEditorContents("symbol")=="G7(b9)","selector builds altered dominant symbol");
+    selector->exitModalState(1);pump();
+    const auto altered=stored(c.id);
+    check(altered.harmony && (altered.harmony->intervals&(1u<<13)) &&
+          altered.start==c.start && altered.end==c.end && d.project()->clips==clips,
+          "selector saves flat ninth without changing event position or clips");
+    check(d.app.undo() && stored(c.id)==c,"altered chord is one Undo");d.refresh(true);
     lane.edit(c,c.start);save(juce::String::fromUTF8("Авторский аккорд"),0,3*mrs::ppq);
     check(stored(c.id).symbol=="Авторский аккорд"&&stored(c.id).end==3*mrs::ppq,"form exact UTF-8/time edit keeps ID");
     check(d.app.undo()&&stored(c.id)==c&&d.app.redo(),"form Undo/Redo");d.app.undo();d.refresh(true);
@@ -2047,7 +2062,7 @@ void markerTrackSmoke(){
     lane.edit(expected.front(),expected.front().tick);d.app.new_project();d.refresh(true);save("Other project",0,0);check(d.project()->markers.empty()&&!d.message.isEmpty(),"replacement project rejects old marker form");
     d.removeFromDesktop();check(folder.getParentDirectory()==juce::File::getSpecialLocation(juce::File::tempDirectory)&&folder.getFileName().startsWith("mrs-markers-"),"marker cleanup scope");folder.deleteRecursively();
 }
-void musicalContextSmoke(){
+void musicalContextSmoke(bool checkArrangeGeometry){
     const auto check=[](bool ok,const char* text){if(!ok)throw std::runtime_error(text);};
     struct Clock final:mrs::audio::IAudioDevice{
         std::vector<mrs::audio::DeviceInfo> enumerate()override{return {{0,"Context fixture",{}, {"L","R"},16,8192,128,1}};}
@@ -2066,24 +2081,29 @@ void musicalContextSmoke(){
     const auto before=d.displayedMusical;d.app.seek(clock.to_samples(4*mrs::ppq));d.refresh();
     check(d.displayedMusical==before,"context queued seek is not optimistic");acknowledge();
     check(!d.displayedMusical.current_chord&&!d.displayedMusical.current_section&&d.displayedMusical.next_chord->symbol=="C/G","context exact ends and gap");
+    check(!d.displayedMusical.harmony,"seek into gap clears harmony");
     check(d.visualSample()==static_cast<double>(d.displayedMusical.transport.sample),"visual head resets interpolation at musical boundary");
     check(d.displayedMusical.current_marker->id==mrs::Id{"ctx-tie"}&&d.displayedMusical.next_marker->id==mrs::Id{"ctx-last"},"context tied marker order");
     {mrs::audio::AudioEngineTestAccess::Busy busy(*d.app.engine());d.refresh();check(d.displayedMusical.tick==4*mrs::ppq,"context busy retains acknowledged position");}
     d.app.seek(clock.to_samples(5*mrs::ppq));acknowledge();check(d.arrangement->chords->currentChord()==mrs::Id{"ctx-b"},"lane uses same context snapshot");
+    check(d.displayedMusical.harmony && d.displayedMusical.harmony->bass==7,"seek restores slash bass");
     const auto current=*d.displayedMusical.current_chord;auto edited=current;edited.symbol="Доминанта";const auto generation=d.app.insert_generation();
     d.app.update_chord(current,edited);d.refresh();check(d.contextLabels[0].getText().contains(juce::String::fromUTF8("Доминанта")),"context edit refresh");
     d.app.undo();d.refresh();check(d.displayedMusical.current_chord->symbol=="C/G","context Undo");d.app.redo();d.refresh();
     check(d.app.insert_generation()==generation,"context has no DSP rebuild");
     d.app.musical().loop_section({"ctx-verse"});d.app.seek(clock.to_samples(8*mrs::ppq)-64);d.app.play();acknowledge();
     check(d.displayedMusical.current_section->id==mrs::Id{"ctx-verse"}&&d.displayedMusical.tick>=5*mrs::ppq&&d.displayedMusical.tick<8*mrs::ppq,"context loop wrap");
+    check(!d.displayedMusical.harmony,"loop returns to unrecognized label without stale harmony");
     d.app.stop();acknowledge();d.app.musical().clear_loop();acknowledge();
     const auto file=juce::File::getSpecialLocation(juce::File::tempDirectory).getNonexistentChildFile("mrs-context",".mrsproject",false);
     d.app.save_project(std::filesystem::path(file.getFullPathName().toWideCharPointer()));d.app.new_project();d.refresh(true);check(!d.displayedMusical.current_chord&&!d.displayedMusical.next_marker,"replacement clears context");
     d.app.open_project(std::filesystem::path(file.getFullPathName().toWideCharPointer()));d.app.connect(std::make_unique<Clock>(),{0,48000,128,{}, {0,1}});d.refresh(true);check(d.displayedMusical.current_chord->symbol=="Am","Open context restored");file.deleteFile();
     d.app.seek(clock.to_samples(8*mrs::ppq));acknowledge();check(!d.displayedMusical.current_chord&&!d.displayedMusical.next_chord&&!d.displayedMusical.current_section&&!d.displayedMusical.next_section&&!d.displayedMusical.next_marker,"end context clears fields");
-    mrs::Clip top,bottom;top.track=d.project()->tracks[0].id;bottom.track=d.project()->tracks[1].id;top.length=bottom.length=48000;
-    for(const int height:{40,56,128,200}){d.arrangement->trackHeight=height;d.arrangement->vertical=17;const auto a=d.arrangement->clipRect(top),b=d.arrangement->clipRect(bottom);check(b.getY()-a.getBottom()==2.f,"adjacent clip gap exactly two logical pixels, matching Mixer");}
-    for(auto* child:d.getChildren())if(auto* button=dynamic_cast<juce::TextButton*>(child))check(button->getButtonText()!="Arrange"&&button->getButtonText()!="Audio settings","obsolete toolbar buttons removed");
+    if(checkArrangeGeometry){
+        mrs::Clip top,bottom;top.track=d.project()->tracks[0].id;bottom.track=d.project()->tracks[1].id;top.length=bottom.length=48000;
+        for(const int height:{40,56,128,200}){d.arrangement->trackHeight=height;d.arrangement->vertical=17;const auto a=d.arrangement->clipRect(top),b=d.arrangement->clipRect(bottom);check(b.getY()-a.getBottom()==2.f,"adjacent clip gap exactly two logical pixels, matching Mixer");}
+        for(auto* child:d.getChildren())if(auto* button=dynamic_cast<juce::TextButton*>(child))check(button->getButtonText()!="Arrange"&&button->getButtonText()!="Audio settings","obsolete toolbar buttons removed");
+    }
     d.arrangement->trackHeight=128;d.arrangement->vertical=0;d.app.seek(clock.to_samples(5*mrs::ppq));acknowledge();
     for(auto* child:d.arrangement->getChildren())if(auto* line=dynamic_cast<PlayheadLine*>(child))line->update();
     for(const float scale:{1.f,1.5f}){auto stream=juce::File::getCurrentWorkingDirectory().getChildFile(scale==1.f?"juce-context-100-preview.png":"juce-context-150-preview.png").createOutputStream();check(stream!=nullptr,"context preview stream");stream->setPosition(0);stream->truncate();juce::PNGImageFormat().writeImageToStream(d.createComponentSnapshot(d.getLocalBounds(),true,scale,juce::SoftwareImageType{}),*stream);}
@@ -2106,7 +2126,7 @@ void backlog150Smoke(){
 }
 void j3Smoke(Desktop& d){
     backlog150Smoke();
-    musicalContextSmoke();
+    musicalContextSmoke(true);
     markerTrackSmoke();
     chordTrackSmoke();
     controllerScrollSmoke();

@@ -9,6 +9,144 @@
 namespace ui {
 namespace {
 juce::String label(const std::string& text) { return juce::String::fromUTF8(text.c_str()); }
+
+class ChordSelector final : public juce::AlertWindow {
+public:
+    explicit ChordSelector(juce::Component* anchor)
+        : AlertWindow("Chord Selector", "Choose chord tones or enter a symbol.", NoIcon, anchor) {
+        configureStudioDialogPanel(*this);
+        addComboBox("root", pitches, "Root");
+        addComboBox("quality", {"maj","m","dim","aug","sus2","sus4","6","m6","7","maj7","m7","mMaj7","m7b5","dim7"}, "Quality");
+        addComboBox("extension", {"None","b9","9","#9","11","#11","b13","13"}, "Extension");
+        addComboBox("fifth", {"Default","b5","#5"}, "Altered fifth");
+        auto basses = pitches;
+        basses.insert(0,"Root");
+        addComboBox("bass", basses, "Bass");
+        for (const auto* key : {"root","quality","extension","fifth","bass"}) {
+            auto* box = getComboBoxComponent(key);
+            // AlertWindow queues a notification when it picks the first item.
+            box->setSelectedId(0,juce::sendNotificationSync);
+            box->setSelectedItemIndex(0,juce::dontSendNotification);
+            box->onChange = [this] { updateSymbol(); };
+        }
+        preview.setSize(236,28);
+        addCustomComponent(&preview);
+        midi.setSize(236,28);
+        midi.setTooltip("Hold keys on the selected instrument's MIDI input. Uses the selected root if held, otherwise the lowest note.");
+        addCustomComponent(&midi);
+    }
+
+    ~ChordSelector() override {
+        removeCustomComponent(0);
+        removeCustomComponent(0);
+    }
+
+    juce::TextButton preview {"Preview chord"};
+    juce::TextButton midi {"Use held MIDI notes"};
+
+    std::optional<mrs::ChordHarmony> harmony() const {
+        const auto symbol = getTextEditorContents("symbol");
+        return captured && symbol == capturedSymbol ? captured : mrs::parse_chord_harmony(symbol.toStdString());
+    }
+
+    void capture(const std::bitset<128>& held) {
+        if (held.none()) throw std::invalid_argument("Hold notes on the selected instrument's MIDI input");
+        mrs::ChordHarmony result;
+        const auto chosenRoot = getComboBoxComponent("root")->getSelectedItemIndex();
+        int lowest = 0;
+        while (!held.test(static_cast<std::size_t>(lowest))) ++lowest;
+        result.root = lowest % 12;
+        for (int n = lowest; n < 128; ++n)
+            if (held.test(static_cast<std::size_t>(n)) && n % 12 == chosenRoot)
+                result.root = chosenRoot;
+        if (result.root != lowest % 12) result.bass = lowest % 12;
+        juce::StringArray notes;
+        for (int n = lowest; n < 128; ++n)
+            if (held.test(static_cast<std::size_t>(n))) {
+                const auto pitch = n % 12;
+                result.intervals |= 1u << ((pitch - result.root + 12) % 12);
+                notes.addIfNotAlreadyThere(pitches[pitch]);
+            }
+        capturedSymbol = pitches[result.root] + " [" + notes.joinIntoString(" ") + "]";
+        getTextEditor("symbol")->setText(capturedSymbol, false);
+        captured = result;
+        getComboBoxComponent("root")->setSelectedItemIndex(result.root,juce::dontSendNotification);
+        getComboBoxComponent("bass")->setSelectedItemIndex(
+            result.bass ? *result.bass+1 : 0,juce::dontSendNotification);
+        updateNotes();
+    }
+
+    void bindSymbol(std::optional<mrs::ChordHarmony> stored) {
+        auto* editor = getTextEditor("symbol");
+        editor->onTextChange = [this] { updateNotes(); };
+        captured = stored;
+        capturedSymbol = editor->getText();
+        if (const auto harmony = this->harmony()) {
+            getComboBoxComponent("root")->setSelectedItemIndex(harmony->root, juce::dontSendNotification);
+            getComboBoxComponent("bass")->setSelectedItemIndex(
+                harmony->bass ? *harmony->bass + 1 : 0, juce::dontSendNotification);
+            for (const auto* name : {"quality","extension","fifth"})
+                getComboBoxComponent(name)->setSelectedItemIndex(0, juce::dontSendNotification);
+            selectQuality(*harmony);
+        }
+        updateNotes();
+    }
+
+private:
+    const juce::StringArray pitches {"C","C#","D","Eb","E","F","F#","G","Ab","A","Bb","B"};
+    std::optional<mrs::ChordHarmony> captured;
+    juce::String capturedSymbol;
+
+    void selectQuality(const mrs::ChordHarmony& harmony) {
+        auto* quality = getComboBoxComponent("quality");
+        auto* extension = getComboBoxComponent("extension");
+        auto* fifth = getComboBoxComponent("fifth");
+        for (int q = 0; q < quality->getNumItems(); ++q)
+            for (int e = 0; e < extension->getNumItems(); ++e)
+                for (int f = 0; f < fifth->getNumItems(); ++f) {
+                    if (mrs::parse_chord_harmony(makeSymbol(harmony.root,q,e,f,
+                            harmony.bass ? *harmony.bass + 1 : 0).toStdString()) != harmony) continue;
+                    quality->setSelectedItemIndex(q, juce::dontSendNotification);
+                    extension->setSelectedItemIndex(e, juce::dontSendNotification);
+                    fifth->setSelectedItemIndex(f, juce::dontSendNotification);
+                    return;
+                }
+    }
+
+    juce::String makeSymbol(int root, int quality, int extension, int fifth, int bass) {
+        auto symbol = pitches[std::max(0,root)];
+        if (quality > 0) symbol += getComboBoxComponent("quality")->getItemText(quality);
+        juce::StringArray alterations;
+        if (extension > 0) alterations.add(getComboBoxComponent("extension")->getItemText(extension));
+        if (fifth > 0) alterations.add(getComboBoxComponent("fifth")->getItemText(fifth));
+        if (!alterations.isEmpty()) symbol += "(" + alterations.joinIntoString(",") + ")";
+        if (bass > 0) symbol += "/" + pitches[bass-1];
+        return symbol;
+    }
+
+    void updateSymbol() {
+        const auto choice = [this](const char* key) {return getComboBoxComponent(key)->getSelectedItemIndex();};
+        if (auto* editor = getTextEditor("symbol")) {
+            captured.reset();
+            editor->setText(makeSymbol(choice("root"),choice("quality"),choice("extension"),
+                                       choice("fifth"),choice("bass")), false);
+            updateNotes();
+        }
+    }
+
+    void updateNotes() {
+        const auto harmony = this->harmony();
+        juce::StringArray notes;
+        if (harmony) {
+            for (unsigned i = 0; i < 24; ++i)
+                if (harmony->intervals & (1u << i))
+                    notes.add(pitches[(harmony->root + static_cast<int>(i)) % 12]);
+            if (harmony->bass) notes.add("Bass " + pitches[*harmony->bass]);
+        }
+        preview.setEnabled(harmony.has_value());
+        preview.setButtonText(harmony ? "Preview  " + notes.joinIntoString("  ") : "No harmonic tones");
+    }
+};
 }
 ChordTrack::ChordTrack(Desktop& d, Arrangement& a) : owner(d), arrangement(a) {
     setWantsKeyboardFocus(true); setTitle("Chord Track");
@@ -102,16 +240,55 @@ void ChordTrack::edit(std::optional<mrs::Chord> expected,mrs::Tick start) {
     arrangement.markers->clearSelection();arrangement.meters->clearSelection();arrangement.tempos->clearSelection();arrangement.sections->clearSelection();
     const auto p=owner.project();auto end=std::min(mrs::max_tick,start+4*mrs::ppq);
     if(!expected)for(const auto& c:p->chords)if(c.start>start){end=std::min(end,c.start);break;}
-    auto* alert=new juce::AlertWindow(expected?"Edit chord":"Add chord",
-        "Authored symbol; time in ticks (960 ticks per quarter note). Clips remain unchanged.",
-        juce::MessageBoxIconType::NoIcon);
+    auto* alert=new ChordSelector(this);
     alert->addTextEditor("symbol",expected?label(expected->symbol):"Am","Chord symbol");
     alert->addTextEditor("start",juce::String(expected?expected->start:start),"Start (ticks)");
     alert->addTextEditor("end",juce::String(expected?expected->end:end),"End (ticks, exclusive)");
     alert->addButton("Save",1,juce::KeyPress(juce::KeyPress::returnKey));
     alert->addButton("Cancel",0,juce::KeyPress(juce::KeyPress::escapeKey));
+    alert->bindSymbol(expected ? expected->harmony : std::nullopt);
     juce::Component::SafePointer<ChordTrack> safe(this);
     const auto store=owner.app.services().projects;
+    alert->midi.onClick = [safe,alert,store] {
+        if (!safe || store != safe->owner.app.services().projects) return;
+        safe->owner.run([&] {
+            if (!safe->owner.selectedTrack)
+                throw std::invalid_argument("Select an instrument track with a MIDI input");
+            alert->capture(safe->owner.app.held_chord_notes(*safe->owner.selectedTrack));
+        });
+    };
+    alert->preview.onClick = [safe,alert,store] {
+        if (!safe || store != safe->owner.app.services().projects) return;
+        safe->owner.run([&] {
+            const auto harmony = alert->harmony();
+            if (!harmony) return;
+            const auto project = safe->owner.project();
+            const auto selected = safe->owner.selectedTrack;
+            const auto usable = [&](const auto& track) {
+                return track.kind == mrs::TrackKind::instrument && !project->freeze_for(track.id);
+            };
+            const auto& tracks = project->tracks;
+            auto track = std::find_if(tracks.begin(),tracks.end(),[&](const auto& t) {
+                return selected && t.id == *selected && usable(t);
+            });
+            if (track == tracks.end()) track = std::find_if(tracks.begin(),tracks.end(),usable);
+            if (track == tracks.end()) throw std::invalid_argument("Add an instrument track for chord preview");
+            std::vector<int> notes;
+            if (harmony->bass) notes.push_back(48 + *harmony->bass);
+            for (unsigned i = 0; i < 24; ++i)
+                if (harmony->intervals & (1u << i)) notes.push_back(60 + harmony->root + static_cast<int>(i));
+            const auto id = track->id;
+            auto* button = &alert->preview;
+            juce::Component::SafePointer<juce::TextButton> preview(button);
+            button->setEnabled(false);
+            std::erase_if(notes,[&](int note) {return !safe->owner.app.audition_note(id,note,82);});
+            juce::Timer::callAfterDelay(420,[safe,preview,store,id,notes] {
+                if (safe && store == safe->owner.app.services().projects)
+                    for (int note : notes) safe->owner.app.audition_note(id,note,82,0,false);
+                if (preview) preview->setEnabled(true);
+            });
+        });
+    };
     alert->enterModalState(true,juce::ModalCallbackFunction::create([safe,alert,store,expected](int result){
         if(!safe||result!=1)return;
         safe->owner.run([&] {
@@ -127,8 +304,9 @@ void ChordTrack::edit(std::optional<mrs::Chord> expected,mrs::Tick start) {
             if(alert->getTextEditorContents("symbol").trim().isEmpty())throw std::invalid_argument("Enter a chord symbol");
             const auto begin=parse(alert->getTextEditorContents("start")),finish=parse(alert->getTextEditorContents("end"));
             if(expected){auto value=*expected;value.symbol=symbol;value.start=begin;value.end=finish;
+                value.harmony = alert->harmony();
                 safe->owner.app.update_chord(*expected,value);safe->selectGroup({value.id});}
-            else safe->selectGroup({safe->owner.app.add_chord(symbol,begin,finish)});
+            else safe->selectGroup({safe->owner.app.add_chord(symbol,begin,finish,alert->harmony())});
         });
     }),true);
 }

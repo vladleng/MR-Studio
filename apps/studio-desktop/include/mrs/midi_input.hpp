@@ -1,5 +1,6 @@
 #pragma once
 #include <mrs/audio.hpp>
+#include <bitset>
 #include <memory>
 #include <string>
 #include <vector>
@@ -15,6 +16,7 @@ public:
     static std::vector<MidiInputPort> ports();
     void routes(std::vector<MidiInputRoute>,std::uint64_t generation);
     std::string status(const std::string&) const;
+    std::bitset<128> held_notes(const std::string& port, int channel) const;
 private:
     struct Impl;std::unique_ptr<Impl> impl_;
 };

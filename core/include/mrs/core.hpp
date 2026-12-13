@@ -22,7 +22,7 @@ inline constexpr Tick ppq = 960;
 inline constexpr std::size_t max_project_midi_notes = 32768;
 inline constexpr Tick max_tick = 1'000'000'000'000;
 inline constexpr Sample max_sample = 4'503'599'627'370'496;
-inline constexpr std::uint32_t schema_version = 45;
+inline constexpr std::uint32_t schema_version = 46;
 struct Id {
     std::string value;
     bool operator==(const Id&) const = default;
@@ -357,12 +357,23 @@ struct Marker {
     bool operator==(const Marker&) const = default;
 };
 // Single non-overlapping lanes. Ranges are [start, end); gaps mean no chord/section.
+struct ChordHarmony {
+    int root{}; // pitch class, C = 0
+    std::uint32_t intervals{1}; // bit n denotes an interval of n semitones above root
+    std::optional<int> bass{};
+    bool valid() const noexcept {
+        return root >= 0 && root < 12 && (intervals & 1u) &&
+            (intervals >> 24) == 0 && (!bass || (*bass >= 0 && *bass < 12));
+    }
+    bool operator==(const ChordHarmony&) const = default;
+};
 struct Chord {
     Id id;
     std::string symbol; // authored spelling, no harmonic inference
     Tick start{};
     Tick end{1};
     std::optional<std::uint32_t> color{}; // unset retains the legacy neutral fill
+    std::optional<ChordHarmony> harmony{};
     bool operator==(const Chord&) const = default;
 };
 struct ArrangerSection {

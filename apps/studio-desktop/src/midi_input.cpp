@@ -37,6 +37,7 @@ struct MidiInputs::Impl {
     std::vector<MidiInputRoute> requested;
     std::uint64_t generation{},request_serial{};
     std::map<std::string,std::string> statuses;
+    std::map<std::string,std::array<std::bitset<128>,16>> held;
     std::atomic<bool> quit{};
     std::thread worker;
 #ifdef _WIN32
@@ -85,22 +86,39 @@ struct MidiInputs::Impl {
                         if(midiInStart(port->handle)!=MMSYSERR_NOERROR){state[route.port]="MIDI: unavailable";continue;}
                         state[route.port]="MIDI: connected";opened.push_back(std::move(port));
                     }
-                    {std::lock_guard lock(requests);statuses=std::move(state);}
+                    {std::lock_guard lock(requests);statuses=std::move(state);held.clear();}
 #endif
                 }
 #ifdef _WIN32
                 for(auto& port:opened)for(int n=0;n<1023;++n){Port::Message message{};{std::lock_guard lock(port->mutex);if(!port->queue.pop(message))break;}
                     processing::MidiEvent event;if(!decode_midi_short(message.raw,event))continue;
+                    using Kind = processing::MidiKind;
+                    if (event.kind == Kind::note_on || event.kind == Kind::note_off ||
+                        (event.kind == Kind::cc && (event.data1 == 120 || event.data1 == 123))) {
+                        std::lock_guard lock(requests);
+                        auto& notes = held[port->info.id][event.channel];
+                        if (event.kind == Kind::cc) notes.reset();
+                        else notes.set(event.data1,event.kind == Kind::note_on);
+                    }
                     for(const auto& route:active)if(route.port==port->info.id&&(route.channel<0||route.channel==event.channel))engine->enqueue_live_midi({active_generation,route.track,event,message.timestamp});
                 }
 #endif
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
             }
-        }catch(...){engine->midi_input_lost();std::lock_guard lock(requests);for(const auto& route:requested)statuses[route.port]="MIDI: bridge failed";}
+        }catch(...){engine->midi_input_lost();std::lock_guard lock(requests);held.clear();for(const auto& route:requested)statuses[route.port]="MIDI: bridge failed";}
     }
 };
 MidiInputs::MidiInputs(std::shared_ptr<audio::AudioEngine> engine):impl_(std::make_unique<Impl>(std::move(engine))){}
 MidiInputs::~MidiInputs()=default;
 void MidiInputs::routes(std::vector<MidiInputRoute> routes,std::uint64_t generation){std::lock_guard lock(impl_->requests);if(impl_->requested!=routes||impl_->generation!=generation){impl_->requested=std::move(routes);impl_->generation=generation;++impl_->request_serial;}}
 std::string MidiInputs::status(const std::string& port)const{if(port.empty())return "MIDI: off";std::lock_guard lock(impl_->requests);const auto at=impl_->statuses.find(port);return at==impl_->statuses.end()?"MIDI: opening":at->second;}
+std::bitset<128> MidiInputs::held_notes(const std::string& port, int channel) const {
+    std::lock_guard lock(impl_->requests);
+    const auto found = impl_->held.find(port);
+    if (found == impl_->held.end() || channel >= 16) return {};
+    if (channel >= 0) return found->second[static_cast<std::size_t>(channel)];
+    std::bitset<128> notes;
+    for (const auto& channel_notes : found->second) notes |= channel_notes;
+    return notes;
+}
 }

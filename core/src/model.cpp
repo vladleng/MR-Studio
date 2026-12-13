@@ -392,6 +392,7 @@ void Project::validate() const {
     lane(sections);
     for (const auto& chord : chords) {
         require(!chord.symbol.empty() && chord.symbol.size() <= 256, "invalid chord symbol");
+        require(!chord.harmony || chord.harmony->valid(), "invalid chord harmony");
         require(!chord.color||*chord.color<=0xFFFFFF,"invalid chord color");
     }
     for (const auto& section : sections) {

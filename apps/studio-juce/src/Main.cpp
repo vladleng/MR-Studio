@@ -1,6 +1,6 @@
 #include "LibraryBrowserView.h"
 #include "Desktop.h"
-namespace ui { void noteGridSmoke(); void exportAudioSmoke(); }
+namespace ui { void noteGridSmoke(); void exportAudioSmoke(); void chordTrackSmoke(); void musicalContextSmoke(bool checkArrangeGeometry); }
 #if defined(MRS_DRUM_MAP_UI)
 #include "DrumMapEditor.h"
 namespace ui { void drumGridSmoke(); }
@@ -224,6 +224,19 @@ public:
             const auto failure=juce::File::getCurrentWorkingDirectory().getChildFile("track-rename-failure.txt");failure.deleteFile();
             try{ui::trackRenameSmoke();setApplicationReturnValue(0);}
             catch(const std::exception& e){failure.replaceWithText(e.what());setApplicationReturnValue(1);}
+            quit();return;
+        }
+        if(args.contains("--chord-track-smoke")){
+            const auto failure=juce::File::getCurrentWorkingDirectory().getChildFile("chord-track-failure.txt");
+            failure.deleteFile();
+            try {
+                ui::chordTrackSmoke();
+                ui::musicalContextSmoke(false);
+                setApplicationReturnValue(0);
+            } catch (const std::exception& e) {
+                failure.replaceWithText(e.what());
+                setApplicationReturnValue(1);
+            }
             quit();return;
         }
         if(args.contains("--midi-groove-drop-smoke")){

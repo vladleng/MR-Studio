@@ -226,6 +226,7 @@ public:
     void set_track_midi_note_color_mode(const Id&, MidiNoteColorMode);
     std::string midi_output_status(const Id&) const;
     void reconnect_midi();
+    std::bitset<128> held_chord_notes(const Id& instrument) const;
     std::string midi_status(const Id&) const;
     bool audition_note(const Id& track,int pitch,int velocity,int channel=0,bool on=true,unsigned release_ms=0);
     int take_instrument_output_note(const Id& track);
@@ -356,7 +357,7 @@ public:
     Id add_section(std::string,Tick,Tick,std::uint32_t color=0x4056D6);
     void update_section(const ArrangerSection& expected,ArrangerSection);
     void remove_section(const ArrangerSection& expected);
-    Id add_chord(std::string symbol, Tick start, Tick end);
+    Id add_chord(std::string symbol, Tick start, Tick end, std::optional<ChordHarmony> harmony = {});
     void update_chord(const Chord& expected, Chord value);
     void remove_chord(const Chord& expected);
     std::vector<Id> transform_chords(const std::vector<Chord>&,Tick delta,bool copy);

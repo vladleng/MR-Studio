@@ -135,12 +135,17 @@ private:
     std::vector<ArrangerSection> sections_;
     std::vector<Marker> markers_;
 };
+std::optional<ChordHarmony> parse_chord_harmony(std::string_view symbol) noexcept;
+std::optional<ChordHarmony> chord_harmony(const Chord&) noexcept;
+std::optional<ChordHarmony> harmony_at(const Project&, Tick) noexcept;
+
 struct MusicalContext {
     std::shared_ptr<const Project> project; // same immutable snapshot for every workspace
     std::uint64_t revision{};
     TransportState transport;
     Tick tick{};
     std::optional<Chord> current_chord, next_chord;
+    std::optional<ChordHarmony> harmony;
     std::optional<ArrangerSection> current_section, next_section;
     // Last marker at/before position and first strictly later marker.
     std::optional<Marker> current_marker, next_marker;

@@ -2,6 +2,7 @@
 #include <mrs/core.hpp>
 #include <mrs/arrangement.hpp>
 #include <mrs/pitch.hpp>
+#include <mrs/musical.hpp>
 #include <algorithm>
 #include <cmath>
 #include <iostream>
@@ -775,6 +776,25 @@ void track_folders(){
     Folder unnamed;unnamed.id=new_id();rejects([&]{store.execute(CreateTrackFolder{unnamed,{drums}});});
 }
 void serialization() {
+    {
+        auto project = mrs::demo_project();
+        project.chords = {{{"dm"}, "Dm7", 0, 960}, {{"g"}, "G7(b9)", 960, 1920},
+                          {{"c"}, "C/G", 1920, 2880}, {{"label"}, "Custom cue", 3840, 4800}};
+        const auto legacy = mrs::deserialize(mrs::serialize(project));
+        CHECK(legacy == project);
+        const auto dm = mrs::harmony_at(legacy, 0);
+        CHECK(dm && dm->root == 2 && dm->intervals == ((1u << 3) | (1u << 7) | (1u << 10) | 1u));
+        const auto g = mrs::harmony_at(legacy, 960);
+        CHECK(g && g->root == 7 && (g->intervals & (1u << 13)));
+        const auto c = mrs::harmony_at(legacy, 1920);
+        CHECK(c && c->root == 0 && c->bass == 7);
+        CHECK(!mrs::harmony_at(legacy, 2880) && !mrs::harmony_at(legacy, 3840));
+        project.chords[1].harmony = mrs::ChordHarmony{7, 1u | (1u << 4) | (1u << 10) | (1u << 13), {}};
+        const auto restored = mrs::deserialize(mrs::serialize(project));
+        CHECK(restored == project && mrs::harmony_at(restored, 960) == project.chords[1].harmony);
+        project.chords[1].harmony->bass = 12;
+        rejects([&] { (void)mrs::serialize(project); });
+    }
     {auto project=mrs::demo_project();mrs::AraBinding binding;binding.source=project.clips.front().source;binding.persistent_id="ara-persistent";binding.module="missing.vst3";binding.class_id="saved-class";binding.factory_id="factory";binding.version="1";binding.archive_id="archive";binding.archive={std::byte{0},std::byte{255}};binding.checksum=123;binding.source_checksum=456;project.ara_bindings={binding};
         CHECK(mrs::deserialize(mrs::serialize(project))==project);mrs::ProjectStore store(mrs::demo_project());store.execute(mrs::SetAraBindings{project.ara_bindings});CHECK(store.state().project->ara_bindings==project.ara_bindings);CHECK(store.undo()&&store.state().project->ara_bindings.empty());CHECK(store.redo()&&store.state().project->ara_bindings==project.ara_bindings);
         auto duplicate=project;duplicate.ara_bindings.push_back(binding);rejects([&]{duplicate.validate();});auto oversized=project;oversized.ara_bindings.front().archive.resize(1024*1024+1);rejects([&]{oversized.validate();});

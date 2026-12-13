@@ -157,12 +157,14 @@ std::string serialize(const Project& p) {
     // Retain the previous wire format unless a slot needs the third state.
     const auto full=[](const auto& slots){return std::any_of(slots.begin(),slots.end(),[](const auto& fx){return fx.full_bypass;});};
     const auto full_chain=[&](const auto& row){return full(row.inserts);};
-    const bool full_wire=full(p.master_inserts)||std::any_of(p.tracks.begin(),p.tracks.end(),full_chain)||
+    const bool harmony_wire = std::any_of(p.chords.begin(), p.chords.end(),
+        [](const Chord& chord) { return chord.harmony.has_value(); });
+    const bool full_wire=harmony_wire||full(p.master_inserts)||std::any_of(p.tracks.begin(),p.tracks.end(),full_chain)||
         std::any_of(p.instrument_freezes.begin(),p.instrument_freezes.end(),full_chain);
     const bool pitch_wire=full_wire||std::any_of(p.clips.begin(),p.clips.end(),has_pitch)||
         std::any_of(p.instrument_freezes.begin(),p.instrument_freezes.end(),[&](const auto& f){return std::any_of(f.originals.begin(),f.originals.end(),has_pitch);});
     const bool wire40=fade_curves||has_freeze||pitch_wire;
-    out << "MRS_CORE_SNAPSHOT " << (full_wire ? 45 : pitch_wire ? 44 : has_freeze ? (audio_freeze ? 43 : freeze_chain ? 42 : 41) : fade_curves ? 40 : clip_mute ? 39 : note_color_views ? 38 : drum_views ? 37 : drum_maps ? 36 : !p.transcription_results.empty()?35:p.separation_results.empty()?32:std::all_of(p.separation_results.begin(),p.separation_results.end(),legacy_separation)?33:34) << '\n';
+    out << "MRS_CORE_SNAPSHOT " << (harmony_wire ? 46 : full_wire ? 45 : pitch_wire ? 44 : has_freeze ? (audio_freeze ? 43 : freeze_chain ? 42 : 41) : fade_curves ? 40 : clip_mute ? 39 : note_color_views ? 38 : drum_views ? 37 : drum_maps ? 36 : !p.transcription_results.empty()?35:p.separation_results.empty()?32:std::all_of(p.separation_results.begin(),p.separation_results.end(),legacy_separation)?33:34) << '\n';
     out << "PROJECT " << std::quoted(p.id.value) << ' ' << std::quoted(p.title) << ' '
         << std::quoted(p.artist) << ' ' << p.sample_rate << '\n';
     section(out, "TEMPOS", p.time.tempos);
@@ -198,9 +200,15 @@ std::string serialize(const Project& p) {
         out << std::quoted(marker.id.value) << ' ' << std::quoted(marker.name) << ' '
             << marker.tick << ' ' << static_cast<int>(marker.kind) << ' ' << (marker.color?1:0) << ' ' << marker.color.value_or(0) << '\n';
     section(out, "CHORDS", p.chords);
-    for (const auto& chord : p.chords)
+    for (const auto& chord : p.chords) {
         out << std::quoted(chord.id.value) << ' ' << std::quoted(chord.symbol) << ' '
-            << chord.start << ' ' << chord.end << ' ' << (chord.color?1:0) << ' ' << chord.color.value_or(0) << '\n';
+            << chord.start << ' ' << chord.end << ' ' << (chord.color?1:0) << ' ' << chord.color.value_or(0);
+        if (harmony_wire) {
+            const auto harmony = chord.harmony.value_or(ChordHarmony{-1, 0, {}});
+            out << ' ' << harmony.root << ' ' << harmony.intervals << ' ' << harmony.bass.value_or(-1);
+        }
+        out << '\n';
+    }
     section(out, "SECTIONS", p.sections);
     for (const auto& part : p.sections)
         out << std::quoted(part.id.value) << ' ' << std::quoted(part.name) << ' '
@@ -396,6 +404,19 @@ Project deserialize(std::string_view bytes) {
             in >> chord.start >> chord.end;
             check_stream(in);
             if(input_version>=21){int present{};std::uint32_t color{};in>>present>>color;check_stream(in);if((present!=0&&present!=1)||color>0xFFFFFF||(!present&&color))throw std::invalid_argument("invalid chord color snapshot");if(present)chord.color=color;}
+            if (input_version >= 46) {
+                ChordHarmony harmony;
+                int bass{};
+                in >> harmony.root >> harmony.intervals >> bass;
+                check_stream(in);
+                if (bass != -1) harmony.bass = bass;
+                if (harmony.root != -1) {
+                    if (!harmony.valid()) throw std::invalid_argument("invalid chord harmony snapshot");
+                    chord.harmony = harmony;
+                } else if (harmony.intervals || harmony.bass) {
+                    throw std::invalid_argument("invalid empty chord harmony snapshot");
+                }
+            }
             p.chords.push_back(std::move(chord));
         }
         tag(in, "SECTIONS");

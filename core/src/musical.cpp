@@ -149,6 +149,7 @@ void MusicalTimeline::refresh() {
         next.tick = timeline_->to_ticks(next.transport.sample);
         next.transport.musical = timeline_->musical_position(next.tick);
         context(next.project->chords, next.tick, next.current_chord, next.next_chord);
+        if (next.current_chord) next.harmony = chord_harmony(*next.current_chord);
         context(next.project->sections, next.tick, next.current_section, next.next_section);
         const auto marker = std::upper_bound(marker_order_.begin(), marker_order_.end(), next.tick,
             [&](Tick t, auto index) { return t < next.project->markers[index].tick; });

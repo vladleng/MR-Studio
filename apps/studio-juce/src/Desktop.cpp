@@ -228,7 +228,7 @@ public:
         targetTrack=track;targetFolder=folderId;sync();
     }
     void syncStretchAvailability(){
-        stretchMode.setEnabled(!owner.app.recording()&&owner.app.engine()->state().playback!=mrs::PlaybackState::playing);
+        stretchMode.setEnabled(!owner.app.recording()&&owner.displayState().playback!=mrs::PlaybackState::playing);
     }
     void syncStretchSelection(){
         if(!targetTrack||!stretchMode.isVisible())return;

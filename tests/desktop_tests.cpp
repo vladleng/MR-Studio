@@ -595,6 +595,7 @@ void chords() {
     CHECK(app.engine()->state().playback==PlaybackState::playing&&driver->opens==1);
     CHECK(app.engine()->midi_generation()==midi_generation&&app.insert_generation()==insert_generation);
     CHECK(app.musical().state().current_chord->symbol==value.symbol);
+    CHECK(!app.musical().state().harmony);
     CHECK(app.undo()&&app.services().projects->state().project->chords.front()==c);
     CHECK(app.redo()&&app.services().projects->state().project->chords.front()==value);
     const auto revision=app.services().projects->state().revision;
@@ -631,6 +632,11 @@ void chords() {
     app.seek(Timeline(before.time,before.sample_rate).to_samples(2*ppq));
     app.engine()->process(nullptr,out.data(),128);app.poll();
     CHECK(!app.musical().state().current_chord&&app.musical().state().next_chord->id==id);
+    CHECK(!app.musical().state().harmony);
+    app.seek(Timeline(before.time,before.sample_rate).to_samples(8*ppq));
+    app.engine()->process(nullptr,out.data(),128);app.poll();
+    const auto slash = app.musical().state().harmony;
+    CHECK(slash && slash->root == 0 && slash->bass == 7);
     app.stop();app.engine()->process(nullptr,out.data(),128);app.poll();
     auto document=app.snapshot();document.extensions={{"FUTR","keep chord metadata edits"}};
     const auto path=dir.path/"Chords.mrsproject";persistence::save_project(path,document);

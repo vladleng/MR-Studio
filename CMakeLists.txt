@@ -33,7 +33,7 @@ if(MSVC)
   set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 endif()
 add_library(mrs_core STATIC
-  core/src/ace_midi_protocol.cpp core/src/drum_maps.cpp
+  core/src/ace_midi_protocol.cpp core/src/drum_maps.cpp core/src/chord_harmony.cpp
   core/src/model.cpp core/src/rig.cpp core/src/timeline.cpp core/src/transport.cpp
   core/src/project_store.cpp core/src/pitch.cpp core/src/separation.cpp core/src/sha256.cpp core/src/serialization.cpp core/src/fixtures.cpp core/src/musical.cpp core/src/arrangement.cpp core/src/midi_clips.cpp core/src/midi_import.cpp core/src/stretch.cpp core/src/audio_to_midi.cpp)
 target_include_directories(mrs_core PUBLIC core/include)

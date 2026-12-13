@@ -2770,9 +2770,16 @@ void Application::edit_metadata(const ICommand& command,bool staged) {
     if(staged){auto transaction=services_.projects->prepare_transaction(&command);require(transaction!=nullptr,"Project store cannot stage AI edits");transaction->commit();try{transaction->finish();}catch(...){transaction->rollback();throw;}}
     else services_.projects->execute(command);
 }
-Id Application::add_chord(std::string symbol, Tick start, Tick end) {
+std::bitset<128> Application::held_chord_notes(const Id& instrument) const {
+    const auto project = services_.projects->state().project;
+    const auto track = std::find_if(project->tracks.begin(),project->tracks.end(),
+        [&](const auto& value) {return value.id == instrument && value.kind == TrackKind::instrument;});
+    return midi_inputs_ && track != project->tracks.end()
+        ? midi_inputs_->held_notes(track->midi_input, track->midi_channel) : std::bitset<128>{};
+}
+Id Application::add_chord(std::string symbol, Tick start, Tick end, std::optional<ChordHarmony> harmony) {
     const auto id = new_id();
-    edit_metadata(AddChord{{id,std::move(symbol),start,end}}); return id;
+    edit_metadata(AddChord{{id,std::move(symbol),start,end,{},harmony}}); return id;
 }
 void Application::update_chord(const Chord& expected, Chord value) {
     edit_metadata(UpdateChord{expected,std::move(value)});
