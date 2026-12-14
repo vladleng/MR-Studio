@@ -191,6 +191,29 @@ void pitch_model(){
     }
     CHECK(nearest_scale_pitch(61.0,0,0x0ab5)==62);
     {
+        ProjectStore drawing(*prepared);
+        NoteSelection group{prepared->clips[0],shared,{0}};
+        group.drawn_curves[0]={{200,1.0},{300,-1.0}};
+        drawing.execute(EditSelectedNotes{{group},std::nullopt,PitchCorrection{}});
+        const auto applied=drawing.state().project;
+        const auto& edit=applied->clips[0].pitch->edits.front();
+        CHECK(edit.drawn_curve==group.drawn_curves[0]&&edit.semitones==1.0);
+        CHECK(applied->clips[0].pitch->edits[1]==instance.edits[1]);
+        CHECK(drawn_pitch_offset(edit.drawn_curve,100,500,100)==0.0);
+        CHECK(drawn_pitch_offset(edit.drawn_curve,100,500,150)==.5);
+        CHECK(drawn_pitch_offset(edit.drawn_curve,100,500,200)==1.0);
+        CHECK(drawn_pitch_offset(edit.drawn_curve,100,500,225)==.6875);
+        CHECK(drawn_pitch_offset(edit.drawn_curve,100,500,500)==0.0);
+        const auto encoded=serialize(*applied);
+        CHECK(encoded.starts_with("MRS_CORE_SNAPSHOT 51\n")&&deserialize(encoded)==*applied);
+        CHECK(drawing.undo()&&*drawing.state().project==*prepared&&!drawing.state().can_undo);
+        CHECK(drawing.redo()&&*drawing.state().project==*applied);
+        group.expected=applied->clips[0];
+        group.drawn_curves[0]={{200,1.0},{200,-1.0}};
+        rejects([&]{drawing.execute(EditSelectedNotes{{group},std::nullopt,PitchCorrection{}});});
+        CHECK(*drawing.state().project==*applied);
+    }
+    {
         auto phrase=*prepared;
         const auto notes=std::make_shared<const Analysis>(Analysis{key,
             {{100,600,60.3},{600,850,62.2},{850,1100,64.1}},{}});

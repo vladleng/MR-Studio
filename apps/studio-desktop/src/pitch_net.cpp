@@ -241,6 +241,10 @@ struct PitchGrid {
     std::vector<float> f0;
     std::vector<std::uint8_t> voiced;
     std::vector<float> ratios;
+    std::vector<std::uint8_t> drawn_dry;
+    bool keeps_dry(std::size_t frame) const noexcept {
+        return frame<drawn_dry.size()&&drawn_dry[frame]!=0;
+    }
 };
 
 float interpolate_frame(const std::vector<pitch::PitchFrame>& frames, double sample,
@@ -341,13 +345,16 @@ PitchGrid make_pitch_grid(const audio::AudioData& source, const pitch::Analysis&
             !std::isfinite(edit.drift_correction) || edit.drift_correction<0 || edit.drift_correction>1 ||
             !std::isfinite(edit.contour.modulation)||edit.contour.modulation<0||edit.contour.modulation>2||
             !std::isfinite(edit.contour.left_slope)||std::abs(edit.contour.left_slope)>12||
-            !std::isfinite(edit.contour.right_slope)||std::abs(edit.contour.right_slope)>12)
+            !std::isfinite(edit.contour.right_slope)||std::abs(edit.contour.right_slope)>12||
+            !valid_pitch_curve(edit.drawn_curve,edit.begin,edit.end))
             throw std::invalid_argument("Invalid MR Pitch note edit");
         if (edit.begin < previous_end)
             throw std::invalid_argument("Overlapping MR Pitch note edits are not supported by this render pass");
         previous_end = edit.end;
         if (!pitch::affects_audio(edit)) continue;
         bool has_voiced{};
+        if(!edit.drawn_curve.empty()&&grid.drawn_dry.empty())
+            grid.drawn_dry.resize(grid.voiced.size());
         auto first=static_cast<std::size_t>(frame_count);
         std::size_t end{};
         visit(edit.begin, edit.end, [&](std::size_t i) {
@@ -356,10 +363,11 @@ PitchGrid make_pitch_grid(const audio::AudioData& source, const pitch::Analysis&
             covered[i] = std::uint8_t{1};
             shifts[i] = static_cast<float>(edit.pitch_shift());
             has_voiced = has_voiced || grid.voiced[i] != 0;
+            if(!edit.drawn_curve.empty()&&!grid.voiced[i])grid.drawn_dry[i]=1;
         });
         if (!has_voiced)
             throw std::runtime_error("PitchNet found no voiced frames inside an edited note");
-        if(edit.drift_correction<=0&&edit.contour==PitchContour{})continue;
+        if(edit.drift_correction<=0&&edit.contour==PitchContour{}&&edit.drawn_curve.empty())continue;
         const bool removeDrift=edit.drift_correction>0&&end-first>=2;
         if(removeDrift&&drift_weights.empty()){
             // PitchNet scalePitchDrift uses a symmetric 2 Hz Gaussian with
@@ -398,6 +406,8 @@ PitchGrid make_pitch_grid(const audio::AudioData& source, const pitch::Analysis&
                 const auto position=static_cast<double>(i-first)/static_cast<double>(end-first-1);
                 contour+=edit.contour.left_slope*(1.0-position)+edit.contour.right_slope*position;
             }
+            const auto sample=std::min(source.frames()-1,static_cast<Sample>(i)*hop+hop/2);
+            contour+=drawn_pitch_offset(edit.drawn_curve,edit.begin,edit.end,sample);
             // Return to the existing curve at a voiced join, blending only
             // on the edited side. Gaps and neighbouring notes keep their F0.
             const auto ease=[](std::size_t distance){
@@ -490,8 +500,12 @@ bool reusable_region(const RenderRegion& region, const PitchGrid& grid,
                      const std::vector<RenderRegion>& old, const PitchGrid& oldGrid) {
     if (grid.hop != oldGrid.hop || grid.ratios.size() != oldGrid.ratios.size()) return false;
     const auto found = std::find(old.begin(), old.end(), region);
-    return found != old.end() && std::equal(grid.ratios.begin() + region.context.start,
-        grid.ratios.begin() + region.context.end, oldGrid.ratios.begin() + region.context.start);
+    if(found==old.end()||!std::equal(grid.ratios.begin()+region.context.start,
+        grid.ratios.begin()+region.context.end,oldGrid.ratios.begin()+region.context.start))return false;
+    if(!grid.drawn_dry.empty()||!oldGrid.drawn_dry.empty())
+        for(int frame=region.context.start;frame<region.context.end;++frame)
+            if(grid.keeps_dry(frame)!=oldGrid.keeps_dry(frame))return false;
+    return true;
 }
 
 std::vector<float> render_region(const audio::AudioData& source, const PitchGrid& grid,
@@ -589,7 +603,17 @@ std::vector<float> render_region(const audio::AudioData& source, const PitchGrid
     for (int s = 0; s < count; ++s) {
         const auto i = static_cast<std::size_t>(s);
         if (commitMask[i] <= 0.0f) continue;
-        output[i] = existing[s] + commitMask[i] * (aligned[i] - existing[s]);
+        auto wet=commitMask[i];
+        if(!grid.drawn_dry.empty()){
+            const auto frame=static_cast<std::size_t>(region.context.start+s/hop);
+            if(grid.keeps_dry(frame))continue;
+            // A short fade on the voiced side avoids a sample discontinuity
+            // while every sample inside the drawn note's unvoiced gap stays dry.
+            const auto position=static_cast<float>(s%hop)/hop;
+            if(frame>0&&grid.keeps_dry(frame-1))wet*=smoothstep(position);
+            if(grid.keeps_dry(frame+1))wet*=smoothstep(1.0f-position);
+        }
+        output[i] = existing[s] + wet * (aligned[i] - existing[s]);
     }
     return output;
 }
@@ -821,6 +845,8 @@ std::string PitchNetProcessor::render_cache_key(const PitchInstance& instance,
             key << ":contour:" << std::hex << std::bit_cast<std::uint64_t>(edit.contour.modulation) << ':'
                 << std::bit_cast<std::uint64_t>(edit.contour.left_slope) << ':'
                 << std::bit_cast<std::uint64_t>(edit.contour.right_slope) << std::dec;
+        for(const auto& point:edit.drawn_curve)
+            key << ":point:" << point.sample << ':' << std::hex << std::bit_cast<std::uint64_t>(point.semitones) << std::dec;
     }
     return sha256(key.str());
 }

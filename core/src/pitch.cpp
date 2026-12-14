@@ -6,6 +6,27 @@
 #include <map>
 #include <set>
 
+namespace mrs {
+bool valid_pitch_curve(const PitchCurve& curve,Sample begin,Sample end) noexcept {
+    if(curve.size()>max_pitch_curve_points)return false;
+    auto previous=begin;
+    for(const auto& point:curve){
+        if(point.sample<=previous||point.sample>=end||!std::isfinite(point.semitones)||std::abs(point.semitones)>12)
+            return false;
+        previous=point.sample;
+    }
+    return true;
+}
+double drawn_pitch_offset(const PitchCurve& curve,Sample begin,Sample end,Sample sample) noexcept {
+    if(curve.empty()||sample<=begin||sample>=end)return 0.0;
+    const auto at=std::upper_bound(curve.begin(),curve.end(),sample,
+        [](Sample s,const PitchCurvePoint& point){return s<point.sample;});
+    const auto left=at==curve.begin()?PitchCurvePoint{begin,0.0}:*(at-1);
+    const auto right=at==curve.end()?PitchCurvePoint{end,0.0}:*at;
+    const auto t=static_cast<double>(sample-left.sample)/static_cast<double>(right.sample-left.sample);
+    return std::lerp(left.semitones,right.semitones,t*t*(3.0-2.0*t));
+}
+} // namespace mrs
 namespace mrs::pitch {
 namespace {
 bool digest(const std::string& value){
@@ -232,6 +253,11 @@ void EditSelectedNotes::apply(Project& project) const{
                     edit.contour.left_slope=*correction_->left_slope;
                 if(correction_->right_slope&&edges.right&&edges.right->clip==clip.id&&edges.right->index==index)
                     edit.contour.right_slope=*correction_->right_slope;
+                if(const auto curve=group.drawn_curves.find(index);curve!=group.drawn_curves.end()){
+                    if(!valid_pitch_curve(curve->second,note.begin,note.end))
+                        throw std::invalid_argument("Invalid drawn MR Pitch curve");
+                    edit.drawn_curve=curve->second;
+                }
             }else if(*relative_semitones_!=0.0){
                 const auto shift=edit.pitch_shift()+*relative_semitones_;
                 // A manual drag establishes a new baseline for the macro.
@@ -243,7 +269,8 @@ void EditSelectedNotes::apply(Project& project) const{
             if(!std::isfinite(shift)||shift< -48||shift>48||
                note.midi_pitch+shift<0||note.midi_pitch+shift>127)
                 throw std::invalid_argument("MR Pitch group shift exceeds note range");
-            if(edit.semitones==0.0&&edit.center_offset==0.0&&edit.drift_correction==0.0&&!edit.center_strength&&edit.contour==PitchContour{}){
+            if(edit.semitones==0.0&&edit.center_offset==0.0&&edit.drift_correction==0.0&&!edit.center_strength&&
+               edit.contour==PitchContour{}&&edit.drawn_curve.empty()){
                 if(at!=edits.end())edits.erase(at);
             }else edits.insert_or_assign(note.begin,edit);
         }

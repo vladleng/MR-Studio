@@ -312,7 +312,7 @@ void Project::validate() const {
             if (color[bus->id.value] == 0) { color[bus->id.value] = 1; stack.emplace_back(bus,0); }
         }
     }
-    std::size_t midi_notes{},midi_events{},pitch_notes{};
+    std::size_t midi_notes{},midi_events{},pitch_notes{},pitch_curve_points{};
     const auto validate_clip=[&](const Clip& clip) {
         add_id(clip.id);
         require(!clip.color||*clip.color<=0xFFFFFF,"invalid clip color");
@@ -361,11 +361,15 @@ void Project::validate() const {
                         std::isfinite(note.contour.modulation)&&note.contour.modulation>=0&&note.contour.modulation<=2&&
                         std::isfinite(note.contour.left_slope)&&std::abs(note.contour.left_slope)<=12&&
                         std::isfinite(note.contour.right_slope)&&std::abs(note.contour.right_slope)<=12&&
+                        valid_pitch_curve(note.drawn_curve,note.begin,note.end)&&
                         note.pitch_shift()>=-48&&note.pitch_shift()<=48&&
                         note.original_pitch+note.pitch_shift()>=0&&note.original_pitch+note.pitch_shift()<=127&&
                         std::isfinite(note.drift_correction)&&note.drift_correction>=0&&note.drift_correction<=1,
                         "Invalid MR Pitch note edit");
                 previous_end=note.end;
+                require(note.drawn_curve.size()<=max_project_pitch_curve_points-pitch_curve_points,
+                    "Too many MR Pitch curve points in project");
+                pitch_curve_points+=note.drawn_curve.size();
             }
         }
     };

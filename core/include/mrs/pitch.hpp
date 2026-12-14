@@ -7,7 +7,7 @@
 
 namespace mrs::pitch {
 inline bool affects_audio(const PitchNoteEdit& edit) noexcept {
-    return std::abs(edit.pitch_shift())>1.0e-9||edit.drift_correction>0.0||edit.contour!=PitchContour{};
+    return std::abs(edit.pitch_shift())>1.0e-9||edit.drift_correction>0.0||edit.contour!=PitchContour{}||!edit.drawn_curve.empty();
 }
 // Immutable runtime analysis; never mutated by a clip edit. Caller provides
 // content and recipe digests (including model, preprocessing and parameters).
@@ -111,6 +111,7 @@ struct NoteSelection {
     std::shared_ptr<const Analysis> analysis;
     std::vector<std::size_t> notes;
     std::map<std::size_t,int> center_targets{}; // Resolved guide pitches for the captured notes.
+    std::map<std::size_t,PitchCurve> drawn_curves{}; // Replacement contours for captured notes.
 };
 struct NoteAddress {
     Id clip;

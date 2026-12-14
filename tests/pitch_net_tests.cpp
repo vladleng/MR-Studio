@@ -768,6 +768,20 @@ void real_vocal_persistence_contract(const std::filesystem::path& wav) {
     require(*session->find(second)==groups[1].expected&&app.undo()&&*app.services().projects->state().project==*before.project,
         "Contour handles affected another clip or broke single-step Undo");
     std::cout<<"Real vocal intonation handles, preview and Undo PASS\n";
+    auto drawing=groups.front();
+    const auto duration=selected->end-selected->begin;
+    drawing.drawn_curves[index]={{selected->begin+duration/4,2.0},{selected->begin+duration*3/4,-2.0}};
+    const mrs::pitch::PitchCorrection drawCorrection;
+    const auto drawingPreview=audition(std::nullopt,false,drawCorrection,&drawing);
+    same_pcm(beforeAudio,export_clip(app,total),"Draw Pitch preview changed export");
+    const auto drawingRevision=app.services().projects->state().revision;
+    app.edit_pitch_notes(session,allowed,{drawing},std::nullopt,drawCorrection);
+    require(app.services().projects->state().revision==drawingRevision+1&&
+        drawingPreview!=committed&&export_clip(app,total)!=beforeAudio&&drawingPreview==audition(std::nullopt),
+        "Draw Pitch preview and applied audio differ or Apply created multiple steps");
+    require(*session->find(second)==groups[1].expected&&app.undo()&&*app.services().projects->state().project==*before.project,
+        "Draw Pitch affected another clip or broke single-step Undo");
+    std::cout<<"Real vocal Draw Pitch, preview and Undo PASS\n";
     const auto restoredRevision=app.services().projects->state().revision;
     rejects([&]{app.edit_pitch_notes(session,allowed,{{*session->find(reference),guide,{index}}},1.75);},
         "Group edit accepted a reference-only clip");
@@ -1404,6 +1418,26 @@ int main(int argc, char** argv) {
                 cycles(rightPcm->data->samples,rate*3/2,rate*7/4)>cycles(leftPcm->data->samples,rate*3/2,rate*7/4)+2,
                 "Left and right slopes did not affect opposite ends of the note");
             std::cout<<"PitchNet synthetic vibrato and separate slopes A/B PASS\n";
+            auto drawn=modulation;
+            drawn.edits.front().drawn_curve={{rate/4,3.0},{rate/2,3.0},{rate*3/2,-3.0},{rate*7/4,-3.0}};
+            const auto painted=processor.prepare_cache(drifting,drawn,known);
+            require(painted&&painted->data->frames()==drifting->frames()&&
+                processor.render_cache_key(drawn,1)!=processor.render_cache_key(modulation,1),
+                "Drawn contour changed duration or reused the unpainted cache");
+            require(cycles(painted->data->samples,rate/4,rate/2)>cycles(steady->data->samples,rate/4,rate/2)+4&&
+                cycles(painted->data->samples,rate*3/2,rate*7/4)<cycles(steady->data->samples,rate*3/2,rate*7/4)-4,
+                "Drawn contour failed to raise and lower separate regions of a note");
+            auto interrupted=known;
+            for(auto& frame:interrupted.frames)
+                if(frame.source_sample>=rate-rate/20&&frame.source_sample<rate+rate/20){frame.hz=0.0f;frame.confidence=0.0f;}
+            // A separate processor avoids sharing PCM across two synthetic
+            // analyses that intentionally have the same source identity.
+            mrs::desktop::PitchNetProcessor gapProcessor(models);
+            const auto withGap=gapProcessor.prepare_cache(drifting,drawn,interrupted);
+            require(withGap&&std::equal(withGap->data->samples.begin()+rate-rate/40,
+                withGap->data->samples.begin()+rate+rate/40,drifting->samples.begin()+rate-rate/40),
+                "Pitch drawing replaced samples in the middle of a short unvoiced gap");
+            std::cout<<"PitchNet synthetic pitch drawing and unvoiced gap PASS\n";
         }
         // Verify real model output passes the project analysis validation.
         mrs::pitch::AnalysisCache analysis_cache;

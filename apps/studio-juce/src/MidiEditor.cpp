@@ -1538,6 +1538,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         return {"pitch-blob-height","Blob height",kit::Unit::none,25.0,200.0,100.0,5.0,kit::Mapping::linear,0,false};
     }
     class Canvas final : public juce::Component {
+        friend class PitchClipPanel;
         PitchClipPanel& panel;
         PlayheadLine playhead;
         juce::Rectangle<float> playheadBounds() const {
@@ -1839,6 +1840,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
                 [](const auto& note,mrs::Sample sample){return note.end<=sample;})-notes.begin());
             std::size_t cachedNote=notes.size();double cachedShift{};
             mrs::PitchContour cachedContour{};
+            const mrs::PitchCurve* cachedDrawing{};
             juce::Path curve;bool open=false;
             for(auto at=first;at!=last;++at){
                 const auto& frame=*at;
@@ -1855,6 +1857,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
                     if(cachedNote!=noteIndex){
                         cachedNote=noteIndex;cachedShift=panel.displayedShift(c,note,noteIndex);
                         cachedContour=panel.displayedContour(c,note,noteIndex);
+                        cachedDrawing=panel.displayedDrawing(c,note,noteIndex);
                     }
                     shift=cachedShift+(panel.dragging&&panel.isSelected(c.id,noteIndex)?panel.dragDelta:0.0);
                     if(cachedContour!=mrs::PitchContour{}){
@@ -1862,6 +1865,8 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
                         contourShift=(cachedContour.modulation-1.0)*(original-note.midi_pitch)+
                             cachedContour.left_slope*(1.0-t)+cachedContour.right_slope*t;
                     }
+                    if(cachedDrawing)
+                        contourShift+=mrs::drawn_pitch_offset(*cachedDrawing,note.begin,note.end,frame.source_sample);
                 }else cachedNote=notes.size();
                 const double midi=original+shift+contourShift;
                 if(!std::isfinite(midi)||midi<panel.pitchMin||midi>panel.pitchMax){open=false;continue;}
@@ -1920,10 +1925,26 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
                 g.setColour(juce::Colour(accent).withAlpha(.12f));g.fillRect(box);
                 g.setColour(juce::Colour(accent));g.drawRect(box,1.f);
             }
+            if(panel.drawingNote&&!panel.correctionGroups.empty()){
+                const auto& group=panel.correctionGroups.front();
+                const auto& note=group.analysis->notes[panel.drawingNote->index];
+                const auto left=std::max(static_cast<double>(group.expected.source_offset),
+                    sourceForX(group.expected,static_cast<float>(visible.getX())));
+                const auto right=std::min(static_cast<double>(group.expected.source_offset+group.expected.length),
+                    sourceForX(group.expected,static_cast<float>(visible.getRight())));
+                g.setColour(juce::Colour(accent));
+                for(const auto& point:panel.drawingCurve){
+                    if(point.sample<left||point.sample>right)continue;
+                    if(const auto baseline=panel.drawingReference(group,note,point.sample))
+                        g.fillEllipse(xForSource(group.expected,static_cast<double>(point.sample))-2.f,
+                            yForPitch(*baseline+point.semitones)-2.f,4.f,4.f);
+                }
+            }
             drawAxes(g);
         }
         void mouseMove(const juce::MouseEvent& e) override {
-            panel.rememberZoomPointer(e.position.x);panel.hoverNote(e.position);
+            panel.rememberZoomPointer(e.position.x);
+            if(!panel.drawPitch.getToggleState())panel.hoverNote(e.position);
         }
         void mouseExit(const juce::MouseEvent& e) override {
             if(!panel.listen.getBounds().contains(e.getPosition()))panel.hideSpeaker();
@@ -1936,20 +1957,23 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
                 e.y>=view.getY()&&e.y<view.getY()+rulerHeight;
             panel.stopAudition();panel.hideSpeaker();
             if(panel.seekingRuler){panel.seekRuler(e.position.x);return;}
+            if(panel.drawPitch.getToggleState()){panel.beginDrawing(e.position);return;}
             panel.beginGesture(e.position,e.mods.isCtrlDown()||e.mods.isCommandDown());
         }
         void mouseDoubleClick(const juce::MouseEvent& e) override {
-            if(e.mods.isLeftButtonDown())panel.snapNotesAt(e.position);
+            if(e.mods.isLeftButtonDown()&&!panel.drawPitch.getToggleState())panel.snapNotesAt(e.position);
         }
         void mouseDrag(const juce::MouseEvent& e) override {
             if(panel.seekingRuler){
                 if(e.mods.isLeftButtonDown())panel.seekRuler(e.position.x,true);
                 return;
             }
+            if(panel.drawPitch.getToggleState()){if(panel.brushDown)panel.drawPoint(e.position);return;}
             panel.dragGesture(e.position,e.mods.isShiftDown());
         }
         void mouseUp(const juce::MouseEvent&) override {
             if(panel.seekingRuler){panel.seekingRuler=false;panel.stopAudition();return;}
+            if(panel.drawPitch.getToggleState()){panel.brushDown=false;panel.lastBrushSample.reset();return;}
             panel.endGesture();
         }
         void mouseWheelMove(const juce::MouseEvent& e,const juce::MouseWheelDetails& wheel) override {
@@ -2061,6 +2085,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
     kit::MRKnob centerStrength{{"pitch-correction-center","Pitch Center",kit::Unit::percent,0,100,0,1,kit::Mapping::linear,0},kit::KnobSize::mini},
         driftStrength{{"pitch-correction-drift","Pitch Drift",kit::Unit::percent,0,100,0,1,kit::Mapping::linear,0},kit::KnobSize::mini};
     kit::MRButton noteHandles{"Note Handles"};
+    kit::MRButton drawPitch{"Draw Pitch"};
     kit::MRKnob fineHandle{{"pitch-handle-fine","Fine Pitch (ct)",kit::Unit::none,-4800,4800,0,1,kit::Mapping::linear,0},kit::KnobSize::mini},
         driftHandle{{"pitch-handle-drift","Drift",kit::Unit::percent,0,100,0,1,kit::Mapping::linear,0},kit::KnobSize::mini},
         vibratoHandle{{"pitch-handle-vibrato","Vibrato",kit::Unit::percent,0,200,100,1,kit::Mapping::linear,0},kit::KnobSize::mini},
@@ -2076,6 +2101,10 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         bool operator==(const NoteKey&) const=default;
     };
     std::vector<NoteKey> correctionSelection;
+    std::optional<NoteKey> drawingNote;
+    mrs::PitchCurve drawingCurve;
+    std::optional<mrs::Sample> lastBrushSample;
+    bool brushDown{};
     int correctionDividerX{};
     bool resettingCorrection{};
     int recalledCenter{},recalledDrift{};
@@ -2293,6 +2322,11 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         const auto at=std::lower_bound(edits.begin(),edits.end(),note.begin,
             [](const auto& e,mrs::Sample sample){return e.begin<sample;});
         return at!=edits.end()&&at->begin==note.begin&&at->end==note.end?&*at:nullptr;
+    }
+    const mrs::PitchCurve* displayedDrawing(const mrs::Clip& c,const mrs::pitch::AnalysisNote& note,std::size_t index) const{
+        if(drawingNote&&drawingNote->clip==c.id&&drawingNote->index==index)return &drawingCurve;
+        const auto* edit=editForClip(c,note);
+        return edit&&!edit->drawn_curve.empty()?&edit->drawn_curve:nullptr;
     }
     static double shiftForClip(const mrs::Clip& c,const mrs::pitch::AnalysisNote& note){
         const auto* edit=editForClip(c,note);
@@ -2734,7 +2768,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         bypass.setEnabled(clip.pitch.has_value()&&static_cast<bool>(analysis));
         reset.setEnabled(clip.pitch.has_value()&&(!clip.pitch->edits.empty()||clip.pitch->bypass));
         const auto count=selection.size();
-        const bool valid=count>0&&!dragging&&!marquee;
+        const bool valid=count>0&&!dragging&&!marquee&&!drawPitch.getToggleState();
         for(auto* handle:handleControls())handle->setEnabled(valid&&!correctionGroups.empty());
         const auto showHandles=noteHandles.getToggleState();
         if(fineHandle.isVisible()!=showHandles)resized();
@@ -2793,6 +2827,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         if(marquee)return;
         if(correctionSelection==selection&&correctionRevision==selectionRevision)return;
         if(correctionDirty()&&!dragging)stopAudition();
+        clearDrawing();
         correctionSelection=selection;
         correctionRevision=selectionRevision;
         correctionGroups=selectionRevision==owner.app.services().projects->state().revision?selectedGroups():
@@ -2878,7 +2913,10 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         recalledCenter=centerCount?static_cast<int>(std::lround(100.0*centerTotal/centerCount)):0;
         recalledDrift=driftCount?static_cast<int>(std::lround(100.0*driftTotal/driftCount)):0;
     }
-    bool correctionDirty() const{return centerStrength.value()!=recalledCenter||driftStrength.value()!=recalledDrift;}
+    bool correctionDirty() const{return drawingNote||centerStrength.value()!=recalledCenter||driftStrength.value()!=recalledDrift;}
+    void clearDrawing(){
+        drawingNote.reset();drawingCurve.clear();lastBrushSample.reset();brushDown=false;
+    }
     void resetCorrection(){
         const juce::ScopedValueSetter<bool> guard(resettingCorrection,true);
         centerStrength.cancelGesture();driftStrength.cancelGesture();
@@ -2886,7 +2924,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         correctCenter.setToggleState(true,juce::dontSendNotification);
         correctDrift.setToggleState(true,juce::dontSendNotification);
     }
-    void cancelCorrection(){stopAudition();resetCorrection();redrawCorrection();}
+    void cancelCorrection(){stopAudition();clearDrawing();resetCorrection();redrawCorrection();}
     const mrs::pitch::NoteSelection& correctionFocus() const{
         const auto active=std::find_if(correctionGroups.begin(),correctionGroups.end(),
             [&](const auto& group){return group.expected.id==id;});
@@ -2901,18 +2939,20 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
     mrs::pitch::PitchCorrection correctionStrength() const{
         mrs::pitch::PitchCorrection result;
         result.mode=targetMode;
+        if(drawPitch.getToggleState())return result;
         if(correctCenter.getToggleState()&&centerStrength.value()!=recalledCenter)result.center=centerStrength.value()/100.0;
         if(correctDrift.getToggleState()&&driftStrength.value()!=recalledDrift)result.drift=driftStrength.value()/100.0;
         return result;
     }
     void updateCorrectionControls(){
         const auto active=!correctionGroups.empty()&&!dragging&&!marquee;
-        correctCenter.setEnabled(active);correctDrift.setEnabled(active);
-        centerStrength.setEnabled(active&&correctCenter.getToggleState());
-        driftStrength.setEnabled(active&&correctDrift.getToggleState());
-        correctionPreview.setEnabled(active&&(correctCenter.getToggleState()||correctDrift.getToggleState()));
+        const auto drawing=drawPitch.getToggleState();
+        correctCenter.setEnabled(active&&!drawing);correctDrift.setEnabled(active&&!drawing);
+        centerStrength.setEnabled(correctCenter.isEnabled()&&correctCenter.getToggleState());
+        driftStrength.setEnabled(correctDrift.isEnabled()&&correctDrift.getToggleState());
+        correctionPreview.setEnabled(active&&(drawing?drawingNote.has_value():correctCenter.getToggleState()||correctDrift.getToggleState()));
         correctionApply.setEnabled(correctionPreview.isEnabled());
-        correctionCancel.setEnabled(active);
+        correctionCancel.setEnabled(active&&(!drawing||drawingNote.has_value()));
     }
     bool commitCorrectionStrengths(){
         return (!correctCenter.getToggleState()||centerStrength.field.commitText())&&
@@ -2920,10 +2960,11 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
     }
     void previewCorrection(){
         if(correctionGroups.empty()||correctionRevision!=owner.app.services().projects->state().revision)return;
-        if(!commitCorrectionStrengths())return;
+        if(!drawPitch.getToggleState()&&!commitCorrectionStrengths())return;
         const auto strength=correctionStrength();
         stopAudition();
-        const auto& group=correctionFocus();
+        auto group=correctionFocus();
+        if(drawingNote)group.drawn_curves.emplace(drawingNote->index,drawingCurve);
         try{
             audition=owner.app.audition_pitch_correction(projectionSession,group,strength);
             auditionRevision=correctionRevision;
@@ -2936,11 +2977,19 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
     void applyCorrection(){
         if(correctionGroups.empty())return;
         if(correctionRevision!=owner.app.services().projects->state().revision){cancelCorrection();return;}
-        if(!commitCorrectionStrengths())return;
+        if(!drawPitch.getToggleState()&&!commitCorrectionStrengths())return;
         const auto strength=correctionStrength();
-        if(!strength.center&&!strength.drift)return;
+        if(!strength.center&&!strength.drift&&!drawingNote)return;
         auto groups=correctionGroups;
-        stopAudition();resetCorrection();
+        stopAudition();
+        if(drawingNote){
+            groups.front().drawn_curves.emplace(drawingNote->index,drawingCurve);
+            if(commitGroups(projectionSession,editableIds(),std::move(groups),std::nullopt,strength)){
+                clearDrawing();redrawCorrection();
+            }
+            return;
+        }
+        resetCorrection();
         commitGroups(projectionSession,editableIds(),std::move(groups),std::nullopt,strength);
     }
     void hideSpeaker(){hovered.reset();listen.setVisible(false);}
@@ -3080,6 +3129,70 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
             if(d<distance){distance=d;hit=key;}
         });
         return hit;
+    }
+    void beginDrawing(juce::Point<float> point){
+        const auto view=viewport.getViewArea();
+        if(point.x<view.getX()+railWidth||point.y<view.getY()+rulerHeight||
+           projectionRevision!=owner.app.services().projects->state().revision)return;
+        if(!drawingNote){
+            if(const auto hit=noteAt(point)){
+                selection={*hit};selectionRevision=projectionRevision;updateSelectedControls();
+            }
+            if(correctionGroups.size()!=1||correctionGroups.front().notes.size()!=1)return;
+        }
+        brushDown=true;
+        lastBrushSample.reset();
+        drawPoint(point);
+    }
+    static std::optional<double> drawingReference(const mrs::pitch::NoteSelection& group,
+                                                  const mrs::pitch::AnalysisNote& note,mrs::Sample at){
+        const auto& frames=group.analysis->frames;
+        auto frame=std::lower_bound(frames.begin(),frames.end(),at,
+            [](const auto& value,mrs::Sample time){return value.source_sample<time;});
+        if(frame!=frames.begin()&&(frame==frames.end()||at-(frame-1)->source_sample<frame->source_sample-at))--frame;
+        if(frame==frames.end()||frame->source_sample<note.begin||frame->source_sample>=note.end||
+           frame->hz<=0.f||frame->confidence<.5f)return {};
+        const auto original=69.0+12.0*std::log2(static_cast<double>(frame->hz)/440.0);
+        auto baseline=original;
+        if(const auto* edit=editForClip(group.expected,note)){
+            const auto t=static_cast<double>(at-note.begin)/static_cast<double>(note.end-note.begin);
+            baseline+=edit->pitch_shift()+(edit->contour.modulation-1.0)*(original-note.midi_pitch)
+                +edit->contour.left_slope*(1.0-t)+edit->contour.right_slope*t;
+        }
+        return baseline;
+    }
+    void drawPoint(juce::Point<float> point){
+        if(correctionGroups.size()!=1||correctionGroups.front().notes.size()!=1||
+           correctionRevision!=owner.app.services().projects->state().revision)return;
+        const auto& group=correctionGroups.front();
+        const auto index=group.notes.front();
+        const auto& note=group.analysis->notes[index];
+        const auto sample=static_cast<mrs::Sample>(std::llround(canvas.sourceForX(group.expected,point.x)));
+        const auto first=std::max(note.begin+1,group.expected.source_offset);
+        const auto end=std::min(note.end,group.expected.source_offset+group.expected.length);
+        if(sample<first||sample>=end){lastBrushSample.reset();return;}
+        const auto spacing=std::max<mrs::Sample>(group.analysis->key.sample_rate/200,
+            (note.end-note.begin)/static_cast<mrs::Sample>(mrs::max_pitch_curve_points)+1);
+        const auto at=std::clamp(note.begin+(sample-note.begin+spacing/2)/spacing*spacing,first,end-1);
+        const auto baseline=drawingReference(group,note,at);
+        if(!baseline){lastBrushSample.reset();return;}
+        if(!drawingNote){
+            drawingNote=NoteKey{group.expected.id,index};
+            if(const auto* edit=editForClip(group.expected,note))drawingCurve=edit->drawn_curve;
+        }
+        const auto target=static_cast<double>(pitchMax)+.5-(point.y-rulerHeight)/rowHeight;
+        const auto offset=std::clamp(target-*baseline,-12.0,12.0);
+        const auto locate=[&](mrs::Sample time){return std::lower_bound(drawingCurve.begin(),drawingCurve.end(),time,
+            [](const auto& value,mrs::Sample pos){return value.sample<pos;});};
+        if(lastBrushSample&&*lastBrushSample!=at){
+            const auto [low,high]=std::minmax(*lastBrushSample,at);
+            drawingCurve.erase(locate(low+1),locate(high));
+        }
+        const auto position=locate(at);
+        if(position!=drawingCurve.end()&&position->sample==at)position->semitones=offset;
+        else if(drawingCurve.size()<mrs::max_pitch_curve_points)drawingCurve.insert(position,{at,offset});
+        lastBrushSample=at;
+        updateCorrectionControls();canvas.repaint();
     }
     void snapNotesAt(juce::Point<float> point){
         const auto view=viewport.getViewArea();
@@ -3564,6 +3677,14 @@ public:
         noteHandles.setTooltip("Show pitch controls for the selected notes | Double-click a dial to reset it");
         noteHandles.onClick=[this]{resized();};
         addAndMakeVisible(noteHandles);
+        drawPitch.setComponentID("mr-pitch-draw-pitch");
+        drawPitch.setClickingTogglesState(true);
+        drawPitch.setTooltip("Draw a pitch curve on one note, then Preview or Apply. Escape cancels the draft.");
+        drawPitch.onClick=[this]{
+            hideSpeaker();cancelGesture();cancelCorrection();
+            canvas.setMouseCursor(drawPitch.getToggleState()?juce::MouseCursor::CrosshairCursor:juce::MouseCursor::NormalCursor);
+        };
+        addAndMakeVisible(drawPitch);
         const auto handles=handleControls();
         for(std::size_t i=0;i<handles.size();++i){
             auto& handle=*handles[i];
@@ -3687,8 +3808,8 @@ public:
         const auto leftWidth=std::max(0,correctionDividerX-14);
         const int rightX=correctionDividerX+6;
         const auto rightWidth=std::clamp(getWidth()-rightX-8,0,440);
-        place({8,6,leftWidth,24},std::array<juce::Component*,8>{&analyze,&bypass,&reset,&attach,&zoomOut,&zoomIn,&follow,&snap},
-            std::array{82,66,56,66,28,28,47,45});
+        place({8,6,leftWidth,24},std::array<juce::Component*,9>{&analyze,&bypass,&reset,&attach,&zoomOut,&zoomIn,&follow,&snap,&drawPitch},
+            std::array{82,66,56,66,28,28,47,45,82});
         if(parametersVisible){
             place({8,34,leftWidth,24},std::array<juce::Component*,7>{&activeTrack,&viewMenu,&noteDeltaLabel,&pitchShift,
                 &centDeltaLabel,&pitchCent,&restoreSelected},std::array{126,84,59,48,31,43,112});
@@ -3944,6 +4065,9 @@ void pitchEditorSmoke(){
     editor.clip=*clip;editor.clip.length=window;editor.clip.pitch=mrs::PitchInstance{};
     auto fixture=std::make_shared<mrs::pitch::Analysis>();
     fixture->notes.push_back({clip->source_offset+window/4,clip->source_offset+window/2,60.0});
+    fixture->key.sample_rate=project->sample_rate;
+    for(auto time=fixture->notes.front().begin;time<fixture->notes.front().end;time+=128)
+        fixture->frames.push_back({time,261.62555f,1.0f});
     editor.analysis=fixture;
     auto neighbor=editor.clip;neighbor.id=mrs::Id{"pitch-smoke-neighbor"};
     neighbor.track=mrs::Id{"pitch-smoke-edit-track"};neighbor.start+=window;
@@ -3965,6 +4089,18 @@ void pitchEditorSmoke(){
     editor.hoverNote(a);
     check(editor.listen.isVisible()&&editor.hovered==bounds[0].first,"MR Pitch speaker follows editable note");
     editor.hideSpeaker();
+    editor.drawPitch.setToggleState(true,juce::dontSendNotification);editor.drawPitch.onClick();
+    editor.beginDrawing(a);
+    check(editor.brushDown&&editor.drawingNote==bounds[0].first&&editor.drawingCurve.size()==1,
+        "Draw Pitch captures a control point on the editable note");
+    editor.drawPoint({a.x,a.y-editor.rowHeight});
+    check(std::abs(editor.drawingCurve.front().semitones-1.0)<.01&&editor.correctionApply.isEnabled()&&
+        editor.correctionPreview.isEnabled()&&!editor.centerStrength.isEnabled()&&
+        d.app.services().projects->state().revision==revision,"Drawing changes the draft and keeps history unchanged");
+    check(editor.keyPressed(juce::KeyPress(juce::KeyPress::escapeKey))&&!editor.drawingNote&&
+        !editor.correctionApply.isEnabled(),"Escape cancels the drawn curve without leaving Draw Pitch");
+    editor.drawPitch.setToggleState(false,juce::dontSendNotification);editor.drawPitch.onClick();
+    editor.clearSelection();
     {
         auto trimmed=editor.clip;trimmed.source_offset=20;trimmed.length=55;
         mrs::pitch::Analysis notes;notes.notes={{0,25,60.},{30,50,62.},{60,80,64.},{85,100,65.}};
