@@ -16,6 +16,8 @@ public:
     void removeSelected();
     void cancel();bool dragging()const{return original.has_value();}
     float xAt(mrs::Tick)const;juce::Component* popupEditor()const{return editor.getComponent();}
+    juce::ComboBox& navigation() { return list; }
+    void updateCaption(mrs::Tick tick);
 private:
     std::optional<mrs::TempoPoint> pointAt(float)const;
     Desktop& owner;Arrangement& arrangement;juce::ComboBox list;juce::TextButton add{"+"};

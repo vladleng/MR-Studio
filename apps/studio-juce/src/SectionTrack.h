@@ -25,10 +25,14 @@ public:
     void cancel();bool dragging()const{return original.has_value()||selecting;}
     juce::Rectangle<float> sectionRect(const mrs::ArrangerSection&)const;
     std::optional<mrs::ArrangerSection> sectionAt(juce::Point<float>)const;
+    juce::ComboBox& navigation() { return list; }
 private:
     int edgeAt(const mrs::ArrangerSection&,float)const;
     std::unique_ptr<InlineNameEditor> nameEditor;
     Desktop& owner;Arrangement& arrangement;juce::TextButton add{"+"};
+    juce::ComboBox list;
+    std::vector<mrs::ArrangerSection> listed;
+    std::vector<mrs::MeterPoint> listedMeters;
     std::optional<mrs::Id> selected;std::optional<mrs::ArrangerSection> original,preview;
     std::shared_ptr<mrs::IProjectStore> store;mrs::TimeMap time;double zoom{},scroll{};
     std::set<std::string> chosen,selectionBase;

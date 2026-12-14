@@ -627,7 +627,6 @@ public:
     juce::Component browserDivider,mixerDivider;
     juce::Label projectTitle;
     mrs::MusicalContext displayedMusical; // one control snapshot for labels and all lane highlights
-    std::array<juce::Label,3> contextLabels;
     void refreshMusicalContext();
     double audioCpu{};
     double displayedCpu{},cpuUpdateMs{};bool cpuMeasured{};

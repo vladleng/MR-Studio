@@ -4,6 +4,7 @@
 #include "Desktop.h"
 #include "TempoTrack.h"
 #include "SectionTrack.h"
+#include "MusicalLaneControls.h"
 #include <algorithm>
 namespace ui {
 namespace {
@@ -14,11 +15,20 @@ MarkerTrack::MarkerTrack(Desktop& d,Arrangement& a):owner(d),arrangement(a){
     setWantsKeyboardFocus(true);setTitle("Markers");
     setDescription("Double click to add or edit; select overlapping markers from the list. Backspace removes; actions are metadata only.");
     addAndMakeVisible(list);addAndMakeVisible(add);list.setTextWhenNothingSelected("Marker points");
-    list.setTitle("Select marker, including coincident positions");add.setTooltip("Add marker at the playhead");
-    list.onChange=[this]{const auto index=list.getSelectedId()-1;if(index>=0&&index<static_cast<int>(listed.size())){const auto id=listed[static_cast<std::size_t>(index)].id;owner.run([&]{owner.app.musical().seek_marker(id);select(id);});}};
+    list.setTitle("Select marker, including coincident positions");list.setComponentID("marker-navigation");add.setTooltip("Add marker at the playhead");
+    list.onChange=[this]{
+        const auto index=list.getSelectedId()-1;
+        restoreMusicalLaneCaption(list);
+        if(index<0||index>=static_cast<int>(listed.size()))return;
+        const auto id=listed[static_cast<std::size_t>(index)].id;
+        owner.run([&]{
+            if(owner.busyGesture()||owner.app.recording())throw std::runtime_error("Finish editing or recording before navigating");
+            owner.app.musical().seek_marker(id);select(id);
+        });
+    };
     add.onClick=[this]{owner.run([&]{const auto p=owner.project();edit({},mrs::Timeline(p->time,p->sample_rate).to_ticks(owner.displayState().sample));});};
 }
-void MarkerTrack::resized(){list.setBounds(70,1,132,22);add.setBounds(208,1,34,22);}
+void MarkerTrack::resized(){layoutMusicalLaneControls(list,add,getHeight());}
 void MarkerTrack::cancel(){const bool box=group.selecting;group.cancel();if(box)selected=group.primary();copyDrag=false;original.reset();preview.reset();gestureStore.reset();repaint();}
 void MarkerTrack::select(mrs::Id id){group.set({id});selected=std::move(id);arrangement.chords->clearSelection();arrangement.meters->clearSelection();arrangement.tempos->clearSelection();arrangement.sections->clearSelection();owner.selectedClip.reset();owner.selectedClips.clear();owner.refresh();grabKeyboardFocus();}
 void MarkerTrack::sync(bool replaced){
@@ -26,11 +36,17 @@ void MarkerTrack::sync(bool replaced){
     if(selected&&std::none_of(p->markers.begin(),p->markers.end(),[&](const auto& m){return m.id==*selected;}))selected.reset();
     if(original&&(gestureStore!=owner.app.services().projects||p->time!=gestureTime||arrangement.pixelsPerSecond!=gestureZoom||arrangement.horizontal!=gestureScroll||
         std::none_of(p->markers.begin(),p->markers.end(),[&](const auto& m){return m==*original;})))cancel();
-    if(listed!=p->markers){listed=p->markers;list.clear(juce::dontSendNotification);int index=0;
-        for(const auto& m:listed){++index;list.addItem(juce::String(index)+". "+markerName(m)+" @"+juce::String(m.tick)+" ["+markerKinds[static_cast<int>(m.kind)]+"]",index);}
+    if(replaced||listed!=p->markers||listedMeters!=p->time.meters){
+        list.hidePopup();listed=p->markers;listedMeters=p->time.meters;list.clear(juce::dontSendNotification);
+        const mrs::Timeline timeline(p->time,p->sample_rate);int index=0;
+        for(const auto& m:listed){
+            const auto pos=timeline.musical_position(m.tick);
+            list.addItem(markerName(m)+"  @ "+juce::String(pos.bar)+":"+juce::String(pos.beat)+":"+juce::String(pos.tick)+
+                " ["+markerKinds[static_cast<int>(m.kind)]+"]",++index);
+        }
+        restoreMusicalLaneCaption(list);
     }
-    int choice=0;for(std::size_t i=0;i<listed.size();++i)if(selected==listed[i].id)choice=static_cast<int>(i)+1;
-    list.setSelectedId(choice,juce::dontSendNotification);repaint();
+    repaint();
 }
 float MarkerTrack::xAt(mrs::Tick tick) const {const auto p=owner.project();return static_cast<float>(Arrangement::left+static_cast<double>(mrs::Timeline(p->time,p->sample_rate).to_samples(tick))/p->sample_rate*arrangement.pixelsPerSecond-arrangement.horizontal);}
 std::vector<mrs::Marker> MarkerTrack::markersAt(float x) const {

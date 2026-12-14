@@ -58,7 +58,9 @@
         "Chords",
         "Markers",
         "Tempo",
-        "Meter"
+        "Meter",
+        "Musical lane dropdowns: current and next item / navigation",
+        "Chord Selector: root grid / Studio menus / note preview / color palette / musical bounds"
       ]
     },
     {

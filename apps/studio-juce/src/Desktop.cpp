@@ -21,6 +21,7 @@
 #include "SectionTrack.h"
 #include "TempoTrack.h"
 #include "MarkerTrack.h"
+#include "MusicalLaneControls.h"
 #include "ProjectHome.h"
 #include "LiveWorkspace.h"
 #include "LiveLayout.h"
@@ -34,6 +35,7 @@
 
 namespace ui {
 namespace {
+constexpr int arrangeTop=70;
 constexpr int mixerNameExtra=18;
 class StudioAlertWindow : public juce::AlertWindow {
 public:
@@ -470,12 +472,10 @@ Desktop::Desktop(bool test,bool startAtHome,bool liveApplication):standaloneLive
     addAndMakeVisible(navigationMode);navigationMode.addItem("Sections",1);navigationMode.addItem("Markers",2);navigationMode.setSelectedId(1,juce::dontSendNotification);navigationMode.setTitle("Navigation target");navigationMode.setComponentID("navigation-mode");
     previous.onClick=[this]{action(navigationMode.getSelectedId()==2?48:34);};next.onClick=[this]{action(navigationMode.getSelectedId()==2?49:35);};
     navigationMode.onChange=[this]{const bool markers=navigationMode.getSelectedId()==2;previous.setTooltip(markers?"Previous marker":"Previous section");next.setTooltip(markers?"Next marker":"Next section");};
-    contextLabels[1].addMouseListener(this,false);contextLabels[2].addMouseListener(this,false);
     int focus=1;for(auto* b:{&undo,&redo,&addTrack,&addBus,&split,&duplicate,&remove,&zoomIn,&zoomOut,&fit,&snapButton,&play,&pause,&stop,&record,&previous,&next,&loop,&editButton,&mixButton,&brows,&inspectorButton}){b->setTitle(b->getButtonText());b->setTooltip(b->getButtonText());b->setExplicitFocusOrder(focus++);}
     loop.setTitle("Toggle loop");loop.setTooltip("Toggle loop. Shift-drag on the ruler to select a range.");
     inspectorButton.setTitle("Channel inspector");inspectorButton.setTooltip("Show or hide the channel inspector, left of the Arrange channels");
     snapButton.setTitle("Smart snap");snapButton.setTooltip(snap?"Snap enabled":"Snap disabled");snapButton.onClick=[this]{snap=!snap;snapButton.setButtonText(snap ? "Snap smart" : "Snap off");snapButton.setToggleState(snap,juce::dontSendNotification);snapButton.setTooltip(snap?"Snap enabled":"Snap disabled");};
-    for(std::size_t i=0;i<contextLabels.size();++i){auto& l=contextLabels[i];addAndMakeVisible(l);l.setComponentID("musical-context-"+juce::String(static_cast<int>(i)));l.setFont(theme.font(12));l.setColour(juce::Label::textColourId,juce::Colours::lightgrey);l.setInterceptsMouseClicks(true,false);}
     setSize(1400,850);refresh(true);setWorkspace(standaloneLive?mrs::desktop::Workspace::live:testing?mrs::desktop::Workspace::mix:prefs.workspace==mrs::desktop::Workspace::live?mrs::desktop::Workspace::arrange:prefs.workspace);
     liveWorkspace=std::make_unique<LiveWorkspace>(*this);addChildComponent(*liveWorkspace);
     home=std::make_unique<ProjectHome>(*this);addChildComponent(*home);if(!standaloneLive&&(!testing||startAtHome)){showProjectHome(true);if(!testing)home->rescan();}if(standaloneLive){liveDocument.emplace();prepareLiveInterface(true);showProjectHome(false);liveEmptyRevision=std::pair{app.services().projects->state().revision,app.graphs()->state().revision};}startTimerHz(30);
@@ -1246,14 +1246,17 @@ void Desktop::showChannelMenu(std::optional<mrs::Id> target,juce::Point<int> pos
 }
 void Desktop::navigationMenu(bool sections){
     if(busyGesture()||app.recording()){message="Finish editing/recording before navigating";repaint();return;}
-    juce::PopupMenu choices;choices.setLookAndFeel(&theme);std::vector<std::pair<mrs::Tick,mrs::Id>> navigationEntries;
-    const auto p=project();if(sections)for(const auto& item:p->sections)navigationEntries.push_back({item.start,item.id});else for(const auto& item:p->markers)navigationEntries.push_back({item.tick,item.id});
-    std::stable_sort(navigationEntries.begin(),navigationEntries.end(),[](const auto& a,const auto& b){return a.first<b.first;});
-    const mrs::Timeline time(p->time,p->sample_rate);int index=0;
-    for(const auto& [tick,id]:navigationEntries){juce::String caption;if(sections){for(const auto& item:p->sections)if(item.id==id)caption=label(item.name);}else{for(const auto& item:p->markers)if(item.id==id)caption=label(item.name);}const auto pos=time.musical_position(tick);choices.addItem(++index,caption+" @ "+juce::String(pos.bar)+":"+juce::String(pos.beat)+":"+juce::String(pos.tick));}
-    if(navigationEntries.empty())choices.addItem(1,sections?"No sections":"No markers",false);
-    juce::Component::SafePointer<Desktop> safe(this);const auto store=app.services().projects;
-    choices.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&contextLabels[sections?1:2]),[safe,store,navigationEntries,sections](int result){if(!safe||result<=0||result>static_cast<int>(navigationEntries.size()))return;safe->run([&]{if(store!=safe->app.services().projects)throw std::runtime_error("Project changed; reopen navigation list");if(safe->busyGesture())throw std::runtime_error("Finish editing before navigating");const auto& id=navigationEntries[static_cast<std::size_t>(result-1)].second;if(sections)safe->app.musical().seek_section(id);else safe->app.musical().seek_marker(id);});});
+    auto& list=sections?arrangement->sections->navigation():arrangement->markers->navigation();
+    if(list.isShowing()){list.showPopup();return;}
+    auto choices=*list.getRootMenu();
+    if(choices.getNumItems()==0)choices.addItem(1,sections?"No sections":"No markers",false);
+    choices.setLookAndFeel(&theme);
+    juce::Component::SafePointer<juce::ComboBox> target(&list);
+    juce::Component::SafePointer<Desktop> safe(this);
+    const auto projectAtOpen=project();
+    choices.showMenuAsync(studioPopupOptions(&menu),[safe,target,projectAtOpen](int result){
+        if(result>0&&safe&&target&&safe->project()==projectAtOpen)target->setSelectedId(result,juce::sendNotificationSync);
+    });
 }
 #if defined(MRS_DRUM_MAP_UI)
 void Desktop::openDrumMaps(std::optional<mrs::Id> target) {
@@ -1412,7 +1415,6 @@ void Desktop::resized(){if(homeVisible&&home){for(auto* child:getChildren())if(c
     addTrack.setVisible(false);addBus.setVisible(false);remove.setVisible(false);
 
     split.setVisible(false);for(auto* b:{&pointerTool,&knifeTool,&undo,&redo,&duplicate,&zoomIn,&zoomOut,&fit,&snapButton}){const int width=32;b->setBounds(x,34,width,28);x+=width+5;if(b==&knifeTool)x+=8;}
-    for(std::size_t i=0;i<contextLabels.size();++i)contextLabels[i].setBounds(8+static_cast<int>(i)*(getWidth()-16)/3,66,(getWidth()-16)/3-4,22);
     clickButton.setBounds(getWidth()-340,getHeight()-34,30,30);countButton.setBounds(getWidth()-306,getHeight()-34,30,30);
     browserWidth=juce::jlimit(200,juce::jmax(200,juce::jmin(700,getWidth()-700)),browserWidth);
     const int inspectorZone=inspectorVisible?juce::jlimit(0,360,getWidth()-(sidebar?browserWidth:0)-16-480):0;
@@ -1430,16 +1432,16 @@ void Desktop::resized(){if(homeVisible&&home){for(auto* child:getChildren())if(c
     const bool fullHeightEditor=araDock||(showEdit&&!standaloneLive&&
         (static_cast<bool>(dockedEditor->getProperties()["mrs-midi-editor"])||
          static_cast<bool>(dockedEditor->getProperties()["mrs-pitch-editor"])));
-    const int maxHeight=fullHeightEditor?juce::jmax(0,getHeight()-94-footerHeight):juce::jmax(instrumentChannels?436+(showMix?mixerNameExtra:0):260,getHeight()-292);
+    const int maxHeight=fullHeightEditor?juce::jmax(0,getHeight()-arrangeTop-footerHeight):juce::jmax(instrumentChannels?436+(showMix?mixerNameExtra:0):260,getHeight()-292);
     const int insertHeight=mixerInsertHeight();
     // mixerHeight remains the legacy base height, not the total dock height.
     // Keep the fixed fader/pan and lower controls; reserve one visible send row on tracks.
     const int baseHeight=juce::jmax(juce::jmax(260,(project()->tracks.empty()?352:instrumentChannels?436:380)+mixerNameExtra-insertHeight),view.mixerHeight);
     const int mixerHeight=showEdit?juce::jmin(maxHeight,view.editorHeight):showMix ? juce::jmin(maxHeight,baseHeight+insertHeight) : 0;
     const int mixerShift=showMix?14:0; // Move the whole mixer down, keeping strip/fader dimensions.
-    arrangeArea={8+inspectorIndent,94,available,getHeight()-94-footerHeight-mixerHeight+mixerShift};arrangement->setBounds(arrangeArea);
+    arrangeArea={8+inspectorIndent,arrangeTop,available,getHeight()-arrangeTop-footerHeight-mixerHeight+mixerShift};arrangement->setBounds(arrangeArea);
     if(channelInspector){const bool show=inspectorVisible&&inspectorWidth>0&&!homeVisible;channelInspector->setVisible(show);
-        if(show)channelInspector->setBounds(8,94,inspectorWidth,getHeight()-94-footerHeight);}
+        if(show)channelInspector->setBounds(8,arrangeTop,inspectorWidth,getHeight()-arrangeTop-footerHeight);}
     mixArea={8+inspectorIndent,arrangeArea.getBottom()+6,available,mixerHeight-6-mixerShift};
     mixerDivider.setVisible(showMix||showEdit);mixerDivider.setBounds(8+inspectorIndent,arrangeArea.getBottom(),available,6);
     if(dockedEditor){dockedEditor->setVisible(showEdit);if(showEdit)dockedEditor->setBounds(mixArea);}
@@ -1449,8 +1451,8 @@ void Desktop::resized(){if(homeVisible&&home){for(auto* child:getChildren())if(c
         for(std::size_t i=0;i<mixerFolders.size();++i){mixerFolders[i]->setBounds(mixerFolderColumns[i]*88,0,86,mixerBody.getHeight());mixerFolders[i]->resized();}
         if(master){master->setBounds(mixArea.getRight()-86,mixArea.getY(),86,mixArea.getHeight());master->resized();}}
     browserWidth=juce::jlimit(200,juce::jmax(200,juce::jmin(700,getWidth()-700)),browserWidth);
-    browserDivider.setVisible(sidebar);browserDivider.setBounds(getWidth()-browserWidth-8,94,8,getHeight()-94-footerHeight);
-    browser->setVisible(sidebar);browser->setBounds(getWidth()-browserWidth,94,browserWidth-8,getHeight()-94-footerHeight);
+    browserDivider.setVisible(sidebar);browserDivider.setBounds(getWidth()-browserWidth-8,arrangeTop,8,getHeight()-arrangeTop-footerHeight);
+    browser->setVisible(sidebar);browser->setBounds(getWidth()-browserWidth,arrangeTop,browserWidth-8,getHeight()-arrangeTop-footerHeight);
     x=juce::jmax(400,(getWidth()-520)/2);navigationMode.setBounds(x,getHeight()-34,86,30);x+=96;for(auto* b:{&play,&pause,&stop,&record,&previous,&next,&loop}){b->setBounds(x,getHeight()-34,36,30);x+=40;}for(auto* b:{&clickButton,&countButton}){b->setBounds(x,getHeight()-34,32,30);x+=36;}
     x=getWidth()-260;for(auto* b:{&editButton,&mixButton,&brows}){b->setBounds(x,getHeight()-34,78,30);x+=84;}
     inspectorButton.setBounds(8,getHeight()-30,24,24);
@@ -1480,7 +1482,7 @@ void Desktop::paint(juce::Graphics& g){g.fillAll(juce::Colour(surface));if(shell
     if(mixerDivider.isVisible()){g.setColour(juce::Colour(separatorColour));g.fillRect(mixerDivider.getBounds().withHeight(1).translated(0,2));}
     if(!shellTheme){g.setColour(juce::Colours::whitesmoke);g.drawText(juce::String(static_cast<double>(head.sample)/project()->sample_rate,2)+" s",play.getX()-86,getHeight()-(getWidth()<1500?56:33),80,28,juce::Justification::right);}
 }
-void Desktop::mouseDown(const juce::MouseEvent& e){if(e.eventComponent==&contextLabels[1]||e.eventComponent==&contextLabels[2]){if(e.mods.isLeftButtonDown()||e.mods.isPopupMenu())navigationMenu(e.eventComponent==&contextLabels[1]);return;}const auto local=e.getEventRelativeTo(this);if(e.mods.isPopupMenu()&&mixArea.contains(local.getPosition())){showChannelMenu({},e.getScreenPosition());return;}resizingBrowser=sidebar&&browserDivider.getBounds().contains(local.getPosition());resizingMixer=mixerDivider.isVisible()&&mixerDivider.getBounds().contains(local.getPosition());mixerDragHeight=app.workspace()==mrs::desktop::Workspace::edit?mixArea.getHeight()+6:mixArea.getHeight()+20-mixerInsertHeight();mixerDragY=local.y;
+void Desktop::mouseDown(const juce::MouseEvent& e){const auto local=e.getEventRelativeTo(this);if(e.mods.isPopupMenu()&&mixArea.contains(local.getPosition())){showChannelMenu({},e.getScreenPosition());return;}resizingBrowser=sidebar&&browserDivider.getBounds().contains(local.getPosition());resizingMixer=mixerDivider.isVisible()&&mixerDivider.getBounds().contains(local.getPosition());mixerDragHeight=app.workspace()==mrs::desktop::Workspace::edit?mixArea.getHeight()+6:mixArea.getHeight()+20-mixerInsertHeight();mixerDragY=local.y;
     araDockResizeFrame={};pendingAraDockHeight.reset();resizingAraDock=nullptr;
     if(resizingMixer&&app.workspace()==mrs::desktop::Workspace::edit&&dockedEditor&&static_cast<bool>(dockedEditor->getProperties()["mrs-ara-editor"])){
         resizingAraDock=dockedEditor.get();araDockResizeFrame=juce::VBlankAttachment(this,[this](double){flushAraDockResize();});
@@ -1505,7 +1507,7 @@ void Desktop::resizeMixer(int height){
         const bool fullHeightEditor=araDock||(!standaloneLive&&dockedEditor&&
             (static_cast<bool>(dockedEditor->getProperties()["mrs-midi-editor"])||
              static_cast<bool>(dockedEditor->getProperties()["mrs-pitch-editor"])));
-        const int maximum=fullHeightEditor?juce::jmax(0,getHeight()-94-(getWidth()<1500?58:42)):juce::jmax(500,getHeight()-290);
+        const int maximum=fullHeightEditor?juce::jmax(0,getHeight()-arrangeTop-(getWidth()<1500?58:42)):juce::jmax(500,getHeight()-290);
         view.editorHeight=juce::jlimit(juce::jmin(500,maximum),maximum,height);
     }
     else {
@@ -1606,14 +1608,19 @@ void Desktop::refreshMusicalContext(){
        id(displayedMusical.current_section)!=id(nextContext.current_section)||
        id(displayedMusical.current_marker)!=id(nextContext.current_marker))visualTransport.reset();
     displayedMusical=nextContext;
+    arrangement->tempos->updateCaption(displayedMusical.tick);
     if(!labelsChanged)return;
-    const auto chord=[](const auto& c){return c?label(c->symbol):juce::String("-");};
-    const auto named=[](const auto& c){return c?label(c->name):juce::String("-");};
-    const std::array<juce::String,3> texts{
-        "Chord: "+chord(displayedMusical.current_chord)+"  →  "+chord(displayedMusical.next_chord),
-        "Section: "+named(displayedMusical.current_section)+"  →  "+named(displayedMusical.next_section),
-        "Marker: "+named(displayedMusical.current_marker)+"  →  "+named(displayedMusical.next_marker)};
-    for(std::size_t i=0;i<texts.size();++i){contextLabels[i].setText(texts[i],juce::dontSendNotification);contextLabels[i].setTooltip("Current → Next\n"+texts[i]+(i?"\nClick to navigate":""));contextLabels[i].setTitle(texts[i]);}
+    const auto caption=[](const auto& current,const auto& next,auto display,const char* empty){
+        if(!current&&!next)return juce::String(empty);
+        auto text=current?display(*current):juce::String("-");
+        if(next)text+=juce::String::fromUTF8("  →  ")+display(*next);
+        return text;
+    };
+    const auto chord=[](const auto& c){return label(c.symbol);};
+    const auto named=[](const auto& c){return label(c.name);};
+    updateMusicalLaneCaption(arrangement->chords->navigation(),caption(displayedMusical.current_chord,displayedMusical.next_chord,chord,"Chord points"));
+    updateMusicalLaneCaption(arrangement->sections->navigation(),caption(displayedMusical.current_section,displayedMusical.next_section,named,"Section points"));
+    updateMusicalLaneCaption(arrangement->markers->navigation(),caption(displayedMusical.current_marker,displayedMusical.next_marker,named,"Marker points"));
 }
 bool Desktop::busyGesture() const{if(resizingMixer||resizingBrowser||arrangement->stretchDragging()||arrangement->selectingLoop()||arrangement->meters->dragging()||arrangement->tempos->dragging()||arrangement->sections->dragging()||arrangement->chords->dragging()||arrangement->markers->dragging())return true;for(const auto& strip:mixer)if(strip->active())return true;if(master&&master->active())return true;if(preview&&preview->active())return true;return false;}
 void Desktop::setPreview(std::optional<mrs::Id> t,mrs::Track::Mix m,float gain,std::function<bool()> active){preview=MixPreview{t,m,gain,std::move(active)};app.preview_mix(t,m,gain);}

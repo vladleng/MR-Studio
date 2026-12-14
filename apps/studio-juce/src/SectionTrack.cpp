@@ -4,6 +4,7 @@
 #include "TempoTrack.h"
 #include "ChordTrack.h"
 #include "MarkerTrack.h"
+#include "MusicalLaneControls.h"
 #include <algorithm>
 namespace ui {
 namespace {
@@ -68,15 +69,37 @@ private:
 };
 
 }
-SectionTrack::SectionTrack(Desktop& d,Arrangement& a):owner(d),arrangement(a){setWantsKeyboardFocus(true);setTitle("Sections: colors and bounds");setDescription("Click to seek. Drag edges to resize. Double click to rename; right click to edit bounds and color.");addAndMakeVisible(add);add.setTooltip("Create a section for color and boundary editing");add.onClick=[this]{owner.run([&]{const auto p=owner.project();const mrs::Timeline t(p->time,p->sample_rate);auto start=t.to_ticks(owner.displayState().sample);for(const auto& s:p->sections)if(s.start<=start&&start<s.end)start=s.end;edit({},start);});};}
-void SectionTrack::resized(){add.setBounds(208,4,34,24);}
+SectionTrack::SectionTrack(Desktop& d,Arrangement& a):owner(d),arrangement(a){setWantsKeyboardFocus(true);setTitle("Sections: colors and bounds");setDescription("Click to seek. Drag edges to resize. Double click to rename; right click to edit bounds and color.");addAndMakeVisible(list);list.setTitle("Sections");list.setComponentID("section-navigation");
+    list.onChange=[this]{
+        const auto index=list.getSelectedId()-1;
+        restoreMusicalLaneCaption(list);
+        if(index<0||index>=static_cast<int>(listed.size()))return;
+        const auto id=listed[static_cast<std::size_t>(index)].id;
+        owner.run([&]{
+            if(owner.busyGesture()||owner.app.recording())throw std::runtime_error("Finish editing or recording before navigating");
+            owner.app.musical().seek_section(id);
+            selectOne(id);arrangement.chords->clearSelection();arrangement.meters->clearSelection();
+            arrangement.tempos->clearSelection();arrangement.markers->clearSelection();
+            owner.selectedClip.reset();owner.selectedClips.clear();grabKeyboardFocus();
+        });
+    };
+    addAndMakeVisible(add);add.setTooltip("Create a section for color and boundary editing");add.onClick=[this]{owner.run([&]{const auto p=owner.project();const mrs::Timeline t(p->time,p->sample_rate);auto start=t.to_ticks(owner.displayState().sample);for(const auto& s:p->sections)if(s.start<=start&&start<s.end)start=s.end;edit({},start);});};}
+void SectionTrack::resized(){layoutMusicalLaneControls(list,add,getHeight());}
 void SectionTrack::cancel(){copyDrag=false;selecting=false;selectionBox={};selectionBase.clear();originals.clear();previews.clear();original.reset();preview.reset();store.reset();setMouseCursor(juce::MouseCursor::NormalCursor);repaint();}
-void SectionTrack::sync(bool replaced){add.setEnabled(!owner.app.recording());if(replaced){nameEditor.reset();chosen.clear();selected.reset();cancel();}const auto p=owner.project();std::erase_if(chosen,[&](const auto& id){return std::none_of(p->sections.begin(),p->sections.end(),[&](const auto& item){return item.id.value==id;});});if(original&&(store!=owner.app.services().projects||p->time!=time||zoom!=arrangement.pixelsPerSecond||scroll!=arrangement.horizontal||std::any_of(originals.begin(),originals.end(),[&](const auto& item){return std::find(p->sections.begin(),p->sections.end(),item)==p->sections.end();})))cancel();if(selected&&std::none_of(p->sections.begin(),p->sections.end(),[&](const auto& s){return s.id==*selected;}))selected.reset();repaint();}
+void SectionTrack::sync(bool replaced){add.setEnabled(!owner.app.recording());if(replaced){nameEditor.reset();chosen.clear();selected.reset();cancel();}const auto p=owner.project();
+    if(replaced||listed!=p->sections||listedMeters!=p->time.meters){
+        list.hidePopup();
+        listed=p->sections;listedMeters=p->time.meters;list.clear(juce::dontSendNotification);
+        const mrs::Timeline timeline(p->time,p->sample_rate);int id=0;
+        for(const auto& item:listed)list.addItem(label(item.name)+"  @ "+position(timeline,item.start),++id);
+        restoreMusicalLaneCaption(list);
+    }
+    std::erase_if(chosen,[&](const auto& id){return std::none_of(p->sections.begin(),p->sections.end(),[&](const auto& item){return item.id.value==id;});});if(original&&(store!=owner.app.services().projects||p->time!=time||zoom!=arrangement.pixelsPerSecond||scroll!=arrangement.horizontal||std::any_of(originals.begin(),originals.end(),[&](const auto& item){return std::find(p->sections.begin(),p->sections.end(),item)==p->sections.end();})))cancel();if(selected&&std::none_of(p->sections.begin(),p->sections.end(),[&](const auto& s){return s.id==*selected;}))selected.reset();repaint();}
 juce::Rectangle<float> SectionTrack::sectionRect(const mrs::ArrangerSection& s)const{const auto p=owner.project();const mrs::Timeline t(p->time,p->sample_rate);const auto x=[&](mrs::Tick tick){return static_cast<float>(Arrangement::left+static_cast<double>(t.to_samples(tick))/p->sample_rate*arrangement.pixelsPerSecond-arrangement.horizontal);};return {x(s.start),1.f,std::max(1.f,x(s.end)-x(s.start)),30.f};}
 std::optional<mrs::ArrangerSection> SectionTrack::sectionAt(juce::Point<float> point)const{if(point.x<Arrangement::left)return {};for(const auto& s:owner.project()->sections)if(sectionRect(s).contains(point))return s;return {};}
 int SectionTrack::edgeAt(const mrs::ArrangerSection& s,float x)const{const auto r=sectionRect(s);const auto a=x-r.getX(),b=r.getRight()-x;return std::min(a,b)<std::min(6.f,r.getWidth()/3.f)?(a<=b?-1:1):0;}
 void SectionTrack::paint(juce::Graphics& g){
-    g.fillAll(juce::Colour(arrangementCanvas));g.setColour(juce::Colour(surface));g.fillRect(0,0,Arrangement::left,getHeight());g.setFont(Theme::browserFont());g.setColour(juce::Colours::lightgrey);g.drawText("Sections",8,0,150,33,juce::Justification::left);
+    g.fillAll(juce::Colour(arrangementCanvas));g.setColour(juce::Colour(surface));g.fillRect(0,0,Arrangement::left,getHeight());g.setFont(Theme::browserFont());g.setColour(juce::Colour(primaryText));g.drawText("Sections",8,0,68,getHeight(),juce::Justification::centredLeft);
     juce::Graphics::ScopedSaveState save(g);g.reduceClipRegion(Arrangement::left,0,std::max(0,getWidth()-Arrangement::left),getHeight());arrangement.paintGrid(g,0,static_cast<float>(getHeight()));g.setFont(Theme::browserFont());
     const auto draw=[&](const mrs::ArrangerSection& item,bool ghost){auto r=sectionRect(item);const auto color=juce::Colour(0xff000000|item.color);g.setColour(color.withAlpha(ghost?.35f:clipFillAlpha));g.fillRoundedRectangle(r.reduced(.5f),3.f);g.setColour(ghost?(previewValid?juce::Colours::white:juce::Colours::salmon):chosen.contains(item.id.value)?(owner.assetSkin()?owner.selectionColour():juce::Colours::white):juce::Colour(outline));g.drawRoundedRectangle(r.reduced(.5f),3.f,borderWidth);g.setColour(owner.assetSkin()?ObjectPalette::ink(item.color,ghost?.35f:clipFillAlpha,arrangementCanvas):juce::Colours::white);g.drawText(label(item.name),r.toNearestInt().reduced(7,0),juce::Justification::centredLeft,true);};
     for(const auto& stored:owner.project()->sections){auto item=stored;if(!copyDrag&&original){const auto at=std::find_if(previews.begin(),previews.end(),[&](const auto& value){return value.id==stored.id;});if(at!=previews.end())item=*at;}draw(item,false);}

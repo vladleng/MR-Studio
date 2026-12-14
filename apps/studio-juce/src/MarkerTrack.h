@@ -30,6 +30,7 @@ public:
     float xAt(mrs::Tick) const;
     std::vector<mrs::Marker> markersAt(float) const;
     std::size_t selectionCount()const{return group.ids.size();}
+    juce::ComboBox& navigation() { return list; }
 private:
     MusicalSelection<mrs::Marker> group;
     void selectGroup(const std::vector<mrs::Id>& ids);
@@ -42,6 +43,7 @@ private:
     Desktop& owner;Arrangement& arrangement;
     juce::ComboBox list;juce::TextButton add{"+"};
     std::vector<mrs::Marker> listed;
+    std::vector<mrs::MeterPoint> listedMeters;
     std::optional<mrs::Id> selected;
     std::optional<mrs::Marker> original,preview;
     std::shared_ptr<mrs::IProjectStore> gestureStore;

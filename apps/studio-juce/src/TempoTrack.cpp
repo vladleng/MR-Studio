@@ -4,6 +4,7 @@
 #include "ChordTrack.h"
 #include "SectionTrack.h"
 #include "MarkerTrack.h"
+#include "MusicalLaneControls.h"
 #include <charconv>
 #include <algorithm>
 namespace ui {
@@ -32,12 +33,42 @@ private:
 }
 TempoTrack::TempoTrack(Desktop& d,Arrangement& a):owner(d),arrangement(a){setWantsKeyboardFocus(true);setTitle("Tempo map");setDescription("Double/right click to edit; drag a point to move; Backspace removes. Anchor tick 0 stays.");addAndMakeVisible(list);addAndMakeVisible(add);list.setTextWhenNothingSelected("Tempo points");add.setTooltip("Add tempo point at playhead (Pause/Stop, loop off)");
     add.onClick=[this]{owner.run([&]{const auto p=owner.project();const mrs::Timeline time(p->time,p->sample_rate);const auto tick=time.to_ticks(owner.displayState().sample);std::optional<mrs::TempoPoint> existing;for(const auto& point:p->time.tempos)if(point.tick==tick)existing=point;edit(existing,tick);});};
-    list.onChange=[this]{const auto index=list.getSelectedId()-1;const auto& points=owner.project()->time.tempos;if(index>=0&&index<static_cast<int>(points.size())){arrangement.meters->clearSelection();arrangement.sections->clearSelection();arrangement.chords->clearSelection();arrangement.markers->clearSelection();owner.selectedClip.reset();owner.selectedClips.clear();selected=points[static_cast<std::size_t>(index)].tick;grabKeyboardFocus();repaint();}};
+    list.setTitle("Tempo points");list.setComponentID("tempo-navigation");
+    list.onChange=[this]{
+        const auto index=list.getSelectedId()-1;
+        restoreMusicalLaneCaption(list);
+        const auto project=owner.project();
+        if(index<0||index>=static_cast<int>(listed.tempos.size())||listed!=project->time)return;
+        const auto tick=listed.tempos[static_cast<std::size_t>(index)].tick;
+        owner.run([&]{
+            if(owner.busyGesture()||owner.app.recording())throw std::runtime_error("Finish editing or recording before navigating");
+            owner.app.seek(mrs::Timeline(project->time,project->sample_rate).to_samples(tick));
+            arrangement.meters->clearSelection();arrangement.sections->clearSelection();
+            arrangement.chords->clearSelection();arrangement.markers->clearSelection();
+            owner.selectedClip.reset();owner.selectedClips.clear();selected=tick;grabKeyboardFocus();
+        });
+    };
 }
-void TempoTrack::resized(){list.setBounds(70,4,132,24);add.setBounds(208,4,34,24);}
+void TempoTrack::resized(){layoutMusicalLaneControls(list,add,getHeight());}
+void TempoTrack::updateCaption(mrs::Tick tick){
+    const auto project=owner.project();
+    const auto& points=project->time.tempos;
+    const auto next=std::upper_bound(points.begin(),points.end(),tick,
+        [](mrs::Tick at,const auto& item){return at<item.tick;});
+    if(points.empty()){updateMusicalLaneCaption(list,"Tempo points");return;}
+    const auto current=next==points.begin()?bpmText(points.front().bpm):bpmText(std::prev(next)->bpm);
+    updateMusicalLaneCaption(list,next==points.end()?current+" BPM":
+        current+juce::String::fromUTF8("  →  ")+bpmText(next->bpm)+" BPM");
+}
 void TempoTrack::cancel(){original.reset();preview.reset();store.reset();repaint();}
 void TempoTrack::sync(bool replaced){const auto p=owner.project();if(replaced){selected.reset();cancel();}if(original&&(store!=owner.app.services().projects||captured!=p->time||zoom!=arrangement.pixelsPerSecond||scroll!=arrangement.horizontal))cancel();if(selected&&std::none_of(p->time.tempos.begin(),p->time.tempos.end(),[&](const auto& point){return point.tick==*selected;}))selected.reset();
-    if(listed!=p->time){listed=p->time;list.clear(juce::dontSendNotification);const mrs::Timeline t(p->time,p->sample_rate);int i=0;for(const auto& point:p->time.tempos)list.addItem(position(t,point.tick)+" / "+bpmText(point.bpm)+" BPM",++i);}int choice=0;for(std::size_t i=0;i<p->time.tempos.size();++i)if(selected==p->time.tempos[i].tick)choice=static_cast<int>(i)+1;list.setSelectedId(choice,juce::dontSendNotification);add.setEnabled(!owner.app.recording());repaint();
+    if(replaced||listed!=p->time){
+        list.hidePopup();listed=p->time;list.clear(juce::dontSendNotification);
+        const mrs::Timeline t(p->time,p->sample_rate);int i=0;
+        for(const auto& point:p->time.tempos)list.addItem(position(t,point.tick)+" / "+bpmText(point.bpm)+" BPM",++i);
+        restoreMusicalLaneCaption(list);
+    }
+    add.setEnabled(!owner.app.recording());repaint();
 }
 float TempoTrack::xAt(mrs::Tick tick)const{const auto p=owner.project();return static_cast<float>(Arrangement::left+static_cast<double>(mrs::Timeline(p->time,p->sample_rate).to_samples(tick))/p->sample_rate*arrangement.pixelsPerSecond-arrangement.horizontal);}
 std::optional<mrs::TempoPoint> TempoTrack::pointAt(float x)const{if(x<Arrangement::left)return {};std::optional<mrs::TempoPoint> result;const auto& points=owner.project()->time.tempos;for(std::size_t i=0;i<points.size();++i){const auto left=xAt(points[i].tick);const auto right=i+1<points.size()?std::min(left+104.f,xAt(points[i+1].tick)):left+104.f;if(std::abs(x-left)<=6||(x>=left&&x<right)){if(selected==points[i].tick)return points[i];if(!result)result=points[i];}}return result;}

@@ -1887,13 +1887,26 @@ void chordTrackSmoke(){
     auto& a=*d.arrangement;auto& lane=*a.chords;a.pixelsPerSecond=120;a.horizontal=0;d.snap=false;
     auto pump=[](){for(int pass=0;pass<15;++pass){MSG msg{};int limit=0;while(limit++<200&&PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){TranslateMessage(&msg);DispatchMessageW(&msg);}juce::Thread::sleep(1);}};
     auto form=[&](){auto* alert=dynamic_cast<juce::AlertWindow*>(juce::Component::getCurrentlyModalComponent());check(alert!=nullptr,"chord form opens");return alert;};
+    auto field=[&](const char* id){return form()->getCustomComponent(0)->findChildWithID(id);};
+    auto input=[&](const char* id){auto* editor=dynamic_cast<juce::TextEditor*>(field(id));check(editor!=nullptr,"chord input");return editor;};
+    const auto formatPosition=[&](mrs::Tick tick){
+        const auto p=d.project();const auto value=mrs::Timeline(p->time,p->sample_rate).musical_position(tick);
+        return juce::String(value.bar)+":"+juce::String(value.beat)+":"+juce::String(value.tick);
+    };
     auto save=[&](juce::String symbol,mrs::Tick start,mrs::Tick end,int result=1){
-        auto* alert=form();alert->getTextEditor("symbol")->setText(symbol);
-        alert->getTextEditor("start")->setText(juce::String(start));alert->getTextEditor("end")->setText(juce::String(end));
-        check(!d.shortcutAllowedFor(alert->getTextEditor("symbol")),"chord form guards transport/delete shortcuts");
+        auto* alert=form();
+        input("symbol")->setText(symbol);
+        input("start")->setText(formatPosition(start));input("end")->setText(formatPosition(end));
+        check(!d.shortcutAllowedFor(input("symbol")),"chord form guards transport/delete shortcuts");
         alert->exitModalState(result);pump();
     };
-    lane.edit({},0);save("Am",0,4*mrs::ppq);check(d.message.isEmpty()&&d.project()->chords.size()==1,"form creates chord");
+    lane.add.onClick();check(form()->getHeight()<450,"chord form uses compact horizontal layout");
+    auto* swatch=dynamic_cast<juce::TextButton*>(field("chord-color-0"));check(swatch!=nullptr,"chord form palette");
+    swatch->onClick();
+    save("Am",0,4*mrs::ppq);
+    check(d.message.isEmpty()&&d.project()->chords.size()==1&&d.project()->chords.front().color==ObjectPalette::tags[0].rgb,
+        "form creates one colored chord");
+    check(d.app.undo()&&d.project()->chords.empty()&&d.app.redo(),"new chord and color are one Undo");d.refresh(true);
     lane.edit({},8*mrs::ppq);save("C/G",8*mrs::ppq,12*mrs::ppq);
     auto stored=[&](mrs::Id id){for(const auto& c:d.project()->chords)if(c.id==id)return c;throw std::runtime_error("chord missing");};
     const auto c=d.project()->chords.front();const auto clips=d.project()->clips;
@@ -1902,10 +1915,16 @@ void chordTrackSmoke(){
     check(slash.harmony && slash.harmony->root==0 && slash.harmony->bass==7,"selector persists slash bass");
     lane.edit(c,c.start);
     auto* selector=form();
-    selector->getComboBoxComponent("root")->setSelectedItemIndex(7,juce::sendNotificationSync);
-    selector->getComboBoxComponent("quality")->setSelectedItemIndex(8,juce::sendNotificationSync);
-    selector->getComboBoxComponent("extension")->setSelectedItemIndex(1,juce::sendNotificationSync);
-    check(selector->getTextEditorContents("symbol")=="G7(b9)","selector builds altered dominant symbol");
+    dynamic_cast<juce::TextButton*>(field("chord-root-7"))->onClick();
+    dynamic_cast<juce::ComboBox*>(field("quality"))->setSelectedItemIndex(8,juce::sendNotificationSync);
+    dynamic_cast<juce::ComboBox*>(field("extension"))->setSelectedItemIndex(1,juce::sendNotificationSync);
+    check(input("symbol")->getText()=="G7(b9)","selector builds altered dominant symbol");
+    for(const float scale:{1.f,1.5f}){
+        auto file=juce::File::getCurrentWorkingDirectory().getChildFile(scale==1.f?"juce-chord-selector-100-preview.png":"juce-chord-selector-150-preview.png");
+        auto stream=file.createOutputStream();check(stream!=nullptr,"chord selector preview");
+        stream->setPosition(0);stream->truncate();
+        juce::PNGImageFormat().writeImageToStream(selector->createComponentSnapshot(selector->getLocalBounds(),true,scale,juce::SoftwareImageType{}),*stream);
+    }
     selector->exitModalState(1);pump();
     const auto altered=stored(c.id);
     check(altered.harmony && (altered.harmony->intervals&(1u<<13)) &&
@@ -2071,13 +2090,36 @@ void musicalContextSmoke(bool checkArrangeGeometry){
     };
     Desktop d(true);d.app.new_project();const auto upper=d.app.add_instrument_track("Upper");const auto lower=d.app.add_instrument_track("Lower");d.app.create_midi_clip(upper,0,8*mrs::ppq);d.app.create_midi_clip(lower,0,8*mrs::ppq);
     auto p=*d.project();p.chords={{{"ctx-a"},"Am",0,4*mrs::ppq},{{"ctx-b"},"C/G",5*mrs::ppq,8*mrs::ppq}};
+    p.time.tempos={{0,120.},{4*mrs::ppq,90.}};
     p.sections={{{"ctx-intro"},"Вступление",0,4*mrs::ppq,0x4056d6},{{"ctx-verse"},"Verse",5*mrs::ppq,8*mrs::ppq,0x7050a0}};
     p.markers={{{"ctx-first"},"First",4*mrs::ppq,mrs::MarkerKind::cue},{{"ctx-tie"},"Последний",4*mrs::ppq,mrs::MarkerKind::action},{{"ctx-last"},"End",8*mrs::ppq,mrs::MarkerKind::navigation}};
     d.app.services().projects->execute(mrs::SetMusicalData{p.time,p.chords,p.sections,p.markers});
     d.app.connect(std::make_unique<Clock>(),{0,48000,128,{}, {0,1}});d.setWorkspace(mrs::desktop::Workspace::arrange);d.refresh(true);d.setSize(1200,700);d.setVisible(true);
     const mrs::Timeline clock(p.time,p.sample_rate);std::array<float,256> output{};
     auto acknowledge=[&]{d.app.engine()->process(nullptr,output.data(),128);d.app.poll();d.refresh();};
-    check(d.contextLabels[0].getText()==juce::String::fromUTF8("Chord: Am  →  C/G"),"context initial chord");
+    auto& chordList=d.arrangement->chords->navigation();
+    auto& sectionList=d.arrangement->sections->navigation();
+    auto& markerList=d.arrangement->markers->navigation();
+    auto& tempoList=d.arrangement->tempos->navigation();
+    check(chordList.getText()==juce::String::fromUTF8("Am  →  C/G")&&
+        sectionList.getText().contains(juce::String::fromUTF8("Вступление"))&&
+        markerList.getText().contains("First")&&
+        tempoList.getText()==juce::String::fromUTF8("120  →  90 BPM"),
+        "transport context shown inside all four lane dropdowns");
+    check(chordList.getX()==sectionList.getX()&&sectionList.getX()==markerList.getX()&&
+        markerList.getBounds().withY(chordList.getY())==chordList.getBounds()&&
+        tempoList.getBounds().withY(chordList.getY())==chordList.getBounds(),"lane dropdowns aligned");
+    chordList.setSelectedId(2,juce::sendNotificationSync);acknowledge();
+    check(d.displayedMusical.tick==5*mrs::ppq&&chordList.getText()=="C/G",
+        "chord dropdown seeks and displays acknowledged chord");
+    markerList.setSelectedId(3,juce::sendNotificationSync);acknowledge();
+    check(d.displayedMusical.tick==8*mrs::ppq&&markerList.getText()=="End","marker dropdown seeks");
+    sectionList.setSelectedId(2,juce::sendNotificationSync);acknowledge();
+    check(d.displayedMusical.tick==5*mrs::ppq&&sectionList.getText()=="Verse","section dropdown seeks");
+    tempoList.setSelectedId(2,juce::sendNotificationSync);acknowledge();
+    check(d.displayedMusical.tick==4*mrs::ppq&&tempoList.getText()=="90 BPM","tempo dropdown seeks");
+    chordList.setSelectedId(1,juce::sendNotificationSync);acknowledge();
+    check(d.displayedMusical.tick==0,"chord dropdown can return to the first event");
     const auto before=d.displayedMusical;d.app.seek(clock.to_samples(4*mrs::ppq));d.refresh();
     check(d.displayedMusical==before,"context queued seek is not optimistic");acknowledge();
     check(!d.displayedMusical.current_chord&&!d.displayedMusical.current_section&&d.displayedMusical.next_chord->symbol=="C/G","context exact ends and gap");
@@ -2088,7 +2130,7 @@ void musicalContextSmoke(bool checkArrangeGeometry){
     d.app.seek(clock.to_samples(5*mrs::ppq));acknowledge();check(d.arrangement->chords->currentChord()==mrs::Id{"ctx-b"},"lane uses same context snapshot");
     check(d.displayedMusical.harmony && d.displayedMusical.harmony->bass==7,"seek restores slash bass");
     const auto current=*d.displayedMusical.current_chord;auto edited=current;edited.symbol="Доминанта";const auto generation=d.app.insert_generation();
-    d.app.update_chord(current,edited);d.refresh();check(d.contextLabels[0].getText().contains(juce::String::fromUTF8("Доминанта")),"context edit refresh");
+    d.app.update_chord(current,edited);d.refresh();check(chordList.getText().contains(juce::String::fromUTF8("Доминанта")),"context edit refresh");
     d.app.undo();d.refresh();check(d.displayedMusical.current_chord->symbol=="C/G","context Undo");d.app.redo();d.refresh();
     check(d.app.insert_generation()==generation,"context has no DSP rebuild");
     d.app.musical().loop_section({"ctx-verse"});d.app.seek(clock.to_samples(8*mrs::ppq)-64);d.app.play();acknowledge();

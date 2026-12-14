@@ -25,6 +25,7 @@ public:
     mrs::Tick tickAt(float, bool snapped = true) const;
     std::optional<mrs::Chord> chordAt(juce::Point<float>) const;
     std::optional<mrs::Id> currentChord() const;
+    juce::ComboBox& navigation() { return list; }
     void edit(std::optional<mrs::Chord>, mrs::Tick);
     void cancel();
     bool hasSelection() const { return !group.ids.empty(); }
@@ -49,6 +50,9 @@ private:
     Desktop& owner;
     Arrangement& arrangement;
     juce::TextButton add{"+"};
+    juce::ComboBox list;
+    std::vector<mrs::Chord> listed;
+    std::vector<mrs::MeterPoint> listedMeters;
     std::optional<mrs::Id> selected;
     std::optional<mrs::Chord> original, preview;
     std::shared_ptr<mrs::IProjectStore> gestureStore;

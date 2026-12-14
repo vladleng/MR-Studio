@@ -357,7 +357,8 @@ public:
     Id add_section(std::string,Tick,Tick,std::uint32_t color=0x4056D6);
     void update_section(const ArrangerSection& expected,ArrangerSection);
     void remove_section(const ArrangerSection& expected);
-    Id add_chord(std::string symbol, Tick start, Tick end, std::optional<ChordHarmony> harmony = {});
+    Id add_chord(std::string symbol, Tick start, Tick end, std::optional<ChordHarmony> harmony = {},
+                 std::optional<std::uint32_t> color = {});
     void update_chord(const Chord& expected, Chord value);
     void remove_chord(const Chord& expected);
     std::vector<Id> transform_chords(const std::vector<Chord>&,Tick delta,bool copy);

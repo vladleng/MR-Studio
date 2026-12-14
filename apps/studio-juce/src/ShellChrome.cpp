@@ -12,7 +12,7 @@ void Desktop::setShellDesign(bool enabled) {
     juce::Component* controls[]{&menu,&pointerTool,&knifeTool,&undo,&redo,&split,&duplicate,
         &zoomIn,&zoomOut,&fit,&snapButton,&clickButton,&countButton,
         &play,&pause,&stop,&record,&previous,&next,&loop,&editButton,&mixButton,&brows,
-        &navigationMode,&projectTitle,&contextLabels[0],&contextLabels[1],&contextLabels[2],
+        &navigationMode,&projectTitle,
         &cpuReadout,&latencyReadout,&shellStatus,&shellTime};
     for (auto* control : controls) control->setLookAndFeel(enabled ? shellTheme.get() : nullptr);
     const auto tokens = DesignTokens::slate();
@@ -24,7 +24,6 @@ void Desktop::setShellDesign(bool enabled) {
             button->setColour(juce::TextButton::buttonOnColourId, tokens.colour(role));
         } else button->removeColour(juce::TextButton::buttonOnColourId);
     }
-    for (auto& context : contextLabels) context.setColour(juce::Label::textColourId, enabled ? tokens.colour(ColourRole::text) : juce::Colours::lightgrey);
     shellTime.setJustificationType(juce::Justification::centred);
     if (!enabled) {
         play.setToggleState(false, juce::dontSendNotification);
@@ -44,8 +43,6 @@ void Desktop::layoutShell() {
     place(duplicate, 32); x += 8;
     place(zoomIn, 32); place(zoomOut, 32); place(fit, 32); place(snapButton, 32);
 
-    for (std::size_t i = 0; i < contextLabels.size(); ++i)
-        contextLabels[i].setBounds(12 + static_cast<int>(i) * (getWidth() - 24) / 3, 68, (getWidth() - 24) / 3 - 8, 22);
     const int y = getHeight() - 36;
     x = juce::jmax(400,(getWidth() - 520) / 2);
     navigationMode.setBounds(x, y, 88, 32); x += 96;
@@ -91,11 +88,11 @@ void Desktop::paintShell(juce::Graphics& g) {
     const auto tokens = DesignTokens::slate();
     const int footer = getWidth() < 1500 ? 58 : 42;
     g.setColour(tokens.colour(ColourRole::window));
-    g.fillRect(0, 26, getWidth(), 68);
+    g.fillRect(0, 26, getWidth(), arrangeArea.getY()-26);
     // Leave the fractional-scale boundary pixel owned by the accepted content.
     g.fillRect(0, getHeight() - footer + 1, getWidth(), footer - 1);
     g.setColour(tokens.colour(ColourRole::border));
-    g.drawHorizontalLine(93, 8.f, static_cast<float>(getWidth() - 8));
+    g.drawHorizontalLine(arrangeArea.getY()-1, 8.f, static_cast<float>(getWidth() - 8));
     g.drawHorizontalLine(getHeight() - footer + 1, 8.f, static_cast<float>(getWidth() - 8));
     for (const auto x : {undo.getX() - 6, split.getX() - 6, zoomIn.getX() - 6}) g.drawVerticalLine(x, 36.f, 60.f);
     if(assetSkin())return; // Icon-only transport in the user-approved SVG slice.

@@ -162,7 +162,7 @@ void shellDesignSmoke() {
             for(std::size_t i=0;i<scales.size();++i){
                 const auto after=d.createComponentSnapshot(d.getLocalBounds(),true,scales[i],juce::SoftwareImageType{});
                 save(after,"shell-"+juce::String(scene)+"-"+juce::String(size.x)+"x"+juce::String(size.y)+"-"+juce::String(static_cast<int>(scales[i]*100)));
-                const int top=juce::roundToInt(94*scales[i]),bottom=juce::roundToInt((size.y-(size.x<1500?58:42))*scales[i]);
+                const int top=juce::roundToInt(d.arrangeArea.getY()*scales[i]),bottom=juce::roundToInt((size.y-(size.x<1500?58:42))*scales[i]);
                 for(int y=top;y<bottom;++y)for(int x=0;x<after.getWidth();++x)check(before[i].getPixelAt(x,y)==after.getPixelAt(x,y),"Arrange/Mixer/Browser pixels changed by shell");
                 ++pairs;
             }

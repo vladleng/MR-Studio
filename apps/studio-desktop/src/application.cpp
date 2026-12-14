@@ -2777,9 +2777,10 @@ std::bitset<128> Application::held_chord_notes(const Id& instrument) const {
     return midi_inputs_ && track != project->tracks.end()
         ? midi_inputs_->held_notes(track->midi_input, track->midi_channel) : std::bitset<128>{};
 }
-Id Application::add_chord(std::string symbol, Tick start, Tick end, std::optional<ChordHarmony> harmony) {
+Id Application::add_chord(std::string symbol, Tick start, Tick end, std::optional<ChordHarmony> harmony,
+                          std::optional<std::uint32_t> color) {
     const auto id = new_id();
-    edit_metadata(AddChord{{id,std::move(symbol),start,end,{},harmony}}); return id;
+    edit_metadata(AddChord{{id,std::move(symbol),start,end,color,harmony}}); return id;
 }
 void Application::update_chord(const Chord& expected, Chord value) {
     edit_metadata(UpdateChord{expected,std::move(value)});
