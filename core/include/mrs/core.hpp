@@ -22,7 +22,7 @@ inline constexpr Tick ppq = 960;
 inline constexpr std::size_t max_project_midi_notes = 32768;
 inline constexpr Tick max_tick = 1'000'000'000'000;
 inline constexpr Sample max_sample = 4'503'599'627'370'496;
-inline constexpr std::uint32_t schema_version = 48;
+inline constexpr std::uint32_t schema_version = 49;
 struct Id {
     std::string value;
     bool operator==(const Id&) const = default;
@@ -323,6 +323,7 @@ struct PitchNoteEdit {
     double original_pitch{}, semitones{};
     double drift_correction{}; // Fraction of the original slow pitch trend removed.
     double center_offset{}; // Correction relative to the manually shifted center.
+    std::optional<double> center_strength{}; // Last applied Center macro; older edits may omit it.
     double pitch_shift() const noexcept { return semitones+center_offset; }
     bool operator==(const PitchNoteEdit&) const = default;
 };

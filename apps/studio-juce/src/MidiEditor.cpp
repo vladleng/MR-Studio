@@ -1610,9 +1610,8 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
             for(int pitch=panel.pitchMin;pitch<=panel.pitchMax;++pitch){
                 const float y=yForPitch(pitch)-panel.rowHeight*.5f;
                 const bool octave=pitch%12==0;
-                const int pc=pitch%12;
                 if(y+panel.rowHeight<body.getY()||y>=body.getBottom())continue;
-                const bool dark=pc==1||pc==3||pc==6||pc==8||pc==10;
+                const bool dark=panel.gridKeyIsDark(pitch);
                 g.setColour(juce::Colour(outline).withAlpha(octave?.42f:.20f));
                 g.drawHorizontalLine(static_cast<int>(std::lround(y)),static_cast<float>(body.getX()),static_cast<float>(body.getRight()));
                 for(const auto& [left,right]:merged){
@@ -1655,8 +1654,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
                 for(int pitch=panel.pitchMin;pitch<=panel.pitchMax;++pitch){
                     const float y=yForPitch(pitch)-panel.rowHeight*.5f;
                     if(y+panel.rowHeight<=static_cast<float>(rulerBottom)||y>=static_cast<float>(view.getBottom()))continue;
-                    const int pc=pitch%12;
-                    const bool dark=pc==1||pc==3||pc==6||pc==8||pc==10;
+                    const bool dark=panel.gridKeyIsDark(pitch);
                     g.setColour(juce::Colour(dark?background:surface));
                     g.fillRect(static_cast<float>(left),y,static_cast<float>(railWidth-1),panel.rowHeight);
                     g.setColour(juce::Colour(outline));
@@ -2044,7 +2042,6 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
             drawArc(end,slider.findColour(juce::Slider::rotarySliderOutlineColourId));
             const auto blue=slider.findColour(juce::Slider::rotarySliderFillColourId);
             if(position>0.f)drawArc(start+(end-start)*position,blue.withMultipliedAlpha(slider.isEnabled()?1.f:.35f));
-            if(slider.hasKeyboardFocus(true)){g.setColour(blue.withAlpha(.65f));g.drawEllipse(area.reduced(1.f),1.f);}
         }
     } correctionDialLook;
     kit::MRKnob centerStrength{{"pitch-correction-center","Pitch Center",kit::Unit::percent,0,100,0,1,kit::Mapping::linear,0},kit::KnobSize::mini},
@@ -2059,6 +2056,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
     std::vector<NoteKey> correctionSelection;
     int correctionDividerX{};
     bool resettingCorrection{};
+    int recalledCenter{},recalledDrift{};
     struct Speaker final:kit::MRButton {
         Speaker():kit::MRButton(""){setTitle("Context Audition");setTooltip("Listen with neighbouring notes | Click again to stop");}
         void paintButton(juce::Graphics& g,bool hover,bool down) override {
@@ -2106,6 +2104,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
     std::vector<mrs::Sample> midiLatestEnd;
     TargetMode targetMode{TargetMode::chromatic};
     int scaleRoot{},scaleMode{};
+    bool scaleWhiteKeys{};
     struct ExtraClip {
         mrs::Clip clip;
         std::shared_ptr<const mrs::pitch::Analysis> analysis;
@@ -2175,7 +2174,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         state.blobHeight=blobHeight;state.overviewVisible=overviewVisible;state.parametersVisible=parametersVisible;
         state.liveAudition=liveAudition;
         state.pitchTargetMode=static_cast<int>(targetMode);
-        state.pitchScaleRoot=scaleRoot;state.pitchScaleMode=scaleMode;
+        state.pitchScaleRoot=scaleRoot;state.pitchScaleMode=scaleMode;state.scaleWhiteKeys=scaleWhiteKeys;
         state.midiVisible=midiVisible;state.midiEntireTrack=midiEntireTrack;
         state.midiSource=midiSource?keyFor(*midiSource):juce::String{};
         state.pinnedTracks.clear();state.enabledTracks.clear();
@@ -2201,7 +2200,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         parametersVisible=state.parametersVisible;
         liveAudition=state.liveAudition;
         targetMode=static_cast<TargetMode>(state.pitchTargetMode);
-        scaleRoot=state.pitchScaleRoot;scaleMode=state.pitchScaleMode;
+        scaleRoot=state.pitchScaleRoot;scaleMode=state.pitchScaleMode;scaleWhiteKeys=state.scaleWhiteKeys;
         correctionTarget.setButtonText(targetCaption());
         overviewVisible=state.overviewVisible;overview.setVisible(overviewVisible);
         zoomAnchorFraction=.5f;manualNavigationTick.reset();
@@ -2277,6 +2276,14 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         const auto* edit=editForClip(c,note);
         return edit?edit->pitch_shift():0.0;
     }
+    bool gridKeyIsDark(int pitch) const{
+        if(trackView&&scaleWhiteKeys){
+            const auto pitchClass=(pitch-scaleRoot+12)%12;
+            return (scaleOptions[static_cast<std::size_t>(scaleMode)].intervals&(1u<<pitchClass))==0;
+        }
+        constexpr unsigned blackKeys=0x054a;
+        return (blackKeys&(1u<<(pitch%12)))!=0;
+    }
     void indexMidiTargets(){
         midiLatestEnd.clear();midiLatestEnd.reserve(midiNotes.size());
         mrs::Sample latest{};
@@ -2328,7 +2335,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
     }
     double displayedShift(const mrs::Clip& c,const mrs::pitch::AnalysisNote& note,std::size_t index) const{
         const auto* edit=editForClip(c,note);
-        if(!dragging&&!marquee&&correctCenter.getToggleState()&&centerStrength.value()>0&&correctionRevision==projectionRevision){
+        if(!dragging&&!marquee&&correctCenter.getToggleState()&&centerStrength.value()!=recalledCenter&&correctionRevision==projectionRevision){
             const auto group=std::find_if(correctionGroups.begin(),correctionGroups.end(),
                 [&](const auto& target){return target.expected.id==c.id;});
             if(group!=correctionGroups.end()&&std::binary_search(group->notes.begin(),group->notes.end(),index)){
@@ -2550,6 +2557,9 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         };
         add(menu,"Clip only",[](auto& panel){panel.setTrackView(false);},true,!trackView);
         add(menu,"Entire track",[](auto& panel){panel.setTrackView(true);},true,trackView);
+        add(menu,"Scale on white keys",[](auto& panel){
+            panel.scaleWhiteKeys=!panel.scaleWhiteKeys;panel.canvas.repaint();
+        },trackView,trackView&&scaleWhiteKeys);
         add(menu,"Live Audition",[](auto& panel){
             panel.liveAudition=!panel.liveAudition;
             if(!panel.liveAudition&&!panel.playingNote)panel.stopAudition();
@@ -2745,7 +2755,6 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         if(marquee)return;
         if(correctionSelection==selection&&correctionRevision==selectionRevision)return;
         if(correctionDirty()&&!dragging)stopAudition();
-        resetCorrection();
         correctionSelection=selection;
         correctionRevision=selectionRevision;
         correctionGroups=selectionRevision==owner.app.services().projects->state().revision?selectedGroups():
@@ -2754,12 +2763,43 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
             [](const auto& group){return group.expected.pitch->bypass;}))correctionGroups.clear();
         for(auto& group:correctionGroups)std::sort(group.notes.begin(),group.notes.end());
         resolveCorrectionTargets(correctionGroups);
+        recallCorrection();
+        resetCorrection();
     }
-    bool correctionDirty() const{return centerStrength.value()>0||driftStrength.value()>0;}
+    std::optional<double> storedCenterStrength(const mrs::PitchNoteEdit& edit,std::optional<int> target) const{
+        if(edit.center_strength)return edit.center_strength;
+        if(std::abs(edit.center_offset)<1e-9)return {};
+        const auto manual=edit.original_pitch+edit.semitones;
+        const auto deviation=manual-std::round(manual);
+        const auto residual=deviation+edit.center_offset;
+        if(std::abs(residual)<std::abs(deviation)&&residual*deviation>=-1e-9)
+            return std::clamp(1.0-2.0*std::abs(residual),0.0,1.0);
+        if(target&&std::abs(*target-manual)>1e-9){
+            const auto estimated=edit.center_offset/(*target-manual);
+            if(estimated>0&&estimated<=1.0+1e-9)return std::min(estimated,1.0);
+        }
+        return 1.0;
+    }
+    void recallCorrection(){
+        double centerTotal{},driftTotal{};
+        int centerCount{},driftCount{};
+        for(const auto& group:correctionGroups)for(const auto index:group.notes){
+            const auto* edit=editForClip(group.expected,group.analysis->notes[index]);
+            if(!edit)continue;
+            const auto target=group.center_targets.find(index);
+            if(const auto strength=storedCenterStrength(*edit,target==group.center_targets.end()?std::optional<int>{}:target->second)){
+                centerTotal+=*strength;++centerCount;
+            }
+            if(edit->drift_correction>0){driftTotal+=edit->drift_correction;++driftCount;}
+        }
+        recalledCenter=centerCount?static_cast<int>(std::lround(100.0*centerTotal/centerCount)):0;
+        recalledDrift=driftCount?static_cast<int>(std::lround(100.0*driftTotal/driftCount)):0;
+    }
+    bool correctionDirty() const{return centerStrength.value()!=recalledCenter||driftStrength.value()!=recalledDrift;}
     void resetCorrection(){
         const juce::ScopedValueSetter<bool> guard(resettingCorrection,true);
         centerStrength.cancelGesture();driftStrength.cancelGesture();
-        centerStrength.setValue(0);driftStrength.setValue(0);
+        centerStrength.setValue(recalledCenter);driftStrength.setValue(recalledDrift);
         correctCenter.setToggleState(true,juce::dontSendNotification);
         correctDrift.setToggleState(true,juce::dontSendNotification);
     }
@@ -2778,8 +2818,8 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
     mrs::pitch::PitchCorrection correctionStrength() const{
         mrs::pitch::PitchCorrection result;
         result.mode=targetMode;
-        if(correctCenter.getToggleState()&&centerStrength.value()>0)result.center=centerStrength.value()/100.0;
-        if(correctDrift.getToggleState()&&driftStrength.value()>0)result.drift=driftStrength.value()/100.0;
+        if(correctCenter.getToggleState()&&centerStrength.value()!=recalledCenter)result.center=centerStrength.value()/100.0;
+        if(correctDrift.getToggleState()&&driftStrength.value()!=recalledDrift)result.drift=driftStrength.value()/100.0;
         return result;
     }
     void updateCorrectionControls(){
@@ -3523,11 +3563,12 @@ public:
     void resized() override {
         const auto place=[](juce::Rectangle<int> row,auto controls,auto widths){
             const auto total=std::accumulate(widths.begin(),widths.end(),0);
+            const auto span=std::min(total,row.getWidth());
             int used{};
             for(std::size_t i=0;i<controls.size();++i){
-                const int start=row.getWidth()*used/total;
+                const int start=span*used/total;
                 used+=widths[i];
-                const int width=row.getWidth()*used/total-start;
+                const int width=span*used/total-start;
                 controls[i]->setBounds(row.withX(row.getX()+start).withWidth(width).reduced(2,0));
             }
         };
@@ -3671,7 +3712,7 @@ void pitchEditorSmoke(){
         state.trackView=true;state.midiVisible=true;state.midiEntireTrack=true;state.midiSource="midi-track";
         state.pinnedTracks.add("reference");state.enabledTracks.add("edit-track");state.beatWidth=96;state.rowHeight=24;
         state.blobHeight=155;state.overviewVisible=false;state.parametersVisible=false;state.liveAudition=true;
-        state.pitchTargetMode=1;state.pitchScaleRoot=10;state.pitchScaleMode=2;
+        state.pitchTargetMode=1;state.pitchScaleRoot=10;state.pitchScaleMode=2;state.scaleWhiteKeys=true;
         auto& saved=state.clip("clip-test");saved.editorMode=1;saved.viewportValid=true;saved.pitchCentre=67.5;saved.xOffset=24;
         state.rememberCorrection("lead-track",{82,35,true,true});
         state.rememberCorrection("back-track",{60,0,true,false});
@@ -3832,6 +3873,14 @@ void pitchEditorSmoke(){
     check(editor.centerStrength.isVisible()&&!editor.centerStrength.isEnabled()&&
         editor.centerStrength.getX()>editor.correctionDividerX&&editor.restoreSelected.getRight()<editor.correctionDividerX,
         "Correct Pitch remains visible and disabled to the right of the other parameters");
+    const auto editorWidth=editor.getWidth();
+    const auto beforeResize=viewport->getViewPosition();
+    editor.setSize(1000,editor.getHeight());
+    const auto toolbarButtonBounds=editor.analyze.getBounds();
+    editor.setSize(1220,editor.getHeight());
+    check(editor.analyze.getBounds()==toolbarButtonBounds,"Widening the pitch editor does not stretch its left toolbar");
+    editor.setSize(editorWidth,editor.getHeight());
+    viewport->setViewPosition(beforeResize);
     const auto& note=fixture->notes.front();
     editor.clip.pitch->edits={{note.begin,note.end,note.midi_pitch,0.35}};
     const auto area=bounds[0].second.getUnion(bounds[1].second).expanded(4.f);
@@ -3890,7 +3939,21 @@ void pitchEditorSmoke(){
     check(editor.centerStrength.value()==0&&editor.driftStrength.value()==0&&editor.centerStrength.isEnabled(),
         "A different selection resets both strength controls");
     editor.toggleSelection(bounds[1].first);editor.updateSelectedControls();
+    editor.clearSelection();
+    editor.clip.pitch->edits={{note.begin,note.end,note.midi_pitch,0.35,.38,-.20,.70}};
+    editor.selection={bounds[0].first,bounds[1].first};editor.updateSelectedControls();
+    check(editor.centerStrength.value()==70&&editor.driftStrength.value()==38&&
+        !editor.correctionStrength().center&&!editor.correctionStrength().drift&&
+        std::abs(editor.displayedShift(editor.clip,note,0)-.15)<1e-9,
+        "A mixed selection recalls only applied values and leaves both notes untouched until an adjustment");
+    editor.centerStrength.change(0);
+    check(editor.correctionStrength().center==0.0,"Moving an existing correction to zero is an explicit reset");
+    editor.cancelCorrection();
+    check(editor.centerStrength.value()==70&&editor.driftStrength.value()==38,
+        "Cancelling a draft restores the applied strengths");
+    editor.clearSelection();
     editor.clip.pitch->edits.clear();
+    editor.selection={bounds[0].first,bounds[1].first};editor.updateSelectedControls();
     editor.beginGesture(a);
     editor.dragGesture({a.x,a.y-editor.rowHeight*2.f},false);
     check(editor.dragging&&editor.gestureGroups.size()==2&&std::abs(editor.dragDelta-2.0)<1.0e-6,
@@ -3909,6 +3972,10 @@ void pitchEditorSmoke(){
     const auto originalSnap=d.view.pitchSnapToSemitone;
     d.view.pitchSnapToSemitone=true;
     editor.choosePitchTarget(PitchClipPanel::TargetMode::scale,10,0);
+    editor.scaleWhiteKeys=true;
+    check(!editor.gridKeyIsDark(63)&&editor.gridKeyIsDark(66),"Track view uses white rows for B-flat major tones");
+    editor.scaleWhiteKeys=false;
+    check(editor.gridKeyIsDark(63)&&editor.gridKeyIsDark(66),"The keyboard grid uses chromatic key colours");
     check(editor.targetPitch(editor.clip,note,63.0)==63&&editor.targetPitch(editor.clip,note,66.0)!=66&&
         editor.targetPitch(editor.clip,note,61.1)==62,"B-flat Major still selects the nearest scale tone");
     editor.beginGesture(a);
@@ -4047,6 +4114,9 @@ void pitchEditorSmoke(){
             "MR Pitch pending PCM uses original waveform and source offset in Arrange");
         const auto ready=arrangeWaveformPreview(corrected,&source,&source,99.0,4.0,false);
         check(ready.wave==&source&&!ready.pending&&ready.offset==99.0,"MR Pitch prepared waveform takes precedence");
+        corrected.pitch->edits.front()={0,64,60.0,0.0,0.0,0.0,.75};
+        check(!arrangeWaveformPreview(corrected,nullptr,&source,99.0,4.0,false).pitchPending,
+            "A recalled Center strength alone does not mark the waveform as awaiting PCM");
     }
     editor.updateSelectedControls();
     d.setSize(1600,1000);d.view.editorAttached=true;

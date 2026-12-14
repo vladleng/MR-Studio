@@ -202,8 +202,10 @@ void EditSelectedNotes::apply(Project& project) const{
                         if(target->second<0||target->second>127||std::abs(target->second-note.midi_pitch)>48)
                             throw std::invalid_argument("MR Pitch correction target is outside the note range");
                         edit.center_offset=guided_center_offset(note.midi_pitch,edit.semitones,*correction_->center,target->second);
+                        edit.center_strength=*correction_->center>0?correction_->center:std::nullopt;
                     }else if(correction_->mode==TargetMode::chromatic){
                         edit.center_offset=chromatic_center_offset(note.midi_pitch,edit.semitones,*correction_->center);
+                        edit.center_strength=*correction_->center>0?correction_->center:std::nullopt;
                     }
                 }
                 if(correction_->drift)edit.drift_correction=*correction_->drift;
@@ -212,12 +214,13 @@ void EditSelectedNotes::apply(Project& project) const{
                 // A manual drag establishes a new baseline for the macro.
                 edit.semitones=shift;
                 edit.center_offset=0.0;
+                edit.center_strength.reset();
             }
             const auto shift=edit.pitch_shift();
             if(!std::isfinite(shift)||shift< -48||shift>48||
                note.midi_pitch+shift<0||note.midi_pitch+shift>127)
                 throw std::invalid_argument("MR Pitch group shift exceeds note range");
-            if(edit.semitones==0.0&&edit.center_offset==0.0&&edit.drift_correction==0.0){
+            if(edit.semitones==0.0&&edit.center_offset==0.0&&edit.drift_correction==0.0&&!edit.center_strength){
                 if(at!=edits.end())edits.erase(at);
             }else edits.insert_or_assign(note.begin,edit);
         }
