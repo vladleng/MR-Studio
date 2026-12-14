@@ -7,7 +7,7 @@
 
 namespace mrs::pitch {
 inline bool affects_audio(const PitchNoteEdit& edit) noexcept {
-    return std::abs(edit.pitch_shift())>1.0e-9||edit.drift_correction>0.0;
+    return std::abs(edit.pitch_shift())>1.0e-9||edit.drift_correction>0.0||edit.contour!=PitchContour{};
 }
 // Immutable runtime analysis; never mutated by a clip edit. Caller provides
 // content and recipe digests (including model, preprocessing and parameters).
@@ -116,6 +116,7 @@ enum class TargetMode { chromatic, scale, midi_reference };
 struct PitchCorrection {
     std::optional<double> center, drift; // Strengths in [0, 1]; absent retains the prior setting.
     TargetMode mode{TargetMode::chromatic};
+    std::optional<double> modulation{},left_slope{},right_slope{};
 };
 double chromatic_center_offset(double original_pitch,double manual_shift,double strength) noexcept;
 double guided_center_offset(double original_pitch,double manual_shift,double strength,int target) noexcept;

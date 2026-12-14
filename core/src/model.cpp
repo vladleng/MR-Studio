@@ -358,6 +358,9 @@ void Project::validate() const {
                         note.original_pitch+note.semitones>=0&&note.original_pitch+note.semitones<=127&&
                         std::isfinite(note.center_offset)&&std::abs(note.center_offset)<=96.0&&
                         (!note.center_strength||(std::isfinite(*note.center_strength)&&*note.center_strength>0&&*note.center_strength<=1))&&
+                        std::isfinite(note.contour.modulation)&&note.contour.modulation>=0&&note.contour.modulation<=2&&
+                        std::isfinite(note.contour.left_slope)&&std::abs(note.contour.left_slope)<=12&&
+                        std::isfinite(note.contour.right_slope)&&std::abs(note.contour.right_slope)<=12&&
                         note.pitch_shift()>=-48&&note.pitch_shift()<=48&&
                         note.original_pitch+note.pitch_shift()>=0&&note.original_pitch+note.pitch_shift()<=127&&
                         std::isfinite(note.drift_correction)&&note.drift_correction>=0&&note.drift_correction<=1,

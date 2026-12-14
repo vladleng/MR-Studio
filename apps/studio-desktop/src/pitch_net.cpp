@@ -319,7 +319,7 @@ PitchGrid make_pitch_grid(const audio::AudioData& source, const pitch::Analysis&
     // a second full base curve. Gaps keep the analysed pitch.
     std::vector<std::uint8_t> covered(static_cast<std::size_t>(frame_count), std::uint8_t{0});
     std::vector<float> shifts(static_cast<std::size_t>(frame_count), 0.0f);
-    std::vector<float> drift_shifts;
+    std::vector<float> contour_shifts;
     std::vector<double> drift_weights;
     const auto visit = [&](Sample begin, Sample end, auto&& fn) {
         const auto first = std::max<Sample>(0, begin / hop);
@@ -338,7 +338,10 @@ PitchGrid make_pitch_grid(const audio::AudioData& source, const pitch::Analysis&
     for (const auto& edit : edits) {
         if (edit.begin < 0 || edit.begin >= edit.end || edit.end > source.frames() ||
             !std::isfinite(edit.pitch_shift()) || !std::isfinite(edit.original_pitch) ||
-            !std::isfinite(edit.drift_correction) || edit.drift_correction<0 || edit.drift_correction>1)
+            !std::isfinite(edit.drift_correction) || edit.drift_correction<0 || edit.drift_correction>1 ||
+            !std::isfinite(edit.contour.modulation)||edit.contour.modulation<0||edit.contour.modulation>2||
+            !std::isfinite(edit.contour.left_slope)||std::abs(edit.contour.left_slope)>12||
+            !std::isfinite(edit.contour.right_slope)||std::abs(edit.contour.right_slope)>12)
             throw std::invalid_argument("Invalid MR Pitch note edit");
         if (edit.begin < previous_end)
             throw std::invalid_argument("Overlapping MR Pitch note edits are not supported by this render pass");
@@ -356,8 +359,9 @@ PitchGrid make_pitch_grid(const audio::AudioData& source, const pitch::Analysis&
         });
         if (!has_voiced)
             throw std::runtime_error("PitchNet found no voiced frames inside an edited note");
-        if(edit.drift_correction<=0||end-first<2)continue;
-        if(drift_weights.empty()){
+        if(edit.drift_correction<=0&&edit.contour==PitchContour{})continue;
+        const bool removeDrift=edit.drift_correction>0&&end-first>=2;
+        if(removeDrift&&drift_weights.empty()){
             // PitchNet scalePitchDrift uses a symmetric 2 Hz Gaussian with
             // edge normalization and measures the residual around the blob.
             constexpr double two_pi=6.283185307179586;
@@ -368,21 +372,40 @@ PitchGrid make_pitch_grid(const audio::AudioData& source, const pitch::Analysis&
                 const double distance=static_cast<double>(i)/sigma;
                 drift_weights[i]=std::exp(-0.5*distance*distance);
             }
-            drift_shifts.resize(static_cast<std::size_t>(frame_count));
         }
+        if(contour_shifts.empty())contour_shifts.resize(static_cast<std::size_t>(frame_count));
         std::vector<double> residual(end-first);
         for(std::size_t i=first;i<end;++i)
             residual[i-first]=69.0+12.0*std::log2(grid.f0[i]/440.0)-edit.original_pitch;
-        const auto radius=drift_weights.size()-1;
+        const bool voicedLeft=first>0&&grid.voiced[first-1]&&grid.voiced[first];
+        const bool voicedRight=end<grid.voiced.size()&&grid.voiced[end-1]&&grid.voiced[end];
         for(std::size_t i=first;i<end;++i){
             if(!grid.voiced[i])continue;
-            double sum=0.0,weight=0.0;
-            for(auto j=i-std::min(radius,i-first);j<=std::min(end-1,i+radius);++j){
-                const auto w=drift_weights[std::max(i,j)-std::min(i,j)];
-                sum+=w*residual[j-first];
-                weight+=w;
+            double contour=(edit.contour.modulation-1.0)*residual[i-first];
+            double drift{};
+            if(removeDrift){
+                const auto radius=drift_weights.size()-1;
+                double sum=0.0,weight=0.0;
+                for(auto j=i-std::min(radius,i-first);j<=std::min(end-1,i+radius);++j){
+                    const auto w=drift_weights[std::max(i,j)-std::min(i,j)];
+                    sum+=w*residual[j-first];
+                    weight+=w;
+                }
+                drift=-edit.drift_correction*sum/weight;
+                contour+=(edit.contour.modulation-1.0)*drift;
             }
-            drift_shifts[i]=static_cast<float>(-edit.drift_correction*sum/weight);
+            if(end-first>=2){
+                const auto position=static_cast<double>(i-first)/static_cast<double>(end-first-1);
+                contour+=edit.contour.left_slope*(1.0-position)+edit.contour.right_slope*position;
+            }
+            // Return to the existing curve at a voiced join, blending only
+            // on the edited side. Gaps and neighbouring notes keep their F0.
+            const auto ease=[](std::size_t distance){
+                const auto t=static_cast<double>(std::min<std::size_t>(distance,3))/3.0;
+                return t*t*(3.0-2.0*t);
+            };
+            const auto blend=(voicedLeft?ease(i-first):1.0)*(voicedRight?ease(end-1-i):1.0);
+            contour_shifts[i]=static_cast<float>(drift+contour*blend);
         }
     }
     std::vector<BasePitchCurve::NoteSegment> segments;
@@ -398,7 +421,7 @@ PitchGrid make_pitch_grid(const audio::AudioData& source, const pitch::Analysis&
     if (curve.size() != grid.ratios.size())
         throw std::runtime_error("PitchNet base pitch curve generation failed");
     for (std::size_t i = 0; i < grid.ratios.size(); ++i)
-        if (covered[i]) grid.ratios[i] = std::pow(2.0f,(curve[i]+(drift_shifts.empty()?0.0f:drift_shifts[i]))/12.0f);
+        if (covered[i]) grid.ratios[i] = std::pow(2.0f,(curve[i]+(contour_shifts.empty()?0.0f:contour_shifts[i]))/12.0f);
     return grid;
 }
 
@@ -794,6 +817,10 @@ std::string PitchNetProcessor::render_cache_key(const PitchInstance& instance,
             << std::bit_cast<std::uint64_t>(edit.pitch_shift()) << std::dec;
         if(edit.drift_correction!=0.0)
             key << ':' << std::hex << std::bit_cast<std::uint64_t>(edit.drift_correction) << std::dec;
+        if(edit.contour!=PitchContour{})
+            key << ":contour:" << std::hex << std::bit_cast<std::uint64_t>(edit.contour.modulation) << ':'
+                << std::bit_cast<std::uint64_t>(edit.contour.left_slope) << ':'
+                << std::bit_cast<std::uint64_t>(edit.contour.right_slope) << std::dec;
     }
     return sha256(key.str());
 }

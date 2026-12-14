@@ -173,6 +173,22 @@ void pitch_model(){
         CHECK(correction.state().project->clips[2].pitch->edits[1]==PitchNoteEdit{600,1000,64,1,0.5});
     }
     CHECK(nearest_scale_pitch(61.1,0,0x0ab5)==62);
+    {
+        ProjectStore handles(*prepared);
+        PitchCorrection edit;
+        edit.modulation=.6;edit.left_slope=-1.25;edit.right_slope=.75;
+        handles.execute(EditSelectedNotes{{{prepared->clips[0],shared,{0}}},std::nullopt,edit});
+        const auto shaped=handles.state().project;
+        CHECK(shaped->clips[0].pitch->edits[0].contour==PitchContour{.6,-1.25,.75});
+        CHECK(shaped->clips[0].pitch->edits[0].semitones==1.0&&shaped->clips[1]==prepared->clips[1]);
+        const auto encoded=serialize(*shaped);
+        CHECK(encoded.starts_with("MRS_CORE_SNAPSHOT 50\n")&&deserialize(encoded)==*shaped);
+        CHECK(handles.undo()&&*handles.state().project==*prepared);
+        CHECK(handles.redo()&&*handles.state().project==*shaped);
+        PitchCorrection reset;reset.modulation=1.0;
+        handles.execute(EditSelectedNotes{{{shaped->clips[0],shared,{0}}},std::nullopt,reset});
+        CHECK(handles.state().project->clips[0].pitch->edits[0].contour==PitchContour{1.0,-1.25,.75});
+    }
     CHECK(nearest_scale_pitch(61.0,0,0x0ab5)==62);
     CHECK(nearest_scale_pitch(63.1,10,0x0ab5)==63);
     CHECK(!nearest_scale_pitch(60,0,0));

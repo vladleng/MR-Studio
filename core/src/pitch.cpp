@@ -165,10 +165,11 @@ std::optional<int> nearest_scale_pitch(double pitch,int root,std::uint16_t inter
 void EditSelectedNotes::apply(Project& project) const{
     if(selection_.empty()||(relative_semitones_&&!std::isfinite(*relative_semitones_)))
         throw std::invalid_argument("Invalid MR Pitch group selection or shift");
-    const auto valid_strength=[](std::optional<double> value){
-        return !value||(std::isfinite(*value)&&*value>=0&&*value<=1);
+    const auto valid=[](std::optional<double> value,double low,double high){
+        return !value||(std::isfinite(*value)&&*value>=low&&*value<=high);
     };
-    if(correction_&&(relative_semitones_||!valid_strength(correction_->center)||!valid_strength(correction_->drift)))
+    if(correction_&&(relative_semitones_||!valid(correction_->center,0,1)||!valid(correction_->drift,0,1)||
+        !valid(correction_->modulation,0,2)||!valid(correction_->left_slope,-12,12)||!valid(correction_->right_slope,-12,12)))
         throw std::invalid_argument("Invalid MR Pitch correction strength");
     std::set<std::string> clips;
     for(const auto& group:selection_){
@@ -209,6 +210,9 @@ void EditSelectedNotes::apply(Project& project) const{
                     }
                 }
                 if(correction_->drift)edit.drift_correction=*correction_->drift;
+                if(correction_->modulation)edit.contour.modulation=*correction_->modulation;
+                if(correction_->left_slope)edit.contour.left_slope=*correction_->left_slope;
+                if(correction_->right_slope)edit.contour.right_slope=*correction_->right_slope;
             }else if(*relative_semitones_!=0.0){
                 const auto shift=edit.pitch_shift()+*relative_semitones_;
                 // A manual drag establishes a new baseline for the macro.
@@ -220,7 +224,7 @@ void EditSelectedNotes::apply(Project& project) const{
             if(!std::isfinite(shift)||shift< -48||shift>48||
                note.midi_pitch+shift<0||note.midi_pitch+shift>127)
                 throw std::invalid_argument("MR Pitch group shift exceeds note range");
-            if(edit.semitones==0.0&&edit.center_offset==0.0&&edit.drift_correction==0.0&&!edit.center_strength){
+            if(edit.semitones==0.0&&edit.center_offset==0.0&&edit.drift_correction==0.0&&!edit.center_strength&&edit.contour==PitchContour{}){
                 if(at!=edits.end())edits.erase(at);
             }else edits.insert_or_assign(note.begin,edit);
         }

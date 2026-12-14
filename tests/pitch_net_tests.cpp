@@ -758,6 +758,16 @@ void real_vocal_persistence_contract(const std::filesystem::path& wav) {
     require(app.undo()&&*app.services().projects->state().project==*before.project,
         "One Undo did not restore MIDI correction");
     std::cout<<"Real vocal MIDI guide, preview, gap and Undo PASS\n";
+    mrs::pitch::PitchCorrection handles;
+    handles.modulation=.6;handles.left_slope=1.25;handles.right_slope=-.75;
+    const auto shapedPreview=audition(std::nullopt,false,handles);
+    same_pcm(beforeAudio,export_clip(app,total),"Intonation handle preview changed export");
+    app.edit_pitch_notes(session,allowed,{groups.front()},std::nullopt,handles);
+    require(shapedPreview!=committed&&export_clip(app,total)!=beforeAudio&&shapedPreview==audition(std::nullopt),
+        "Vocal intonation preview did not match the applied audio");
+    require(*session->find(second)==groups[1].expected&&app.undo()&&*app.services().projects->state().project==*before.project,
+        "Contour handles affected another clip or broke single-step Undo");
+    std::cout<<"Real vocal intonation handles, preview and Undo PASS\n";
     const auto restoredRevision=app.services().projects->state().revision;
     rejects([&]{app.edit_pitch_notes(session,allowed,{{*session->find(reference),guide,{index}}},1.75);},
         "Group edit accepted a reference-only clip");
@@ -1372,6 +1382,28 @@ int main(int argc, char** argv) {
             require(std::abs(wetSlow)<0.55*std::abs(drySlow)&&wetVibrato>0.6*dryVibrato,
                 "Drift correction did not reduce the slow trend while preserving vibrato");
             std::cout<<"PitchNet synthetic drift-only A/B PASS\n";
+            mrs::PitchInstance modulation{known.key,{{0,rate*2,57.0}},false};
+            modulation.edits.front().contour.modulation=0.0;
+            const auto steady=processor.prepare_cache(drifting,modulation,known);
+            require(steady&&steady->data->frames()==drifting->frames(),"Modulation changed the note duration");
+            const auto steadyBands=bands(steady->data->samples);
+            require(std::abs(steadyBands.second)<0.55*std::abs(dryVibrato),"Vibrato at zero retained modulation");
+            auto left=modulation,right=modulation;
+            left.edits.front().contour.left_slope=2.0;right.edits.front().contour.right_slope=2.0;
+            const auto leftPcm=processor.prepare_cache(drifting,left,known);
+            const auto rightPcm=processor.prepare_cache(drifting,right,known);
+            require(leftPcm&&rightPcm&&processor.render_cache_key(left,1)!=processor.render_cache_key(right,1),
+                "Slope render or independent cache identity was lost");
+            const auto cycles=[](const std::vector<float>& audio,int first,int end){
+                int count{};
+                for(int i=first;i<end;++i)
+                    if(audio[static_cast<std::size_t>(i-1)]<=0.f&&audio[static_cast<std::size_t>(i)]>0.f)++count;
+                return count;
+            };
+            require(cycles(leftPcm->data->samples,rate/4,rate/2)>cycles(rightPcm->data->samples,rate/4,rate/2)+2&&
+                cycles(rightPcm->data->samples,rate*3/2,rate*7/4)>cycles(leftPcm->data->samples,rate*3/2,rate*7/4)+2,
+                "Left and right slopes did not affect opposite ends of the note");
+            std::cout<<"PitchNet synthetic vibrato and separate slopes A/B PASS\n";
         }
         // Verify real model output passes the project analysis validation.
         mrs::pitch::AnalysisCache analysis_cache;

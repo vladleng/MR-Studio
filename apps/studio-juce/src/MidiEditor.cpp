@@ -1838,6 +1838,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
                 static_cast<mrs::Sample>(std::max(0.0,visibleFirst)),
                 [](const auto& note,mrs::Sample sample){return note.end<=sample;})-notes.begin());
             std::size_t cachedNote=notes.size();double cachedShift{};
+            mrs::PitchContour cachedContour{};
             juce::Path curve;bool open=false;
             for(auto at=first;at!=last;++at){
                 const auto& frame=*at;
@@ -1847,12 +1848,22 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
                     open=false;continue;
                 }
                 while(noteIndex<notes.size()&&notes[noteIndex].end<=frame.source_sample)++noteIndex;
-                double shift{};
+                double shift{},contourShift{};
+                const double original=69.0+12.0*std::log2(static_cast<double>(frame.hz)/440.0);
                 if(noteIndex<notes.size()&&notes[noteIndex].begin<=frame.source_sample&&frame.source_sample<notes[noteIndex].end){
-                    if(cachedNote!=noteIndex){cachedNote=noteIndex;cachedShift=panel.displayedShift(c,notes[noteIndex],noteIndex);}
+                    const auto& note=notes[noteIndex];
+                    if(cachedNote!=noteIndex){
+                        cachedNote=noteIndex;cachedShift=panel.displayedShift(c,note,noteIndex);
+                        cachedContour=panel.displayedContour(c,note,noteIndex);
+                    }
                     shift=cachedShift+(panel.dragging&&panel.isSelected(c.id,noteIndex)?panel.dragDelta:0.0);
+                    if(cachedContour!=mrs::PitchContour{}){
+                        const auto t=static_cast<double>(frame.source_sample-note.begin)/static_cast<double>(note.end-note.begin);
+                        contourShift=(cachedContour.modulation-1.0)*(original-note.midi_pitch)+
+                            cachedContour.left_slope*(1.0-t)+cachedContour.right_slope*t;
+                    }
                 }else cachedNote=notes.size();
-                const double midi=69.0+12.0*std::log2(static_cast<double>(frame.hz)/440.0)+shift;
+                const double midi=original+shift+contourShift;
                 if(!std::isfinite(midi)||midi<panel.pitchMin||midi>panel.pitchMax){open=false;continue;}
                 const auto point=juce::Point<float>{xForSample(sample),yForPitch(midi)};
                 if(!open){curve.startNewSubPath(point);open=true;}else curve.lineTo(point);
@@ -2033,19 +2044,29 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
             const auto center=area.getCentre();
             const auto radius=area.getWidth()<area.getHeight()?area.getWidth()*0.5f-3.f:area.getHeight()*0.5f-3.f;
             if(radius<=0.f)return;
-            const auto drawArc=[&](float stop,juce::Colour colour){
+            const bool pressed=slider.isEnabled()&&(slider.isMouseButtonDown()||
+                static_cast<bool>(slider.getProperties()["mrPitchDialGesture"]));
+            const auto drawArc=[&](float stop,juce::Colour colour,float thickness){
                 juce::Path arc;
                 arc.addCentredArc(center.x,center.y,radius,radius,0.f,start,stop,true);
                 g.setColour(colour);
-                g.strokePath(arc,juce::PathStrokeType(1.6f,juce::PathStrokeType::curved,juce::PathStrokeType::rounded));
+                g.strokePath(arc,juce::PathStrokeType(thickness,juce::PathStrokeType::curved,juce::PathStrokeType::rounded));
             };
-            drawArc(end,slider.findColour(juce::Slider::rotarySliderOutlineColourId));
             const auto blue=slider.findColour(juce::Slider::rotarySliderFillColourId);
-            if(position>0.f)drawArc(start+(end-start)*position,blue.withMultipliedAlpha(slider.isEnabled()?1.f:.35f));
+            drawArc(end,pressed&&position<=0.f?blue.withAlpha(.38f):slider.findColour(juce::Slider::rotarySliderOutlineColourId),1.6f);
+            if(position>0.f)drawArc(start+(end-start)*position,
+                pressed?blue.brighter(.45f):blue.withMultipliedAlpha(slider.isEnabled()?1.f:.35f),pressed?2.4f:1.6f);
         }
     } correctionDialLook;
     kit::MRKnob centerStrength{{"pitch-correction-center","Pitch Center",kit::Unit::percent,0,100,0,1,kit::Mapping::linear,0},kit::KnobSize::mini},
         driftStrength{{"pitch-correction-drift","Pitch Drift",kit::Unit::percent,0,100,0,1,kit::Mapping::linear,0},kit::KnobSize::mini};
+    kit::MRButton noteHandles{"Note Handles"};
+    kit::MRKnob fineHandle{{"pitch-handle-fine","Fine Pitch (ct)",kit::Unit::none,-4800,4800,0,1,kit::Mapping::linear,0},kit::KnobSize::mini},
+        driftHandle{{"pitch-handle-drift","Drift",kit::Unit::percent,0,100,0,1,kit::Mapping::linear,0},kit::KnobSize::mini},
+        vibratoHandle{{"pitch-handle-vibrato","Vibrato",kit::Unit::percent,0,200,100,1,kit::Mapping::linear,0},kit::KnobSize::mini},
+        leftSlopeHandle{{"pitch-handle-left","Left Slope (st)",kit::Unit::none,-12,12,0,.01,kit::Mapping::linear,2},kit::KnobSize::mini},
+        rightSlopeHandle{{"pitch-handle-right","Right Slope (st)",kit::Unit::none,-12,12,0,.01,kit::Mapping::linear,2},kit::KnobSize::mini};
+    std::array<double,5> handleBaseline{0,0,100,0,0};
     std::vector<mrs::pitch::NoteSelection> correctionGroups;
     std::uint64_t correctionRevision{};
     struct NoteKey {
@@ -2335,6 +2356,8 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
     }
     double displayedShift(const mrs::Clip& c,const mrs::pitch::AnalysisNote& note,std::size_t index) const{
         const auto* edit=editForClip(c,note);
+        if(fineHandle.gesturing()&&isSelected(c.id,index))
+            return (edit?edit->pitch_shift():0.0)+(fineHandle.value()-handleBaseline[0])/100.0;
         if(!dragging&&!marquee&&correctCenter.getToggleState()&&centerStrength.value()!=recalledCenter&&correctionRevision==projectionRevision){
             const auto group=std::find_if(correctionGroups.begin(),correctionGroups.end(),
                 [&](const auto& target){return target.expected.id==c.id;});
@@ -2348,6 +2371,16 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
             }
         }
         return edit?edit->pitch_shift():0.0;
+    }
+    mrs::PitchContour displayedContour(const mrs::Clip& c,const mrs::pitch::AnalysisNote& note,std::size_t index) const{
+        const auto* edit=editForClip(c,note);
+        auto value=edit?edit->contour:mrs::PitchContour{};
+        if(!dragging&&!marquee&&noteHandles.getToggleState()&&isSelected(c.id,index)){
+            if(vibratoHandle.gesturing())value.modulation=vibratoHandle.value()/100.0;
+            if(leftSlopeHandle.gesturing())value.left_slope=leftSlopeHandle.value();
+            if(rightSlopeHandle.gesturing())value.right_slope=rightSlopeHandle.value();
+        }
+        return value;
     }
     void updateProjection(const mrs::desktop::Application::StretchStatus& state){
         const auto session=owner.app.pitch_session();
@@ -2700,6 +2733,10 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         reset.setEnabled(clip.pitch.has_value()&&(!clip.pitch->edits.empty()||clip.pitch->bypass));
         const auto count=selection.size();
         const bool valid=count>0&&!dragging&&!marquee;
+        noteHandles.setEnabled(valid&&!correctionGroups.empty());
+        for(auto* handle:handleControls())handle->setEnabled(noteHandles.isEnabled());
+        const auto showHandles=noteHandles.getToggleState()&&count>0;
+        if(fineHandle.isVisible()!=showHandles)resized();
         pitchShift.setEnabled(valid);pitchCent.setEnabled(valid);restoreSelected.setEnabled(valid);
         if(!pitchShift.hasKeyboardFocus(true)||!valid)pitchShift.setValue(0.0);
         if(!pitchCent.hasKeyboardFocus(true)||!valid)pitchCent.setValue(0.0);
@@ -2765,6 +2802,48 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         resolveCorrectionTargets(correctionGroups);
         recallCorrection();
         resetCorrection();
+        recallNoteHandles();
+    }
+    std::array<kit::MRKnob*,5> handleControls(){
+        return {&fineHandle,&driftHandle,&vibratoHandle,&leftSlopeHandle,&rightSlopeHandle};
+    }
+    void recallNoteHandles(){
+        std::array<double,5> sum{};
+        std::size_t count{};
+        for(const auto& group:correctionGroups)for(const auto index:group.notes){
+            const auto* edit=editForClip(group.expected,group.analysis->notes[index]);
+            ++count;
+            if(edit){
+                sum[0]+=edit->pitch_shift()*100.0;
+                sum[1]+=edit->drift_correction*100.0;
+                sum[2]+=edit->contour.modulation*100.0;
+                sum[3]+=edit->contour.left_slope;
+                sum[4]+=edit->contour.right_slope;
+            }else sum[2]+=100.0;
+        }
+        const auto controls=handleControls();
+        for(std::size_t i=0;i<controls.size();++i){
+            auto& handle=*controls[i];
+            handle.cancelGesture();
+            handle.setValue(count?std::clamp(sum[i]/static_cast<double>(count),handle.spec().minimum,handle.spec().maximum):handle.spec().initial);
+            handleBaseline[i]=handle.value();
+        }
+    }
+    void commitNoteHandle(std::size_t index,double value){
+        if(correctionGroups.empty()||correctionRevision!=owner.app.services().projects->state().revision||
+           value==handleBaseline[index])return;
+        stopAudition();
+        if(index==0){
+            commitShift((value-handleBaseline[0])/100.0);
+        }else{
+            mrs::pitch::PitchCorrection edit;
+            if(index==1)edit.drift=value/100.0;
+            if(index==2)edit.modulation=value/100.0;
+            if(index==3)edit.left_slope=value;
+            if(index==4)edit.right_slope=value;
+            commitGroups(projectionSession,editableIds(),correctionGroups,std::nullopt,edit);
+        }
+        recallNoteHandles();
     }
     std::optional<double> storedCenterStrength(const mrs::PitchNoteEdit& edit,std::optional<int> target) const{
         if(edit.center_strength)return edit.center_strength;
@@ -3476,6 +3555,25 @@ public:
         correctionTarget.setTooltip("Correction target, scale root and scale mode");
         correctionTarget.onClick=[this]{showPitchTargetMenu();};
         addAndMakeVisible(correctionTarget);
+        noteHandles.setComponentID("mr-pitch-note-handles");
+        noteHandles.setClickingTogglesState(true);
+        noteHandles.setTooltip("Show pitch controls for the selected notes | Double-click a dial to reset it");
+        noteHandles.onClick=[this]{resized();};
+        addAndMakeVisible(noteHandles);
+        const auto handles=handleControls();
+        for(std::size_t i=0;i<handles.size();++i){
+            auto& handle=*handles[i];
+            handle.setComponentID(handle.spec().id);
+            handle.slider.setLookAndFeel(&correctionDialLook);
+            handle.slider.setColour(juce::Slider::rotarySliderFillColourId,juce::Colour(0xff32aaff));
+            handle.slider.setColour(juce::Slider::rotarySliderOutlineColourId,kit::colour(*this,ColourRole::border));
+            handle.onEvent=[this,i,&handle](const kit::ControlEvent& event){
+                handle.slider.repaint();
+                if(event.phase==kit::Phase::commit)commitNoteHandle(i,event.value);
+                if(event.phase!=kit::Phase::begin)canvas.repaint();
+            };
+            handle.setEnabled(false);addChildComponent(handle);
+        }
         correctCenter.setComponentID("mr-pitch-correction-center-enabled");
         correctDrift.setComponentID("mr-pitch-correction-drift-enabled");
         for(auto* toggle:{&correctCenter,&correctDrift}){
@@ -3494,7 +3592,10 @@ public:
             knob->slider.setLookAndFeel(&correctionDialLook);
             knob->slider.setColour(juce::Slider::rotarySliderFillColourId,juce::Colour(0xff32aaff));
             knob->slider.setColour(juce::Slider::rotarySliderOutlineColourId,kit::colour(*this,ColourRole::border));
-            knob->onEvent=[this](const kit::ControlEvent& event){
+            knob->onEvent=[this,knob](const kit::ControlEvent& event){
+                if(event.phase!=kit::Phase::preview)
+                    knob->slider.getProperties().set("mrPitchDialGesture",event.phase==kit::Phase::begin);
+                knob->slider.repaint();
                 if(resettingCorrection||correctionGroups.empty())return;
                 if(event.phase==kit::Phase::preview||event.phase==kit::Phase::cancel){
                     stopAudition();redrawCorrection();
@@ -3542,6 +3643,7 @@ public:
     ~PitchClipPanel() override {
         centerStrength.onEvent={};driftStrength.onEvent={};
         centerStrength.slider.setLookAndFeel(nullptr);driftStrength.slider.setLookAndFeel(nullptr);
+        for(auto* handle:handleControls()){handle->onEvent={};handle->slider.setLookAndFeel(nullptr);}
         stopAudition();rememberView();
         owner.saveSettings();
         if(extraLookup){extraLookup->stop.request_stop();if(extraLookup->result.valid())extraLookup->result.wait();}
@@ -3590,8 +3692,8 @@ public:
             control->setVisible(parametersVisible);
         place({rightX,6,rightWidth,24},std::array<juce::Component*,4>{&correctCenter,&centerStrength,&correctDrift,&driftStrength},
             std::array{96,78,86,78});
-        place({rightX,34,rightWidth,24},std::array<juce::Component*,4>{&correctionTarget,&correctionPreview,&correctionApply,&correctionCancel},
-            std::array{110,75,60,63});
+        place({rightX,34,rightWidth,24},std::array<juce::Component*,5>{&correctionTarget,&correctionPreview,&correctionApply,&correctionCancel,&noteHandles},
+            std::array{110,75,60,63,96});
         for(auto* knob:{&centerStrength,&driftStrength}){
             auto area=knob->getLocalBounds();
             const auto dial=area.removeFromLeft(std::min(area.getWidth()/2,26));
@@ -3600,7 +3702,21 @@ public:
         }
         const int statusX=parametersVisible?8:viewMenu.getRight()+6;
         const int statusY=parametersVisible?61:38;
-        const int editorTop=parametersVisible?84:64;
+        const int headerBottom=parametersVisible?84:64;
+        const bool showHandles=noteHandles.getToggleState()&&!selection.empty();
+        const auto handles=handleControls();
+        const int handleWidth=std::min(112,std::max(0,(getWidth()-16)/static_cast<int>(handles.size())));
+        for(std::size_t i=0;i<handles.size();++i){
+            auto& handle=*handles[i];
+            handle.setVisible(showHandles);
+            if(!showHandles)continue;
+            handle.setBounds(8+static_cast<int>(i)*handleWidth,headerBottom,handleWidth-4,48);
+            auto area=handle.getLocalBounds();
+            handle.label.setBounds(area.removeFromTop(19));
+            handle.slider.setBounds(area.removeFromLeft(std::min(area.getWidth()/2,26)));
+            handle.field.setBounds(area.withSizeKeepingCentre(area.getWidth(),24));
+        }
+        const int editorTop=headerBottom+(showHandles?50:0);
         const int statusSpace=std::max(0,correctionDividerX-statusX-6);
         const int statusWidth=parametersVisible?statusSpace/2:statusSpace*3/5;
         statusLabel.setBounds(statusX,statusY,statusWidth,17);
@@ -3907,6 +4023,12 @@ void pitchEditorSmoke(){
         }
         return count;
     };
+    editor.centerStrength.setValue(70);
+    const auto idleArc=blueRingPixels(editor.centerStrength);
+    editor.centerStrength.beginGesture();
+    check(blueRingPixels(editor.centerStrength)>idleArc,"Pressing Pitch Center highlights its progress arc");
+    editor.centerStrength.cancelGesture();
+    editor.centerStrength.setValue(0);
     editor.centerStrength.beginGesture();
     editor.centerStrength.slider.setValue(0,juce::sendNotificationSync);
     const auto emptyRing=blueRingPixels(editor.centerStrength);
@@ -3946,6 +4068,16 @@ void pitchEditorSmoke(){
         !editor.correctionStrength().center&&!editor.correctionStrength().drift&&
         std::abs(editor.displayedShift(editor.clip,note,0)-.15)<1e-9,
         "A mixed selection recalls only applied values and leaves both notes untouched until an adjustment");
+    editor.noteHandles.setToggleState(true,juce::dontSendNotification);editor.noteHandles.onClick();
+    check(editor.noteHandles.isEnabled()&&editor.fineHandle.isVisible()&&editor.driftHandle.isVisible()&&
+        editor.vibratoHandle.value()==100&&editor.leftSlopeHandle.value()==0&&editor.rightSlopeHandle.value()==0,
+        "Selected notes offer the five contextual intonation controls with neutral defaults");
+    editor.vibratoHandle.beginGesture();editor.vibratoHandle.change(40);
+    check(editor.displayedContour(editor.clip,note,0).modulation==.4&&d.app.services().projects->state().revision==revision,
+        "The Vibrato dial updates the selected contour before any history command");
+    editor.vibratoHandle.cancelGesture();
+    check(editor.displayedContour(editor.clip,note,0)==mrs::PitchContour{},"Cancelling a handle gesture restores its original contour");
+    editor.noteHandles.setToggleState(false,juce::dontSendNotification);editor.noteHandles.onClick();
     editor.centerStrength.change(0);
     check(editor.correctionStrength().center==0.0,"Moving an existing correction to zero is an explicit reset");
     editor.cancelCorrection();
