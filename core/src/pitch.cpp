@@ -139,12 +139,9 @@ void SetInstance::apply(Project& project) const{
     at->pitch=next_;
 }
 double chromatic_center_offset(double original_pitch,double manual_shift,double strength) noexcept {
-    // At 0% the chromatic macro permits 50 cents of deviation; at 100% none.
+    // Both the preview and the command derive the target from the manual center.
     const auto center=original_pitch+manual_shift;
-    const auto deviation=center-std::round(center);
-    const auto tolerance=(1.0-strength)*0.5;
-    const auto adjustment=std::clamp(deviation,-tolerance,tolerance)-deviation;
-    return std::clamp(manual_shift+adjustment,-48.0,48.0)-manual_shift;
+    return guided_center_offset(original_pitch,manual_shift,strength,static_cast<int>(std::round(center)));
 }
 double guided_center_offset(double original_pitch,double manual_shift,double strength,int target) noexcept {
     const auto adjustment=(target-original_pitch-manual_shift)*strength;
@@ -162,6 +159,25 @@ std::optional<int> nearest_scale_pitch(double pitch,int root,std::uint16_t inter
     }
     return nearest;
 }
+PhraseEdges phrase_edges(const std::vector<NoteSelection>& selection){
+    PhraseEdges edges;
+    Sample first{},last{};
+    for(const auto& group:selection){
+        if(!group.analysis)continue;
+        const auto& clip=group.expected;
+        for(const auto index:group.notes){
+            if(index>=group.analysis->notes.size())continue;
+            const auto& note=group.analysis->notes[index];
+            const auto begin=std::max(note.begin,clip.source_offset);
+            const auto end=std::min(note.end,clip.source_offset+clip.length);
+            if(begin>=end)continue;
+            const auto at=clip.start+(begin-clip.source_offset),until=clip.start+(end-clip.source_offset);
+            if(!edges.left||at<first){edges.left=NoteAddress{clip.id,index};first=at;}
+            if(!edges.right||until>last){edges.right=NoteAddress{clip.id,index};last=until;}
+        }
+    }
+    return edges;
+}
 void EditSelectedNotes::apply(Project& project) const{
     if(selection_.empty()||(relative_semitones_&&!std::isfinite(*relative_semitones_)))
         throw std::invalid_argument("Invalid MR Pitch group selection or shift");
@@ -171,6 +187,7 @@ void EditSelectedNotes::apply(Project& project) const{
     if(correction_&&(relative_semitones_||!valid(correction_->center,0,1)||!valid(correction_->drift,0,1)||
         !valid(correction_->modulation,0,2)||!valid(correction_->left_slope,-12,12)||!valid(correction_->right_slope,-12,12)))
         throw std::invalid_argument("Invalid MR Pitch correction strength");
+    const auto edges=correction_&&(correction_->left_slope||correction_->right_slope)?phrase_edges(selection_):PhraseEdges{};
     std::set<std::string> clips;
     for(const auto& group:selection_){
         const auto& clip=group.expected;
@@ -211,8 +228,10 @@ void EditSelectedNotes::apply(Project& project) const{
                 }
                 if(correction_->drift)edit.drift_correction=*correction_->drift;
                 if(correction_->modulation)edit.contour.modulation=*correction_->modulation;
-                if(correction_->left_slope)edit.contour.left_slope=*correction_->left_slope;
-                if(correction_->right_slope)edit.contour.right_slope=*correction_->right_slope;
+                if(correction_->left_slope&&edges.left&&edges.left->clip==clip.id&&edges.left->index==index)
+                    edit.contour.left_slope=*correction_->left_slope;
+                if(correction_->right_slope&&edges.right&&edges.right->clip==clip.id&&edges.right->index==index)
+                    edit.contour.right_slope=*correction_->right_slope;
             }else if(*relative_semitones_!=0.0){
                 const auto shift=edit.pitch_shift()+*relative_semitones_;
                 // A manual drag establishes a new baseline for the macro.

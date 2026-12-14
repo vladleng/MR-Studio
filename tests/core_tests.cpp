@@ -190,6 +190,46 @@ void pitch_model(){
         CHECK(handles.state().project->clips[0].pitch->edits[0].contour==PitchContour{1.0,-1.25,.75});
     }
     CHECK(nearest_scale_pitch(61.0,0,0x0ab5)==62);
+    {
+        auto phrase=*prepared;
+        const auto notes=std::make_shared<const Analysis>(Analysis{key,
+            {{100,600,60.3},{600,850,62.2},{850,1100,64.1}},{}});
+        auto& clip=phrase.clips[0];
+        clip.pitch->edits={{100,600,60.3,0,.4,0,std::nullopt,{.7,0,0}},
+            {600,850,62.2,-.08,.2,0,std::nullopt,{.9,.1,-.2}}};
+        ProjectStore center(phrase);
+        for(const auto strength:{.1,.5,1.0,.1}){
+            const auto before=center.state().project;
+            center.execute(EditSelectedNotes{{{before->clips[0],notes,{0}}},std::nullopt,
+                PitchCorrection{strength,std::nullopt}});
+            const auto& edit=center.state().project->clips[0].pitch->edits.front();
+            CHECK(std::abs(60.3+edit.pitch_shift()-60.0-.3*(1-strength))<1e-9);
+            CHECK(edit.drift_correction==.4&&edit.contour==PitchContour{.7,0,0});
+        }
+        ProjectStore edits(phrase);
+        const std::vector<NoteSelection> group{{clip,notes,{1,2,0}}};
+        PitchCorrection left;left.left_slope=.2;
+        edits.execute(EditSelectedNotes{group,std::nullopt,left});
+        const auto after_left=edits.state().project;
+        CHECK(after_left->clips[0].pitch->edits.size()==2);
+        CHECK(after_left->clips[0].pitch->edits[0].contour==PitchContour{.7,.2,0});
+        CHECK(after_left->clips[0].pitch->edits[1]==clip.pitch->edits[1]);
+        CHECK(edits.undo()&&*edits.state().project==phrase&&!edits.state().can_undo);
+        PitchCorrection right;right.right_slope=-.2;
+        edits.execute(EditSelectedNotes{group,std::nullopt,right});
+        const auto after_right=edits.state().project;
+        CHECK(after_right->clips[0].pitch->edits.size()==3);
+        CHECK(after_right->clips[0].pitch->edits[0]==clip.pitch->edits[0]);
+        CHECK(after_right->clips[0].pitch->edits[1]==clip.pitch->edits[1]);
+        CHECK(after_right->clips[0].pitch->edits[2].contour==PitchContour{1,0,-.2});
+        CHECK(edits.undo()&&*edits.state().project==phrase&&!edits.state().can_undo);
+        edits.execute(EditSelectedNotes{group,.05});
+        const auto& shifted=edits.state().project->clips[0].pitch->edits;
+        CHECK(shifted.size()==3);
+        CHECK(std::abs(shifted[0].pitch_shift()-.05)<1e-9&&
+            std::abs(shifted[1].pitch_shift()+.03)<1e-9&&std::abs(shifted[2].pitch_shift()-.05)<1e-9);
+        CHECK(edits.undo()&&*edits.state().project==phrase&&!edits.state().can_undo);
+    }
     CHECK(nearest_scale_pitch(63.1,10,0x0ab5)==63);
     CHECK(!nearest_scale_pitch(60,0,0));
     {

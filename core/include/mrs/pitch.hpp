@@ -112,6 +112,15 @@ struct NoteSelection {
     std::vector<std::size_t> notes;
     std::map<std::size_t,int> center_targets{}; // Resolved guide pitches for the captured notes.
 };
+struct NoteAddress {
+    Id clip;
+    std::size_t index{};
+    bool operator==(const NoteAddress&) const = default;
+};
+struct PhraseEdges {
+    std::optional<NoteAddress> left,right;
+};
+PhraseEdges phrase_edges(const std::vector<NoteSelection>& selection);
 enum class TargetMode { chromatic, scale, midi_reference };
 struct PitchCorrection {
     std::optional<double> center, drift; // Strengths in [0, 1]; absent retains the prior setting.

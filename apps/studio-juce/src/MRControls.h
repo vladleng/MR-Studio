@@ -38,6 +38,7 @@ public:
 class MRParameterControl;
 class GestureSlider final : public juce::Slider {
     bool pointer_{},cancelled_{};juce::Point<float> previous_;bool vertical_{};Mapping mapping_{Mapping::linear};bool authoritative_{};double displayPower_{1};
+    double unitsPerPixel_{},dragValue_{};bool focusOutline_{true};
 public:
     std::function<void()> begin,end,cancel;std::function<bool()> active;
     explicit GestureSlider(bool vertical):vertical_(vertical){setWantsKeyboardFocus(true);setScrollWheelEnabled(true);}
@@ -51,10 +52,26 @@ public:
     double valueToProportionOfLength(double v)override{v=juce::jlimit(getMinimum(),getMaximum(),v);if(mapping_==Mapping::logarithmic)return std::log(v/getMinimum())/std::log(getMaximum()/getMinimum());if(mapping_==Mapping::bipolar)return v<=0?.5*(1-v/getMinimum()):.5+.5*v/getMaximum();const auto proportion=(v-getMinimum())/(getMaximum()-getMinimum());return displayPower_==1?proportion:std::pow(proportion,1/displayPower_);}
     void cancelPointerGesture(){if(pointer_)cancelled_=true;}
     bool pointerActive()const{return pointer_;}
-    void paintOverChildren(juce::Graphics& g)override{if(hasKeyboardFocus(false)){g.setColour(colour(*this,ColourRole::focus));g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(1),radius(*this),1);}}
+    void setRotaryDragUnitsPerPixel(double units){unitsPerPixel_=units;}
+    void setFocusOutlineVisible(bool visible){focusOutline_=visible;}
+    void paintOverChildren(juce::Graphics& g)override{if(focusOutline_&&hasKeyboardFocus(false)){g.setColour(colour(*this,ColourRole::focus));g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(1),radius(*this),1);}}
 
-    void mouseDown(const juce::MouseEvent& e)override{if(!isEnabled()||!e.mods.isLeftButtonDown())return;grabKeyboardFocus();pointer_=true;cancelled_=false;previous_=e.position;if(begin)begin();}
-    void mouseDrag(const juce::MouseEvent& e)override{if(!isEnabled()||!pointer_||cancelled_)return;const auto delta=vertical_?previous_.y-e.position.y:e.position.x-previous_.x;previous_=e.position;const auto next=juce::jlimit(0.,1.,valueToProportionOfLength(getValue())+delta/200.*(e.mods.isCtrlDown()?.1:1.));setValue(proportionOfLengthToValue(next),juce::sendNotificationSync);}
+    void mouseDown(const juce::MouseEvent& e)override{if(!isEnabled()||!e.mods.isLeftButtonDown())return;grabKeyboardFocus();pointer_=true;cancelled_=false;previous_=e.position;dragValue_=getValue();if(begin)begin();}
+    void mouseDrag(const juce::MouseEvent& e)override{
+        if(!isEnabled()||!pointer_||cancelled_)return;
+        const auto delta=e.position-previous_;
+        previous_=e.position;
+        const auto precision=e.mods.isCtrlDown()?.1:1.;
+        if(unitsPerPixel_>0){
+            // Preserve sub-step movement between successive mouse events.
+            dragValue_=juce::jlimit(getMinimum(),getMaximum(),dragValue_+(delta.x-delta.y)*unitsPerPixel_*precision);
+            setValue(dragValue_,juce::sendNotificationSync);
+            return;
+        }
+        const auto offset=vertical_?-delta.y:delta.x;
+        const auto next=juce::jlimit(0.,1.,valueToProportionOfLength(getValue())+offset/200.*precision);
+        setValue(proportionOfLengthToValue(next),juce::sendNotificationSync);
+    }
     void mouseUp(const juce::MouseEvent&)override{if(!pointer_)return;pointer_=false;if(!cancelled_&&end)end();cancelled_=false;}
     void mouseDoubleClick(const juce::MouseEvent&)override{if(!isEnabled())return;if(active&&active()&&cancel)cancel();cancelled_=pointer_;setValue(getDoubleClickReturnValue(),juce::sendNotificationSync);}
     bool keyPressed(const juce::KeyPress& key)override{

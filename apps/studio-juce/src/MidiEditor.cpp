@@ -2068,6 +2068,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         rightSlopeHandle{{"pitch-handle-right","Right Slope (st)",kit::Unit::none,-12,12,0,.01,kit::Mapping::linear,2},kit::KnobSize::mini};
     std::array<double,5> handleBaseline{0,0,100,0,0};
     std::vector<mrs::pitch::NoteSelection> correctionGroups;
+    mrs::pitch::PhraseEdges correctionEdges;
     std::uint64_t correctionRevision{};
     struct NoteKey {
         mrs::Id clip;
@@ -2377,8 +2378,9 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         auto value=edit?edit->contour:mrs::PitchContour{};
         if(!dragging&&!marquee&&noteHandles.getToggleState()&&isSelected(c.id,index)){
             if(vibratoHandle.gesturing())value.modulation=vibratoHandle.value()/100.0;
-            if(leftSlopeHandle.gesturing())value.left_slope=leftSlopeHandle.value();
-            if(rightSlopeHandle.gesturing())value.right_slope=rightSlopeHandle.value();
+            const mrs::pitch::NoteAddress address{c.id,index};
+            if(leftSlopeHandle.gesturing()&&correctionEdges.left==address)value.left_slope=leftSlopeHandle.value();
+            if(rightSlopeHandle.gesturing()&&correctionEdges.right==address)value.right_slope=rightSlopeHandle.value();
         }
         return value;
     }
@@ -2733,9 +2735,8 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         reset.setEnabled(clip.pitch.has_value()&&(!clip.pitch->edits.empty()||clip.pitch->bypass));
         const auto count=selection.size();
         const bool valid=count>0&&!dragging&&!marquee;
-        noteHandles.setEnabled(valid&&!correctionGroups.empty());
-        for(auto* handle:handleControls())handle->setEnabled(noteHandles.isEnabled());
-        const auto showHandles=noteHandles.getToggleState()&&count>0;
+        for(auto* handle:handleControls())handle->setEnabled(valid&&!correctionGroups.empty());
+        const auto showHandles=noteHandles.getToggleState();
         if(fineHandle.isVisible()!=showHandles)resized();
         pitchShift.setEnabled(valid);pitchCent.setEnabled(valid);restoreSelected.setEnabled(valid);
         if(!pitchShift.hasKeyboardFocus(true)||!valid)pitchShift.setValue(0.0);
@@ -2799,6 +2800,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         if(std::any_of(correctionGroups.begin(),correctionGroups.end(),
             [](const auto& group){return group.expected.pitch->bypass;}))correctionGroups.clear();
         for(auto& group:correctionGroups)std::sort(group.notes.begin(),group.notes.end());
+        correctionEdges=mrs::pitch::phrase_edges(correctionGroups);
         resolveCorrectionTargets(correctionGroups);
         recallCorrection();
         resetCorrection();
@@ -2817,15 +2819,17 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
                 sum[0]+=edit->pitch_shift()*100.0;
                 sum[1]+=edit->drift_correction*100.0;
                 sum[2]+=edit->contour.modulation*100.0;
-                sum[3]+=edit->contour.left_slope;
-                sum[4]+=edit->contour.right_slope;
+                const mrs::pitch::NoteAddress address{group.expected.id,index};
+                if(correctionEdges.left==address)sum[3]=edit->contour.left_slope;
+                if(correctionEdges.right==address)sum[4]=edit->contour.right_slope;
             }else sum[2]+=100.0;
         }
         const auto controls=handleControls();
         for(std::size_t i=0;i<controls.size();++i){
             auto& handle=*controls[i];
             handle.cancelGesture();
-            handle.setValue(count?std::clamp(sum[i]/static_cast<double>(count),handle.spec().minimum,handle.spec().maximum):handle.spec().initial);
+            const auto value=count?(i<3?sum[i]/static_cast<double>(count):sum[i]):handle.spec().initial;
+            handle.setValue(std::clamp(value,handle.spec().minimum,handle.spec().maximum));
             handleBaseline[i]=handle.value();
         }
     }
@@ -3575,6 +3579,10 @@ public:
             handle.setEnabled(false);addChildComponent(handle);
         }
         correctCenter.setComponentID("mr-pitch-correction-center-enabled");
+        fineHandle.slider.setRotaryDragUnitsPerPixel(.25);
+        leftSlopeHandle.slider.setRotaryDragUnitsPerPixel(.01);
+        rightSlopeHandle.slider.setRotaryDragUnitsPerPixel(.01);
+        for(auto* handle:handleControls())handle->slider.setFocusOutlineVisible(false);
         correctDrift.setComponentID("mr-pitch-correction-drift-enabled");
         for(auto* toggle:{&correctCenter,&correctDrift}){
             toggle->setClickingTogglesState(true);
@@ -3589,6 +3597,7 @@ public:
         driftStrength.field.setComponentID("mr-pitch-correction-drift-value");
         for(auto* knob:{&centerStrength,&driftStrength}){
             knob->label.setVisible(false);
+            knob->slider.setFocusOutlineVisible(false);
             knob->slider.setLookAndFeel(&correctionDialLook);
             knob->slider.setColour(juce::Slider::rotarySliderFillColourId,juce::Colour(0xff32aaff));
             knob->slider.setColour(juce::Slider::rotarySliderOutlineColourId,kit::colour(*this,ColourRole::border));
@@ -3674,10 +3683,10 @@ public:
                 controls[i]->setBounds(row.withX(row.getX()+start).withWidth(width).reduced(2,0));
             }
         };
-        const auto rightWidth=std::min(460,std::max(0,(getWidth()-24)*46/100));
-        correctionDividerX=getWidth()-rightWidth-12;
+        correctionDividerX=std::clamp((getWidth()-24)*54/100,0,524);
         const auto leftWidth=std::max(0,correctionDividerX-14);
         const int rightX=correctionDividerX+6;
+        const auto rightWidth=std::clamp(getWidth()-rightX-8,0,440);
         place({8,6,leftWidth,24},std::array<juce::Component*,8>{&analyze,&bypass,&reset,&attach,&zoomOut,&zoomIn,&follow,&snap},
             std::array{82,66,56,66,28,28,47,45});
         if(parametersVisible){
@@ -3691,32 +3700,35 @@ public:
         for(auto* control:std::array<juce::Component*,5>{&noteDeltaLabel,&pitchShift,&centDeltaLabel,&pitchCent,&restoreSelected})
             control->setVisible(parametersVisible);
         place({rightX,6,rightWidth,24},std::array<juce::Component*,4>{&correctCenter,&centerStrength,&correctDrift,&driftStrength},
-            std::array{96,78,86,78});
+            std::array{96,68,86,68});
         place({rightX,34,rightWidth,24},std::array<juce::Component*,5>{&correctionTarget,&correctionPreview,&correctionApply,&correctionCancel,&noteHandles},
             std::array{110,75,60,63,96});
         for(auto* knob:{&centerStrength,&driftStrength}){
             auto area=knob->getLocalBounds();
             const auto dial=area.removeFromLeft(std::min(area.getWidth()/2,26));
             knob->slider.setBounds(dial);
-            knob->field.setBounds(area.withHeight(24).withCentre(area.getCentre()));
+            knob->field.setBounds(area.removeFromLeft(std::min(area.getWidth(),40)));
         }
         const int statusX=parametersVisible?8:viewMenu.getRight()+6;
         const int statusY=parametersVisible?61:38;
         const int headerBottom=parametersVisible?84:64;
-        const bool showHandles=noteHandles.getToggleState()&&!selection.empty();
+        const bool showHandles=noteHandles.getToggleState();
+        constexpr int handlesTop=62;
+        constexpr int handlesHeight=46;
         const auto handles=handleControls();
-        const int handleWidth=std::min(112,std::max(0,(getWidth()-16)/static_cast<int>(handles.size())));
+        const int handleWidth=rightWidth/static_cast<int>(handles.size());
         for(std::size_t i=0;i<handles.size();++i){
             auto& handle=*handles[i];
             handle.setVisible(showHandles);
             if(!showHandles)continue;
-            handle.setBounds(8+static_cast<int>(i)*handleWidth,headerBottom,handleWidth-4,48);
+            handle.setBounds(rightX+2+static_cast<int>(i)*handleWidth,handlesTop,std::max(0,handleWidth-4),handlesHeight);
             auto area=handle.getLocalBounds();
             handle.label.setBounds(area.removeFromTop(19));
             handle.slider.setBounds(area.removeFromLeft(std::min(area.getWidth()/2,26)));
-            handle.field.setBounds(area.withSizeKeepingCentre(area.getWidth(),24));
+            const auto fieldWidth=std::min(area.getWidth(),42);
+            handle.field.setBounds(area.removeFromLeft(fieldWidth).withSizeKeepingCentre(fieldWidth,24));
         }
-        const int editorTop=headerBottom+(showHandles?50:0);
+        const int editorTop=showHandles?std::max(headerBottom,handlesTop+handlesHeight+2):headerBottom;
         const int statusSpace=std::max(0,correctionDividerX-statusX-6);
         const int statusWidth=parametersVisible?statusSpace/2:statusSpace*3/5;
         statusLabel.setBounds(statusX,statusY,statusWidth,17);
@@ -3747,7 +3759,7 @@ public:
     void paint(juce::Graphics& g) override {
         g.fillAll(juce::Colour(background));
         g.setColour(owner.theme.role(ColourRole::border,outline));
-        g.drawVerticalLine(correctionDividerX,6.f,58.f);
+        g.drawVerticalLine(correctionDividerX,6.f,noteHandles.getToggleState()?static_cast<float>(fineHandle.getBottom()):58.f);
     }
 private:
     void timerCallback() override {
@@ -4043,7 +4055,7 @@ void pitchEditorSmoke(){
         "Cancelling a knob gesture restores the preceding visual preview");
     editor.centerStrength.field.setText("90 %",false);
     check(editor.centerStrength.field.commitText()&&editor.centerStrength.slider.getValue()==90&&
-        std::abs(editor.displayedShift(editor.clip,note,0)-.05)<1e-9,
+        std::abs(editor.displayedShift(editor.clip,note,0)-.035)<1e-9,
         "Numeric entry drives the same knob and selected-note preview");
     editor.correctCenter.setToggleState(false,juce::dontSendNotification);editor.correctCenter.onClick();
     editor.correctDrift.setToggleState(true,juce::dontSendNotification);editor.correctDrift.onClick();
@@ -4077,6 +4089,28 @@ void pitchEditorSmoke(){
         "The Vibrato dial updates the selected contour before any history command");
     editor.vibratoHandle.cancelGesture();
     check(editor.displayedContour(editor.clip,note,0)==mrs::PitchContour{},"Cancelling a handle gesture restores its original contour");
+    const auto turn=[&](kit::MRKnob& knob){
+        const auto pointer=[&](float x){
+            return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),{x,6.f},
+                juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier),1,0,0,0,0,
+                &knob.slider,&knob.slider,juce::Time::getCurrentTime(),{6.f,6.f},juce::Time::getCurrentTime(),1,true);
+        };
+        knob.slider.mouseDown(pointer(6.f));
+        for(int i=1;i<=20;++i)knob.slider.mouseDrag(pointer(6.f+static_cast<float>(i)));
+        const auto value=knob.value();
+        knob.cancelGesture();
+        knob.slider.mouseUp(pointer(26.f));
+        return value;
+    };
+    check(turn(editor.fineHandle)==editor.handleBaseline[0]+5,"Fine Pitch accumulates fractional pointer steps into a five-cent adjustment");
+    check(std::abs(turn(editor.leftSlopeHandle)-.2)<1e-9&&std::abs(turn(editor.rightSlopeHandle)-.2)<1e-9,
+        "Slope dials adjust by 20 cents across 20 pixels");
+    check(editor.fineHandle.getX()>editor.correctionDividerX&&editor.fineHandle.getY()>editor.centerStrength.getBottom()&&
+        editor.fineHandle.field.getWidth()<=42,"Note Handles use compact fields below Correct Pitch");
+    editor.clearSelection();editor.updateSelectedControls();
+    check(editor.noteHandles.isEnabled()&&editor.noteHandles.getToggleState()&&editor.fineHandle.isVisible()&&
+        !editor.fineHandle.isEnabled(),"Note Handles stay open with disabled controls when the selection is cleared");
+    editor.selection={bounds[0].first,bounds[1].first};editor.updateSelectedControls();
     editor.noteHandles.setToggleState(false,juce::dontSendNotification);editor.noteHandles.onClick();
     editor.centerStrength.change(0);
     check(editor.correctionStrength().center==0.0,"Moving an existing correction to zero is an explicit reset");
