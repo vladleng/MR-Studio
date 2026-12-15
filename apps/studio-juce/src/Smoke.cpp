@@ -2162,7 +2162,16 @@ void backlog150Smoke(){
     for(auto* child:form->getChildren())if(auto* button=dynamic_cast<juce::TextButton*>(child))if(button->getName()=="Save section template")button->onClick();
     check(d.view.sectionTemplates.size()==1&&d.view.sectionTemplates.front().name=="Template150"&&*d.project()==original,"saving template changes settings only");
     for(auto* child:form->getChildren())if(auto* input=dynamic_cast<juce::TextEditor*>(child))if(input->getName()=="Name")input->setText("Temporary");
-    for(auto* child:form->getChildren())if(auto* combo=dynamic_cast<juce::ComboBox*>(child))combo->setSelectedId(1,juce::sendNotificationSync);
+    for(auto* child:form->getChildren())if(auto* combo=dynamic_cast<juce::ComboBox*>(child)){
+        const std::array<std::pair<juce::String,juce::String>,7> presets{{{"Verse","00AAFF"},{"Pre-Chorus","E7BB00"},{"Chorus","AA33FF"},{"Bridge","33FF33"},{"Brake","FF6A00"},{"Solo","FF3399"},{"Outro","0033CC"}}};
+        const auto read=[&](const juce::String& name){for(auto* c:form->getChildren())if(auto* input=dynamic_cast<juce::TextEditor*>(c);input&&input->getName()==name)return input->getText();return juce::String{};};
+        const auto start=read("Start"),end=read("End");
+        for(const auto& [name,rgb]:presets){
+            combo->setText(name,juce::sendNotificationSync);
+            check(read("Name")==name&&read("RGB")==rgb&&read("Start")==start&&read("End")==end&&*d.project()==original,"Built-in template changes only draft name and RGB");
+        }
+        combo->setText("Template150",juce::sendNotificationSync);
+    }
     bool restored=false;for(auto* child:form->getChildren())if(auto* input=dynamic_cast<juce::TextEditor*>(child))if(input->getName()=="Name")restored=input->getText()=="Template150";check(restored&&d.project()->sections.front().id==section,"template selection fills draft without changing project");referencePreview(*form->getTopLevelComponent(),"backlog150-section-template");juce::PopupMenu::dismissAllActiveMenus();
     d.app.set_clip_colors({first,second},0x23C9CF);d.refresh();referencePreview(d,"backlog150-main");
 }

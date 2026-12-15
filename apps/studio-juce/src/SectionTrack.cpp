@@ -18,7 +18,8 @@ struct SectionFields {
 // Closing the popup without Apply (including Escape/outside click) never edits.
 class SectionEditor final:public juce::PopupMenu::CustomComponent {
 public:
-    SectionEditor(std::shared_ptr<SectionFields> fields,Theme& theme,bool modern,std::vector<ViewSettings::SectionTemplate> entries,std::function<void(ViewSettings::SectionTemplate)> save):CustomComponent(false),templates(std::move(entries)),value(std::move(fields)){
+    SectionEditor(std::shared_ptr<SectionFields> fields,Theme& theme,bool modern,bool studio,std::vector<ViewSettings::SectionTemplate> entries,std::function<void(ViewSettings::SectionTemplate)> save):CustomComponent(false),customTemplates(std::move(entries)),value(std::move(fields)){
+        if(studio)builtins={{"Intro",modern?ObjectPalette::defaultSection:0x4056D6u},{"Verse",0x00AAFFu},{"Pre-Chorus",0xE7BB00u},{"Chorus",0xAA33FFu},{"Bridge",0x33FF33u},{"Brake",0xFF6A00u},{"Solo",0xFF3399u},{"Outro",0x0033CCu}};
         setName("Section editor");setLookAndFeel(&theme);paletteCount=modern?8:7;
         const std::array<juce::String,4> names{"Name","Start","End","RGB"};
         const std::array<juce::String,4> texts{value->name,value->start,value->end,value->color};
@@ -31,7 +32,7 @@ public:
         input[3].setInputRestrictions(6,"0123456789abcdefABCDEF");
         addAndMakeVisible(apply);apply.onClick=[this]{commit();};
         addAndMakeVisible(templateChoice);templateChoice.setName("Section templates");templateChoice.setTextWhenNothingSelected("Choose section template...");refreshTemplates();templateChoice.onChange=[this]{const auto i=templateChoice.getSelectedId()-1;if(i>=0&&i<static_cast<int>(templates.size())){input[0].setText(templates[static_cast<std::size_t>(i)].name);input[3].setText(juce::String::toHexString(static_cast<int>(templates[static_cast<std::size_t>(i)].color)).paddedLeft('0',6).toUpperCase());}};
-        addAndMakeVisible(saveTemplate);saveTemplate.setName("Save section template");saveTemplate.onClick=[this,save]{const auto name=input[0].getText().trim(),hex=input[3].getText();if(name.isEmpty()||name.length()>128||hex.length()!=6||!hex.containsOnly("0123456789abcdefABCDEF"))return;ViewSettings::SectionTemplate entry{name,static_cast<std::uint32_t>(hex.getHexValue32())};auto at=std::find_if(templates.begin(),templates.end(),[&](const auto& t){return t.name==name;});if(at==templates.end()){if(templates.size()>=64)return;templates.push_back(entry);}else *at=entry;save(entry);refreshTemplates();};
+        addAndMakeVisible(saveTemplate);saveTemplate.setName("Save section template");saveTemplate.onClick=[this,save]{const auto name=input[0].getText().trim(),hex=input[3].getText();if(name.isEmpty()||name.length()>128||hex.length()!=6||!hex.containsOnly("0123456789abcdefABCDEF"))return;ViewSettings::SectionTemplate entry{name,static_cast<std::uint32_t>(hex.getHexValue32())};auto at=std::find_if(customTemplates.begin(),customTemplates.end(),[&](const auto& t){return t.name==name;});if(at==customTemplates.end()){if(customTemplates.size()>=64)return;customTemplates.push_back(entry);}else *at=entry;save(entry);refreshTemplates();};
         const std::array<std::uint32_t,7> colors{0x4056D6,0x7050A0,0x287B89,0x487D52,0xD5B63E,0xAD5677,0x505B70};
         const std::array<juce::String,7> titles{"Blue","Purple","Teal","Green","Amber","Rose","Grey"};
         for(std::size_t i=0;i<paletteCount;++i){
@@ -61,15 +62,24 @@ public:
         }
     }
 private:
-    void refreshTemplates(){templateChoice.clear(juce::dontSendNotification);int id=1;for(const auto& entry:templates)templateChoice.addItem(entry.name,id++);}
-    std::vector<ViewSettings::SectionTemplate> templates;juce::ComboBox templateChoice;juce::TextButton saveTemplate{"Save text + color as template"};
+    void refreshTemplates(){
+        // Defaults are a presentation layer, not saved settings. User templates
+        // (including an existing Intro/custom colour) take precedence by name.
+        templates=builtins;
+        for(const auto& entry:customTemplates){
+            auto at=std::find_if(templates.begin(),templates.end(),[&](const auto& t){return t.name==entry.name;});
+            if(at==templates.end())templates.push_back(entry);else *at=entry;
+        }
+        templateChoice.clear(juce::dontSendNotification);int id=1;for(const auto& entry:templates)templateChoice.addItem(entry.name,id++);
+    }
+    std::vector<ViewSettings::SectionTemplate> builtins,customTemplates,templates;juce::ComboBox templateChoice;juce::TextButton saveTemplate{"Save text + color as template"};
     void commit(){value->name=input[0].getText();value->start=input[1].getText();value->end=input[2].getText();value->color=input[3].getText();triggerMenuItem();}
     std::shared_ptr<SectionFields> value;std::array<juce::TextEditor,4> input;
     juce::TextButton apply{"Apply"};std::array<juce::TextButton,8> palette;std::size_t paletteCount{};
 };
 
 }
-SectionTrack::SectionTrack(Desktop& d,Arrangement& a):owner(d),arrangement(a){setWantsKeyboardFocus(true);setTitle("Sections: colors and bounds");setDescription("Click to seek. Drag edges to resize. Double click to rename; right click to edit bounds and color.");addAndMakeVisible(list);list.setTitle("Sections");list.setComponentID("section-navigation");
+SectionTrack::SectionTrack(Desktop& d,Arrangement& a):owner(d),arrangement(a){setWantsKeyboardFocus(true);setTitle("Sections: colors and bounds");setDescription(owner.standaloneLive?"Click to seek. Drag edges to resize. Double click to rename; right click to edit bounds and color.":"Click to select. Ctrl+click to seek. Drag edges to resize. Double click to rename; right click to edit bounds and color.");addAndMakeVisible(list);list.setTitle("Sections");list.setComponentID("section-navigation");
     list.onChange=[this]{
         const auto index=list.getSelectedId()-1;
         restoreMusicalLaneCaption(list);
@@ -117,7 +127,7 @@ void SectionTrack::edit(std::optional<mrs::ArrangerSection> expected,mrs::Tick s
     fields->start=position(t,expected?expected->start:start);fields->end=position(t,expected?expected->end:end);
     fields->color=juce::String::toHexString(static_cast<int>(expected?expected->color:(owner.assetSkin()?ObjectPalette::defaultSection:0x4056D6))).paddedLeft('0',6).toUpperCase();
     juce::Component::SafePointer<SectionTrack> templateOwner(this);
-    auto form=std::make_unique<SectionEditor>(fields,owner.theme,owner.assetSkin()!=nullptr,owner.view.sectionTemplates,[templateOwner](ViewSettings::SectionTemplate entry){if(!templateOwner)return;auto& d=templateOwner->owner;d.run([&]{auto values=d.view.sectionTemplates;auto at=std::find_if(values.begin(),values.end(),[&](const auto& t){return t.name==entry.name;});if(at==values.end())values.push_back(entry);else *at=entry;auto previous=d.view.sectionTemplates;d.view.sectionTemplates=std::move(values);try{d.saveSettings();}catch(...){d.view.sectionTemplates=std::move(previous);throw;}});});editor=form.get();
+    auto form=std::make_unique<SectionEditor>(fields,owner.theme,owner.assetSkin()!=nullptr,!owner.standaloneLive,owner.view.sectionTemplates,[templateOwner](ViewSettings::SectionTemplate entry){if(!templateOwner)return;auto& d=templateOwner->owner;d.run([&]{auto values=d.view.sectionTemplates;auto at=std::find_if(values.begin(),values.end(),[&](const auto& t){return t.name==entry.name;});if(at==values.end())values.push_back(entry);else *at=entry;auto previous=d.view.sectionTemplates;d.view.sectionTemplates=std::move(values);try{d.saveSettings();}catch(...){d.view.sectionTemplates=std::move(previous);throw;}});});editor=form.get();
     juce::PopupMenu menu;menu.setLookAndFeel(&owner.theme);
     if(expected){menu.addItem(3,"Duplicate section (Ctrl+D)",!owner.app.recording());menu.addItem(2,"Remove section (Backspace)",!owner.app.recording());menu.addSeparator();}
     menu.addCustomItem(1,std::move(form),nullptr,"Section name, bounds and colors");
@@ -164,12 +174,15 @@ void SectionTrack::mouseDown(const juce::MouseEvent& e){
     if(owner.knifeMode&&item){selectOne(item->id);owner.run([&]{splitSelected(arrangement.chords->tickAt(e.position.x));});return;}
     if(!item){if(!e.mods.isShiftDown()){chosen.clear();selected.reset();}selectionBase=chosen;selectionOrigin=e.position;selecting=true;repaint();return;}
     if(e.mods.isShiftDown()){if(chosen.contains(item->id.value))chosen.erase(item->id.value);else chosen.insert(item->id.value);selected=chosen.empty()?std::nullopt:std::optional<mrs::Id>{mrs::Id{*chosen.begin()}};repaint();owner.refresh();return;}
+    if(!owner.standaloneLive&&e.mods.isCtrlDown()&&!e.mods.isAltDown()){
+        selectOne(item->id);owner.run([&]{owner.app.musical().seek_section(item->id);});repaint();return;
+    }
     if(!chosen.contains(item->id.value))selectOne(item->id);else selected=item->id;
     copyDrag=e.mods.isAltDown();edge=copyDrag||chosen.size()>1?0:edgeAt(*item,e.position.x);
     const auto state=owner.displayState();const bool editable=!owner.app.recording()&&!state.count_remaining&&state.playback!=mrs::PlaybackState::playing&&!state.loop;
     if(editable){original=item;preview=item;originals=selectedSections();previews=originals;store=owner.app.services().projects;time=owner.project()->time;zoom=arrangement.pixelsPerSecond;scroll=arrangement.horizontal;dragX=e.position.x;anchor=arrangement.chords->tickAt(dragX,false);}
     else if(edge||copyDrag){owner.message="Pause/stop and turn off loop before editing sections";owner.repaint();return;}
-    if(!edge&&!copyDrag)owner.run([&]{owner.app.musical().seek_section(item->id);});repaint();
+    if(owner.standaloneLive&&!edge&&!copyDrag)owner.run([&]{owner.app.musical().seek_section(item->id);});repaint();
 }
 void SectionTrack::mouseDrag(const juce::MouseEvent& e){
     if(selecting){selectionBox=juce::Rectangle<float>(selectionOrigin,e.position).getIntersection(juce::Rectangle<float>(static_cast<float>(Arrangement::left),0.f,static_cast<float>(std::max(0,getWidth()-Arrangement::left)),static_cast<float>(getHeight())));chosen=selectionBase;for(const auto& item:owner.project()->sections)if(sectionRect(item).intersects(selectionBox))chosen.insert(item.id.value);selected=chosen.empty()?std::nullopt:std::optional<mrs::Id>{mrs::Id{*chosen.begin()}};repaint();return;}
@@ -190,7 +203,7 @@ void SectionTrack::mouseUp(const juce::MouseEvent& e){
     if(!moved||values==expected)return;if(!valid){owner.message="Sections overlap; choose a free position";owner.repaint();return;}
     owner.run([&]{if(capturedStore!=owner.app.services().projects)throw std::runtime_error("Project changed; retry section gesture");if(capturedEdge)owner.app.update_section(expected.front(),values.front());else{const auto ids=owner.app.transform_sections(expected,values.front().start-expected.front().start,copying);chosen.clear();for(const auto& id:ids)chosen.insert(id.value);selected=ids.front();}});
 }
-void SectionTrack::mouseMove(const juce::MouseEvent& e){if(owner.knifeMode){setMouseCursor(juce::MouseCursor::CrosshairCursor);return;}const auto s=sectionAt(e.position);setMouseCursor(s&&edgeAt(*s,e.position.x)?juce::MouseCursor::LeftRightResizeCursor:juce::MouseCursor::NormalCursor);if(s){const auto p=owner.project();const mrs::Timeline t(p->time,p->sample_rate);setDescription(label(s->name)+": "+position(t,s->start)+" – "+position(t,s->end));}}
+void SectionTrack::mouseMove(const juce::MouseEvent& e){if(owner.knifeMode){setMouseCursor(juce::MouseCursor::CrosshairCursor);return;}const auto s=sectionAt(e.position);setMouseCursor(s&&edgeAt(*s,e.position.x)?juce::MouseCursor::LeftRightResizeCursor:juce::MouseCursor::NormalCursor);if(s){const auto p=owner.project();const mrs::Timeline t(p->time,p->sample_rate);setDescription(label(s->name)+": "+position(t,s->start)+" – "+position(t,s->end)+(owner.standaloneLive?"":" · Ctrl+click to seek"));}}
 void SectionTrack::mouseDoubleClick(const juce::MouseEvent& e){if(owner.knifeMode)return;if(e.mods.isLeftButtonDown()&&e.x>=Arrangement::left)owner.run([&]{const auto s=sectionAt(e.position);if(s)rename(*s);else edit({},arrangement.chords->tickAt(e.position.x));});}
 bool SectionTrack::keyPressed(const juce::KeyPress& k){if(k.getKeyCode()==juce::KeyPress::escapeKey){cancel();return true;}if(original)return true;if(!k.getModifiers().isAnyModifierKeyDown()&&(k.getKeyCode()==juce::KeyPress::deleteKey||k.getKeyCode()==juce::KeyPress::backspaceKey)){owner.run([&]{removeSelected();});return true;}if(k.getKeyCode()==juce::KeyPress::returnKey&&selected){for(const auto& s:owner.project()->sections)if(s.id==*selected){owner.run([&]{edit(s);});break;}return true;}return owner.workspaceShortcut(k);}
 }
