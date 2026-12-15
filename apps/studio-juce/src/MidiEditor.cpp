@@ -5,6 +5,7 @@
 #include "ControllerEditor.h"
 #include "WaveformView.h"
 #include "ChordTrack.h"
+#include "SectionTrack.h"
 #include "MarkerTrack.h"
 #include <sstream>
 #include <algorithm>
@@ -56,8 +57,8 @@ public:
             for(auto* b:{&showSections,&showChords,&pianoVelocity}){sideBody.addAndMakeVisible(*b);b->getProperties().set("channelFont",true);b->setWantsKeyboardFocus(false);}
             showSections.setComponentID("midi-show-sections");showSections.setTitle("Show Sections");showSections.setTooltip("Show or hide Sections");
             showChords.setComponentID("midi-show-chord-track");showChords.setTitle("Show Chord Track");showChords.setTooltip("Show or hide Chord Track");
-            pianoVelocity.setComponentID("midi-show-velocity");pianoVelocity.setTitle("Show Velocity");pianoVelocity.setTooltip("Show or hide the Piano Roll velocity lane");
-            pianoVelocity.onClick=[this]{roll.cancel();controllerLane.cancelGesture();velocity.cancel();pianoVelocityOpen=!pianoVelocityOpen;updateVelocityVisibility();resized();};
+            pianoVelocity.setComponentID("midi-show-velocity");pianoVelocity.setTitle("Show Velocity");pianoVelocity.setTooltip("Show or hide the MIDI velocity lane");
+            pianoVelocity.onClick=[this]{roll.cancel();controllerLane.cancelGesture();velocity.cancel();owner.view.midiVelocityOpen=!owner.view.midiVelocityOpen;updateVelocityVisibility();resized();owner.syncMidiEditorTools();owner.saveSettings();};
             showSections.onClick=[this]{owner.view.midiShowSections=!owner.view.midiShowSections;updateMusicalLanes();owner.syncMidiEditorTools();owner.saveSettings();};
             showChords.onClick=[this]{owner.view.midiShowChords=!owner.view.midiShowChords;updateMusicalLanes();owner.syncMidiEditorTools();owner.saveSettings();};
         }
@@ -132,7 +133,7 @@ public:
     }
     void activate(mrs::Id next){velocity.cancel();id=next;roll.activate(next);controllerLane.activate(next);showDetails=false;controllerLane.setVisible(owner.view.controllersOpen);restoreDrumMode();syncToolbarPreferences();reload();resized();}
     void focusClip(){
-        if(!roll.contextualSelection())return;
+        if(roll.drums||!roll.contextualSelection())return;
         int y=viewport.getViewPositionY();
         std::vector<int> pitches;
         for(const auto& n:roll.notes)if(roll.noteDisplayed(n))pitches.push_back(n.pitch);
@@ -166,9 +167,9 @@ public:
         selector.setVisible(showDetails);for(auto& l:labels)l.setVisible(showDetails);
         for(auto& f:fields)f.setVisible(showDetails);
         for(auto* b:{&add,&apply,&remove})b->setVisible(showDetails);hint.setVisible(showDetails);
-        const int musicalTools=owner.standaloneLive?0:(roll.drums?28:56);
+        const int musicalTools=owner.standaloneLive?0:56;
         if(musicalTools){showSections.setBounds(6,174+drumTools,half,24);showChords.setBounds(10+half,174+drumTools,half,24);}
-        if(!owner.standaloneLive&&!roll.drums)pianoVelocity.setBounds(6,202+drumTools,w,24);
+        if(!owner.standaloneLive)pianoVelocity.setBounds(6,202+drumTools,w,24);
         int y=178+drumTools+musicalTools;selector.setBounds(6,y,w,24);y+=28;
         for(std::size_t i=0;i<fields.size();++i){labels[i].setBounds(6,y,76,24);fields[i].setBounds(82,y,w-76,24);y+=28;}
         add.setBounds(6,y,w,24);apply.setBounds(6,y+28,half,24);remove.setBounds(10+half,y+28,half,24);
@@ -329,6 +330,10 @@ private:
     void syncToolbarPreferences(){
         follow.setToggleState(owner.view.midiFollowPlayhead,juce::dontSendNotification);
         updateMusicalLanes();
+        const bool velocityChanged=velocity.isVisible()!=(!owner.standaloneLive&&owner.view.midiVelocityOpen);
+        if(velocityChanged)velocity.cancel();
+        updateVelocityVisibility();
+        if(velocityChanged)resized();
         syncNoteColors();
         const auto spec=noteGridFromView();const bool enabled=gridSnapEnabled();
         if(roll.gridSpec!=spec||roll.snapGrid!=enabled){
@@ -398,12 +403,13 @@ private:
         juce::Point<float> marqueeOrigin;
         juce::Rectangle<float> marquee;
         std::set<std::string> selectionBefore,selectionBase;
-        explicit VelocityPane(MidiClipPanel& p):panel(p){setTitle("Drum velocity");setComponentID("drum-velocity");}
+        explicit VelocityPane(MidiClipPanel& p):panel(p){setTitle("Velocity");setComponentID("midi-velocity");}
         float xForNote(const mrs::MidiNote& n) const {return xForNote(n,panel.roll.clip);}
         float xForNote(const mrs::MidiNote& n,const mrs::MidiClip& midi) const {
             const auto& pianoRoll=panel.roll;
-            const auto rect=pianoRoll.drums?pianoRoll.displayedNoteRect(n):pianoRoll.eventRect(n,midi);
-            const float x=pianoRoll.drums?rect.getCentreX():std::max(rect.getX(),pianoRoll.railWidth()+static_cast<float>(static_cast<double>(midi.start)/mrs::ppq)*pianoRoll.beatWidth);
+            const auto rect=pianoRoll.eventRect(n,midi);
+            const float onset=pianoRoll.railWidth()+static_cast<float>(static_cast<double>(midi.start+n.start-midi.source_offset)/mrs::ppq)*pianoRoll.beatWidth;
+            const float x=pianoRoll.drums?onset:std::max(rect.getX(),pianoRoll.railWidth()+static_cast<float>(static_cast<double>(midi.start)/mrs::ppq)*pianoRoll.beatWidth);
             return x-panel.viewport.getViewPositionX();
         }
         float yForValue(int value)const{return static_cast<float>(getHeight()-4)-value/127.f*std::max(1,getHeight()-9);}
@@ -427,7 +433,7 @@ private:
                 const auto y=yForValue(value);
                 const bool chosen=panel.roll.selected.contains(n.id.value);
                 g.setColour(panel.roll.displayedNoteColour(n,source,source.id==panel.id||chosen,value));
-                g.drawLine(x,y,x,static_cast<float>(getHeight()-3),panel.roll.drums?1.f:3.f);g.fillEllipse(x-2.5f,y-2.5f,5.f,5.f);
+                g.drawLine(x,y,x,static_cast<float>(getHeight()-3),3.f);g.fillEllipse(x-2.5f,y-2.5f,5.f,5.f);
                 if(chosen){g.setColour(juce::Colour(accent));g.drawEllipse(x-3.5f,y-3.5f,7.f,7.f,1.f);}
             });
             if(selecting){juce::Graphics::ScopedSaveState saved(g);g.reduceClipRegion(panel.roll.railWidth(),0,std::max(0,panel.viewport.getViewWidth()-panel.roll.railWidth()),getHeight());g.setColour(juce::Colours::skyblue.withAlpha(.15f));g.fillRect(marquee);g.setColour(juce::Colours::skyblue);g.drawRect(marquee,1);}
@@ -562,14 +568,11 @@ private:
     void updateQuickCC(){for(std::size_t i=0;i<quickCC.size();++i)quickCC[i].setToggleState(controllerLane.displayedCC()==ccNumbers[i],juce::dontSendNotification);}
     static constexpr int rollTop=36,dividerHeight=22,maxRowHeight=48,quantizePanelHeight=80,musicalLaneHeight=22;
     juce::TextButton showSections{"Sections"},showChords{"Chords"},pianoVelocity{"Velocity"};
-    bool pianoVelocityOpen{};
     void updateVelocityVisibility(){
-        pianoVelocity.setVisible(!owner.standaloneLive&&!roll.drums);
-        pianoVelocity.setToggleState(pianoVelocityOpen,juce::dontSendNotification);
-        velocity.setTitle(roll.drums?"Drum velocity":"Piano velocity");
-        velocity.setComponentID(roll.drums?"drum-velocity":"piano-velocity");
+        pianoVelocity.setVisible(!owner.standaloneLive);
+        pianoVelocity.setToggleState(owner.view.midiVelocityOpen,juce::dontSendNotification);
         velocity.setWantsKeyboardFocus(roll.contextualSelection());
-        velocity.setVisible(!owner.standaloneLive&&(roll.drums||pianoVelocityOpen));
+        velocity.setVisible(!owner.standaloneLive&&owner.view.midiVelocityOpen);
     }
     bool sectionsVisible() const{return !owner.standaloneLive&&owner.view.midiShowSections;}
     bool chordsVisible() const{return !owner.standaloneLive&&owner.view.midiShowChords;}
@@ -926,7 +929,23 @@ void noteGridSmoke(){
         check(d.app.engine()->state().playback==mrs::PlaybackState::stopped&&d.app.engine()->state().sample==sampleAt(2*mrs::ppq),"Return stops at the snapped playback start");
         d.spaceKey(false);editor.playheadMode.onClick();
     }
-    editor.setDrumMode(false);d.app.disconnect();
+    editor.setDrumMode(false);
+    // Section interaction regression on the same connected clock and native lane.
+    {
+        d.app.add_section("Click fixture",5*mrs::ppq,7*mrs::ppq,0x4056D6);d.setSize(1200,700);d.setVisible(true);d.refresh();
+        auto& lane=*d.arrangement->sections;d.arrangement->pixelsPerSecond=120.;d.arrangement->horizontal=0.;
+        const auto point=lane.sectionRect(d.project()->sections.front()).getCentre();
+        const auto click=[&](int mods){return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),point,juce::ModifierKeys(mods),1,0,0,0,0,&lane,&lane,juce::Time::getCurrentTime(),point,juce::Time::getCurrentTime(),1,false);};
+        d.app.seek(sampleAt(2*mrs::ppq));render();d.app.poll();d.refresh();
+        const auto revision=d.app.services().projects->state().revision;
+        lane.mouseDown(click(juce::ModifierKeys::leftButtonModifier));lane.mouseUp(click(0));render();
+        check(lane.hasSelection()&&d.app.engine()->state().sample==sampleAt(2*mrs::ppq),"Plain section click selects without seeking");
+        lane.mouseDown(click(juce::ModifierKeys::leftButtonModifier|juce::ModifierKeys::ctrlModifier));lane.mouseUp(click(0));render();
+        check(d.app.engine()->state().sample==sampleAt(5*mrs::ppq)&&d.app.services().projects->state().revision==revision,"Ctrl+section click seeks to start without edit");
+        d.app.remove_section(d.project()->sections.front());d.refresh();
+    }
+    d.app.disconnect();
+    sectionTemplateSmoke(d);
     // #469: UI-only lane preferences and global tick alignment, in both modes.
     d.app.set_meters(d.project()->time,{{1,4,4},{2,3,4}});
     d.app.add_section("Verse",2*mrs::ppq,6*mrs::ppq,0x526d80);
@@ -1001,8 +1020,10 @@ void noteGridSmoke(){
         check(d.app.undo(),"Undo velocity");roll.sync();check(roll.notes==original,"Undo restores all note fields");
         check(d.app.redo(),"Redo velocity");roll.sync();check(roll.notes==edited,"Redo restores velocities");
         check(d.app.undo(),"Restore fixture velocities");roll.sync();
-        editor.setDrumMode(true,false);check(editor.velocity.isVisible()&&!editor.pianoVelocity.isVisible(),"Drum Grid keeps its existing velocity pane");
-        editor.setDrumMode(false,false);check(editor.velocity.isVisible()&&editor.pianoVelocity.isVisible(),"Return to Piano preserves pane toggle");
+        editor.setDrumMode(true,false);check(editor.velocity.isVisible()&&editor.pianoVelocity.isVisible()&&editor.pianoVelocity.getToggleState(),"Drum Grid uses the shared open velocity pane and button");
+        editor.pianoVelocity.onClick();check(!editor.velocity.isVisible(),"Drum Grid collapses the shared pane");
+        editor.setDrumMode(false,false);check(!editor.velocity.isVisible()&&editor.pianoVelocity.isVisible(),"Piano inherits the closed state");
+        editor.pianoVelocity.onClick();check(editor.velocity.isVisible(),"Piano can reopen the shared pane");
         editor.pianoVelocity.onClick();check(!editor.velocity.isVisible()&&vp.getHeight()==height,"Piano velocity collapse restores height");
         const auto p=d.project();const auto source=std::find_if(p->clips.begin(),p->clips.end(),[&](const auto& value){return value.id==clip;});
         check(source!=p->clips.end(),"Velocity colour fixture");
@@ -1128,6 +1149,8 @@ void drumGridSmoke(){
         check(rows.rows[static_cast<std::size_t>(rows.index(53,0))].depth==2,"Cymbals keep nested instruments");
         binding.collapsed={{"hi-hat"}};rows.rebuild(&binding,{});
         check(rows.index(42,0)<0&&rows.index(53,0)>=0,"compact group folds independently");
+        const auto& compact=rows.rows[static_cast<std::size_t>(rows.summaryIndex(42,0))];
+        check(compact.instrumentHeader&&compact.articulations.size()==1&&compact.articulations.front().pitch==42,"compact leaf exposes its articulations");
     }
     map.categories.front().instruments.front().articulations.front().alternate_notes = {50};
     map.categories.front().color = 0xf07468;
@@ -1135,6 +1158,9 @@ void drumGridSmoke(){
     const mrs::MidiNote a{{"a"},0,240,50,100,0},b{{"b"},480,240,43,86,0},c{{"c"},960,240,53,110,0},u{{"u"},1440,240,99,86,0};
     d.app.set_midi_notes(id,{a,b,c,u});d.app.set_track_drum_map(track,mrs::DrumMapBinding{map,{}});
     MidiClipPanel editor(d,id);editor.setSize(1100,650);editor.setDrumMode(true);
+    check(editor.pianoVelocity.isVisible(),"Drum Grid exposes the common Velocity button");
+    if(!editor.velocity.isVisible())editor.pianoVelocity.onClick();
+    check(editor.velocity.isVisible()&&ViewSettings::decode(d.view.encode()).midiVelocityOpen,"Drum Velocity shares persisted visibility");
     auto& roll=editor.roll;const auto original=d.project()->clips.front().midi->notes;
     check(!roll.noteRect(a).isEmpty()&&!roll.noteRect(u).isEmpty(),"mapped and unmapped notes visible");
     check(roll.drumLayout().index(48,0)==roll.drumLayout().index(50,0),"default and alternate share one row");
@@ -1147,6 +1173,11 @@ void drumGridSmoke(){
     const int velocityRange=alphaRange(1),clipRange=alphaRange(2),instrumentRange=alphaRange(3);
     check(std::abs(clipRange-velocityRange*1.1f)<=1.f&&clipRange==instrumentRange,"ten percent wider velocity alpha range for fixed RGB modes");
     check(roll.noteColour(b,d.project()->clips.front()).getARGB()==0xff53bce4u && editor.currentTrack(*d.project())->midi_drum_mode,"instrument overrides category and drum mode persists on track");
+    editor.noteColors.setSelectedId(1,juce::sendNotificationSync);
+    check(roll.noteColour(a,d.project()->clips.front(),1).getARGB()==0xffb76cf0u&&roll.noteColour(a,d.project()->clips.front(),127).getARGB()==0xffef4545u,"Drum velocity uses Piano violet/red endpoints");
+    // Restore the Instrument color fixture for the existing track-switch regression.
+    editor.noteColors.setSelectedId(3,juce::sendNotificationSync);
+    check(editor.currentTrack(*d.project())->midi_note_color_mode==mrs::MidiNoteColorMode::instrument,"Velocity palette check restores Instrument color");
     roll.selectVisible();check(roll.selected.size()==4,"select all visible");
     roll.toggleDrumGroup({"rack"});check(roll.noteRect(a).isEmpty()&&!roll.noteRect(b).isEmpty()&&!roll.noteRect(c).isEmpty(),"independent instrument fold");
     check(roll.selected.contains("a")&&d.project()->clips.front().midi->notes==original,"fold keeps displayed selection and events");
@@ -1166,10 +1197,41 @@ void drumGridSmoke(){
     const auto editedFold=d.project()->clips.front().midi->notes;
     check(editedFold[0].velocity>a.velocity&&editedFold[1].velocity>b.velocity&&editedFold[2]==c,"mixed folded and open selection edits velocity only");
     check(d.app.undo(),"undo folded velocity group");roll.sync();check(roll.notes==original,"undo restores folded group velocities");
-    roll.selectVisible();
-    roll.erase();check(d.project()->clips.front().midi->notes==std::vector<mrs::MidiNote>{a},"delete does not touch hidden notes");
-    check(d.app.undo(),"undo visible delete");roll.sync();check(roll.notes==original&&roll.noteRect(a).isEmpty(),"undo retains fold");
-    roll.toggleDrumGroup({"toms"});roll.toggleDrumGroup({"toms"});check(roll.noteRect(a).isEmpty()&&!roll.noteRect(b).isEmpty(),"parent retains nested fold state");
+    // Folded instrument notes are editable in time, not by vertical dragging.
+    {
+        roll.selected.clear();
+        const auto from=roll.displayedNoteRect(a).getCentre(),to=from.translated(roll.beatWidth,2*roll.rowHeight);
+        const auto event=[&](juce::Point<float> pt,int mods){return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),pt,juce::ModifierKeys(mods),1,0,0,0,0,&roll,&roll,juce::Time::getCurrentTime(),from,juce::Time::getCurrentTime(),1,true);};
+        const auto before=*d.project();
+        roll.mouseDown(event(from,juce::ModifierKeys::leftButtonModifier));roll.mouseDrag(event(to,juce::ModifierKeys::leftButtonModifier));
+        check(*d.project()==before,"folded drag is a preview");roll.mouseUp(event(to,0));
+        const auto moved=d.project()->clips.front().midi->notes;const auto at=std::find_if(moved.begin(),moved.end(),[&](const auto& n){return n.id==a.id;});
+        auto expected=a;expected.start+=mrs::ppq;
+        check(at!=moved.end()&&*at==expected,"folded drag moves time only, retains alternate and channel");
+        check(d.app.undo()&&*d.project()==before,"folded drag Undo exact");roll.sync();
+        const auto& header=roll.drumLayout().rows[static_cast<std::size_t>(roll.drumLayout().summaryIndex(a.pitch,a.channel))];
+        check(header.instrumentHeader&&header.articulations.size()==2&&header.articulations[0].name=="Center"&&header.articulations[1].name=="Rimshot","folded instrument offers only own articulations");
+        const auto rim=header.articulations[1];
+        check(rim.pitch==82&&rim.channelFor(0)==1,"articulation choice resolves explicit MIDI channel");
+        const auto source=d.project()->clips.front();
+        check(roll.applyFoldedArticulation(source,a.id,a.start,rim),"folded articulation move");
+        auto changed=a;changed.pitch=82;changed.channel=1;
+        check(d.project()->clips.front().midi->notes.front()==changed,"articulation move changes only pitch/channel");
+        check(d.app.undo()&&*d.project()==before,"articulation move Undo exact");roll.sync();
+        check(roll.applyFoldedArticulation(d.project()->clips.front(),{},4*mrs::ppq,rim),"insert on folded instrument");
+        const auto inserted=d.project()->clips.front().midi->notes.back();
+        check(inserted.start==4*mrs::ppq&&inserted.pitch==82&&inserted.channel==1&&inserted.velocity==100,"folded insert uses chosen address");
+        check(d.app.undo()&&*d.project()==before,"folded insert Undo exact");roll.sync();
+    }
+    roll.selected={a.id.value};roll.erase();check(d.project()->clips.front().midi->notes==std::vector<mrs::MidiNote>{b,c,u},"delete selected folded instrument note");
+    check(d.app.undo(),"undo folded delete");roll.sync();check(roll.notes==original&&roll.noteRect(a).isEmpty(),"undo retains fold");
+    roll.toggleDrumGroup({"toms"});
+    {
+        const auto& group=roll.drumLayout().rows[static_cast<std::size_t>(roll.drumLayout().summaryIndex(a.pitch,a.channel))];
+        check(!group.instrumentHeader&&group.articulations.empty(),"Toms group has no direct articulation menu");
+        roll.selected={a.id.value,b.id.value};const auto before=*d.project();roll.erase();check(*d.project()==before,"aggregate group notes stay protected");
+    }
+    roll.toggleDrumGroup({"toms"});check(roll.noteRect(a).isEmpty()&&!roll.noteRect(b).isEmpty(),"parent retains nested fold state");
     editor.foldAll(true);check(roll.noteRect(c).isEmpty()&&!roll.noteRect(u).isEmpty(),"collapse all retains unmapped access");
     editor.foldAll(false);check(!roll.noteRect(a).isEmpty()&&!roll.noteRect(c).isEmpty(),"expand all returns mapped notes");
     for(const auto& note:original){
@@ -1180,6 +1242,7 @@ void drumGridSmoke(){
     const juce::Point<float> velocityHandle{roll.noteRect(b).getCentreX()-editor.viewport.getViewPositionX(),static_cast<float>(editor.velocity.getHeight()-4)-b.velocity/127.f*std::max(1,editor.velocity.getHeight()-9)};
     editor.velocity.begin(velocityHandle);
     check(editor.velocity.grabbed && editor.velocity.preview==b.velocity && d.project()->clips.front().midi->notes==original,"grabbing does not jump or edit MIDI");
+    check(roll.selected==std::set<std::string>{b.id.value},"Drum velocity handle selects the matching note immediately");
     editor.velocity.drag(-8.f);
     check(editor.velocity.preview>b.velocity && d.project()->clips.front().midi->notes==original,"velocity drag remains a local preview");
     editor.velocity.commit();
@@ -1189,6 +1252,39 @@ void drumGridSmoke(){
     const auto grouped=d.project()->clips.front().midi->notes;
     check(grouped[1].velocity>b.velocity && grouped[1].velocity==grouped[3].velocity && grouped[0]==a && grouped[2]==c,"Shift drag applies only to original velocity peers");
     check(d.app.undo(),"undo grouped velocity in one step");roll.sync();check(roll.notes==original,"group undo restores all events");
+    // Match Piano Roll marquee and atomic Velocity edits across neighbouring clips.
+    {
+        const auto neighbourId=d.app.create_midi_clip(track,16*mrs::ppq,4*mrs::ppq);
+        auto neighbour=b;neighbour.id=mrs::new_id();neighbour.start=mrs::ppq;d.app.set_midi_notes(neighbourId,{neighbour});
+        roll.beatWidth=24.f;roll.sync();editor.viewport.setViewPosition(0,0);
+        const auto adjacent=std::find_if(roll.contextClips.begin(),roll.contextClips.end(),[&](const auto& value){return value.id==neighbourId;});
+        check(adjacent!=roll.contextClips.end(),"Drum neighbour clip fixture");
+        const auto ax=editor.velocity.xForNote(b),nx=editor.velocity.xForNote(neighbour,*adjacent->midi),ay=editor.velocity.yForValue(b.velocity);
+        const auto snapshot=*d.project();const auto revision=d.app.services().projects->state().revision;
+        const auto noteFrom=roll.eventRect(neighbour,*adjacent->midi).getCentre().translated(12.f,-5.f);
+        const auto noteTo=roll.noteRect(b).getCentre().translated(-12.f,5.f);
+        const auto noteMouse=[&](juce::Point<float> point,int mods){return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),point,juce::ModifierKeys(mods),1,0,0,0,0,&roll,&roll,juce::Time::getCurrentTime(),noteFrom,juce::Time::getCurrentTime(),1,true);};
+        roll.mouseDown(noteMouse(noteFrom,juce::ModifierKeys::leftButtonModifier));roll.mouseDrag(noteMouse(noteTo,juce::ModifierKeys::leftButtonModifier));roll.mouseUp(noteMouse(noteTo,0));
+        check(roll.selected.contains(b.id.value)&&roll.selected.contains(neighbour.id.value)&&editor.id==id&&*d.project()==snapshot,"Drum note marquee spans clips without changing active clip or project");
+        const juce::Point<float> from{nx+10,ay-10},to{ax-8,ay+3};
+        editor.velocity.begin(from);check(editor.velocity.selecting,"Drum velocity supports marquee");
+        editor.velocity.selectTo(to);editor.velocity.commit();
+        check(roll.selected.contains(b.id.value)&&roll.selected.contains(neighbour.id.value)&&*d.project()==snapshot,"Drum velocity selects active and neighbouring notes");
+        const auto selection=roll.selected;
+        editor.velocity.begin({nx,ay});check(editor.velocity.grabbed&&editor.velocity.originalVelocity.size()==selection.size(),"Cross-clip drum velocity group is shared");
+        editor.velocity.drag(-4.f);check(*d.project()==snapshot,"Cross-clip drum velocity preview is non-destructive");editor.velocity.commit();
+        auto normalized=*d.project();
+        for(auto& source:normalized.clips)if(source.midi)for(auto& n:source.midi->notes)if(selection.contains(n.id.value)){
+            const auto originalClip=std::find_if(snapshot.clips.begin(),snapshot.clips.end(),[&](const auto& old){return old.id==source.id;});
+            check(originalClip!=snapshot.clips.end(),"Velocity preserves clip identity");
+            const auto old=std::find_if(originalClip->midi->notes.begin(),originalClip->midi->notes.end(),[&](const auto& note){return note.id==n.id;});
+            check(old!=originalClip->midi->notes.end()&&n.velocity>old->velocity,"Selected drum velocity increases");n.velocity=old->velocity;
+        }
+        check(normalized==snapshot&&d.app.services().projects->state().revision==revision+1,"One atomic drum velocity command");
+        check(d.app.undo()&&*d.project()==snapshot,"One Undo restores drum clips");
+        check(d.app.redo(),"Redo cross-clip drum velocity");check(d.app.undo(),"Restore cross-clip fixture");
+        d.app.remove_clips({neighbourId});roll.beatWidth=96.f;roll.sync();editor.viewport.setViewPosition(0,0);
+    }
     d.view.midiFollowPlayhead=true;
     { const auto savedView=ViewSettings::decode(d.view.encode()); MidiClipPanel reopened(d,id);
       check(savedView.midiFollowPlayhead && reopened.roll.drums && reopened.follow.getToggleState(),"editor restores drum mode and follow toggle"); }

@@ -544,6 +544,61 @@ void meter84Smoke(){
     d.message.clear();d.refresh();referencePreview(d,"meter84");
 }
 
+namespace {
+void pumpSectionMenu(){
+    for(int n=0;n<15;++n){MSG msg{};int limit=0;while(limit++<200&&PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){TranslateMessage(&msg);DispatchMessageW(&msg);}juce::Thread::sleep(1);}
+}
+juce::TextButton* sectionButton(juce::Component& form,const juce::String& name){
+    for(auto* child:form.getChildren()){
+        if(auto* button=dynamic_cast<juce::TextButton*>(child);button&&button->getName()==name)return button;
+        if(auto* nested=sectionButton(*child,name))return nested;
+    }
+    return nullptr;
+}
+}
+void sectionTemplateSmoke(Desktop& d){
+    const auto check=[](bool ok,const char* text){if(!ok)throw std::runtime_error(text);};
+    auto& lane=*d.arrangement->sections;
+    const auto savedTemplates=d.view.sectionTemplates;
+    const auto before=*d.project();
+    d.view.sectionTemplates={{"Intro",0x123456u},{"Verse",0xABCDEFu}};
+    const std::array<std::pair<juce::String,std::uint32_t>,9> templates{{{"Intro",0x123456u},{"Verse",0x00AAFFu},{"Pre-Chorus",0xE7BB00u},{"Chorus",0xAA33FFu},{"Bridge",0x33FF33u},{"Brake",0xFF6A00u},{"Solo",0xFF3399u},{"Outro",0x0033CCu},{"Verse (custom)",0xABCDEFu}}};
+    const auto open=[&](std::optional<mrs::ArrangerSection> existing,mrs::Tick start){
+        lane.edit(existing,start);auto* form=lane.popupEditor();check(form!=nullptr,"Section popup exists");return form;
+    };
+    const auto click=[&](juce::Component& form,const juce::String& name){
+        auto* button=sectionButton(form,name);check(button!=nullptr,"Section template/palette button exists");button->onClick();pumpSectionMenu();
+    };
+    for(std::size_t i=0;i<templates.size();++i){
+        const auto& [name,rgb]=templates[i];
+        auto* form=open({},8*mrs::ppq);
+        if(i<8){
+            auto* swatch=sectionButton(*form,name);
+            check(swatch&&swatch->findColour(juce::TextButton::buttonColourId).getARGB()==(0xff000000u|rgb),"Section palette matches template colour");
+        }
+        click(*form,"Template: "+name);
+        const auto after=d.project();
+        check(after->sections.size()==before.sections.size()+1,"One template click inserts a section");
+        const auto& item=after->sections.back();
+        check(item.name==(name=="Verse (custom)"?juce::String("Verse"):name).toStdString()&&item.color==rgb&&item.start==8*mrs::ppq&&item.end==12*mrs::ppq,"Template inserts name/color and one 4/4 measure");
+        check(d.app.undo()&&*d.project()==before,"Template insert has one exact Undo");d.refresh();
+    }
+    auto* form=open({},8*mrs::ppq);click(*form,"Verse");
+    check(d.project()->sections.back().name=="Section"&&d.project()->sections.back().color==0x00AAFFu,"Palette creates section with matching RGB and leaves name alone");
+    auto section=d.project()->sections.back();
+    form=open(section,section.start);click(*form,"Template: Chorus");
+    const auto edited=d.project()->sections.back();
+    check(edited.id==section.id&&edited.start==section.start&&edited.end==section.end&&edited.name=="Chorus"&&edited.color==0xAA33FFu,"Template edits existing section without changing ID or bounds");
+    check(d.app.undo()&&d.app.undo()&&*d.project()==before,"Palette and template edit each have one Undo");d.refresh();
+    d.app.set_meters(before.time,{{1,4,4},{4,6,8}});d.refresh();
+    form=open({},12*mrs::ppq);click(*form,"Template: Solo");
+    check(d.project()->sections.back().start==12*mrs::ppq&&d.project()->sections.back().end==15*mrs::ppq,"New section spans one 6/8 measure");
+    check(d.app.undo()&&d.app.undo()&&*d.project()==before,"Compound-meter fixture restores project");d.refresh();
+    form=open({},8*mrs::ppq);juce::PopupMenu::dismissAllActiveMenus();pumpSectionMenu();
+    check(*d.project()==before,"Dismissed template menu does not insert");
+    d.view.sectionTemplates=savedTemplates;
+}
+
 void section81Smoke(){
     const auto check=[](bool ok,const char* text){if(!ok)throw std::runtime_error(text);};
     struct Clock final:mrs::audio::IAudioDevice{std::vector<mrs::audio::DeviceInfo> enumerate()override{return {{0,"Sections fixture",{}, {"L","R"},16,8192,128,1}};}void control_panel(int)override{}void open(const mrs::audio::DeviceConfig&,std::shared_ptr<mrs::audio::AudioEngine>)override{}void start()override{}void stop()override{}void close()noexcept override{}mrs::audio::DeviceStatus status()override{return {mrs::audio::DevicePhase::running,48000};}};
@@ -553,7 +608,7 @@ void section81Smoke(){
     auto field=[&](const juce::String& name){for(auto* child:form()->getChildren())if(auto* e=dynamic_cast<juce::TextEditor*>(child))if(e->getName()==name)return e;throw std::runtime_error("section popup field missing");};
     auto button=[&](const juce::String& name){for(auto* child:form()->getChildren())if(auto* b=dynamic_cast<juce::TextButton*>(child))if(b->getButtonText()==name||b->getName()==name){b->onClick();pump();return;}throw std::runtime_error("section popup button missing");};
     lane.edit({},0);field("Name")->setText("Intro");field("End")->setText("3:1:0");button("Apply");check(d.message.isEmpty()&&d.project()->sections.size()==1&&d.project()->sections[0].end==8*mrs::ppq,"section precise create");auto first=d.project()->sections[0];
-    d.app.add_section("Припев",12*mrs::ppq,16*mrs::ppq,0xD5B63E);d.refresh();lane.edit(first);referencePreview(*form()->getParentComponent(),"sections81-editor");button("Teal");check(d.project()->sections[0].color==0x287B89u,"palette square commits RGB");first=d.project()->sections[0];const auto revision=d.app.services().projects->state().revision;
+    d.app.add_section("Припев",12*mrs::ppq,16*mrs::ppq,0xD5B63E);d.refresh();lane.edit(first);referencePreview(*form()->getParentComponent(),"sections81-editor");button("Bridge");check(d.project()->sections[0].color==0x33FF33u,"palette square commits template RGB");first=d.project()->sections[0];const auto revision=d.app.services().projects->state().revision;
     lane.edit(first);field("End")->setText("5:1:0");button("Apply");check(d.app.services().projects->state().revision==revision&&!d.message.isEmpty(),"overlap popup atomic");lane.edit(first);field("RGB")->setText("FFFFFF");juce::PopupMenu::dismissAllActiveMenus();pump();check(d.app.services().projects->state().revision==revision,"popup dismissal no history");
     auto mouse=[&](juce::Point<float> p,int mods){return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),p,juce::ModifierKeys(mods),1,0,0,0,0,&lane,&lane,juce::Time::getCurrentTime(),p,juce::Time::getCurrentTime(),1,true);};
     lane.mouseDown(mouse(lane.sectionRect(first).getCentre(),juce::ModifierKeys::rightButtonModifier));
@@ -2162,8 +2217,10 @@ void backlog150Smoke(){
     for(auto* child:form->getChildren())if(auto* button=dynamic_cast<juce::TextButton*>(child))if(button->getName()=="Save section template")button->onClick();
     check(d.view.sectionTemplates.size()==1&&d.view.sectionTemplates.front().name=="Template150"&&*d.project()==original,"saving template changes settings only");
     for(auto* child:form->getChildren())if(auto* input=dynamic_cast<juce::TextEditor*>(child))if(input->getName()=="Name")input->setText("Temporary");
-    for(auto* child:form->getChildren())if(auto* combo=dynamic_cast<juce::ComboBox*>(child))combo->setSelectedId(1,juce::sendNotificationSync);
-    bool restored=false;for(auto* child:form->getChildren())if(auto* input=dynamic_cast<juce::TextEditor*>(child))if(input->getName()=="Name")restored=input->getText()=="Template150";check(restored&&d.project()->sections.front().id==section,"template selection fills draft without changing project");referencePreview(*form->getTopLevelComponent(),"backlog150-section-template");juce::PopupMenu::dismissAllActiveMenus();
+    auto* custom=sectionButton(*form,"Template: Template150");check(custom!=nullptr,"saved custom template is immediately available");
+    referencePreview(*form->getTopLevelComponent(),"backlog150-section-template");custom->onClick();pumpSectionMenu();
+    check(d.project()->sections.front().id==section&&d.project()->sections.front().name=="Template150"&&d.project()->sections.front().color==0xF15E62u&&d.project()->sections.front().start==original.sections.front().start&&d.project()->sections.front().end==original.sections.front().end,"saved template applies directly to existing section");
+    check(d.app.undo()&&*d.project()==original,"custom template edit has one Undo");d.refresh();
     d.app.set_clip_colors({first,second},0x23C9CF);d.refresh();referencePreview(d,"backlog150-main");
 }
 void j3Smoke(Desktop& d){
