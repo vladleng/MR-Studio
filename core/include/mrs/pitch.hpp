@@ -113,6 +113,23 @@ struct NoteSelection {
     std::map<std::size_t,int> center_targets{}; // Resolved guide pitches for the captured notes.
     std::map<std::size_t,PitchCurve> drawn_curves{}; // Replacement contours for captured notes.
 };
+// Source coordinates only; never mutate the immutable analysis or DSP edits.
+std::vector<PitchSegment> effective_segments(const Analysis&,const PitchInstance&);
+// A cut splits the addressed note; absent cut merges with the next note in
+// this clip. The captured clip and source-verified analysis guard stale gestures.
+class ResegmentNote final : public ICommand {
+public:
+    ResegmentNote(Clip expected,std::shared_ptr<const Analysis> analysis,
+                  std::size_t index,std::optional<Sample> cut)
+        :expected_(std::move(expected)),analysis_(std::move(analysis)),index_(index),cut_(cut){}
+    std::string_view name() const override {return cut_?"MR Pitch split note":"MR Pitch merge notes";}
+    void apply(Project&) const override;
+private:
+    Clip expected_;
+    std::shared_ptr<const Analysis> analysis_;
+    std::size_t index_{};
+    std::optional<Sample> cut_;
+};
 struct NoteAddress {
     Id clip;
     std::size_t index{};

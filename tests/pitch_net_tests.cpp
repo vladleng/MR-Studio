@@ -1427,6 +1427,35 @@ int main(int argc, char** argv) {
             require(cycles(painted->data->samples,rate/4,rate/2)>cycles(steady->data->samples,rate/4,rate/2)+4&&
                 cycles(painted->data->samples,rate*3/2,rate*7/4)<cycles(steady->data->samples,rate*3/2,rate*7/4)-4,
                 "Drawn contour failed to raise and lower separate regions of a note");
+            // A pure source-coordinate segmentation must not alter any render
+            // parameters, even with multiple boundary-dependent corrections.
+            auto combined=drawn;
+            combined.edits.front().drift_correction=.4;
+            combined.edits.front().contour={.7,1.0,-1.0};
+            combined.edits.front().center_offset=.3;
+            const auto baseline=processor.prepare_cache(drifting,combined,known);
+            require(static_cast<bool>(baseline),"Separation baseline preparation failed");
+            mrs::Project segmentationProject;segmentationProject.id=mrs::new_id();
+            segmentationProject.sample_rate=rate;
+            mrs::Track track{mrs::new_id(),"Separation",mrs::TrackKind::audio,{}};
+            segmentationProject.tracks={track};
+            mrs::Clip clip{mrs::new_id(),track.id,"Voice",0,rate*2,0,"Audio/voice.wav"};
+            clip.pitch=combined;segmentationProject.clips={clip};
+            mrs::ProjectStore segmentation(segmentationProject);
+            auto immutable=std::make_shared<const mrs::pitch::Analysis>(known);
+            segmentation.execute(mrs::pitch::ResegmentNote{clip,immutable,0,rate});
+            const auto persisted=mrs::deserialize(mrs::serialize(*segmentation.state().project));
+            const auto& separated=*persisted.clips.front().pitch;
+            require(processor.render_cache_key(combined,1)==processor.render_cache_key(separated,1),
+                "Pure segmentation changed the render key");
+            mrs::desktop::PitchNetProcessor coldProcessor(models);
+            const auto cold=coldProcessor.prepare_cache(drifting,separated,known);
+            require(cold&&cold->data->samples==baseline->data->samples,
+                "Pure split changed cold-rendered corrected PCM");
+            segmentation.execute(mrs::pitch::ResegmentNote{segmentation.state().project->clips.front(),immutable,0,std::nullopt});
+            require(*segmentation.state().project==segmentationProject,
+                "Merge after split did not restore original segmentation");
+            std::cout<<"PitchNet synthetic segmentation PCM neutrality contract PASS\n";
             auto interrupted=known;
             for(auto& frame:interrupted.frames)
                 if(frame.source_sample>=rate-rate/20&&frame.source_sample<rate+rate/20){frame.hz=0.0f;frame.confidence=0.0f;}

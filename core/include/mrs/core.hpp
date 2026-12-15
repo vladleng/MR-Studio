@@ -22,7 +22,7 @@ inline constexpr Tick ppq = 960;
 inline constexpr std::size_t max_project_midi_notes = 32768;
 inline constexpr Tick max_tick = 1'000'000'000'000;
 inline constexpr Sample max_sample = 4'503'599'627'370'496;
-inline constexpr std::uint32_t schema_version = 51;
+inline constexpr std::uint32_t schema_version = 52;
 struct Id {
     std::string value;
     bool operator==(const Id&) const = default;
@@ -345,10 +345,18 @@ bool valid_pitch_curve(const PitchCurve&,Sample begin,Sample end) noexcept;
 double drawn_pitch_offset(const PitchCurve&,Sample begin,Sample end,Sample sample) noexcept;
 inline constexpr std::size_t max_pitch_notes_per_clip = 32768;
 inline constexpr std::size_t max_project_pitch_notes = 100000;
+// User-facing source segmentation is independent of the original analysis
+// and of the intervals used to calculate the existing correction contour.
+struct PitchSegment {
+    Sample begin{},end{};
+    double midi_pitch{};
+    bool operator==(const PitchSegment&) const = default;
+};
 struct PitchInstance {
     PitchAnalysisKey analysis;
     std::vector<PitchNoteEdit> edits;
     bool bypass{};
+    std::vector<PitchSegment> segments{}; // Empty: use the immutable analysis notes.
     bool operator==(const PitchInstance&) const = default;
 };
 struct Clip {

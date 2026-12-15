@@ -159,6 +159,52 @@ void SetInstance::apply(Project& project) const{
         throw std::invalid_argument("Render in Place or reset native Time / Pitch before enabling MR Pitch");
     at->pitch=next_;
 }
+std::vector<PitchSegment> effective_segments(const Analysis& analysis,const PitchInstance& instance){
+    if(analysis.key!=instance.analysis)
+        throw std::invalid_argument("MR Pitch segmentation analysis changed");
+    if(!instance.segments.empty())return instance.segments;
+    std::vector<PitchSegment> notes;
+    notes.reserve(analysis.notes.size());
+    for(const auto& note:analysis.notes)notes.push_back({note.begin,note.end,note.midi_pitch});
+    return notes;
+}
+void ResegmentNote::apply(Project& project) const{
+    const auto& clip=expected_;
+    if(!clip.pitch||clip.midi||clip.stretch||!analysis_)
+        throw std::invalid_argument("Invalid MR Pitch segmentation target");
+    auto next=*clip.pitch;
+    auto notes=effective_segments(*analysis_,next);
+    if(index_>=notes.size())throw std::invalid_argument("Invalid MR Pitch segment");
+    const auto visible=[&](const PitchSegment& n){
+        return n.end>clip.source_offset&&n.begin<clip.source_offset+clip.length;
+    };
+    auto& left=notes[index_];
+    if(!visible(left))throw std::invalid_argument("MR Pitch segment is outside the visible clip");
+    if(cut_){
+        if(*cut_<=left.begin||*cut_>=left.end||*cut_<=clip.source_offset||
+           *cut_>=clip.source_offset+clip.length||notes.size()>=max_pitch_notes_per_clip)
+            throw std::invalid_argument("Invalid MR Pitch split position");
+        auto right=left;right.begin=*cut_;left.end=*cut_;
+        notes.insert(notes.begin()+static_cast<std::ptrdiff_t>(index_+1),right);
+    }else{
+        if(index_+1>=notes.size()||!visible(notes[index_+1]))
+            throw std::invalid_argument("No adjacent visible MR Pitch segment");
+        const auto right=notes[index_+1];
+        // Center is a display anchor only. Neither the original note coverage
+        // nor any existing correction span is replaced by this merged interval.
+        const auto a=static_cast<double>(left.end-left.begin);
+        const auto b=static_cast<double>(right.end-right.begin);
+        if(left.midi_pitch!=right.midi_pitch)
+            left.midi_pitch=std::lerp(left.midi_pitch,right.midi_pitch,b/(a+b));
+        left.end=right.end;
+        notes.erase(notes.begin()+static_cast<std::ptrdiff_t>(index_+1));
+    }
+    // Canonicalize an exact return to the original analysis (no extra wire state).
+    auto original=next;original.segments.clear();
+    next.segments=notes==effective_segments(*analysis_,original)?
+        std::vector<PitchSegment>{}:std::move(notes);
+    SetInstance{clip,std::move(next)}.apply(project);
+}
 double chromatic_center_offset(double original_pitch,double manual_shift,double strength) noexcept {
     // Both the preview and the command derive the target from the manual center.
     const auto center=original_pitch+manual_shift;
@@ -216,6 +262,11 @@ void EditSelectedNotes::apply(Project& project) const{
            !group.analysis||group.analysis->key!=clip.pitch->analysis||group.notes.empty())
             throw std::invalid_argument("Invalid MR Pitch group target");
         auto next=*clip.pitch;
+        // The legacy edit path addresses original analysis notes. Until the
+        // segment-aware correction adapter is connected, fail closed rather
+        // than silently changing the wrong interval of a segmented clip.
+        if(!next.segments.empty())
+            throw std::invalid_argument("MR Pitch segmented correction requires segment-aware editing");
         std::map<Sample,PitchNoteEdit> edits;
         for(const auto& edit:next.edits)edits.emplace(edit.begin,edit);
         std::set<std::size_t> selected;
