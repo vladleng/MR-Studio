@@ -324,6 +324,15 @@ PitchGrid make_pitch_grid(const audio::AudioData& source, const pitch::Analysis&
     std::vector<float> shifts(static_cast<std::size_t>(frame_count), 0.0f);
     std::vector<float> contour_shifts;
     std::vector<double> drift_weights;
+    struct LocalComponents {
+        double delta{},center{},drift{},modulation{},mod_response{},left{},right{},draw{};
+    };
+    std::vector<LocalComponents> local;
+    std::vector<float> center_shifts;
+    if(!instance.segment_overrides.empty()){
+        local.resize(static_cast<std::size_t>(frame_count));
+        center_shifts.resize(local.size());
+    }
     const auto visit = [&](Sample begin, Sample end, auto&& fn) {
         const auto first = std::max<Sample>(0, begin / hop);
         const auto last = std::min<Sample>(frame_count, (end + hop - 1) / hop);
@@ -361,6 +370,7 @@ PitchGrid make_pitch_grid(const audio::AudioData& source, const pitch::Analysis&
             end=i+1;
             covered[i] = std::uint8_t{1};
             shifts[i] = static_cast<float>(edit.pitch_shift());
+            if(!local.empty())center_shifts[i]=static_cast<float>(edit.center_offset);
             has_voiced = has_voiced || grid.voiced[i] != 0;
             if(!edit.drawn_curve.empty()&&!grid.voiced[i])grid.drawn_dry[i]=1;
         });
@@ -415,6 +425,18 @@ PitchGrid make_pitch_grid(const audio::AudioData& source, const pitch::Analysis&
             };
             const auto blend=(voicedLeft?ease(i-first):1.0)*(voicedRight?ease(end-1-i):1.0);
             contour_shifts[i]=static_cast<float>(drift+contour*blend);
+            if(!local.empty()){
+                auto& parts=local[i];
+                parts.drift=drift;
+                parts.mod_response=(edit.contour.modulation-1.0)*blend;
+                parts.modulation=parts.mod_response*(residual[i-first]+drift);
+                if(end-first>=2){
+                    const auto position=static_cast<double>(i-first)/static_cast<double>(end-first-1);
+                    parts.left=edit.contour.left_slope*(1.0-position)*blend;
+                    parts.right=edit.contour.right_slope*position*blend;
+                }
+                parts.draw=drawn_pitch_offset(edit.drawn_curve,edit.begin,edit.end,sample)*blend;
+            }
         }
     }
     std::vector<BasePitchCurve::NoteSegment> segments;
@@ -431,6 +453,112 @@ PitchGrid make_pitch_grid(const audio::AudioData& source, const pitch::Analysis&
         throw std::runtime_error("PitchNet base pitch curve generation failed");
     for (std::size_t i = 0; i < grid.ratios.size(); ++i)
         if (covered[i]) grid.ratios[i] = std::pow(2.0f,(curve[i]+(contour_shifts.empty()?0.0f:contour_shifts[i]))/12.0f);
+    if(!local.empty()){
+        // Center is a separate linear base component. Keep the actual legacy
+        // ratio above, and change only the requested component by its delta.
+        std::vector<BasePitchCurve::NoteSegment> center_segments;
+        for(int i=0;i<frame_count;){
+            const auto index=static_cast<std::size_t>(i);
+            if(!covered[index]){++i;continue;}
+            const int first=i++;
+            while(i<frame_count&&covered[static_cast<std::size_t>(i)]&&
+                center_shifts[static_cast<std::size_t>(i)]==center_shifts[index])++i;
+            center_segments.push_back({first,i,center_shifts[index]});
+        }
+        const auto center_curve=BasePitchCurve::generateForNotes(center_segments,frame_count);
+        if(center_curve.size()!=local.size())throw std::runtime_error("PitchNet center curve generation failed");
+        for(std::size_t i=0;i<local.size();++i)local[i].center=center_curve[i];
+        using Parameter=PitchSegmentParameter;
+        Sample support_end{};auto previous_parameter=Parameter::restore;
+        for(const auto& item:instance.segment_overrides){
+            if(!valid_segment_override(item,source.frames())||item.parameter<previous_parameter||
+                (item.parameter==previous_parameter&&item.begin<support_end))
+                throw std::invalid_argument("Invalid MR Pitch segment correction");
+            previous_parameter=item.parameter;support_end=item.end;
+            auto first=local.size();std::size_t end{};
+            visit(item.domain_begin,item.domain_end,[&](std::size_t i){first=std::min(first,i);end=i+1;});
+            if(first>=end)continue;
+            const bool voicedLeft=first>0&&grid.voiced[first-1]&&grid.voiced[first];
+            const bool voicedRight=end<grid.voiced.size()&&grid.voiced[end-1]&&grid.voiced[end];
+            const auto fade=std::min<std::size_t>(3,std::max<std::size_t>(1,(end-first)/2));
+            const auto ease=[fade](std::size_t distance){
+                const auto t=std::min(1.0,(static_cast<double>(distance)+0.5)/static_cast<double>(fade));
+                return t*t*(3.0-2.0*t);
+            };
+            if(item.parameter==Parameter::draw&&!item.curve.empty()&&grid.drawn_dry.empty())
+                grid.drawn_dry.resize(grid.voiced.size());
+            if(item.parameter==Parameter::drift&&item.value>0.0&&drift_weights.empty()){
+                constexpr double two_pi=6.283185307179586;
+                const auto sigma=std::sqrt(std::log(2.0))/(two_pi*2.0)*source.sample_rate/static_cast<double>(hop);
+                const auto radius=static_cast<std::size_t>(std::ceil(3.0*sigma));
+                drift_weights.resize(radius+1);
+                for(std::size_t i=0;i<drift_weights.size();++i){
+                    const auto distance=static_cast<double>(i)/sigma;
+                    drift_weights[i]=std::exp(-0.5*distance*distance);
+                }
+            }
+            visit(item.begin,item.end,[&](std::size_t i){
+                if(!grid.voiced[i]){
+                    if(item.parameter==Parameter::draw&&!item.curve.empty())grid.drawn_dry[i]=1;
+                    return;
+                }
+                auto& parts=local[i];
+                const auto amount=(voicedLeft?ease(i-first):1.0)*(voicedRight?ease(end-1-i):1.0);
+                const auto position=end-first>=2?static_cast<double>(i-first)/static_cast<double>(end-first-1):0.0;
+                const auto replace_component=[&](double& old,double target){
+                    const auto change=(target-old)*amount;
+                    old+=change;parts.delta+=change;
+                };
+                switch(item.parameter){
+                    case Parameter::restore:{
+                        // Restore the original pitch, keeping any new controls
+                        // applied after Restore. Unvoiced mask remains intact.
+                        parts.delta-=12.0*std::log2(grid.ratios[i])*amount;
+                        const auto keep=1.0-amount;
+                        parts.center*=keep;parts.drift*=keep;parts.modulation*=keep;
+                        parts.mod_response*=keep;parts.left*=keep;parts.right*=keep;parts.draw*=keep;
+                        break;
+                    }
+                    case Parameter::center:replace_component(parts.center,item.value);break;
+                    case Parameter::drift:{
+                        double target{};
+                        if(item.value>0.0&&end-first>=2){
+                            const auto radius=drift_weights.size()-1;
+                            double sum{},weight{};
+                            for(auto j=i-std::min(radius,i-first);j<=std::min(end-1,i+radius);++j){
+                                const auto w=drift_weights[std::max(i,j)-std::min(i,j)];
+                                sum+=w*(69.0+12.0*std::log2(grid.f0[j]/440.0)-item.reference);
+                                weight+=w;
+                            }
+                            target=-item.value*sum/weight;
+                        }
+                        const auto before=parts.drift;
+                        replace_component(parts.drift,target);
+                        // Preserve the currently effective modulation setting
+                        // when only the slow trend is replaced.
+                        const auto coupled=parts.mod_response*(parts.drift-before);
+                        parts.modulation+=coupled;parts.delta+=coupled;
+                        break;
+                    }
+                    case Parameter::modulation:{
+                        const auto residual=69.0+12.0*std::log2(grid.f0[i]/440.0)-item.reference;
+                        replace_component(parts.modulation,(item.value-1.0)*(residual+parts.drift));
+                        parts.mod_response=std::lerp(parts.mod_response,item.value-1.0,amount);
+                        break;
+                    }
+                    case Parameter::left_slope:replace_component(parts.left,end-first>=2?item.value*(1.0-position):0.0);break;
+                    case Parameter::right_slope:replace_component(parts.right,end-first>=2?item.value*position:0.0);break;
+                    case Parameter::draw:{
+                        const auto sample=std::min(source.frames()-1,static_cast<Sample>(i)*hop+hop/2);
+                        replace_component(parts.draw,drawn_pitch_offset(item.curve,item.domain_begin,item.domain_end,sample));
+                        break;
+                    }
+                }
+            });
+        }
+        for(std::size_t i=0;i<local.size();++i)if(local[i].delta!=0.0)
+            grid.ratios[i]*=static_cast<float>(std::pow(2.0,local[i].delta/12.0));
+    }
     // Add local offsets after the original contour is fully evaluated. In
     // particular, do not recalculate drift or redraw the old note at a cut.
     // The short transition stays on the newly edited side of a voiced join.
@@ -491,6 +619,9 @@ std::vector<RenderRegion> render_regions(const PitchInstance& instance, const Pi
     };
     for(const auto& edit:instance.edits)if(pitch::affects_audio(edit))add(edit.begin,edit.end);
     for(const auto& span:instance.segment_shifts)add(span.begin,span.end);
+    const auto inherited=std::any_of(instance.edits.begin(),instance.edits.end(),pitch::affects_audio);
+    for(const auto& span:instance.segment_overrides)
+        if(inherited||pitch::segment_override_affects_audio(span))add(span.begin,span.end);
     std::sort(result.begin(), result.end(), [](const auto& a, const auto& b) {
         return a.context.start < b.context.start;
     });
@@ -878,6 +1009,13 @@ std::string PitchNetProcessor::render_cache_key(const PitchInstance& instance,
     for(const auto& span:instance.segment_shifts)
         key<<":segment-shift-v1:"<<span.begin<<':'<<span.end<<':'<<std::hex
             <<std::bit_cast<std::uint64_t>(span.semitones)<<std::dec;
+    for(const auto& span:instance.segment_overrides){
+        key<<":segment-control-v1:"<<static_cast<unsigned>(span.parameter)<<':'<<span.begin<<':'<<span.end
+            <<':'<<span.domain_begin<<':'<<span.domain_end<<':'<<std::hex
+            <<std::bit_cast<std::uint64_t>(span.value)<<':'<<std::bit_cast<std::uint64_t>(span.reference)<<std::dec;
+        for(const auto& point:span.curve)
+            key<<":point:"<<point.sample<<':'<<std::hex<<std::bit_cast<std::uint64_t>(point.semitones)<<std::dec;
+    }
     return sha256(key.str());
 }
 

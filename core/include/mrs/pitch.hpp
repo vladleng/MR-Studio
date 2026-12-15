@@ -10,9 +10,19 @@ namespace mrs::pitch {
 inline bool affects_audio(const PitchNoteEdit& edit) noexcept {
     return std::abs(edit.pitch_shift())>1.0e-9||edit.drift_correction>0.0||edit.contour!=PitchContour{}||!edit.drawn_curve.empty();
 }
+inline bool segment_override_affects_audio(const PitchSegmentOverride& n) noexcept {
+    using P=PitchSegmentParameter;
+    switch(n.parameter){
+        case P::restore:return false; // only suppresses inherited edits
+        case P::modulation:return n.value!=1.0;
+        case P::draw:return !n.curve.empty();
+        default:return n.value!=0.0;
+    }
+}
 inline bool has_audio_edits(const PitchInstance& instance) noexcept {
     return !instance.bypass&&(!instance.segment_shifts.empty()||
-        std::any_of(instance.edits.begin(),instance.edits.end(),affects_audio));
+        std::any_of(instance.edits.begin(),instance.edits.end(),affects_audio)||
+        std::any_of(instance.segment_overrides.begin(),instance.segment_overrides.end(),segment_override_affects_audio));
 }
 // Immutable runtime analysis; never mutated by a clip edit. Caller provides
 // content and recipe digests (including model, preprocessing and parameters).

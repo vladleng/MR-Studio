@@ -26,6 +26,61 @@ double drawn_pitch_offset(const PitchCurve& curve,Sample begin,Sample end,Sample
     const auto t=static_cast<double>(sample-left.sample)/static_cast<double>(right.sample-left.sample);
     return std::lerp(left.semitones,right.semitones,t*t*(3.0-2.0*t));
 }
+bool valid_segment_override(const PitchSegmentOverride& n,Sample frames) noexcept {
+    if(n.domain_begin<0||n.begin<n.domain_begin||n.end<=n.begin||n.domain_end<n.end||
+       n.domain_end>frames||!std::isfinite(n.value)||!std::isfinite(n.reference))return false;
+    using P=PitchSegmentParameter;
+    if(n.parameter!=P::draw&&!n.curve.empty())return false;
+    switch(n.parameter){
+        case P::restore:return n.value==0.0&&n.reference==0.0;
+        case P::center:return std::abs(n.value)<=48.0&&n.reference>=0.0&&n.reference<=1.0;
+        case P::drift:return n.value>=0.0&&n.value<=1.0&&n.reference>=0.0&&n.reference<=127.0;
+        case P::modulation:return n.value>=0.0&&n.value<=2.0&&n.reference>=0.0&&n.reference<=127.0;
+        case P::left_slope:case P::right_slope:return std::abs(n.value)<=12.0&&n.reference==0.0;
+        case P::draw:return n.value==0.0&&n.reference==0.0&&
+            valid_pitch_curve(n.curve,n.domain_begin,n.domain_end);
+    }
+    return false;
+}
+bool valid_segment_pitch_ranges(const PitchInstance& instance,const std::vector<PitchSegment>& original_notes){
+    if(instance.segment_shifts.empty()&&instance.segment_overrides.empty())return true;
+    // Sweep original note, manual shift, restore and center boundaries. In
+    // particular, a restored base must not be counted again when dragging.
+    std::vector<Sample> boundaries;
+    const auto append=[&](const auto& range){boundaries.push_back(range.begin);boundaries.push_back(range.end);};
+    for(const auto& note:original_notes)append(note);
+    for(const auto& edit:instance.edits)append(edit);
+    for(const auto& span:instance.segment_shifts)append(span);
+    std::vector<const PitchSegmentOverride*> resets,centers;
+    for(const auto& n:instance.segment_overrides){
+        if(n.parameter==PitchSegmentParameter::restore){resets.push_back(&n);append(n);}
+        if(n.parameter==PitchSegmentParameter::center){centers.push_back(&n);append(n);}
+    }
+    std::sort(boundaries.begin(),boundaries.end());
+    boundaries.erase(std::unique(boundaries.begin(),boundaries.end()),boundaries.end());
+    std::size_t base{},note{},shift{},reset{},center{};
+    for(std::size_t i=1;i<boundaries.size();++i){
+        const auto at=boundaries[i-1];
+        while(base<instance.edits.size()&&instance.edits[base].end<=at)++base;
+        while(note<original_notes.size()&&original_notes[note].end<=at)++note;
+        while(shift<instance.segment_shifts.size()&&instance.segment_shifts[shift].end<=at)++shift;
+        while(reset<resets.size()&&resets[reset]->end<=at)++reset;
+        while(center<centers.size()&&centers[center]->end<=at)++center;
+        const auto* edit=base<instance.edits.size()&&instance.edits[base].begin<=at?&instance.edits[base]:nullptr;
+        const auto* original=note<original_notes.size()&&original_notes[note].begin<=at?&original_notes[note]:nullptr;
+        if(!edit&&!original)continue;
+        const bool restored=reset<resets.size()&&resets[reset]->begin<=at;
+        const auto manual=!restored&&edit?edit->semitones:0.0;
+        const auto offset=center<centers.size()&&centers[center]->begin<=at?centers[center]->value:
+            (!restored&&edit?edit->center_offset:0.0);
+        const auto extra=shift<instance.segment_shifts.size()&&instance.segment_shifts[shift].begin<=at?
+            instance.segment_shifts[shift].semitones:0.0;
+        const auto total=manual+offset+extra;
+        const auto pitch=edit?edit->original_pitch:original->midi_pitch;
+        if(!std::isfinite(total)||std::abs(total)>48.0||pitch+total<0.0||pitch+total>127.0)return false;
+    }
+    return true;
+}
 } // namespace mrs
 namespace mrs::pitch {
 namespace {
@@ -232,11 +287,13 @@ PhraseEdges phrase_edges(const std::vector<NoteSelection>& selection){
     for(const auto& group:selection){
         if(!group.analysis)continue;
         const auto& clip=group.expected;
+        const bool effective=group.effective_segment_indices&&clip.pitch&&
+            group.analysis->key==clip.pitch->analysis;
+        const auto notes=effective?effective_segments(*group.analysis,*clip.pitch):std::vector<PitchSegment>{};
         for(const auto index:group.notes){
-            if(index>=group.analysis->notes.size())continue;
-            const auto& note=group.analysis->notes[index];
-            const auto begin=std::max(note.begin,clip.source_offset);
-            const auto end=std::min(note.end,clip.source_offset+clip.length);
+            if(index>=(effective?notes.size():group.analysis->notes.size()))continue;
+            const auto begin=std::max(effective?notes[index].begin:group.analysis->notes[index].begin,clip.source_offset);
+            const auto end=std::min(effective?notes[index].end:group.analysis->notes[index].end,clip.source_offset+clip.length);
             if(begin>=end)continue;
             const auto at=clip.start+(begin-clip.source_offset),until=clip.start+(end-clip.source_offset);
             if(!edges.left||at<first){edges.left=NoteAddress{clip.id,index};first=at;}
@@ -281,32 +338,6 @@ void shift_segments(PitchInstance& instance,const NoteSelection& group,double de
         if(!std::isfinite(shift)||std::abs(shift)>48.0)
             throw std::invalid_argument("MR Pitch segment shift exceeds note range");
         if(std::abs(shift)<=1.0e-9)continue;
-        if(changed){
-            // Validate actual inherited note ranges as well as exposed
-            // segmentation. On a merge, different source notes can coexist.
-            const auto check=[&](double original,double total){
-                if(!std::isfinite(total)||std::abs(total)>48.0||original+total<0.0||original+total>127.0)
-                    throw std::invalid_argument("MR Pitch segment shift exceeds note range");
-            };
-            auto at=std::upper_bound(instance.edits.begin(),instance.edits.end(),begin,
-                [](Sample s,const PitchNoteEdit& edit){return s<edit.end;});
-            for(auto e=at;e!=instance.edits.end()&&e->begin<end;++e)
-                check(e->original_pitch,e->pitch_shift()+shift);
-            auto n=std::upper_bound(group.analysis->notes.begin(),group.analysis->notes.end(),begin,
-                [](Sample s,const AnalysisNote& note){return s<note.end;});
-            for(;n!=group.analysis->notes.end()&&n->begin<end;++n){
-                auto position=std::max(begin,n->begin);
-                const auto until=std::min(end,n->end);
-                while(at!=instance.edits.end()&&at->end<=position)++at;
-                auto e=at;
-                for(;e!=instance.edits.end()&&e->begin<until;++e){
-                    if(e->begin>position)check(n->midi_pitch,shift);
-                    position=std::max(position,e->end);
-                    if(position>=until)break;
-                }
-                if(position<until)check(n->midi_pitch,shift);
-            }
-        }
         if(!result.empty()&&result.back().end==begin&&result.back().semitones==shift)
             result.back().end=end;
         else result.push_back({begin,end,shift});
@@ -314,6 +345,103 @@ void shift_segments(PitchInstance& instance,const NoteSelection& group,double de
             throw std::invalid_argument("Too many MR Pitch segment shifts");
     }
     instance.segment_shifts=std::move(result);
+}
+
+using Parameter=PitchSegmentParameter;
+// Clip the *support*, not the parameter domain. This is what preserves the
+// old curve/filter when a correction overwrites only part of its interval.
+template<class Span> void subtract_support(std::vector<Span>& spans,Sample begin,Sample end,
+                                           auto&& predicate){
+    std::vector<Span> result;
+    result.reserve(spans.size()+1);
+    for(const auto& span:spans){
+        if(!predicate(span)||span.end<=begin||span.begin>=end){result.push_back(span);continue;}
+        if(span.begin<begin){auto left=span;left.end=begin;result.push_back(std::move(left));}
+        if(span.end>end){auto right=span;right.begin=end;result.push_back(std::move(right));}
+    }
+    spans=std::move(result);
+}
+void set_override(PitchInstance& instance,const PitchSegment& note,Parameter parameter,
+                  double value=0.0,double reference=0.0,PitchCurve curve={}){
+    PitchSegmentOverride item{note.begin,note.end,note.begin,note.end,parameter,value,reference,std::move(curve)};
+    if(!valid_segment_override(item,instance.analysis.source_frames))
+        throw std::invalid_argument("Invalid MR Pitch segment correction");
+    subtract_support(instance.segment_overrides,note.begin,note.end,
+        [parameter](const auto& n){return n.parameter==parameter;});
+    instance.segment_overrides.push_back(std::move(item));
+}
+double manual_center_shift(const PitchInstance& instance,const PitchSegment& note){
+    // Weighted source-coordinate baseline of manual shifts, not the current
+    // Center setting. Restore masks suppress inherited manual contributions.
+    const auto overlap=[](Sample a,Sample b,Sample c,Sample d){
+        return std::max<Sample>(0,std::min(b,d)-std::max(a,c));
+    };
+    double sum{};
+    for(const auto& edit:instance.edits){
+        if(edit.end<=note.begin)continue;
+        if(edit.begin>=note.end)break;
+        const auto a=std::max(edit.begin,note.begin),b=std::min(edit.end,note.end);
+        auto count=b-a;
+        for(const auto& span:instance.segment_overrides){
+            if(span.parameter!=Parameter::restore)break;
+            if(span.begin>=b)break;
+            count-=overlap(a,b,span.begin,span.end);
+        }
+        sum+=static_cast<double>(count)*edit.semitones;
+    }
+    for(const auto& span:instance.segment_shifts){
+        if(span.end<=note.begin)continue;
+        if(span.begin>=note.end)break;
+        sum+=static_cast<double>(overlap(note.begin,note.end,span.begin,span.end))*span.semitones;
+    }
+    return sum/static_cast<double>(note.end-note.begin);
+}
+void correct_segments(PitchInstance& instance,const NoteSelection& group,
+                      const std::optional<PitchCorrection>& correction,const PhraseEdges& edges){
+    const auto notes=effective_segments(*group.analysis,instance);
+    std::set<std::size_t> selected;
+    for(const auto index:group.notes){
+        if(index>=notes.size()||!selected.insert(index).second)
+            throw std::invalid_argument("Invalid MR Pitch selected segment");
+        const auto& note=notes[index];
+        if(note.end<=group.expected.source_offset||note.begin>=group.expected.source_offset+group.expected.length)
+            throw std::invalid_argument("MR Pitch segment is outside the visible clip");
+        if(!correction){
+            subtract_support(instance.segment_shifts,note.begin,note.end,[](const auto&){return true;});
+            subtract_support(instance.segment_overrides,note.begin,note.end,[](const auto&){return true;});
+            if(std::any_of(instance.edits.begin(),instance.edits.end(),affects_audio))
+                set_override(instance,note,Parameter::restore);
+            continue;
+        }
+        const auto& c=*correction;
+        if(c.center){
+            const auto target=group.center_targets.find(index);
+            if(target!=group.center_targets.end()||c.mode==TargetMode::chromatic){
+                const auto manual=manual_center_shift(instance,note);
+                if(target!=group.center_targets.end()&&(target->second<0||target->second>127||
+                    std::abs(target->second-note.midi_pitch)>48))
+                    throw std::invalid_argument("MR Pitch correction target is outside the note range");
+                const auto amount=target==group.center_targets.end()?
+                    chromatic_center_offset(note.midi_pitch,manual,*c.center):
+                    guided_center_offset(note.midi_pitch,manual,*c.center,target->second);
+                if(std::abs(manual+amount)>48.0||note.midi_pitch+manual+amount<0.0||
+                    note.midi_pitch+manual+amount>127.0)
+                    throw std::invalid_argument("MR Pitch segment center exceeds note range");
+                set_override(instance,note,Parameter::center,amount,*c.center);
+            }
+        }
+        if(c.drift)set_override(instance,note,Parameter::drift,*c.drift,note.midi_pitch);
+        if(c.modulation)set_override(instance,note,Parameter::modulation,*c.modulation,note.midi_pitch);
+        if(c.left_slope&&edges.left&&edges.left->clip==group.expected.id&&edges.left->index==index)
+            set_override(instance,note,Parameter::left_slope,*c.left_slope);
+        if(c.right_slope&&edges.right&&edges.right->clip==group.expected.id&&edges.right->index==index)
+            set_override(instance,note,Parameter::right_slope,*c.right_slope);
+        if(const auto curve=group.drawn_curves.find(index);curve!=group.drawn_curves.end())
+            set_override(instance,note,Parameter::draw,0.0,0.0,curve->second);
+    }
+    std::sort(instance.segment_overrides.begin(),instance.segment_overrides.end(),[](const auto& a,const auto& b){
+        return a.parameter==b.parameter?a.begin<b.begin:a.parameter<b.parameter;
+    });
 }
 }
 void EditSelectedNotes::apply(Project& project) const{
@@ -333,15 +461,19 @@ void EditSelectedNotes::apply(Project& project) const{
            !group.analysis||group.analysis->key!=clip.pitch->analysis||group.notes.empty())
             throw std::invalid_argument("Invalid MR Pitch group target");
         auto next=*clip.pitch;
-        if(!next.segments.empty()||!next.segment_shifts.empty()){
+        if(!next.segments.empty()||!next.segment_shifts.empty()||!next.segment_overrides.empty()){
             // Until the tool controls are connected, require the caller to
             // explicitly address the effective segmentation. Do not silently
             // interpret the original-analysis UI's indices as segment indices.
             if(!group.effective_segment_indices)
                 throw std::invalid_argument("MR Pitch segmented correction requires segment-aware editing");
-            if(correction_||!relative_semitones_)
-                throw std::invalid_argument("MR Pitch segmented contour/restore is not available yet");
-            shift_segments(next,group,*relative_semitones_);
+            if(relative_semitones_)shift_segments(next,group,*relative_semitones_);
+            else correct_segments(next,group,correction_,edges);
+            std::vector<PitchSegment> original_notes;
+            original_notes.reserve(group.analysis->notes.size());
+            for(const auto& note:group.analysis->notes)original_notes.push_back({note.begin,note.end,note.midi_pitch});
+            if(!valid_segment_pitch_ranges(next,original_notes))
+                throw std::invalid_argument("MR Pitch combined segment shift exceeds note range");
             SetInstance{clip,std::move(next)}.apply(project);
             continue;
         }

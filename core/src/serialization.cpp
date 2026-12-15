@@ -86,7 +86,7 @@ std::vector<NativeInsert> read_inserts(std::istream& in, std::uint32_t version) 
     }
     return result;
 }
-void write_clip(std::ostream& out,const Clip& clip,bool clip_mute,bool fade_curves,bool pitch_wire,bool drift_wire,bool strength_wire,bool contour_wire,bool drawn_wire,bool segment_wire,bool shift_wire){
+void write_clip(std::ostream& out,const Clip& clip,bool clip_mute,bool fade_curves,bool pitch_wire,bool drift_wire,bool strength_wire,bool contour_wire,bool drawn_wire,bool segment_wire,bool shift_wire,bool override_wire){
     out << std::quoted(clip.id.value) << ' ' << std::quoted(clip.track.value) << ' '
         << std::quoted(clip.name) << ' ' << clip.start << ' ' << clip.length << ' '
         << clip.source_offset << ' ' << std::quoted(clip.source) << '\n';
@@ -120,6 +120,15 @@ void write_clip(std::ostream& out,const Clip& clip,bool clip_mute,bool fade_curv
             if(shift_wire){
                 out<<"MR_PITCH_SEGMENT_SHIFTS "<<p.segment_shifts.size()<<'\n';
                 for(const auto& n:p.segment_shifts)out<<n.begin<<' '<<n.end<<' '<<n.semitones<<'\n';
+            }
+            if(override_wire){
+                out<<"MR_PITCH_SEGMENT_OVERRIDES "<<p.segment_overrides.size()<<'\n';
+                for(const auto& n:p.segment_overrides){
+                    out<<n.begin<<' '<<n.end<<' '<<n.domain_begin<<' '<<n.domain_end<<' '
+                        <<static_cast<unsigned>(n.parameter)<<' '<<n.value<<' '<<n.reference<<' '<<n.curve.size();
+                    for(const auto& point:n.curve)out<<' '<<point.sample<<' '<<point.semitones;
+                    out<<'\n';
+                }
             }
         }
     }
@@ -179,6 +188,23 @@ Clip read_clip(std::istream& in,unsigned input_version){
                 for(auto& span:p.segment_shifts)in>>span.begin>>span.end>>span.semitones;
                 check_stream(in);
             }
+            if(input_version>=54){
+                tag(in,"MR_PITCH_SEGMENT_OVERRIDES");const auto overrides=count(in);
+                if(overrides>max_pitch_notes_per_clip)throw std::invalid_argument("Too many MR Pitch segment corrections");
+                p.segment_overrides.resize(overrides);
+                for(auto& n:p.segment_overrides){
+                    unsigned parameter{};
+                    in>>n.begin>>n.end>>n.domain_begin>>n.domain_end>>parameter>>n.value>>n.reference;
+                    if(parameter>static_cast<unsigned>(PitchSegmentParameter::draw))
+                        throw std::invalid_argument("Invalid MR Pitch segment parameter");
+                    n.parameter=static_cast<PitchSegmentParameter>(parameter);
+                    const auto points=count(in);
+                    if(points>max_pitch_curve_points)throw std::invalid_argument("Too many MR Pitch curve points");
+                    n.curve.resize(points);
+                    for(auto& point:n.curve)in>>point.sample>>point.semitones;
+                    check_stream(in);
+                }
+            }
             clip.pitch=std::move(p);
         }
     }
@@ -218,7 +244,12 @@ std::string serialize(const Project& p) {
     // Schema 47 readers accept center offsets up to half a semitone.
     const auto has_segments=[](const Clip& c){return c.pitch&&!c.pitch->segments.empty();};
     const auto has_shifts=[](const Clip& c){return c.pitch&&!c.pitch->segment_shifts.empty();};
-    const bool shift_wire=std::any_of(p.clips.begin(),p.clips.end(),has_shifts)||
+    const auto has_overrides=[](const Clip& c){return c.pitch&&!c.pitch->segment_overrides.empty();};
+    const bool override_wire=std::any_of(p.clips.begin(),p.clips.end(),has_overrides)||
+        std::any_of(p.instrument_freezes.begin(),p.instrument_freezes.end(),[&](const auto& f){
+            return std::any_of(f.originals.begin(),f.originals.end(),has_overrides);
+        });
+    const bool shift_wire=override_wire||std::any_of(p.clips.begin(),p.clips.end(),has_shifts)||
         std::any_of(p.instrument_freezes.begin(),p.instrument_freezes.end(),[&](const auto& f){
             return std::any_of(f.originals.begin(),f.originals.end(),has_shifts);
         });
@@ -240,7 +271,7 @@ std::string serialize(const Project& p) {
     const bool pitch_wire=full_wire||std::any_of(p.clips.begin(),p.clips.end(),has_pitch)||
         std::any_of(p.instrument_freezes.begin(),p.instrument_freezes.end(),[&](const auto& f){return std::any_of(f.originals.begin(),f.originals.end(),has_pitch);});
     const bool wire40=fade_curves||has_freeze||pitch_wire;
-    out << "MRS_CORE_SNAPSHOT " << (shift_wire ? 53 : segment_wire ? 52 : drawn_wire ? 51 : contour_wire ? 50 : strength_wire ? 49 : guided_wire ? 48 : drift_wire ? 47 : harmony_wire ? 46 : full_wire ? 45 : pitch_wire ? 44 : has_freeze ? (audio_freeze ? 43 : freeze_chain ? 42 : 41) : fade_curves ? 40 : clip_mute ? 39 : note_color_views ? 38 : drum_views ? 37 : drum_maps ? 36 : !p.transcription_results.empty()?35:p.separation_results.empty()?32:std::all_of(p.separation_results.begin(),p.separation_results.end(),legacy_separation)?33:34) << '\n';
+    out << "MRS_CORE_SNAPSHOT " << (override_wire ? 54 : shift_wire ? 53 : segment_wire ? 52 : drawn_wire ? 51 : contour_wire ? 50 : strength_wire ? 49 : guided_wire ? 48 : drift_wire ? 47 : harmony_wire ? 46 : full_wire ? 45 : pitch_wire ? 44 : has_freeze ? (audio_freeze ? 43 : freeze_chain ? 42 : 41) : fade_curves ? 40 : clip_mute ? 39 : note_color_views ? 38 : drum_views ? 37 : drum_maps ? 36 : !p.transcription_results.empty()?35:p.separation_results.empty()?32:std::all_of(p.separation_results.begin(),p.separation_results.end(),legacy_separation)?33:34) << '\n';
     out << "PROJECT " << std::quoted(p.id.value) << ' ' << std::quoted(p.title) << ' '
         << std::quoted(p.artist) << ' ' << p.sample_rate << '\n';
     section(out, "TEMPOS", p.time.tempos);
@@ -270,7 +301,7 @@ std::string serialize(const Project& p) {
         out << "TRACKCOLOR " << (track.color?1:0) << ' ' << track.color.value_or(0) << '\n';
     }
     section(out, "CLIPS", p.clips);
-    for(const auto& clip:p.clips)write_clip(out,clip,clip_mute||wire40,wire40,pitch_wire,drift_wire,strength_wire,contour_wire,drawn_wire,segment_wire,shift_wire);
+    for(const auto& clip:p.clips)write_clip(out,clip,clip_mute||wire40,wire40,pitch_wire,drift_wire,strength_wire,contour_wire,drawn_wire,segment_wire,shift_wire,override_wire);
     section(out, "MARKERS", p.markers);
     for (const auto& marker : p.markers)
         out << std::quoted(marker.id.value) << ' ' << std::quoted(marker.name) << ' '
@@ -345,7 +376,7 @@ std::string serialize(const Project& p) {
             out<<'\n';
             write_inserts(out,f.inserts);
             section(out,f.originals.front().midi?"ORIGINAL_MIDI":"ORIGINAL_AUDIO",f.originals);
-            for(const auto& clip:f.originals)write_clip(out,clip,true,true,pitch_wire,drift_wire,strength_wire,contour_wire,drawn_wire,segment_wire,shift_wire);
+            for(const auto& clip:f.originals)write_clip(out,clip,true,true,pitch_wire,drift_wire,strength_wire,contour_wire,drawn_wire,segment_wire,shift_wire,override_wire);
         }
     }
     out << "END\n";

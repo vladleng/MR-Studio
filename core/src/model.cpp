@@ -312,7 +312,7 @@ void Project::validate() const {
             if (color[bus->id.value] == 0) { color[bus->id.value] = 1; stack.emplace_back(bus,0); }
         }
     }
-    std::size_t midi_notes{},midi_events{},pitch_notes{},pitch_curve_points{},pitch_segments{},pitch_shift_spans{};
+    std::size_t midi_notes{},midi_events{},pitch_notes{},pitch_curve_points{},pitch_segments{},pitch_shift_spans{},pitch_overrides{};
     const auto validate_clip=[&](const Clip& clip) {
         add_id(clip.id);
         require(!clip.color||*clip.color<=0xFFFFFF,"invalid clip color");
@@ -371,6 +371,20 @@ void Project::validate() const {
                     "Invalid MR Pitch segment shift");
                 shift_end=span.end;
             }
+            require(instance.segment_overrides.size()<=max_pitch_notes_per_clip&&
+                instance.segment_overrides.size()<=max_project_pitch_notes-pitch_overrides,
+                "Too many MR Pitch segment corrections");
+            pitch_overrides+=instance.segment_overrides.size();
+            Sample support_end{};
+            auto previous_parameter=PitchSegmentParameter::restore;
+            for(const auto& item:instance.segment_overrides){
+                require(valid_segment_override(item,key.source_frames)&&item.parameter>=previous_parameter&&
+                    (item.parameter!=previous_parameter||item.begin>=support_end),"Invalid MR Pitch segment correction");
+                previous_parameter=item.parameter;support_end=item.end;
+                require(item.curve.size()<=max_project_pitch_curve_points-pitch_curve_points,
+                    "Too many MR Pitch curve points in project");
+                pitch_curve_points+=item.curve.size();
+            }
             Sample previous_end{};
             for(const auto& note:instance.edits){
                 require(note.begin>=previous_end&&note.end>note.begin&&note.end<=key.source_frames&&
@@ -392,18 +406,7 @@ void Project::validate() const {
                     "Too many MR Pitch curve points in project");
                 pitch_curve_points+=note.drawn_curve.size();
             }
-            // Both span lists are source-sorted. Validate the combined
-            // pitch range, not just each layer considered in isolation.
-            std::size_t base{};
-            for(const auto& span:instance.segment_shifts){
-                while(base<instance.edits.size()&&instance.edits[base].end<=span.begin)++base;
-                for(auto i=base;i<instance.edits.size()&&instance.edits[i].begin<span.end;++i){
-                    const auto& note=instance.edits[i];
-                    const auto total=note.pitch_shift()+span.semitones;
-                    require(std::abs(total)<=48.0&&note.original_pitch+total>=0&&note.original_pitch+total<=127,
-                        "Invalid combined MR Pitch segment shift");
-                }
-            }
+            require(valid_segment_pitch_ranges(instance,{}),"Invalid combined MR Pitch segment shift");
         }
     };
     for(const auto& clip:clips){

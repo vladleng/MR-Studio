@@ -195,8 +195,10 @@ std::uint64_t Application::audition_pitch(const std::shared_ptr<pitch::Session>&
         if(clip.pitch->bypass)return 0;
         const auto analysis=session->find_analysis(clip.pitch->analysis);
         const auto [index,delta]=*shift;
-        if(!analysis||index>=analysis->notes.size())return 0;
-        const auto& note=analysis->notes[index];
+        if(!analysis)return 0;
+        const auto notes=pitch::effective_segments(*analysis,*clip.pitch);
+        if(index>=notes.size())return 0;
+        const auto& note=notes[index];
         if(first<std::max(note.begin,clip.source_offset)||end>std::min(note.end,clip.source_offset+clip.length))
             return 0;
         // The current correction is already present in ready. Apply only
@@ -247,10 +249,18 @@ std::uint64_t Application::audition_pitch_correction(const std::shared_ptr<pitch
     auto instance=std::move(*preview.clips.front().pitch);
     auto first=clip.source_offset+clip.length;
     auto end=clip.source_offset;
+    const auto notes=pitch::effective_segments(*group.analysis,*clip.pitch);
     for(const auto index:group.notes){
-        const auto& note=group.analysis->notes[index];
-        first=std::min(first,std::max(clip.source_offset,note.begin));
-        end=std::max(end,std::min(clip.source_offset+clip.length,note.end));
+        if(group.effective_segment_indices){
+            if(index>=notes.size())return 0;
+            first=std::min(first,std::max(clip.source_offset,notes[index].begin));
+            end=std::max(end,std::min(clip.source_offset+clip.length,notes[index].end));
+        }else{
+            if(index>=group.analysis->notes.size())return 0;
+            const auto& note=group.analysis->notes[index];
+            first=std::min(first,std::max(clip.source_offset,note.begin));
+            end=std::max(end,std::min(clip.source_offset+clip.length,note.end));
+        }
     }
     if(instance==*clip.pitch)
         return audition_pitch(session,clip,first,end);

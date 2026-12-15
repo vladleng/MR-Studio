@@ -218,6 +218,72 @@ void pitch_model(){
         auto offsetOnly=*shifted->clips[0].pitch;offsetOnly.edits.clear();
         CHECK(has_audio_edits(offsetOnly));
         offsetOnly.bypass=true;CHECK(!has_audio_edits(offsetOnly));
+
+        ProjectStore controls(*shifted);
+        const auto controlSelection=[&](std::size_t i){
+            NoteSelection group{controls.state().project->clips[0],shared,{i}};
+            group.effective_segment_indices=true;return group;
+        };
+        auto group=controlSelection(1);
+        group.drawn_curves[1]={{350,2.0},{450,-1.0}};
+        group.center_targets[1]=65;
+        PitchCorrection local;local.center=.5;local.drift=.8;local.modulation=.25;
+        local.left_slope=1.5;local.right_slope=-2.0;
+        controls.execute(EditSelectedNotes{{group},std::nullopt,local});
+        const auto corrected=controls.state().project;
+        const auto& overrides=corrected->clips[0].pitch->segment_overrides;
+        CHECK(overrides.size()==6&&corrected->clips[0].pitch->edits==original.pitch->edits);
+        CHECK(corrected->clips[0].pitch->segment_shifts==shifted->clips[0].pitch->segment_shifts);
+        for(const auto& item:overrides)CHECK(item.begin==300&&item.end==500&&item.domain_begin==300&&item.domain_end==500);
+        CHECK(overrides.front().parameter==PitchSegmentParameter::center&&
+            overrides.front().reference==.5&&std::abs(overrides.front().value-.875)<1.e-9);
+        CHECK(serialize(*corrected).starts_with("MRS_CORE_SNAPSHOT 54\n")&&deserialize(serialize(*corrected))==*corrected);
+        controls.execute(ResegmentNote{corrected->clips[0],shared,1,400});
+        const auto cut=controls.state().project;
+        CHECK(cut->clips[0].pitch->segment_overrides==overrides);
+        auto part=controlSelection(2);part.drawn_curves[2]={{450,3.0}};
+        controls.execute(EditSelectedNotes{{part},std::nullopt,PitchCorrection{}});
+        const auto changedDraw=controls.state().project;
+        const auto& patches=changedDraw->clips[0].pitch->segment_overrides;
+        CHECK(patches.size()==7);
+        CHECK(patches[5].parameter==PitchSegmentParameter::draw&&patches[5].begin==300&&patches[5].end==400&&
+            patches[5].domain_begin==300&&patches[5].domain_end==500&&patches[5].curve==overrides[5].curve);
+        CHECK(patches[6].begin==400&&patches[6].domain_begin==400&&patches[6].curve==part.drawn_curves[2]);
+        controls.execute(EditSelectedNotes{{controlSelection(2)},std::nullopt});
+        const auto restored=controls.state().project;
+        CHECK(restored->clips[0].pitch->segment_shifts==std::vector<PitchShiftSpan>{{300,400,2.0}});
+        CHECK(restored->clips[0].pitch->segment_overrides.size()==7);
+        CHECK(restored->clips[0].pitch->segment_overrides.front().parameter==PitchSegmentParameter::restore&&
+            restored->clips[0].pitch->segment_overrides.front().begin==400);
+        CHECK(restored->clips[0].pitch->segments==cut->clips[0].pitch->segments);
+        CHECK(deserialize(serialize(*restored))==*restored);
+        CHECK(controls.undo()&&*controls.state().project==*changedDraw);
+        CHECK(controls.redo()&&*controls.state().project==*restored);
+        auto bad=*restored;bad.clips[0].pitch->segment_overrides.front().domain_end=399;
+        rejects([&]{bad.validate();});
+        controls.execute(ResegmentNote{restored->clips[0],shared,1,std::nullopt});
+        CHECK(controls.state().project->clips[0].pitch->segment_overrides==restored->clips[0].pitch->segment_overrides);
+        // No local reset layer is needed when there is no inherited DSP.
+        auto clean=*separated;clean.clips[0].pitch->edits.clear();
+        ProjectStore cleanStore(clean);
+        NoteSelection cleanGroup{clean.clips[0],shared,{1}};cleanGroup.effective_segment_indices=true;
+        cleanStore.execute(EditSelectedNotes{{cleanGroup},std::nullopt});
+        CHECK(!has_audio_edits(*cleanStore.state().project->clips[0].pitch));
+        cleanGroup.expected=cleanStore.state().project->clips[0];
+        PitchCorrection neutral;neutral.drift=0.0;neutral.modulation=1.0;
+        neutral.left_slope=0.0;neutral.right_slope=0.0;
+        cleanGroup.drawn_curves[1]={};
+        cleanStore.execute(EditSelectedNotes{{cleanGroup},std::nullopt,neutral});
+        CHECK(!has_audio_edits(*cleanStore.state().project->clips[0].pitch));
+        ProjectStore range(*corrected);
+        NoteSelection rangeGroup{range.state().project->clips[0],shared,{1}};
+        rangeGroup.effective_segment_indices=true;
+        rejects([&]{range.execute(EditSelectedNotes{{rangeGroup},45.0});});
+        CHECK(*range.state().project==*corrected);
+        range.execute(EditSelectedNotes{{rangeGroup},std::nullopt});
+        rangeGroup.expected=range.state().project->clips[0];
+        range.execute(EditSelectedNotes{{rangeGroup},48.0});
+        CHECK(range.state().project->clips[0].pitch->segment_shifts==std::vector<PitchShiftSpan>{{300,500,48.0}});
     }
     auto conflicting=analysis;conflicting.notes[0].midi_pitch=61;
     rejects([&]{cache.publish(conflicting);});

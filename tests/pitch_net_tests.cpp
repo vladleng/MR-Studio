@@ -588,12 +588,26 @@ void real_vocal_persistence_contract(const std::filesystem::path& wav) {
         require(local!=first,"Real vocal independent segment shift did not reach export");
         require(app.pitch_session()->find(clip.id)->pitch->edits==instance.edits,
             "Real vocal independent segment shift replaced inherited edits");
+        group.expected=*session->find(clip.id);
+        group.drawn_curves[index+1]={{splitAt+(note->end-splitAt)/3,2.0},
+            {splitAt+2*(note->end-splitAt)/3,2.0}};
+        mrs::pitch::PitchCorrection localContour;localContour.modulation=.6;localContour.drift=.4;
+        app.edit_pitch_notes(session,{clip.id},{group},std::nullopt,localContour);
+        const auto shaped=export_clip(app,clip.length);
+        require(shaped!=local&&session->find(clip.id)->pitch->edits==instance.edits,
+            "Real vocal local contour did not reach export or lost inherited correction");
         proposal=*app.services().projects->state().project;
         mrs::pitch::ResegmentNote{*app.pitch_session()->find(clip.id),analysis,index,std::nullopt}.apply(proposal);
         app.set_pitch_instance(clip.id,proposal.clips.front().pitch);
-        same_pcm(local,export_clip(app,clip.length),"Real vocal merge changed independently corrected PCM");
+        same_pcm(shaped,export_clip(app,clip.length),"Real vocal merge changed independently corrected PCM");
         require(app.undo(),"Real vocal segmentation merge Undo failed");
-        same_pcm(local,export_clip(app,clip.length),"Real vocal merge Undo changed PCM");
+        same_pcm(shaped,export_clip(app,clip.length),"Real vocal merge Undo changed PCM");
+        group.expected=*session->find(clip.id);group.drawn_curves.clear();
+        app.edit_pitch_notes(session,{clip.id},{group},std::nullopt);
+        require(export_clip(app,clip.length)!=shaped,"Real vocal segment Restore did not reach export");
+        require(app.undo(),"Real vocal segment Restore Undo failed");
+        same_pcm(shaped,export_clip(app,clip.length),"Real vocal segment Restore Undo changed PCM");
+        std::cout<<"Real vocal local contour and Restore export/Undo PASS\n";
         app.set_pitch_instance(clip.id,instance);
         same_pcm(first,export_clip(app,clip.length),"Restoring real vocal baseline after segmentation changed PCM");
         std::cout<<"Real vocal split/independent shift/merge/export/Undo PASS\n";
@@ -1520,6 +1534,59 @@ int main(int argc, char** argv) {
                 cycles(drifting->samples,rate*3/2,rate*7/4)+5,
                 "Offset-only instance bypassed the render path");
             std::cout<<"PitchNet independent segment shift and corrected merge A/B PASS\n";
+            // Each control independently replaces its own contribution on the
+            // selected segment, while the other half retains its pitch target.
+            const auto localControl=[&](mrs::pitch::PitchCorrection correction,
+                mrs::PitchCurve curve={},bool drawing=false){
+                mrs::ProjectStore edits(persisted);
+                mrs::pitch::NoteSelection g{edits.state().project->clips.front(),immutable,{1}};
+                g.effective_segment_indices=true;
+                if(drawing)g.drawn_curves[1]=std::move(curve);
+                edits.execute(mrs::pitch::EditSelectedNotes{{g},std::nullopt,correction});
+                const auto state=mrs::deserialize(mrs::serialize(*edits.state().project));
+                const auto& p=*state.clips.front().pitch;
+                require(p.edits==combined.edits&&!p.segment_overrides.empty(),"Local correction lost inherited edit state");
+                const auto pcm=processor.prepare_cache(drifting,p,known);
+                require(pcm&&pcm->data->samples!=baseline->data->samples&&
+                    std::abs(cycles(pcm->data->samples,rate/4,rate/2)-
+                        cycles(baseline->data->samples,rate/4,rate/2))<=2,
+                    "Local correction did not change selected pitch or changed the other half");
+                return std::pair{p,pcm};
+            };
+            mrs::pitch::PitchCorrection localCenter;localCenter.center=1.0;
+            (void)localControl(localCenter);
+            mrs::pitch::PitchCorrection localDrift;localDrift.drift=1.0;
+            (void)localControl(localDrift);
+            mrs::pitch::PitchCorrection localVibrato;localVibrato.modulation=0.0;
+            (void)localControl(localVibrato);
+            mrs::pitch::PitchCorrection localSlopes;localSlopes.left_slope=2.0;localSlopes.right_slope=3.0;
+            (void)localControl(localSlopes);
+            const auto [localDraw,localDrawPcm]=localControl({},{{rate*5/4,3.0},{rate*7/4,3.0}},true);
+            require(cycles(localDrawPcm->data->samples,rate*3/2,rate*7/4)>
+                cycles(baseline->data->samples,rate*3/2,rate*7/4)+5,
+                "Local Draw Pitch did not replace inherited curve on the selected half");
+            auto withDrawing=persisted;withDrawing.clips.front().pitch=localDraw;
+            mrs::ProjectStore recut(withDrawing);
+            recut.execute(mrs::pitch::ResegmentNote{withDrawing.clips.front(),immutable,1,rate*3/2});
+            const auto cutDraw=*recut.state().project->clips.front().pitch;
+            require(processor.render_cache_key(cutDraw,1)==processor.render_cache_key(localDraw,1),
+                "Resplitting local drawing changed render key");
+            const auto recutPcm=coldShiftProcessor.prepare_cache(drifting,cutDraw,known);
+            require(recutPcm&&recutPcm->data->samples==localDrawPcm->data->samples,
+                "Resplitting local drawing changed cold PCM");
+            mrs::ProjectStore restored(shiftedProject);
+            mrs::pitch::NoteSelection restore{restored.state().project->clips.front(),immutable,{1}};
+            restore.effective_segment_indices=true;
+            restored.execute(mrs::pitch::EditSelectedNotes{{restore},std::nullopt});
+            const auto dryRight=*restored.state().project->clips.front().pitch;
+            const auto dryRightPcm=processor.prepare_cache(drifting,dryRight,known);
+            require(dryRight.segment_shifts.empty()&&dryRight.edits==combined.edits&&
+                dryRightPcm&&std::abs(cycles(dryRightPcm->data->samples,rate*3/2,rate*7/4)-
+                    cycles(drifting->samples,rate*3/2,rate*7/4))<=2&&
+                std::abs(cycles(dryRightPcm->data->samples,rate/4,rate/2)-
+                    cycles(baseline->data->samples,rate/4,rate/2))<=2,
+                "Restore Original did not restore the selected pitch or affected the other half");
+            std::cout<<"PitchNet local Center Drift Vibrato Slopes Draw and Restore A/B PASS\n";
             auto interrupted=known;
             for(auto& frame:interrupted.frames)
                 if(frame.source_sample>=rate-rate/20&&frame.source_sample<rate+rate/20){frame.hz=0.0f;frame.confidence=0.0f;}
