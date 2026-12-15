@@ -19,10 +19,15 @@ public:
     bool noteDisplayedIn(const mrs::MidiNote& n,const mrs::MidiClip& midi) const{
         return drums?!displayedRect(n,midi).isEmpty():n.start<midi.source_offset+midi.length&&n.start+n.length>midi.source_offset;
     }
-    // A folded drum diamond may be selected/auditioned and edited in Velocity,
-    // but structural edits must continue to protect its hidden source row.
+    // Pitch/structural tools still require an exposed articulation row.
     bool noteEditableIn(const mrs::MidiNote& n,const mrs::MidiClip& midi) const{
         return !drums||(drumAddressVisible(n)&&noteDisplayedIn(n,midi));
+    }
+    bool noteTimeEditableIn(const mrs::MidiNote& n,const mrs::MidiClip& midi)const{
+        if(noteEditableIn(n,midi))return true;
+        if(!contextualSelection()||!noteDisplayedIn(n,midi))return false;
+        const int row=drumRows.summaryIndex(n.pitch,n.channel);
+        return row>=0&&drumRows.rows[static_cast<std::size_t>(row)].instrumentHeader;
     }
     using BatchEdit=mrs::desktop::Application::MidiNoteBatchEdit;
     bool submitBatch(std::vector<BatchEdit> edits){
@@ -198,6 +203,10 @@ public:
         if(splitTool)return;cancel();sync();if(!editable()||e.x<scrollX()+railWidth()||e.y<scrollY()+ruler||!e.mods.isLeftButtonDown())return;
         if(contextualSelection())if(const auto hit=contextHit(e.position);hit.note){selected={hit.note->id.value};erase();return;}
         if(!insideActive(e.position.x))return;const auto hit=hitNote(e.position);if(hit>=0){selected={notes[static_cast<std::size_t>(hit)].id.value};erase();return;}
+        if(drums&&contextualSelection())if(const auto* row=drumRowAt(e.position.y);row&&row->header&&row->closed){
+            if(row->instrumentHeader)showFoldedArticulationMenu(e,*row,id,{},position(e.position.x));
+            return;
+        }
         auto next=notes;mrs::MidiNote n;n.id=mrs::new_id();n.start=position(static_cast<float>(e.x));n.length=std::min(snapGrid?grid:mrs::ppq/4,clip.source_offset+clip.length-n.start);n.pitch=juce::jlimit(0,127,127-(e.y-ruler)/static_cast<int>(rowHeight));n.velocity=100;n.channel=0;if(drums){const auto* r=drumRowAt(e.position.y);if(!r||r->pitch<0)return;n.pitch=r->pitch;n.channel=r->channel;}if(n.length<1)return;next.push_back(n);selected={n.id.value};submit(std::move(next));
     }
     void mouseDrag(const juce::MouseEvent& e) override{
@@ -346,6 +355,7 @@ public:
     }
     void stepDrumRows(int direction){
         cancel();sync();if(!editable()||selected.empty())return;
+        std::optional<mrs::MidiNote> preview;
         const auto move=[&](std::vector<mrs::MidiNote>& next){
             for(auto& n:next)if(selected.contains(n.id.value)){
                 const int originRow=rowOf(n);
@@ -358,14 +368,16 @@ public:
                 }
                 if(!address)return false;
                 n.pitch=address->first;n.channel=address->second;
+                if(!preview)preview=n;
             }
             return true;
         };
-        if(contextualSelection()&&hasContextSelection()){
+        if(contextualSelection()){
             std::vector<BatchEdit> edits;
-            for(const auto& source:contextClips){auto next=source.midi->notes;if(!move(next))return;
+            for(auto it=contextClips.rbegin();it!=contextClips.rend();++it){const auto& source=*it;auto next=source.midi->notes;if(!move(next))return;
                 if(next!=source.midi->notes)edits.push_back({source,std::move(next)});}
-            submitBatch(std::move(edits));return;
+            if(!edits.empty()&&submitBatch(std::move(edits))&&preview){audition(preview->pitch,preview->velocity,preview->channel);releaseNote(velocityPreviewTailMs);}
+            return;
         }
         auto next=notes;if(move(next)&&next!=notes)submit(std::move(next));
     }
@@ -411,8 +423,8 @@ public:
         selected=std::move(result);submit(std::move(next));
     }
     void erase(){cancel();sync();if(!editable())return;
-        if(contextualSelection()&&hasContextSelection()){
-            std::vector<BatchEdit> edits;for(const auto& source:contextClips){auto next=source.midi->notes;std::erase_if(next,[&](const auto& n){return selected.contains(n.id.value)&&noteEditableIn(n,*source.midi);});if(next!=source.midi->notes)edits.push_back({source,std::move(next)});}
+        if(contextualSelection()){
+            std::vector<BatchEdit> edits;for(const auto& source:contextClips){auto next=source.midi->notes;std::erase_if(next,[&](const auto& n){return selected.contains(n.id.value)&&(drums?noteTimeEditableIn(n,*source.midi):noteEditableIn(n,*source.midi));});if(next!=source.midi->notes)edits.push_back({source,std::move(next)});}
             if(submitBatch(std::move(edits)))selected.clear();repaintSelection();return;
         }
         auto next=notes;std::erase_if(next,[&](const auto& n){return (!drums||visible(n))&&selected.contains(n.id.value);});submit(std::move(next));selected.clear();repaintSelection();}
@@ -420,6 +432,7 @@ public:
 private:
     friend void stateBusySmoke();
     friend void pianoRoll214Smoke();
+    friend void drumGridSmoke();
     Desktop& owner;mrs::Id id,track,dragNote;int gesture{};juce::Point<float> origin;juce::Rectangle<float> box;std::set<std::string> initialSelection;std::vector<mrs::MidiNote> before;mrs::MidiClip beforeClip;
     bool copying{},dragged{},shiftRemove{};
     std::optional<mrs::Id> pendingNeighbour;
@@ -460,9 +473,9 @@ private:
             dragNote=n.id;before=notes;beforeClip=clip;initialSelection=selected;
             if(hasContextSelection())beforeContext=contextClips;
             const auto edge=drums?0:edgeAtRect(eventRect(n,midi),e.position);copying=e.mods.isAltDown()&&!e.mods.isCtrlDown();
-            gesture=velocityDrag?3:!noteEditableIn(n,midi)?6:copying?1:edge<0?5:edge>0?2:1;
+            gesture=velocityDrag?3:!noteTimeEditableIn(n,midi)?6:copying?1:edge<0?5:edge>0?2:1;
             for(const auto& source:contextClips)for(const auto& item:source.midi->notes)
-                if(((drums||gesture!=3)&&!noteDisplayedIn(item,*source.midi))||(gesture!=3&&!noteEditableIn(item,*source.midi)))initialSelection.erase(item.id.value);
+                if(((drums||gesture!=3)&&!noteDisplayedIn(item,*source.midi))||(gesture!=3&&!(gesture==1?noteTimeEditableIn(item,*source.midi):noteEditableIn(item,*source.midi))))initialSelection.erase(item.id.value);
             audition(n.pitch,n.velocity,n.channel);
         }else{
             // Empty neighbouring background may activate on a genuine click,
@@ -538,7 +551,8 @@ private:
         const int row=rowAt(y);return row>=0&&row<rowCount()?&drumRows.rows[static_cast<std::size_t>(row)]:nullptr;
     }
     std::optional<DrumGridRows::Address> drumTarget(const mrs::MidiNote& note,int delta) const{
-        const int row=rowOf(note)+delta;if(row<0||row>=rowCount())return {};
+        const int originRow=rowOf(note);if(originRow<0)return {}; // folded diamonds cannot change articulation by dragging
+        const int row=originRow+delta;if(row<0||row>=rowCount())return {};
         if (rowOf(note)==row) return DrumGridRows::Address{note.pitch,note.channel};
         const auto& r=drumRows.rows[static_cast<std::size_t>(row)];if(r.pitch<0)return {};
         return DrumGridRows::Address{r.pitch,drumRows.index(r.pitch,note.channel)==row?note.channel:r.channel};
@@ -655,8 +669,53 @@ private:
             g.setColour(ink.withMultipliedAlpha(active?1.f:.6f));g.drawText(noteName(n.pitch),rect.reduced(3,0),juce::Justification::centredLeft);
         }
     }
+    // Both folded-row actions use the same validated MIDI command. Capture the
+    // exact clip and project when opening the menu; a stale choice is a no-op.
+    bool applyFoldedArticulation(const mrs::Clip& source,std::optional<mrs::Id> noteId,mrs::Tick start,const DrumGridRows::Articulation& choice){
+        if(!editable()||!source.midi)return false;
+        auto next=source.midi->notes;
+        mrs::MidiNote note;
+        if(noteId){
+            const auto at=std::find_if(next.begin(),next.end(),[&](const auto& n){return n.id==*noteId;});
+            if(at==next.end())return false;
+            note=*at;const int channel=choice.channelFor(note.channel);if(channel<0)return false;
+            note.pitch=choice.pitch;note.channel=channel;if(note==*at)return false;*at=note;
+        }else{
+            const auto& midi=*source.midi;
+            note.id=mrs::new_id();note.start=start;note.length=std::min(snapGrid?grid:mrs::ppq/4,midi.source_offset+midi.length-start);
+            const int channel=choice.channelFor(0);if(channel<0||note.length<1||start<midi.source_offset)return false;
+            note.pitch=choice.pitch;note.channel=channel;note.velocity=100;next.push_back(note);
+        }
+        if(!submitBatch({{source,std::move(next)}}))return false;
+        selected={note.id.value};audition(note.pitch,note.velocity,note.channel);releaseNote(velocityPreviewTailMs);repaintSelection();return true;
+    }
+    void showFoldedArticulationMenu(const juce::MouseEvent& e,const DrumGridRows::Row& row,mrs::Id sourceId,std::optional<mrs::Id> noteId,mrs::Tick start){
+        if(!row.header||!row.closed||!row.instrumentHeader||row.articulations.empty()||!editable())return;
+        const auto project=owner.project();const auto store=owner.app.services().projects;
+        const auto source=std::find_if(project->clips.begin(),project->clips.end(),[&](const auto& c){return c.id==sourceId&&c.midi&&c.track==track;});
+        if(source==project->clips.end())return;
+        const auto choices=row.articulations;const auto activeId=id;
+        juce::PopupMenu menu;menu.setLookAndFeel(&owner.theme);
+        menu.addSectionHeader(juce::String::fromUTF8(row.name.c_str()));
+        for(std::size_t i=0;i<choices.size();++i)menu.addItem(static_cast<int>(i)+1,juce::String::fromUTF8(choices[i].name.c_str()));
+        juce::Component::SafePointer<PianoRoll> safe(this);
+        menu.showMenuAsync(juce::PopupMenu::Options().withTargetScreenArea({e.getScreenX(),e.getScreenY(),1,1}),
+            [safe,project,store,source=*source,activeId,noteId,start,choices](int action){
+                if(!safe||action<1||action>static_cast<int>(choices.size())||!safe->drums||safe->id!=activeId||
+                    safe->owner.app.services().projects!=store||safe->owner.project()!=project)return;
+                safe->applyFoldedArticulation(source,noteId,start,choices[static_cast<std::size_t>(action-1)]);
+            });
+    }
     void showNoteMenu(const juce::MouseEvent& e){
-        cancel();sync();const auto hit=hitNote(e.position);if(hit>=0&&!selected.contains(notes[static_cast<std::size_t>(hit)].id.value))selected={notes[static_cast<std::size_t>(hit)].id.value};cursor=position(e.position.x);
+        cancel();sync();
+        if(drums&&contextualSelection())if(const auto hit=contextHit(e.position);hit.note){
+            if(!selected.contains(hit.note->id.value))selected={hit.note->id.value};
+            const int summary=drumRows.summaryIndex(hit.note->pitch,hit.note->channel);
+            if(summary>=0){const auto& row=drumRows.rows[static_cast<std::size_t>(summary)];
+                if(row.instrumentHeader){repaintSelection();showFoldedArticulationMenu(e,row,hit.source->id,hit.note->id,hit.note->start);return;}
+            }
+        }
+        const auto hit=hitNote(e.position);if(hit>=0&&!selected.contains(notes[static_cast<std::size_t>(hit)].id.value))selected={notes[static_cast<std::size_t>(hit)].id.value};cursor=position(e.position.x);
         const auto store=owner.app.services().projects;const auto expected=clip;const auto clipId=id;const auto cut=cursor;juce::PopupMenu menu;menu.setLookAndFeel(&owner.theme);
         const bool has=!selected.empty();menu.addItem(1,"Copy notes (Ctrl+C)",has);menu.addItem(2,"Paste notes (Ctrl+V)",!owner.noteClipboard.empty());menu.addItem(3,"Duplicate notes (D)",has);menu.addItem(4,"Split selected notes (S)",has);menu.addItem(5,"Delete selected notes",has);menu.addItem(6,"Select all notes (Ctrl+A)");
         juce::Component::SafePointer<PianoRoll> safe(this);menu.showMenuAsync(juce::PopupMenu::Options().withTargetScreenArea({e.getScreenX(),e.getScreenY(),1,1}),[safe,store,expected,clipId,cut](int action){if(!safe||!action||safe->id!=clipId||safe->owner.app.services().projects!=store)return;const auto p=safe->owner.project();const auto at=std::find_if(p->clips.begin(),p->clips.end(),[&](const auto& c){return c.id==clipId;});if(at==p->clips.end()||!at->midi||*at->midi!=expected)return;if(action==1)safe->copy();else if(action==2)safe->paste();else if(action==3)safe->duplicate();else if(action==4)safe->splitAt(cut);else if(action==5)safe->erase();else safe->keyPressed(juce::KeyPress('A',juce::ModifierKeys(juce::ModifierKeys::ctrlModifier),0));});repaint();

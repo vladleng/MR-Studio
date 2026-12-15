@@ -1149,6 +1149,8 @@ void drumGridSmoke(){
         check(rows.rows[static_cast<std::size_t>(rows.index(53,0))].depth==2,"Cymbals keep nested instruments");
         binding.collapsed={{"hi-hat"}};rows.rebuild(&binding,{});
         check(rows.index(42,0)<0&&rows.index(53,0)>=0,"compact group folds independently");
+        const auto& compact=rows.rows[static_cast<std::size_t>(rows.summaryIndex(42,0))];
+        check(compact.instrumentHeader&&compact.articulations.size()==1&&compact.articulations.front().pitch==42,"compact leaf exposes its articulations");
     }
     map.categories.front().instruments.front().articulations.front().alternate_notes = {50};
     map.categories.front().color = 0xf07468;
@@ -1195,10 +1197,41 @@ void drumGridSmoke(){
     const auto editedFold=d.project()->clips.front().midi->notes;
     check(editedFold[0].velocity>a.velocity&&editedFold[1].velocity>b.velocity&&editedFold[2]==c,"mixed folded and open selection edits velocity only");
     check(d.app.undo(),"undo folded velocity group");roll.sync();check(roll.notes==original,"undo restores folded group velocities");
-    roll.selectVisible();
-    roll.erase();check(d.project()->clips.front().midi->notes==std::vector<mrs::MidiNote>{a},"delete does not touch hidden notes");
-    check(d.app.undo(),"undo visible delete");roll.sync();check(roll.notes==original&&roll.noteRect(a).isEmpty(),"undo retains fold");
-    roll.toggleDrumGroup({"toms"});roll.toggleDrumGroup({"toms"});check(roll.noteRect(a).isEmpty()&&!roll.noteRect(b).isEmpty(),"parent retains nested fold state");
+    // Folded instrument notes are editable in time, not by vertical dragging.
+    {
+        roll.selected.clear();
+        const auto from=roll.displayedNoteRect(a).getCentre(),to=from.translated(roll.beatWidth,2*roll.rowHeight);
+        const auto event=[&](juce::Point<float> pt,int mods){return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),pt,juce::ModifierKeys(mods),1,0,0,0,0,&roll,&roll,juce::Time::getCurrentTime(),from,juce::Time::getCurrentTime(),1,true);};
+        const auto before=*d.project();
+        roll.mouseDown(event(from,juce::ModifierKeys::leftButtonModifier));roll.mouseDrag(event(to,juce::ModifierKeys::leftButtonModifier));
+        check(*d.project()==before,"folded drag is a preview");roll.mouseUp(event(to,0));
+        const auto moved=d.project()->clips.front().midi->notes;const auto at=std::find_if(moved.begin(),moved.end(),[&](const auto& n){return n.id==a.id;});
+        auto expected=a;expected.start+=mrs::ppq;
+        check(at!=moved.end()&&*at==expected,"folded drag moves time only, retains alternate and channel");
+        check(d.app.undo()&&*d.project()==before,"folded drag Undo exact");roll.sync();
+        const auto& header=roll.drumLayout().rows[static_cast<std::size_t>(roll.drumLayout().summaryIndex(a.pitch,a.channel))];
+        check(header.instrumentHeader&&header.articulations.size()==2&&header.articulations[0].name=="Center"&&header.articulations[1].name=="Rimshot","folded instrument offers only own articulations");
+        const auto rim=header.articulations[1];
+        check(rim.pitch==82&&rim.channelFor(0)==1,"articulation choice resolves explicit MIDI channel");
+        const auto source=d.project()->clips.front();
+        check(roll.applyFoldedArticulation(source,a.id,a.start,rim),"folded articulation move");
+        auto changed=a;changed.pitch=82;changed.channel=1;
+        check(d.project()->clips.front().midi->notes.front()==changed,"articulation move changes only pitch/channel");
+        check(d.app.undo()&&*d.project()==before,"articulation move Undo exact");roll.sync();
+        check(roll.applyFoldedArticulation(d.project()->clips.front(),{},4*mrs::ppq,rim),"insert on folded instrument");
+        const auto inserted=d.project()->clips.front().midi->notes.back();
+        check(inserted.start==4*mrs::ppq&&inserted.pitch==82&&inserted.channel==1&&inserted.velocity==100,"folded insert uses chosen address");
+        check(d.app.undo()&&*d.project()==before,"folded insert Undo exact");roll.sync();
+    }
+    roll.selected={a.id.value};roll.erase();check(d.project()->clips.front().midi->notes==std::vector<mrs::MidiNote>{b,c,u},"delete selected folded instrument note");
+    check(d.app.undo(),"undo folded delete");roll.sync();check(roll.notes==original&&roll.noteRect(a).isEmpty(),"undo retains fold");
+    roll.toggleDrumGroup({"toms"});
+    {
+        const auto& group=roll.drumLayout().rows[static_cast<std::size_t>(roll.drumLayout().summaryIndex(a.pitch,a.channel))];
+        check(!group.instrumentHeader&&group.articulations.empty(),"Toms group has no direct articulation menu");
+        roll.selected={a.id.value,b.id.value};const auto before=*d.project();roll.erase();check(*d.project()==before,"aggregate group notes stay protected");
+    }
+    roll.toggleDrumGroup({"toms"});check(roll.noteRect(a).isEmpty()&&!roll.noteRect(b).isEmpty(),"parent retains nested fold state");
     editor.foldAll(true);check(roll.noteRect(c).isEmpty()&&!roll.noteRect(u).isEmpty(),"collapse all retains unmapped access");
     editor.foldAll(false);check(!roll.noteRect(a).isEmpty()&&!roll.noteRect(c).isEmpty(),"expand all returns mapped notes");
     for(const auto& note:original){

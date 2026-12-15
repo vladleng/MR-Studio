@@ -8,6 +8,12 @@ namespace ui {
 // Presentation only: MIDI events are still authored and stored by the Piano Roll.
 class DrumGridRows {
 public:
+    struct Articulation {
+        std::string name;
+        int pitch{};
+        unsigned channels{}; // legal primary addresses, after map collision resolution
+        int channelFor(int preferred)const{if(preferred>=0&&preferred<16&&(channels&(1u<<preferred)))return preferred;for(int ch=0;ch<16;++ch)if(channels&(1u<<ch))return ch;return -1;}
+    };
     struct Row {
         std::string name;
         mrs::Id group;
@@ -15,6 +21,8 @@ public:
         bool header{}, closed{};
         std::optional<std::uint32_t> color;
         int pitch{-1}, channel{-1}; // preferred creation address; -1 pitch means no writable assignment
+        bool instrumentHeader{}; // includes compact categories whose direct children are articulations
+        std::vector<Articulation> articulations;
     };
     using Address = std::pair<int,int>;
     std::vector<Row> rows;
@@ -41,23 +49,28 @@ public:
                 const bool cClosed=closed.contains(c.id.value), compact=compactDrumCategory(c);
                 const int categoryRow=static_cast<int>(rows.size());
                 rows.push_back({c.name,c.id,0,true,cClosed,c.color});
+                rows.back().instrumentHeader=compact;
                 for(const auto& i:c.instruments){
                     const bool iClosed=!compact && closed.contains(i.id.value);
                     int summary=cClosed?categoryRow:-1;
                     if(!cClosed && !compact){
                         if(iClosed) summary=static_cast<int>(rows.size());
                         rows.push_back({i.name,i.id,1,true,iClosed,i.color ? i.color : c.color});
+                        rows.back().instrumentHeader=true;
                     }
                     for(const auto& a:i.articulations)if(a.note){
-                        const int row=static_cast<int>(rows.size());int channel=-1;
+                        const int row=static_cast<int>(rows.size());int channel=-1;unsigned channels=0;
                         for(int ch=0;ch<16;++ch){
                             const auto add=[&](int pitch){const auto address=key(pitch,ch);if(owners[address]!=&a)return;
                                 if(summary>=0)summaries_[address]=summary;
                                 else {lookup_[address]=row;if(pitch==*a.note&&channel<0)channel=ch;}
                             };
                             add(*a.note);for(int alt:a.alternate_notes)add(alt);
+                            if(owners[key(*a.note,ch)]==&a)channels|=1u<<ch;
                         }
                         if(summary<0)rows.push_back({a.name,{},compact?1:2,false,false,i.color ? i.color : c.color,channel>=0?*a.note:-1,channel});
+                        else if(rows[static_cast<std::size_t>(summary)].instrumentHeader&&channels)
+                            rows[static_cast<std::size_t>(summary)].articulations.push_back({a.name,*a.note,channels});
                     }
                 }
             }
