@@ -22,7 +22,7 @@ std::uint32_t introColour(bool modern,const std::vector<ViewSettings::SectionTem
     return intro==entries.end()?(modern?ObjectPalette::defaultSection:0x4056D6u):intro->color;
 }
 // A menu owns this component; the callback owns only the copied field state.
-// Closing the popup without Apply (including Escape/outside click) never edits.
+// Only explicit Apply, palette or template actions commit; Escape/outside click never edits.
 class SectionEditor final:public juce::PopupMenu::CustomComponent {
 public:
     SectionEditor(std::shared_ptr<SectionFields> fields,Theme& theme,bool modern,bool studio,std::vector<ViewSettings::SectionTemplate> entries,std::function<void(ViewSettings::SectionTemplate)> save):CustomComponent(false),studioMode(studio),modernSkin(modern),customTemplates(std::move(entries)),value(std::move(fields)){
@@ -104,8 +104,8 @@ private:
         if(immediate)commit();
     }
     void layoutTemplates(){
-        if(!studioMode)return;
-        const int width=std::max(2,templateViewport.getWidth()-templateViewport.getScrollBarThickness());
+        if(!studioMode||templateViewport.getWidth()<40)return;
+        const int width=std::max(8,templateViewport.getWidth()-templateViewport.getScrollBarThickness());
         const int column=width/2;
         templateContent.setSize(width,static_cast<int>((templateButtons.size()+1)/2)*29);
         for(std::size_t i=0;i<templateButtons.size();++i)templateButtons[i]->setBounds(static_cast<int>(i%2)*column,static_cast<int>(i/2)*29,column-3,26);
