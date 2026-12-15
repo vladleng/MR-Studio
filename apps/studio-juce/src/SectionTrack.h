@@ -45,4 +45,5 @@ private:
     juce::Component::SafePointer<juce::Component> editor;
 };
 void section81Smoke();
+void sectionTemplateSmoke(Desktop&);
 }

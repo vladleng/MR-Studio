@@ -942,23 +942,10 @@ void noteGridSmoke(){
         check(lane.hasSelection()&&d.app.engine()->state().sample==sampleAt(2*mrs::ppq),"Plain section click selects without seeking");
         lane.mouseDown(click(juce::ModifierKeys::leftButtonModifier|juce::ModifierKeys::ctrlModifier));lane.mouseUp(click(0));render();
         check(d.app.engine()->state().sample==sampleAt(5*mrs::ppq)&&d.app.services().projects->state().revision==revision,"Ctrl+section click seeks to start without edit");
-        const auto snapshot=*d.project();
-        const auto savedTemplates=d.view.sectionTemplates;
-        d.view.sectionTemplates={{"Intro",0x123456u},{"Verse",0xABCDEFu}};
-        lane.edit(d.project()->sections.front());
-        auto* form=lane.popupEditor();check(form!=nullptr,"Section template editor is available");
-        const auto read=[&](const juce::String& name){for(auto* child:form->getChildren())if(auto* input=dynamic_cast<juce::TextEditor*>(child);input&&input->getName()==name)return input->getText();return juce::String{};};
-        juce::ComboBox* choice=nullptr;for(auto* child:form->getChildren())if(auto* combo=dynamic_cast<juce::ComboBox*>(child))choice=combo;
-        check(choice!=nullptr,"Section template selector exists");
-        const auto start=read("Start"),end=read("End");
-        const std::array<std::pair<juce::String,juce::String>,9> templates{{{"Intro","123456"},{"Verse","00AAFF"},{"Pre-Chorus","E7BB00"},{"Chorus","AA33FF"},{"Bridge","33FF33"},{"Brake","FF6A00"},{"Solo","FF3399"},{"Outro","0033CC"},{"Verse (custom)","ABCDEF"}}};
-        for(const auto& [name,rgb]:templates){choice->setText(name,juce::sendNotificationSync);
-            check(read("Name")== (name=="Verse (custom)"?juce::String("Verse"):name)&&read("RGB")==rgb&&read("Start")==start&&read("End")==end&&*d.project()==snapshot,"Section templates preserve bounds and project; custom colours are retained");
-        }
-        juce::PopupMenu::dismissAllActiveMenus();d.view.sectionTemplates=savedTemplates;
         d.app.remove_section(d.project()->sections.front());d.refresh();
     }
     d.app.disconnect();
+    sectionTemplateSmoke(d);
     // #469: UI-only lane preferences and global tick alignment, in both modes.
     d.app.set_meters(d.project()->time,{{1,4,4},{2,3,4}});
     d.app.add_section("Verse",2*mrs::ppq,6*mrs::ppq,0x526d80);
