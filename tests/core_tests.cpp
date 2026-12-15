@@ -175,6 +175,49 @@ void pitch_model(){
         rejects([&]{hidden.execute(ResegmentNote{trimmed.clips[0],shared,0,300});});
         rejects([&]{hidden.execute(ResegmentNote{trimmed.clips[0],shared,0,std::nullopt});});
         CHECK(!hidden.state().can_undo);
+
+        ProjectStore independent(*separated);
+        const auto initialSplit=independent.state().project;
+        const auto select=[&](std::size_t i){
+            NoteSelection group{independent.state().project->clips[0],shared,{i}};
+            group.effective_segment_indices=true;
+            return group;
+        };
+        // The original-index GUI cannot accidentally edit a different segment.
+        rejects([&]{independent.execute(EditSelectedNotes{{{initialSplit->clips[0],shared,{1}}},2.0});});
+        independent.execute(EditSelectedNotes{{select(1)},2.0});
+        const auto shifted=independent.state().project;
+        CHECK(shifted->clips[0].pitch->edits==original.pitch->edits);
+        CHECK(shifted->clips[0].pitch->segment_shifts==std::vector<PitchShiftSpan>{{300,500,2.0}});
+        CHECK(shifted->clips[1]==initialSplit->clips[1]);
+        CHECK(serialize(*shifted).starts_with("MRS_CORE_SNAPSHOT 53\n")&&deserialize(serialize(*shifted))==*shifted);
+        CHECK(independent.undo()&&*independent.state().project==*initialSplit);
+        CHECK(independent.redo()&&*independent.state().project==*shifted);
+        independent.execute(ResegmentNote{shifted->clips[0],shared,0,std::nullopt});
+        const auto joined=independent.state().project;
+        CHECK(joined->clips[0].pitch->segments.empty());
+        CHECK(joined->clips[0].pitch->segment_shifts==shifted->clips[0].pitch->segment_shifts);
+        independent.execute(EditSelectedNotes{{select(0)},1.0});
+        CHECK(independent.state().project->clips[0].pitch->segment_shifts==
+            std::vector<PitchShiftSpan>{{100,300,1.0},{300,500,3.0}});
+        independent.execute(ResegmentNote{independent.state().project->clips[0],shared,0,300});
+        independent.execute(EditSelectedNotes{{select(0)},2.0});
+        CHECK(independent.state().project->clips[0].pitch->segment_shifts==
+            std::vector<PitchShiftSpan>{{100,500,3.0}});
+        independent.execute(EditSelectedNotes{{select(1)},-3.0});
+        CHECK(independent.state().project->clips[0].pitch->segment_shifts==
+            std::vector<PitchShiftSpan>{{100,300,3.0}});
+        const auto beforeRejected=independent.state().project;
+        rejects([&]{independent.execute(EditSelectedNotes{{select(0)},48.0});});
+        CHECK(independent.state().project==beforeRejected);
+        auto invalid=*shifted;invalid.clips[0].pitch->segment_shifts.push_back({400,600,1.0});
+        rejects([&]{invalid.validate();});
+        invalid=*shifted;invalid.clips[0].pitch->segment_shifts[0].semitones=48.0;
+        rejects([&]{invalid.validate();});
+        // Offset-only processing must not be mistaken for dry/bypassed audio.
+        auto offsetOnly=*shifted->clips[0].pitch;offsetOnly.edits.clear();
+        CHECK(has_audio_edits(offsetOnly));
+        offsetOnly.bypass=true;CHECK(!has_audio_edits(offsetOnly));
     }
     auto conflicting=analysis;conflicting.notes[0].midi_pitch=61;
     rejects([&]{cache.publish(conflicting);});

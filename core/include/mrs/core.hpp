@@ -22,7 +22,7 @@ inline constexpr Tick ppq = 960;
 inline constexpr std::size_t max_project_midi_notes = 32768;
 inline constexpr Tick max_tick = 1'000'000'000'000;
 inline constexpr Sample max_sample = 4'503'599'627'370'496;
-inline constexpr std::uint32_t schema_version = 52;
+inline constexpr std::uint32_t schema_version = 53;
 struct Id {
     std::string value;
     bool operator==(const Id&) const = default;
@@ -352,11 +352,20 @@ struct PitchSegment {
     double midi_pitch{};
     bool operator==(const PitchSegment&) const = default;
 };
+// Additional pitch offsets after a segmentation edit. Their support is
+// independent of blob boundaries; the inherited analysis/edits are untouched.
+// Sorted, nonoverlapping, nonzero spans in untrimmed source samples.
+struct PitchShiftSpan {
+    Sample begin{},end{};
+    double semitones{};
+    bool operator==(const PitchShiftSpan&) const = default;
+};
 struct PitchInstance {
     PitchAnalysisKey analysis;
     std::vector<PitchNoteEdit> edits;
     bool bypass{};
     std::vector<PitchSegment> segments{}; // Empty: use the immutable analysis notes.
+    std::vector<PitchShiftSpan> segment_shifts{};
     bool operator==(const PitchInstance&) const = default;
 };
 struct Clip {

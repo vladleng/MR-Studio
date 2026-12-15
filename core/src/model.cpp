@@ -312,7 +312,7 @@ void Project::validate() const {
             if (color[bus->id.value] == 0) { color[bus->id.value] = 1; stack.emplace_back(bus,0); }
         }
     }
-    std::size_t midi_notes{},midi_events{},pitch_notes{},pitch_curve_points{},pitch_segments{};
+    std::size_t midi_notes{},midi_events{},pitch_notes{},pitch_curve_points{},pitch_segments{},pitch_shift_spans{};
     const auto validate_clip=[&](const Clip& clip) {
         add_id(clip.id);
         require(!clip.color||*clip.color<=0xFFFFFF,"invalid clip color");
@@ -360,6 +360,17 @@ void Project::validate() const {
                     "Invalid MR Pitch segment");
                 segment_end=segment.end;
             }
+            require(instance.segment_shifts.size()<=max_pitch_notes_per_clip&&
+                instance.segment_shifts.size()<=max_project_pitch_notes-pitch_shift_spans,
+                "Too many MR Pitch segment shifts");
+            pitch_shift_spans+=instance.segment_shifts.size();
+            Sample shift_end{};
+            for(const auto& span:instance.segment_shifts){
+                require(span.begin>=shift_end&&span.end>span.begin&&span.end<=key.source_frames&&
+                    std::isfinite(span.semitones)&&std::abs(span.semitones)>1.0e-9&&std::abs(span.semitones)<=48,
+                    "Invalid MR Pitch segment shift");
+                shift_end=span.end;
+            }
             Sample previous_end{};
             for(const auto& note:instance.edits){
                 require(note.begin>=previous_end&&note.end>note.begin&&note.end<=key.source_frames&&
@@ -380,6 +391,18 @@ void Project::validate() const {
                 require(note.drawn_curve.size()<=max_project_pitch_curve_points-pitch_curve_points,
                     "Too many MR Pitch curve points in project");
                 pitch_curve_points+=note.drawn_curve.size();
+            }
+            // Both span lists are source-sorted. Validate the combined
+            // pitch range, not just each layer considered in isolation.
+            std::size_t base{};
+            for(const auto& span:instance.segment_shifts){
+                while(base<instance.edits.size()&&instance.edits[base].end<=span.begin)++base;
+                for(auto i=base;i<instance.edits.size()&&instance.edits[i].begin<span.end;++i){
+                    const auto& note=instance.edits[i];
+                    const auto total=note.pitch_shift()+span.semitones;
+                    require(std::abs(total)<=48.0&&note.original_pitch+total>=0&&note.original_pitch+total<=127,
+                        "Invalid combined MR Pitch segment shift");
+                }
             }
         }
     };

@@ -245,6 +245,77 @@ PhraseEdges phrase_edges(const std::vector<NoteSelection>& selection){
     }
     return edges;
 }
+namespace {
+void shift_segments(PitchInstance& instance,const NoteSelection& group,double delta){
+    const auto notes=effective_segments(*group.analysis,instance);
+    std::vector<PitchSegment> selected;
+    std::set<std::size_t> indices;
+    for(const auto index:group.notes){
+        if(index>=notes.size()||!indices.insert(index).second)
+            throw std::invalid_argument("Invalid MR Pitch selected segment");
+        const auto& note=notes[index];
+        if(note.end<=group.expected.source_offset||note.begin>=group.expected.source_offset+group.expected.length)
+            throw std::invalid_argument("MR Pitch segment is outside the visible clip");
+        selected.push_back(note);
+    }
+    if(delta==0.0)return;
+    std::sort(selected.begin(),selected.end(),[](const auto& a,const auto& b){return a.begin<b.begin;});
+    // A boundary sweep retains every unaffected span exactly. Do not copy
+    // inherited Drift/Slopes/Draw Pitch into the new segmentation.
+    std::vector<Sample> boundaries;
+    boundaries.reserve(2*(selected.size()+instance.segment_shifts.size()));
+    for(const auto& n:selected){boundaries.push_back(n.begin);boundaries.push_back(n.end);}
+    for(const auto& n:instance.segment_shifts){boundaries.push_back(n.begin);boundaries.push_back(n.end);}
+    std::sort(boundaries.begin(),boundaries.end());
+    boundaries.erase(std::unique(boundaries.begin(),boundaries.end()),boundaries.end());
+    std::vector<PitchShiftSpan> result;
+    std::size_t old{},target{};
+    for(std::size_t i=1;i<boundaries.size();++i){
+        const auto begin=boundaries[i-1],end=boundaries[i];
+        while(old<instance.segment_shifts.size()&&instance.segment_shifts[old].end<=begin)++old;
+        while(target<selected.size()&&selected[target].end<=begin)++target;
+        auto shift=old<instance.segment_shifts.size()&&instance.segment_shifts[old].begin<=begin?
+            instance.segment_shifts[old].semitones:0.0;
+        const bool changed=target<selected.size()&&selected[target].begin<=begin;
+        if(changed)shift+=delta;
+        if(!std::isfinite(shift)||std::abs(shift)>48.0)
+            throw std::invalid_argument("MR Pitch segment shift exceeds note range");
+        if(std::abs(shift)<=1.0e-9)continue;
+        if(changed){
+            // Validate actual inherited note ranges as well as exposed
+            // segmentation. On a merge, different source notes can coexist.
+            const auto check=[&](double original,double total){
+                if(!std::isfinite(total)||std::abs(total)>48.0||original+total<0.0||original+total>127.0)
+                    throw std::invalid_argument("MR Pitch segment shift exceeds note range");
+            };
+            auto at=std::upper_bound(instance.edits.begin(),instance.edits.end(),begin,
+                [](Sample s,const PitchNoteEdit& edit){return s<edit.end;});
+            for(auto e=at;e!=instance.edits.end()&&e->begin<end;++e)
+                check(e->original_pitch,e->pitch_shift()+shift);
+            auto n=std::upper_bound(group.analysis->notes.begin(),group.analysis->notes.end(),begin,
+                [](Sample s,const AnalysisNote& note){return s<note.end;});
+            for(;n!=group.analysis->notes.end()&&n->begin<end;++n){
+                auto position=std::max(begin,n->begin);
+                const auto until=std::min(end,n->end);
+                while(at!=instance.edits.end()&&at->end<=position)++at;
+                auto e=at;
+                for(;e!=instance.edits.end()&&e->begin<until;++e){
+                    if(e->begin>position)check(n->midi_pitch,shift);
+                    position=std::max(position,e->end);
+                    if(position>=until)break;
+                }
+                if(position<until)check(n->midi_pitch,shift);
+            }
+        }
+        if(!result.empty()&&result.back().end==begin&&result.back().semitones==shift)
+            result.back().end=end;
+        else result.push_back({begin,end,shift});
+        if(result.size()>max_pitch_notes_per_clip)
+            throw std::invalid_argument("Too many MR Pitch segment shifts");
+    }
+    instance.segment_shifts=std::move(result);
+}
+}
 void EditSelectedNotes::apply(Project& project) const{
     if(selection_.empty()||(relative_semitones_&&!std::isfinite(*relative_semitones_)))
         throw std::invalid_argument("Invalid MR Pitch group selection or shift");
@@ -262,11 +333,18 @@ void EditSelectedNotes::apply(Project& project) const{
            !group.analysis||group.analysis->key!=clip.pitch->analysis||group.notes.empty())
             throw std::invalid_argument("Invalid MR Pitch group target");
         auto next=*clip.pitch;
-        // The legacy edit path addresses original analysis notes. Until the
-        // segment-aware correction adapter is connected, fail closed rather
-        // than silently changing the wrong interval of a segmented clip.
-        if(!next.segments.empty())
-            throw std::invalid_argument("MR Pitch segmented correction requires segment-aware editing");
+        if(!next.segments.empty()||!next.segment_shifts.empty()){
+            // Until the tool controls are connected, require the caller to
+            // explicitly address the effective segmentation. Do not silently
+            // interpret the original-analysis UI's indices as segment indices.
+            if(!group.effective_segment_indices)
+                throw std::invalid_argument("MR Pitch segmented correction requires segment-aware editing");
+            if(correction_||!relative_semitones_)
+                throw std::invalid_argument("MR Pitch segmented contour/restore is not available yet");
+            shift_segments(next,group,*relative_semitones_);
+            SetInstance{clip,std::move(next)}.apply(project);
+            continue;
+        }
         std::map<Sample,PitchNoteEdit> edits;
         for(const auto& edit:next.edits)edits.emplace(edit.begin,edit);
         std::set<std::size_t> selected;

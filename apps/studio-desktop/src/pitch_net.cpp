@@ -55,8 +55,7 @@ double diagnostic_elapsed_ms(DiagnosticClock::time_point begin) {
 }
 
 bool has_effective_edits(const PitchInstance& instance) {
-    return !instance.bypass && std::any_of(instance.edits.begin(), instance.edits.end(),
-        pitch::affects_audio);
+    return pitch::has_audio_edits(instance);
 }
 
 void validate_source(const audio::AudioData& source) {
@@ -432,6 +431,32 @@ PitchGrid make_pitch_grid(const audio::AudioData& source, const pitch::Analysis&
         throw std::runtime_error("PitchNet base pitch curve generation failed");
     for (std::size_t i = 0; i < grid.ratios.size(); ++i)
         if (covered[i]) grid.ratios[i] = std::pow(2.0f,(curve[i]+(contour_shifts.empty()?0.0f:contour_shifts[i]))/12.0f);
+    // Add local offsets after the original contour is fully evaluated. In
+    // particular, do not recalculate drift or redraw the old note at a cut.
+    // The short transition stays on the newly edited side of a voiced join.
+    Sample shift_end{};
+    for(const auto& span:instance.segment_shifts){
+        if(span.begin<shift_end||span.end<=span.begin||span.end>source.frames()||
+            !std::isfinite(span.semitones)||std::abs(span.semitones)<=1.0e-9||std::abs(span.semitones)>48)
+            throw std::invalid_argument("Invalid MR Pitch segment shift");
+        shift_end=span.end;
+        auto first=static_cast<std::size_t>(frame_count);
+        std::size_t end{};
+        visit(span.begin,span.end,[&](std::size_t i){first=std::min(first,i);end=i+1;});
+        if(first>=end)continue;
+        const bool voicedLeft=first>0&&grid.voiced[first-1]&&grid.voiced[first];
+        const bool voicedRight=end<grid.voiced.size()&&grid.voiced[end-1]&&grid.voiced[end];
+        const auto fade=std::min<std::size_t>(3,std::max<std::size_t>(1,(end-first)/2));
+        const auto ease=[fade](std::size_t distance){
+            const auto t=std::min(1.0,(static_cast<double>(distance)+0.5)/static_cast<double>(fade));
+            return t*t*(3.0-2.0*t);
+        };
+        for(auto i=first;i<end;++i){
+            if(!grid.voiced[i])continue;
+            const auto amount=(voicedLeft?ease(i-first):1.0)*(voicedRight?ease(end-1-i):1.0);
+            grid.ratios[i]*=static_cast<float>(std::pow(2.0,span.semitones*amount/12.0));
+        }
+    }
     return grid;
 }
 
@@ -453,10 +478,9 @@ std::vector<RenderRegion> render_regions(const PitchInstance& instance, const Pi
     constexpr int transition_reach = 5; // upstream kPitchTransitionReachFrames
     const int total = static_cast<int>(grid.voiced.size());
     std::vector<RenderRegion> result;
-    for (const auto& edit : instance.edits) {
-        if (!pitch::affects_audio(edit)) continue;
-        const int dirtyStart = static_cast<int>(edit.begin / grid.hop);
-        const int dirtyEnd = static_cast<int>((edit.end + grid.hop - 1) / grid.hop);
+    const auto add=[&](Sample begin,Sample end){
+        const int dirtyStart = static_cast<int>(begin / grid.hop);
+        const int dirtyEnd = static_cast<int>((end + grid.hop - 1) / grid.hop);
         FrameRange commit{std::max(0, dirtyStart - transition_reach),
                           std::min(total, dirtyEnd + transition_reach)};
         // PSOLA's phase drift after a shifted note ends at the voiced-run
@@ -464,7 +488,9 @@ std::vector<RenderRegion> render_regions(const PitchInstance& instance, const Pi
         while (commit.end < total && grid.voiced[static_cast<std::size_t>(commit.end)]) ++commit.end;
         const auto [start, end] = pitch_incremental::synthesis_range(grid.voiced, commit.start, commit.end);
         result.push_back({{start, end}, {commit}});
-    }
+    };
+    for(const auto& edit:instance.edits)if(pitch::affects_audio(edit))add(edit.begin,edit.end);
+    for(const auto& span:instance.segment_shifts)add(span.begin,span.end);
     std::sort(result.begin(), result.end(), [](const auto& a, const auto& b) {
         return a.context.start < b.context.start;
     });
@@ -848,6 +874,10 @@ std::string PitchNetProcessor::render_cache_key(const PitchInstance& instance,
         for(const auto& point:edit.drawn_curve)
             key << ":point:" << point.sample << ':' << std::hex << std::bit_cast<std::uint64_t>(point.semitones) << std::dec;
     }
+    // Pure segmentation does not enter the key; only actual extra DSP does.
+    for(const auto& span:instance.segment_shifts)
+        key<<":segment-shift-v1:"<<span.begin<<':'<<span.end<<':'<<std::hex
+            <<std::bit_cast<std::uint64_t>(span.semitones)<<std::dec;
     return sha256(key.str());
 }
 

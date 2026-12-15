@@ -1,6 +1,7 @@
 #pragma once
 #include <mrs/core.hpp>
 #include <cmath>
+#include <algorithm>
 #include <map>
 #include <stop_token>
 #include <mutex>
@@ -8,6 +9,10 @@
 namespace mrs::pitch {
 inline bool affects_audio(const PitchNoteEdit& edit) noexcept {
     return std::abs(edit.pitch_shift())>1.0e-9||edit.drift_correction>0.0||edit.contour!=PitchContour{}||!edit.drawn_curve.empty();
+}
+inline bool has_audio_edits(const PitchInstance& instance) noexcept {
+    return !instance.bypass&&(!instance.segment_shifts.empty()||
+        std::any_of(instance.edits.begin(),instance.edits.end(),affects_audio));
 }
 // Immutable runtime analysis; never mutated by a clip edit. Caller provides
 // content and recipe digests (including model, preprocessing and parameters).
@@ -112,6 +117,7 @@ struct NoteSelection {
     std::vector<std::size_t> notes;
     std::map<std::size_t,int> center_targets{}; // Resolved guide pitches for the captured notes.
     std::map<std::size_t,PitchCurve> drawn_curves{}; // Replacement contours for captured notes.
+    bool effective_segment_indices{}; // Explicit opt-in; legacy UI indices refer to analysis notes.
 };
 // Source coordinates only; never mutate the immutable analysis or DSP edits.
 std::vector<PitchSegment> effective_segments(const Analysis&,const PitchInstance&);

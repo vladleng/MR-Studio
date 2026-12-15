@@ -571,6 +571,31 @@ void real_vocal_persistence_contract(const std::filesystem::path& wav) {
     app.set_pitch_instance(clip.id,instance);
     wait_for(app,[&]{return app.stretch_status().message=="MR Pitch ready";});
     const auto first=export_clip(app,clip.length);
+    {
+        const auto index=static_cast<std::size_t>(note-analysis->notes.begin());
+        const auto splitAt=note->begin+(note->end-note->begin)/2;
+        auto proposal=app.snapshot().project;
+        mrs::pitch::ResegmentNote{*app.pitch_session()->find(clip.id),analysis,index,splitAt}.apply(proposal);
+        app.set_pitch_instance(clip.id,proposal.clips.front().pitch);
+        same_pcm(first,export_clip(app,clip.length),"Real vocal pure split changed exported PCM");
+        auto session=app.pitch_session();
+        mrs::pitch::NoteSelection group{*session->find(clip.id),analysis,{index+1}};
+        group.effective_segment_indices=true;
+        app.edit_pitch_notes(session,{clip.id},{group},2.0);
+        const auto local=export_clip(app,clip.length);
+        require(local!=first,"Real vocal independent segment shift did not reach export");
+        require(app.pitch_session()->find(clip.id)->pitch->edits==instance.edits,
+            "Real vocal independent segment shift replaced inherited edits");
+        proposal=app.snapshot().project;
+        mrs::pitch::ResegmentNote{*app.pitch_session()->find(clip.id),analysis,index,std::nullopt}.apply(proposal);
+        app.set_pitch_instance(clip.id,proposal.clips.front().pitch);
+        same_pcm(local,export_clip(app,clip.length),"Real vocal merge changed independently corrected PCM");
+        require(app.undo(),"Real vocal segmentation merge Undo failed");
+        same_pcm(local,export_clip(app,clip.length),"Real vocal merge Undo changed PCM");
+        app.set_pitch_instance(clip.id,instance);
+        same_pcm(first,export_clip(app,clip.length),"Restoring real vocal baseline after segmentation changed PCM");
+        std::cout<<"Real vocal split/independent shift/merge/export/Undo PASS\n";
+    }
     app.save_project(projectFile);
     instance.edits.front().semitones=-3.0;
     app.set_pitch_instance(clip.id,instance);
@@ -1456,6 +1481,43 @@ int main(int argc, char** argv) {
             require(*segmentation.state().project==segmentationProject,
                 "Merge after split did not restore original segmentation");
             std::cout<<"PitchNet synthetic segmentation PCM neutrality contract PASS\n";
+            // New split parts must change only their local pitch target;
+            // inherited nonlinear correction and curve interpolation stay intact.
+            segmentation.execute(mrs::pitch::ResegmentNote{clip,immutable,0,rate});
+            mrs::pitch::NoteSelection selected{segmentation.state().project->clips.front(),immutable,{1}};
+            selected.effective_segment_indices=true;
+            segmentation.execute(mrs::pitch::EditSelectedNotes{{selected},4.0});
+            const auto shiftedProject=mrs::deserialize(mrs::serialize(*segmentation.state().project));
+            const auto shifted=*shiftedProject.clips.front().pitch;
+            require(shifted.edits==combined.edits&&
+                shifted.segment_shifts==std::vector<mrs::PitchShiftSpan>{{rate,rate*2,4.0}},
+                "Independent shift replaced inherited edits or changed the wrong source interval");
+            require(processor.render_cache_key(shifted,1)!=processor.render_cache_key(combined,1),
+                "Independent segment shift was omitted from the render key");
+            const auto shiftedPcm=processor.prepare_cache(drifting,shifted,known);
+            require(shiftedPcm&&shiftedPcm->data->frames()==drifting->frames(),
+                "Independent shift changed source geometry");
+            require(std::abs(cycles(shiftedPcm->data->samples,rate/4,rate/2)-
+                cycles(baseline->data->samples,rate/4,rate/2))<=2&&
+                cycles(shiftedPcm->data->samples,rate*3/2,rate*7/4)>
+                cycles(baseline->data->samples,rate*3/2,rate*7/4)+5,
+                "Independent segment shift changed the other pitch target or did not raise the selected target");
+            segmentation.execute(mrs::pitch::ResegmentNote{segmentation.state().project->clips.front(),immutable,0,std::nullopt});
+            const auto joined=*segmentation.state().project->clips.front().pitch;
+            require(joined.segments.empty()&&processor.render_cache_key(joined,1)==processor.render_cache_key(shifted,1),
+                "Merge after independent correction changed render identity");
+            mrs::desktop::PitchNetProcessor coldShiftProcessor(models);
+            const auto joinedPcm=coldShiftProcessor.prepare_cache(drifting,joined,known);
+            require(joinedPcm&&joinedPcm->data->samples==shiftedPcm->data->samples,
+                "Merge after independent correction changed cold-rendered PCM");
+            require(segmentation.undo()&&*segmentation.state().project==shiftedProject,
+                "Undo merge did not restore independently corrected segments");
+            auto offsetOnly=shifted;offsetOnly.edits.clear();
+            const auto offsetPcm=coldShiftProcessor.prepare_cache(drifting,offsetOnly,known);
+            require(offsetPcm&&cycles(offsetPcm->data->samples,rate*3/2,rate*7/4)>
+                cycles(drifting->samples,rate*3/2,rate*7/4)+5,
+                "Offset-only instance bypassed the render path");
+            std::cout<<"PitchNet independent segment shift and corrected merge A/B PASS\n";
             auto interrupted=known;
             for(auto& frame:interrupted.frames)
                 if(frame.source_sample>=rate-rate/20&&frame.source_sample<rate+rate/20){frame.hz=0.0f;frame.confidence=0.0f;}

@@ -17,9 +17,7 @@ namespace {
 bool processed(const Clip& c) { return c.stretch && !stretch::neutral(c.stretch->parameters); }
 #if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
 bool pitch_processed(const Clip& c) {
-    return c.pitch && !c.pitch->bypass &&
-        std::any_of(c.pitch->edits.begin(), c.pitch->edits.end(),
-            pitch::affects_audio);
+    return c.pitch&&pitch::has_audio_edits(*c.pitch);
 }
 std::string pitch_key(const Clip& c, std::uint32_t channels) {
     if (!c.pitch) return {};
