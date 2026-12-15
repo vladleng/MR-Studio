@@ -192,16 +192,16 @@ Clip read_clip(std::istream& in,unsigned input_version){
                 tag(in,"MR_PITCH_SEGMENT_OVERRIDES");const auto overrides=count(in);
                 if(overrides>max_pitch_notes_per_clip)throw std::invalid_argument("Too many MR Pitch segment corrections");
                 p.segment_overrides.resize(overrides);
-                for(auto& n:p.segment_overrides){
+                for(auto& entry:p.segment_overrides){
                     unsigned parameter{};
-                    in>>n.begin>>n.end>>n.domain_begin>>n.domain_end>>parameter>>n.value>>n.reference;
+                    in>>entry.begin>>entry.end>>entry.domain_begin>>entry.domain_end>>parameter>>entry.value>>entry.reference;
                     if(parameter>static_cast<unsigned>(PitchSegmentParameter::draw))
                         throw std::invalid_argument("Invalid MR Pitch segment parameter");
-                    n.parameter=static_cast<PitchSegmentParameter>(parameter);
+                    entry.parameter=static_cast<PitchSegmentParameter>(parameter);
                     const auto points=count(in);
                     if(points>max_pitch_curve_points)throw std::invalid_argument("Too many MR Pitch curve points");
-                    n.curve.resize(points);
-                    for(auto& point:n.curve)in>>point.sample>>point.semitones;
+                    entry.curve.resize(points);
+                    for(auto& point:entry.curve)in>>point.sample>>point.semitones;
                     check_stream(in);
                 }
             }
