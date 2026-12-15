@@ -284,6 +284,33 @@ std::uint64_t Application::audition_pitch_correction(const std::shared_ptr<pitch
     return engine_->play_editor_preview({first,end,std::move(prepare)});
 }
 
+void Application::resegment_pitch_note(const std::shared_ptr<pitch::Session>& expected_session,
+    const std::vector<Id>& editable_clips,const Clip& expected,
+    std::shared_ptr<const pitch::Analysis> analysis,std::size_t index,std::optional<Sample> cut) {
+    require_ai_owner();
+    require_not_playing();
+    if(export_active())throw std::runtime_error("Finish export or Freeze before editing MR Pitch");
+    if(workspace_==Workspace::live||!expected_session||expected_session!=pitch_session_||
+       expected_session->closed()||expected_session->project_id()!=services_.projects->state().project->id)
+        throw std::invalid_argument("MR Pitch session changed; retry edit");
+    if(std::find(editable_clips.begin(),editable_clips.end(),expected.id)==editable_clips.end())
+        throw std::invalid_argument("MR Pitch reference is read-only");
+    const auto current=expected_session->find(expected.id);
+    if(!current||*current!=expected||!expected.pitch||!analysis||
+       analysis!=expected_session->find_analysis(expected.pitch->analysis))
+        throw std::invalid_argument("MR Pitch selection changed; retry edit");
+    const pitch::ResegmentNote command{expected,analysis,index,cut};
+    const auto before=services_.projects->state().project;
+    auto candidate=*before;
+    command.apply(candidate);candidate.validate();
+    if(candidate==*before)return;
+    if(pitch_analysis(expected.id)!=analysis)
+        throw std::invalid_argument("MR Pitch source changed; re-analyze the clip");
+    // Pure segmentation preserves the existing pitch render key and PCM.
+    edit(command,{},true);
+    retry_stretch();
+}
+
 void Application::edit_pitch_notes(const std::shared_ptr<pitch::Session>& expected_session,
     const std::vector<Id>& editable_clips,std::vector<pitch::NoteSelection> selection,
     std::optional<double> relative_semitones,std::optional<pitch::PitchCorrection> correction) {

@@ -574,11 +574,16 @@ void real_vocal_persistence_contract(const std::filesystem::path& wav) {
     {
         const auto index=static_cast<std::size_t>(note-analysis->notes.begin());
         const auto splitAt=note->begin+(note->end-note->begin)/2;
-        // snapshot() rewrites owned media paths for persistence. Commands
-        // must use the live ProjectStore baseline, just like the editor.
-        auto proposal=*app.services().projects->state().project;
-        mrs::pitch::ResegmentNote{*app.pitch_session()->find(clip.id),analysis,index,splitAt}.apply(proposal);
-        app.set_pitch_instance(clip.id,proposal.clips.front().pitch);
+        const auto initial=*app.pitch_session()->find(clip.id);
+        const auto segmentationSession=app.pitch_session();
+        const auto revision=app.services().projects->state().revision;
+        rejects([&]{app.resegment_pitch_note(segmentationSession,{},initial,analysis,index,splitAt);},
+            "Separation Tool allowed editing a reference");
+        app.resegment_pitch_note(segmentationSession,{clip.id},initial,analysis,index,splitAt);
+        require(app.services().projects->state().revision==revision+1,
+            "Separation Tool did not create exactly one history entry");
+        rejects([&]{app.resegment_pitch_note(segmentationSession,{clip.id},initial,analysis,index,splitAt);},
+            "Separation Tool accepted a stale baseline");
         same_pcm(first,export_clip(app,clip.length),"Real vocal pure split changed exported PCM");
         auto session=app.pitch_session();
         mrs::pitch::NoteSelection group{*session->find(clip.id),analysis,{index+1}};
@@ -596,9 +601,7 @@ void real_vocal_persistence_contract(const std::filesystem::path& wav) {
         const auto shaped=export_clip(app,clip.length);
         require(shaped!=local&&session->find(clip.id)->pitch->edits==instance.edits,
             "Real vocal local contour did not reach export or lost inherited correction");
-        proposal=*app.services().projects->state().project;
-        mrs::pitch::ResegmentNote{*app.pitch_session()->find(clip.id),analysis,index,std::nullopt}.apply(proposal);
-        app.set_pitch_instance(clip.id,proposal.clips.front().pitch);
+        app.resegment_pitch_note(session,{clip.id},*session->find(clip.id),analysis,index,std::nullopt);
         same_pcm(shaped,export_clip(app,clip.length),"Real vocal merge changed independently corrected PCM");
         require(app.undo(),"Real vocal segmentation merge Undo failed");
         same_pcm(shaped,export_clip(app,clip.length),"Real vocal merge Undo changed PCM");
