@@ -611,6 +611,27 @@ void real_vocal_persistence_contract(const std::filesystem::path& wav) {
         require(app.undo(),"Real vocal segment Restore Undo failed");
         same_pcm(shaped,export_clip(app,clip.length),"Real vocal segment Restore Undo changed PCM");
         std::cout<<"Real vocal local contour and Restore export/Undo PASS\n";
+        const auto segmented=*app.pitch_session()->find(clip.id)->pitch;
+        app.save_project(projectFile);
+        app.open_project(projectFile);
+        require(app.pitch_session()->find(clip.id)->pitch==segmented,
+            "Real vocal Save/Open lost segmentation or local correction");
+        require(app.pitch_session()->cache()->find(analysis->key)&&
+            *app.pitch_session()->cache()->find(analysis->key)==*analysis,
+            "Real vocal segmented Open lost immutable analysis");
+        app.connect(std::make_unique<ManualDevice>(),{0,44100,128,{}, {0,1}});
+        wait_for(app,[&]{return app.stretch_status().message=="MR Pitch ready";});
+        same_pcm(shaped,export_clip(app,clip.length),"Reopened segmented vocal changed PCM");
+        auto freeze=app.prepare_instrument_freeze(clip.track,mrs::FreezeMode::with_inserts);
+        require(freeze->render().completed,"Segmented vocal Freeze render failed");
+        app.finish_instrument_freeze(freeze,true);
+        same_pcm(shaped,export_clip(app,clip.length),"Segmented vocal Freeze changed corrected PCM");
+        app.unfreeze_instrument(clip.track);
+        wait_for(app,[&]{return app.stretch_status().message=="MR Pitch ready";});
+        require(app.pitch_session()->find(clip.id)->pitch==segmented,
+            "Segmented vocal Unfreeze lost local correction");
+        same_pcm(shaped,export_clip(app,clip.length),"Segmented vocal Unfreeze changed PCM");
+        std::cout<<"Real vocal segmentation Save/Open and Freeze/Unfreeze PASS\n";
         app.set_pitch_instance(clip.id,instance);
         same_pcm(first,export_clip(app,clip.length),"Restoring real vocal baseline after segmentation changed PCM");
         std::cout<<"Real vocal split/independent shift/merge/export/Undo PASS\n";
@@ -1303,9 +1324,100 @@ void desktop_contracts(const mrs::audio::AudioData& source, bool persistent = fa
 }
 }
 
+namespace {
+// VCSL, CC0 1.0, Brett tenor saxophone, non-vibrato A#3, vl2 rr1.
+// CI obtains the original immutable Git blob; no user audio is needed.
+void real_instrument_separation_contract(const std::filesystem::path& models,
+                                         const std::filesystem::path& wav){
+    const auto source=std::make_shared<mrs::audio::AudioData>(mrs::audio::load_wav(wav));
+    source->validate();
+    const auto rate=source->sample_rate;
+    const auto keyFor=[](const mrs::audio::AudioData& data){
+        return mrs::PitchAnalysisKey{mrs::audio::fingerprint_stretch_source(data).digest,
+            mrs::desktop::PitchNetProcessor::analysis_recipe(),data.sample_rate,data.frames()};
+    };
+    const auto key=keyFor(*source);
+    mrs::desktop::PitchNetProcessor processor(models);
+    const auto analysis=processor.analyze(source,key);
+    auto immutable=std::make_shared<const mrs::pitch::Analysis>(analysis);
+    auto selected=analysis.notes.end();
+    for(auto at=analysis.notes.begin();at!=analysis.notes.end();++at){
+        const auto length=at->end-at->begin;
+        if(length<static_cast<mrs::Sample>(rate)*3/4)continue;
+        if(median_f0(analysis,at->begin+length/8,at->begin+3*length/8)<=0.f||
+           median_f0(analysis,at->begin+5*length/8,at->begin+7*length/8)<=0.f)continue;
+        if(selected==analysis.notes.end()||length>selected->end-selected->begin)selected=at;
+    }
+    require(selected!=analysis.notes.end(),"Real tenor sax fixture has no suitable sustained voiced note");
+    const auto index=static_cast<std::size_t>(selected-analysis.notes.begin());
+    const auto length=selected->end-selected->begin;
+    const auto cut=selected->begin+length/2;
+    mrs::PitchInstance initial{key,{{selected->begin,selected->end,selected->midi_pitch,1.0}},false};
+    auto& edit=initial.edits.front();
+    edit.drift_correction=.25;edit.contour={.8,.4,-.4};
+    edit.drawn_curve={{selected->begin+length/4,.5},{selected->begin+3*length/4,-.5}};
+    mrs::Project project;project.id=mrs::new_id();project.sample_rate=rate;
+    const mrs::Track track{mrs::new_id(),"Tenor sax",mrs::TrackKind::audio,{}};
+    project.tracks={track};
+    mrs::Clip clip{mrs::new_id(),track.id,"Sax",0,source->frames(),0,"Audio/tenor.wav"};
+    clip.pitch=initial;project.clips={clip};
+    mrs::ProjectStore store(project);
+    const auto baseline=processor.prepare_cache(source,initial,analysis);
+    require(baseline&&baseline->data->frames()==source->frames(),"Tenor baseline render failed");
+    store.execute(mrs::pitch::ResegmentNote{clip,immutable,index,cut});
+    const auto split=*store.state().project;
+    const auto separated=*split.clips.front().pitch;
+    require(processor.render_cache_key(initial,source->channels)==processor.render_cache_key(separated,source->channels),
+        "Tenor split changed render key");
+    mrs::desktop::PitchNetProcessor cold(models);
+    const auto splitPcm=cold.prepare_cache(source,separated,analysis);
+    require(splitPcm&&splitPcm->data->samples==baseline->data->samples,
+        "Tenor pure split changed cold-rendered corrected PCM");
+    mrs::pitch::NoteSelection group{split.clips.front(),immutable,{index+1}};
+    group.effective_segment_indices=true;
+    store.execute(mrs::pitch::EditSelectedNotes{{group},3.0});
+    const auto shifted=mrs::deserialize(mrs::serialize(*store.state().project));
+    require(shifted==*store.state().project&&shifted.clips.front().pitch->edits==initial.edits,
+        "Tenor independent shift lost persistent inherited contour");
+    const auto wet=processor.prepare_cache(source,*shifted.clips.front().pitch,analysis);
+    require(wet&&wet->data->frames()==source->frames()&&wet->data->channels==source->channels&&
+        wet->data->sample_rate==rate&&wet->data->samples!=baseline->data->samples,
+        "Tenor independent shift failed to change PCM or preserve geometry");
+    const auto beforeAnalysis=processor.analyze(baseline->data,keyFor(*baseline->data));
+    const auto afterAnalysis=processor.analyze(wet->data,keyFor(*wet->data));
+    const auto leftBefore=median_f0(beforeAnalysis,selected->begin+length/8,selected->begin+3*length/8);
+    const auto leftAfter=median_f0(afterAnalysis,selected->begin+length/8,selected->begin+3*length/8);
+    const auto rightBefore=median_f0(beforeAnalysis,selected->begin+5*length/8,selected->begin+7*length/8);
+    const auto rightAfter=median_f0(afterAnalysis,selected->begin+5*length/8,selected->begin+7*length/8);
+    require(leftBefore>0.f&&leftAfter>0.f&&rightBefore>0.f&&rightAfter>0.f,
+        "Tenor A/B lacks sufficient confident F0");
+    const auto leftDelta=12.0*std::log2(leftAfter/leftBefore);
+    const auto rightDelta=12.0*std::log2(rightAfter/rightBefore);
+    std::cout<<"Real tenor sax F0 A/B: left="<<leftDelta<<" st, right="<<rightDelta<<" st (target +3)\n";
+    require(std::abs(leftDelta)<.5&&std::abs(rightDelta-3.0)<1.0,
+        "Tenor independent shift changed neighbouring pitch or missed target");
+    store.execute(mrs::pitch::ResegmentNote{shifted.clips.front(),immutable,index,std::nullopt});
+    const auto merged=*store.state().project->clips.front().pitch;
+    require(processor.render_cache_key(merged,source->channels)==
+        processor.render_cache_key(*shifted.clips.front().pitch,source->channels),
+        "Tenor corrected merge changed render key");
+    mrs::desktop::PitchNetProcessor coldMerge(models);
+    const auto mergedPcm=coldMerge.prepare_cache(source,merged,analysis);
+    require(mergedPcm&&mergedPcm->data->samples==wet->data->samples,
+        "Tenor corrected merge changed cold-rendered PCM");
+    require(store.undo()&&*store.state().project==shifted&&store.redo()&&
+        *store.state().project->clips.front().pitch==merged,"Tenor merge Undo/Redo failed");
+    std::cout<<"PitchNet real solo instrument Split/shift/merge/Save state/Undo/Redo A/B PASS\n";
+}
+}
+
 int main(int argc, char** argv) {
     juce::ScopedJuceInitialiser_GUI juce_initialiser;
     try {
+        if(argc==3){
+            real_instrument_separation_contract(std::filesystem::path(argv[1]),std::filesystem::path(argv[2]));
+            return 0;
+        }
         if (argc==5) {
             game_real_voice(std::filesystem::path(argv[1]),std::filesystem::path(argv[2]),
                 std::filesystem::path(argv[3]),std::filesystem::path(argv[4]));
