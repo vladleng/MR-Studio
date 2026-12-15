@@ -63,14 +63,19 @@ public:
     }
 private:
     void refreshTemplates(){
-        // Defaults are a presentation layer, not saved settings. User templates
-        // (including an existing Intro/custom colour) take precedence by name.
+        // Defaults are not persisted. Keep the existing Intro colour, and
+        // keep both the standard and a user's same-name custom template.
         templates=builtins;
         for(const auto& entry:customTemplates){
-            auto at=std::find_if(templates.begin(),templates.end(),[&](const auto& t){return t.name==entry.name;});
-            if(at==templates.end())templates.push_back(entry);else *at=entry;
+            if(!builtins.empty()&&entry.name=="Intro"){templates.front().color=entry.color;continue;}
+            templates.push_back(entry);
         }
-        templateChoice.clear(juce::dontSendNotification);int id=1;for(const auto& entry:templates)templateChoice.addItem(entry.name,id++);
+        templateChoice.clear(juce::dontSendNotification);
+        for(std::size_t i=0;i<templates.size();++i){
+            const auto& entry=templates[i];
+            const bool duplicate=i>=builtins.size()&&std::any_of(builtins.begin(),builtins.end(),[&](const auto& t){return t.name==entry.name;});
+            templateChoice.addItem(entry.name+(duplicate?" (custom)":""),static_cast<int>(i)+1);
+        }
     }
     std::vector<ViewSettings::SectionTemplate> builtins,customTemplates,templates;juce::ComboBox templateChoice;juce::TextButton saveTemplate{"Save text + color as template"};
     void commit(){value->name=input[0].getText();value->start=input[1].getText();value->end=input[2].getText();value->color=input[3].getText();triggerMenuItem();}

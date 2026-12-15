@@ -462,7 +462,7 @@ private:
             const auto edge=drums?0:edgeAtRect(eventRect(n,midi),e.position);copying=e.mods.isAltDown()&&!e.mods.isCtrlDown();
             gesture=velocityDrag?3:!noteEditableIn(n,midi)?6:copying?1:edge<0?5:edge>0?2:1;
             for(const auto& source:contextClips)for(const auto& item:source.midi->notes)
-                if(!noteDisplayedIn(item,*source.midi)||(gesture!=3&&!noteEditableIn(item,*source.midi)))initialSelection.erase(item.id.value);
+                if(((drums||gesture!=3)&&!noteDisplayedIn(item,*source.midi))||(gesture!=3&&!noteEditableIn(item,*source.midi)))initialSelection.erase(item.id.value);
             audition(n.pitch,n.velocity,n.channel);
         }else{
             // Empty neighbouring background may activate on a genuine click,
@@ -656,8 +656,7 @@ private:
         }
     }
     void showNoteMenu(const juce::MouseEvent& e){
-        cancel();sync();if(contextualSelection()){if(const auto hit=contextHit(e.position);hit.note&&!selected.contains(hit.note->id.value))selected={hit.note->id.value};}
-        else {const auto hit=hitNote(e.position);if(hit>=0&&!selected.contains(notes[static_cast<std::size_t>(hit)].id.value))selected={notes[static_cast<std::size_t>(hit)].id.value};}cursor=position(e.position.x);
+        cancel();sync();const auto hit=hitNote(e.position);if(hit>=0&&!selected.contains(notes[static_cast<std::size_t>(hit)].id.value))selected={notes[static_cast<std::size_t>(hit)].id.value};cursor=position(e.position.x);
         const auto store=owner.app.services().projects;const auto expected=clip;const auto clipId=id;const auto cut=cursor;juce::PopupMenu menu;menu.setLookAndFeel(&owner.theme);
         const bool has=!selected.empty();menu.addItem(1,"Copy notes (Ctrl+C)",has);menu.addItem(2,"Paste notes (Ctrl+V)",!owner.noteClipboard.empty());menu.addItem(3,"Duplicate notes (D)",has);menu.addItem(4,"Split selected notes (S)",has);menu.addItem(5,"Delete selected notes",has);menu.addItem(6,"Select all notes (Ctrl+A)");
         juce::Component::SafePointer<PianoRoll> safe(this);menu.showMenuAsync(juce::PopupMenu::Options().withTargetScreenArea({e.getScreenX(),e.getScreenY(),1,1}),[safe,store,expected,clipId,cut](int action){if(!safe||!action||safe->id!=clipId||safe->owner.app.services().projects!=store)return;const auto p=safe->owner.project();const auto at=std::find_if(p->clips.begin(),p->clips.end(),[&](const auto& c){return c.id==clipId;});if(at==p->clips.end()||!at->midi||*at->midi!=expected)return;if(action==1)safe->copy();else if(action==2)safe->paste();else if(action==3)safe->duplicate();else if(action==4)safe->splitAt(cut);else if(action==5)safe->erase();else safe->keyPressed(juce::KeyPress('A',juce::ModifierKeys(juce::ModifierKeys::ctrlModifier),0));});repaint();

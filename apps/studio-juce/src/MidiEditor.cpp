@@ -932,7 +932,7 @@ void noteGridSmoke(){
     editor.setDrumMode(false);
     // Section interaction regression on the same connected clock and native lane.
     {
-        const auto section=d.app.add_section("Click fixture",5*mrs::ppq,7*mrs::ppq,0x4056D6);d.refresh();
+        d.app.add_section("Click fixture",5*mrs::ppq,7*mrs::ppq,0x4056D6);d.setSize(1200,700);d.setVisible(true);d.refresh();
         auto& lane=*d.arrangement->sections;d.arrangement->pixelsPerSecond=120.;d.arrangement->horizontal=0.;
         const auto point=lane.sectionRect(d.project()->sections.front()).getCentre();
         const auto click=[&](int mods){return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),point,juce::ModifierKeys(mods),1,0,0,0,0,&lane,&lane,juce::Time::getCurrentTime(),point,juce::Time::getCurrentTime(),1,false);};
@@ -942,6 +942,20 @@ void noteGridSmoke(){
         check(lane.hasSelection()&&d.app.engine()->state().sample==sampleAt(2*mrs::ppq),"Plain section click selects without seeking");
         lane.mouseDown(click(juce::ModifierKeys::leftButtonModifier|juce::ModifierKeys::ctrlModifier));lane.mouseUp(click(0));render();
         check(d.app.engine()->state().sample==sampleAt(5*mrs::ppq)&&d.app.services().projects->state().revision==revision,"Ctrl+section click seeks to start without edit");
+        const auto snapshot=*d.project();
+        const auto savedTemplates=d.view.sectionTemplates;
+        d.view.sectionTemplates={{"Intro",0x123456u},{"Verse",0xABCDEFu}};
+        lane.edit(d.project()->sections.front());
+        auto* form=lane.popupEditor();check(form!=nullptr,"Section template editor is available");
+        const auto read=[&](const juce::String& name){for(auto* child:form->getChildren())if(auto* input=dynamic_cast<juce::TextEditor*>(child);input&&input->getName()==name)return input->getText();return juce::String{};};
+        juce::ComboBox* choice=nullptr;for(auto* child:form->getChildren())if(auto* combo=dynamic_cast<juce::ComboBox*>(child))choice=combo;
+        check(choice!=nullptr,"Section template selector exists");
+        const auto start=read("Start"),end=read("End");
+        const std::array<std::pair<juce::String,juce::String>,9> templates{{{"Intro","123456"},{"Verse","00AAFF"},{"Pre-Chorus","E7BB00"},{"Chorus","AA33FF"},{"Bridge","33FF33"},{"Brake","FF6A00"},{"Solo","FF3399"},{"Outro","0033CC"},{"Verse (custom)","ABCDEF"}}};
+        for(const auto& [name,rgb]:templates){choice->setText(name,juce::sendNotificationSync);
+            check(read("Name")== (name=="Verse (custom)"?juce::String("Verse"):name)&&read("RGB")==rgb&&read("Start")==start&&read("End")==end&&*d.project()==snapshot,"Section templates preserve bounds and project; custom colours are retained");
+        }
+        juce::PopupMenu::dismissAllActiveMenus();d.view.sectionTemplates=savedTemplates;
         d.app.remove_section(d.project()->sections.front());d.refresh();
     }
     d.app.disconnect();
@@ -1224,6 +1238,11 @@ void drumGridSmoke(){
         check(adjacent!=roll.contextClips.end(),"Drum neighbour clip fixture");
         const auto ax=editor.velocity.xForNote(b),nx=editor.velocity.xForNote(neighbour,*adjacent->midi),ay=editor.velocity.yForValue(b.velocity);
         const auto snapshot=*d.project();const auto revision=d.app.services().projects->state().revision;
+        const auto noteFrom=roll.eventRect(neighbour,*adjacent->midi).getCentre().translated(12.f,-5.f);
+        const auto noteTo=roll.noteRect(b).getCentre().translated(-12.f,5.f);
+        const auto noteMouse=[&](juce::Point<float> point,int mods){return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),point,juce::ModifierKeys(mods),1,0,0,0,0,&roll,&roll,juce::Time::getCurrentTime(),noteFrom,juce::Time::getCurrentTime(),1,true);};
+        roll.mouseDown(noteMouse(noteFrom,juce::ModifierKeys::leftButtonModifier));roll.mouseDrag(noteMouse(noteTo,juce::ModifierKeys::leftButtonModifier));roll.mouseUp(noteMouse(noteTo,0));
+        check(roll.selected.contains(b.id.value)&&roll.selected.contains(neighbour.id.value)&&editor.id==id&&*d.project()==snapshot,"Drum note marquee spans clips without changing active clip or project");
         const juce::Point<float> from{nx+10,ay-10},to{ax-8,ay+3};
         editor.velocity.begin(from);check(editor.velocity.selecting,"Drum velocity supports marquee");
         editor.velocity.selectTo(to);editor.velocity.commit();
@@ -1233,7 +1252,10 @@ void drumGridSmoke(){
         editor.velocity.drag(-4.f);check(*d.project()==snapshot,"Cross-clip drum velocity preview is non-destructive");editor.velocity.commit();
         auto normalized=*d.project();
         for(auto& source:normalized.clips)if(source.midi)for(auto& n:source.midi->notes)if(selection.contains(n.id.value)){
-            check(n.velocity>b.velocity,"Selected drum velocity increases");n.velocity=b.velocity;
+            const auto originalClip=std::find_if(snapshot.clips.begin(),snapshot.clips.end(),[&](const auto& old){return old.id==source.id;});
+            check(originalClip!=snapshot.clips.end(),"Velocity preserves clip identity");
+            const auto old=std::find_if(originalClip->midi->notes.begin(),originalClip->midi->notes.end(),[&](const auto& note){return note.id==n.id;});
+            check(old!=originalClip->midi->notes.end()&&n.velocity>old->velocity,"Selected drum velocity increases");n.velocity=old->velocity;
         }
         check(normalized==snapshot&&d.app.services().projects->state().revision==revision+1,"One atomic drum velocity command");
         check(d.app.undo()&&*d.project()==snapshot,"One Undo restores drum clips");
