@@ -574,7 +574,9 @@ void real_vocal_persistence_contract(const std::filesystem::path& wav) {
     {
         const auto index=static_cast<std::size_t>(note-analysis->notes.begin());
         const auto splitAt=note->begin+(note->end-note->begin)/2;
-        auto proposal=app.snapshot().project;
+        // snapshot() rewrites owned media paths for persistence. Commands
+        // must use the live ProjectStore baseline, just like the editor.
+        auto proposal=*app.services().projects->state().project;
         mrs::pitch::ResegmentNote{*app.pitch_session()->find(clip.id),analysis,index,splitAt}.apply(proposal);
         app.set_pitch_instance(clip.id,proposal.clips.front().pitch);
         same_pcm(first,export_clip(app,clip.length),"Real vocal pure split changed exported PCM");
@@ -586,7 +588,7 @@ void real_vocal_persistence_contract(const std::filesystem::path& wav) {
         require(local!=first,"Real vocal independent segment shift did not reach export");
         require(app.pitch_session()->find(clip.id)->pitch->edits==instance.edits,
             "Real vocal independent segment shift replaced inherited edits");
-        proposal=app.snapshot().project;
+        proposal=*app.services().projects->state().project;
         mrs::pitch::ResegmentNote{*app.pitch_session()->find(clip.id),analysis,index,std::nullopt}.apply(proposal);
         app.set_pitch_instance(clip.id,proposal.clips.front().pitch);
         same_pcm(local,export_clip(app,clip.length),"Real vocal merge changed independently corrected PCM");
