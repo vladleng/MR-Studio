@@ -423,7 +423,7 @@ public:
         selected=std::move(result);submit(std::move(next));
     }
     void erase(){cancel();sync();if(!editable())return;
-        if(contextualSelection()){
+        if(contextualSelection()&&(drums||hasContextSelection())){
             std::vector<BatchEdit> edits;for(const auto& source:contextClips){auto next=source.midi->notes;std::erase_if(next,[&](const auto& n){return selected.contains(n.id.value)&&(drums?noteTimeEditableIn(n,*source.midi):noteEditableIn(n,*source.midi));});if(next!=source.midi->notes)edits.push_back({source,std::move(next)});}
             if(submitBatch(std::move(edits)))selected.clear();repaintSelection();return;
         }
