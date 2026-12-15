@@ -486,8 +486,8 @@ std::vector<RenderRegion> render_regions(const PitchInstance& instance, const Pi
         // PSOLA's phase drift after a shifted note ends at the voiced-run
         // boundary, not the note boundary (upstream collectCommitFrameRanges).
         while (commit.end < total && grid.voiced[static_cast<std::size_t>(commit.end)]) ++commit.end;
-        const auto [start, end] = pitch_incremental::synthesis_range(grid.voiced, commit.start, commit.end);
-        result.push_back({{start, end}, {commit}});
+        const auto [contextStart, contextEnd] = pitch_incremental::synthesis_range(grid.voiced, commit.start, commit.end);
+        result.push_back({{contextStart, contextEnd}, {commit}});
     };
     for(const auto& edit:instance.edits)if(pitch::affects_audio(edit))add(edit.begin,edit.end);
     for(const auto& span:instance.segment_shifts)add(span.begin,span.end);
