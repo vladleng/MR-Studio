@@ -1186,6 +1186,9 @@ void drumGridSmoke(){
     check(roll.noteColour(b,d.project()->clips.front()).getARGB()==0xff53bce4u && editor.currentTrack(*d.project())->midi_drum_mode,"instrument overrides category and drum mode persists on track");
     editor.noteColors.setSelectedId(1,juce::sendNotificationSync);
     check(roll.noteColour(a,d.project()->clips.front(),1).getARGB()==0xffb76cf0u&&roll.noteColour(a,d.project()->clips.front(),127).getARGB()==0xffef4545u,"Drum velocity uses Piano violet/red endpoints");
+    // Restore the Instrument color fixture for the existing track-switch regression.
+    editor.noteColors.setSelectedId(3,juce::sendNotificationSync);
+    check(editor.currentTrack(*d.project())->midi_note_color_mode==mrs::MidiNoteColorMode::instrument,"Velocity palette check restores Instrument color");
     roll.selectVisible();check(roll.selected.size()==4,"select all visible");
     roll.toggleDrumGroup({"rack"});check(roll.noteRect(a).isEmpty()&&!roll.noteRect(b).isEmpty()&&!roll.noteRect(c).isEmpty(),"independent instrument fold");
     check(roll.selected.contains("a")&&d.project()->clips.front().midi->notes==original,"fold keeps displayed selection and events");
