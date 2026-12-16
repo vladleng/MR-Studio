@@ -36,7 +36,7 @@ struct PitchTimingCapacityError : std::invalid_argument {
 
 struct PitchNetShapeCurve {
     int hop{};
-    std::vector<float> semitones;
+    std::vector<float> semitones, target_midi; // NaN target at an unvoiced frame.
 };
 
 class PitchNetProcessor {
@@ -46,7 +46,7 @@ public:
     PitchNetProcessor(const PitchNetProcessor&) = delete;
     PitchNetProcessor& operator=(const PitchNetProcessor&) = delete;
 
-    // The Drift and Slope contribution of the exact grid used by PSOLA, including
+    // The target and contour edits of the exact grid used by PSOLA, including
     // modulation and local overrides. No model or audio data is needed.
     static PitchNetShapeCurve shape_curve(const pitch::Analysis&, const PitchInstance&);
     static std::string analysis_recipe();

@@ -637,8 +637,9 @@ PitchGrid make_pitch_grid(Sample source_frames, std::uint32_t sample_rate, const
         const auto boundary=item.domain_begin+(item.domain_end-item.domain_begin)/2;
         const auto reach=boundary-item.domain_begin;
         if(reach<hop)continue;
-        const auto requestedWidth=item.value*static_cast<double>(reach);
-        const auto strength=std::min(1.0,requestedWidth/hop);
+        const bool sharpen=item.value<0.0;
+        const auto requestedWidth=(sharpen?1.0:item.value)*static_cast<double>(reach);
+        const auto strength=sharpen?-item.value:std::min(1.0,requestedWidth/hop);
         const auto width=std::max(static_cast<Sample>(hop),static_cast<Sample>(std::llround(requestedWidth)));
         auto left=grid.voiced.size();
         std::size_t end{};
@@ -663,7 +664,18 @@ PitchGrid make_pitch_grid(Sample source_frames, std::uint32_t sample_rate, const
             const auto span=distance<0?middle-first:last-middle;
             const auto steps=distance<0?middle-i-1:i-middle;
             const auto progress=static_cast<double>(steps)/static_cast<double>(std::max<std::size_t>(1,span-1));
-            const auto delta=(distance<0?1.0:-1.0)*.5*interval*strength*(1.0-smooth(progress));
+            const auto weight=strength*(1.0-smooth(progress));
+            double delta=(distance<0?1.0:-1.0)*.5*interval;
+            if(sharpen){
+                // Pull the approaching pitches towards the interior of
+                // their own notes. This shortens an existing glide without
+                // overshooting an already sharp step.
+                const auto reference=distance<0?first:last-1;
+                const auto sidePitch=grid.f0[reference]*unsmoothed[reference];
+                const auto localPitch=grid.f0[i]*unsmoothed[i];
+                delta=12.0*std::log2(static_cast<double>(sidePitch)/localPitch);
+            }
+            delta*=weight;
             grid.ratios[i]*=static_cast<float>(std::exp2(delta/12.0));
         }
     }
@@ -1344,10 +1356,13 @@ PitchNetShapeCurve PitchNetProcessor::shape_curve(const pitch::Analysis& analysi
     std::erase_if(neutral.segment_overrides,[](const auto& edit){return edit.parameter==PitchSegmentParameter::transition;});
     const auto full = make_pitch_grid(analysis.key.source_frames, analysis.key.sample_rate, analysis, instance);
     const auto flat = make_pitch_grid(analysis.key.source_frames, analysis.key.sample_rate, analysis, neutral);
-    PitchNetShapeCurve result{full.hop, std::vector<float>(full.ratios.size())};
-    for (std::size_t i = 0; i < full.ratios.size(); ++i)
-        if (full.voiced[i])
-            result.semitones[i] = 12.0f * std::log2(full.ratios[i] / flat.ratios[i]);
+    PitchNetShapeCurve result{full.hop, std::vector<float>(full.ratios.size()),
+        std::vector<float>(full.ratios.size(), std::numeric_limits<float>::quiet_NaN())};
+    for (std::size_t i = 0; i < full.ratios.size(); ++i) {
+        if (!full.voiced[i]) continue;
+        result.semitones[i] = 12.0f * std::log2(full.ratios[i] / flat.ratios[i]);
+        result.target_midi[i] = 69.0f + 12.0f * std::log2(full.f0[i] * full.ratios[i] / 440.0f);
+    }
     return result;
 }
 

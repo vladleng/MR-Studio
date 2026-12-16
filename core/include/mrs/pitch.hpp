@@ -17,7 +17,7 @@ inline bool segment_override_affects_audio(const PitchSegmentOverride& n) noexce
         case P::restore:return false; // only suppresses inherited edits
         case P::modulation:return n.value!=1.0;
         case P::draw:return !n.curve.empty();
-        case P::transition:return n.value>0.0;
+        case P::transition:return n.value!=0.0;
         default:return n.value!=0.0;
     }
 }

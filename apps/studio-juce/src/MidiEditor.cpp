@@ -1918,6 +1918,24 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
             g.setColour((selected?juce::Colour(0xffb7dcff):juce::Colour(0xffa8bac9)).withAlpha(.95f));
             g.strokePath(silhouette,juce::PathStrokeType(selected?1.4f:.8f));
         }
+        juce::Path selectedTransitionCurve(const mrs::Clip& c,const mrs::desktop::PitchNetShapeCurve& shape) const {
+            juce::Path result;
+            if(!panel.transitionTarget||panel.transitionTarget->expected.id!=c.id||shape.hop<=0)return result;
+            const auto& target=*panel.transitionTarget;
+            const auto begin=std::max(c.source_offset,target.boundary-target.reach);
+            const auto end=std::min(c.source_offset+c.length,target.boundary+target.reach);
+            bool open=false;
+            for(auto i=static_cast<std::size_t>((begin+shape.hop-1)/shape.hop);i<shape.target_midi.size();++i){
+                const auto sample=static_cast<mrs::Sample>(i)*shape.hop;
+                if(sample>=end)break;
+                const auto pitch=shape.target_midi[i];
+                if(!std::isfinite(pitch)){open=false;continue;}
+                const auto point=juce::Point<float>{xForSource(c,static_cast<double>(sample)),yForPitch(pitch)};
+                if(open)result.lineTo(point);
+                else{result.startNewSubPath(point);open=true;}
+            }
+            return result;
+        }
         void drawPitchCurve(juce::Graphics& g,const mrs::Clip& c,const mrs::pitch::Analysis& analysis,const juce::Rectangle<int>& visible) {
             const double visibleFirst=sourceForX(c,static_cast<float>(visible.getX()));
             const double visibleLast=sourceForX(c,static_cast<float>(visible.getRight()));
@@ -1975,6 +1993,13 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
             }
             g.setColour(juce::Colour(0xffffd17c));
             g.strokePath(curve,juce::PathStrokeType(1.6f));
+            if(shape&&panel.transitionTarget&&panel.transitionTarget->expected.id==c.id){
+                const auto guide=selectedTransitionCurve(c,*shape);
+                g.setColour(kit::colour(panel,ColourRole::raised).withAlpha(.9f));
+                g.strokePath(guide,juce::PathStrokeType(5.f,juce::PathStrokeType::curved,juce::PathStrokeType::rounded));
+                g.setColour(juce::Colour(accent));
+                g.strokePath(guide,juce::PathStrokeType(2.6f,juce::PathStrokeType::curved,juce::PathStrokeType::rounded));
+            }
         }
         void drawFullClip(juce::Graphics& g,const mrs::Clip& c,const mrs::pitch::Analysis& analysis,
                           const juce::Rectangle<int>& visible){
@@ -2201,15 +2226,29 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
             if(radius<=0.f)return;
             const bool pressed=slider.isEnabled()&&(slider.isMouseButtonDown()||
                 static_cast<bool>(slider.getProperties()["mrPitchDialGesture"]));
-            const auto drawArc=[&](float stop,juce::Colour colour,float thickness){
+            const auto drawArc=[&](float from,float stop,juce::Colour colour,float thickness){
                 juce::Path arc;
-                arc.addCentredArc(center.x,center.y,radius,radius,0.f,start,stop,true);
+                arc.addCentredArc(center.x,center.y,radius,radius,0.f,from,stop,true);
                 g.setColour(colour);
                 g.strokePath(arc,juce::PathStrokeType(thickness,juce::PathStrokeType::curved,juce::PathStrokeType::rounded));
             };
             const auto blue=slider.findColour(juce::Slider::rotarySliderFillColourId);
-            drawArc(end,pressed&&position<=0.f?blue.withAlpha(.38f):slider.findColour(juce::Slider::rotarySliderOutlineColourId),1.6f);
-            if(position>0.f)drawArc(start+(end-start)*position,
+            if(static_cast<bool>(slider.getProperties()["mrPitchTransitionDial"])){
+                const auto face=juce::Rectangle<float>{radius*2.f,radius*2.f}.withCentre(center);
+                const auto angle=start+(end-start)*position;
+                const auto neutral=(start+end)*.5f;
+                g.setColour(kit::colour(slider,ColourRole::raised));
+                g.fillEllipse(face);
+                drawArc(start,end,slider.findColour(juce::Slider::rotarySliderOutlineColourId),1.8f);
+                if(std::abs(angle-neutral)>.002f)
+                    drawArc(std::min(angle,neutral),std::max(angle,neutral),blue,2.4f);
+                const juce::Point<float> direction{std::sin(angle),-std::cos(angle)};
+                g.setColour(blue);
+                g.drawLine({center+direction*(radius*.35f),center+direction*(radius*.78f)},2.f);
+                return;
+            }
+            drawArc(start,end,pressed&&position<=0.f?blue.withAlpha(.38f):slider.findColour(juce::Slider::rotarySliderOutlineColourId),1.6f);
+            if(position>0.f)drawArc(start,start+(end-start)*position,
                 pressed?blue.brighter(.45f):blue.withMultipliedAlpha(slider.isEnabled()?1.f:.35f),pressed?2.4f:1.6f);
         }
     } correctionDialLook;
@@ -2260,7 +2299,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
     };
     std::optional<DrawingDraft> beforeStroke;
     std::vector<DrawingDraft> drawingUndo,drawingRedo;
-    kit::MRKnob transitionHandle{{"pitch-handle-transition","Transition",kit::Unit::percent,0,100,0,1,kit::Mapping::linear,0},kit::KnobSize::mini};
+    kit::MRKnob transitionHandle{{"pitch-handle-transition","Transition",kit::Unit::percent,-100,100,0,1,kit::Mapping::linear,0},kit::KnobSize::mini};
     struct TransitionTarget {
         mrs::Clip expected;
         mrs::Sample boundary{}, reach{};
@@ -2772,7 +2811,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
                         edit.parameter == Parameter::left_slope || edit.parameter == Parameter::right_slope ||
                         edit.parameter == Parameter::transition);
                 });
-            if (!hasShape) return nullptr;
+            if (!hasShape && (!transitionTarget || transitionTarget->expected.id!=c.id)) return nullptr;
             const auto previous = displayShapes.find(c.id.value);
             if (previous != displayShapes.end() && previous->second.instance == instance)
                 return &previous->second.curve;
@@ -3141,7 +3180,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
     }
     static void setTransition(mrs::PitchInstance& instance,const TransitionTarget& target,double amount){
         std::erase_if(instance.segment_overrides,[&](const auto& edit){return isTransitionAt(edit,target.boundary);});
-        if(amount<=0.0)return;
+        if(amount==0.0)return;
         const auto first=target.boundary-target.reach,last=target.boundary+target.reach;
         using Parameter=mrs::PitchSegmentParameter;
         instance.segment_overrides.push_back({first,last,first,last,Parameter::transition,amount});
@@ -3155,11 +3194,14 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         const auto x=static_cast<int>(std::lround(canvas.xForSource(target.expected,static_cast<double>(target.boundary))));
         const auto y=static_cast<int>(std::lround(canvas.yForPitch(target.pitch)));
         const auto view=viewport.getViewArea();
-        const auto top=std::max(view.getY()+rulerHeight,y-82);
-        const juce::Rectangle<int> bounds{x-38,top,76,80};
-        transitionHandle.setBounds(bounds);
-        transitionHandle.setVisible(bounds.getX()>=view.getX()+railWidth&&bounds.getY()>=view.getY()+rulerHeight&&
-                                    view.intersects(bounds));
+        const auto left=view.getX()+railWidth;
+        const auto top=view.getY()+rulerHeight;
+        if(x<left||x>=view.getRight()||view.getWidth()<railWidth+76||view.getHeight()<rulerHeight+80){
+            transitionHandle.setVisible(false);return;
+        }
+        transitionHandle.setBounds(std::clamp(x-38,left,view.getRight()-76),
+                                   std::clamp(y-82,top,view.getBottom()-80),76,80);
+        transitionHandle.setVisible(true);
     }
     void updateTransitionHandle(){
         if(transitionHandle.gesturing()){
@@ -4411,7 +4453,10 @@ public:
             handle.setEnabled(false);addChildComponent(handle);
         }
         transitionHandle.setComponentID(transitionHandle.spec().id);
-        transitionHandle.slider.setTooltip("Smooth the selected note boundary. Double-click to reset.");
+        transitionHandle.slider.setTooltip("Transition | Negative sharpens, positive smooths. Double-click to reset.");
+        transitionHandle.slider.getProperties().set("mrPitchTransitionDial",true);
+        transitionHandle.slider.setColour(juce::Slider::rotarySliderOutlineColourId,
+            kit::colour(*this,ColourRole::border).interpolatedWith(kit::colour(*this,ColourRole::text),.45f));
         transitionHandle.slider.setLookAndFeel(&correctionDialLook);
         transitionHandle.slider.setColour(juce::Slider::rotarySliderFillColourId,juce::Colour(0xff32aaff));
         transitionHandle.onEvent=[this](const kit::ControlEvent& event){
@@ -4870,6 +4915,22 @@ void pitchEditorSmoke(){
         check(editor.transitionTarget&&editor.transitionTarget->boundary==cut,
               "Selecting neighboring voiced notes offers one transition at their shared edge");
         auto joinedShape=*editor.clip.pitch;
+        auto& transitionSlider=editor.transitionHandle.slider;
+        check(editor.transitionHandle.isVisible()&&transitionSlider.getValue()==0.0,
+              "The transition control is visible at neutral before touching it");
+        juce::Image neutralDial(juce::Image::ARGB,transitionSlider.getWidth(),transitionSlider.getHeight(),true);
+        {
+            juce::Graphics graphics(neutralDial);
+            transitionSlider.paintEntireComponent(graphics,false);
+        }
+        check(neutralDial.getPixelAt(neutralDial.getWidth()/2,neutralDial.getHeight()/2).getAlpha()>.5f,
+              "The neutral Transition dial paints a visible face");
+        const auto* target=editor.displayedShape(editor.clip,*fixture);
+        check(target&&!editor.canvas.selectedTransitionCurve(editor.clip,*target).isEmpty(),
+              "The selected voiced boundary shows a pitch curve at neutral");
+        editor.setTransition(joinedShape,*editor.transitionTarget,-.75);
+        check(joinedShape.segment_overrides.size()==1&&joinedShape.segment_overrides.front().value==-.75,
+              "The transition control stores negative sharpening");
         editor.setTransition(joinedShape,*editor.transitionTarget,.75);
         check(joinedShape.segment_overrides.size()==1&&joinedShape.segment_overrides.front().value==.75,
               "The transition stores one width for the shared boundary");

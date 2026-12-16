@@ -203,6 +203,8 @@ void pitch_model(){
         smooth.clips.front().pitch->segment_overrides={{460,540,460,540,PitchSegmentParameter::transition,.5}};
         const auto smooth_text=serialize(smooth);
         CHECK(smooth_text.starts_with("MRS_CORE_SNAPSHOT 56\n")&&deserialize(smooth_text)==smooth);
+        smooth.clips.front().pitch->segment_overrides.front().value=-.75;
+        CHECK(deserialize(serialize(smooth))==smooth);
     }
     {
         auto shaped=*prepared;

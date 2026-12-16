@@ -1939,6 +1939,38 @@ int main(int argc, char** argv) {
             const auto narrowBridge=processor.shape_curve(stepped,transition);
             require(std::abs(bridge.semitones[join/512-3])>.1f&&narrowBridge.semitones[join/512-3]==0.f,
                     "Transition control did not narrow the correction");
+            auto glide=stepped;
+            for(auto& frame:glide.frames){
+                const auto t=std::clamp((static_cast<double>(frame.source_sample)-join+1536.0)/3072.0,0.0,1.0);
+                frame.hz=static_cast<float>(220.0*std::pow(1.5,t));
+            }
+            const auto glideBase=processor.shape_curve(glide,mrs::PitchInstance{glide.key});
+            transition.segment_overrides.front().value=-1.0;
+            const auto sharpened=processor.shape_curve(glide,transition);
+            const auto interval=[](const auto& shape){
+                return shape.target_midi[join/512]-shape.target_midi[join/512-1];
+            };
+            require(interval(sharpened)>interval(glideBase)+2.f&&
+                    sharpened.target_midi[join/512-5]==glideBase.target_midi[join/512-5]&&
+                    sharpened.target_midi[join/512+5]==glideBase.target_midi[join/512+5],
+                    "Negative Transition did not sharpen the existing glide locally");
+            auto glideAudio=std::make_shared<mrs::audio::AudioData>(*drifting);
+            double glidePhase=0.0;
+            for(std::size_t sample=0;sample<glideAudio->samples.size();++sample){
+                const auto t=std::clamp((static_cast<double>(sample)-join+1536.0)/3072.0,0.0,1.0);
+                glidePhase+=twoPi*220.0*std::pow(1.5,t)/rate;
+                glideAudio->samples[sample]=static_cast<float>(.3*std::sin(glidePhase));
+            }
+            glide.key.source_sha256=mrs::audio::fingerprint_stretch_source(*glideAudio).digest;
+            auto sharpenEdit=transition;
+            sharpenEdit.analysis=glide.key;
+            const auto sharpPcm=processor.prepare_cache(glideAudio,sharpenEdit,glide);
+            require(sharpPcm&&sharpPcm->data->frames()==glideAudio->frames()&&
+                    sharpPcm->data->samples!=glideAudio->samples,
+                    "Negative Transition did not reach rendered PCM");
+            const auto alreadySharp=processor.shape_curve(stepped,transition);
+            require(std::abs(interval(alreadySharp)-interval(bridge)-12.f*std::log2(1.5f))<.01f,
+                    "Negative Transition overshot an already sharp step");
             transition.segment_overrides.front().value=1.0;
             for(auto& frame:stepped.frames)
                 if(frame.source_sample>=join-512&&frame.source_sample<=join+512){
