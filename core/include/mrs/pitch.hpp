@@ -7,6 +7,7 @@
 #include <mutex>
 
 namespace mrs::pitch {
+struct Analysis;
 inline bool affects_audio(const PitchNoteEdit& edit) noexcept {
     return std::abs(edit.pitch_shift())>1.0e-9||edit.drift_correction>0.0||edit.contour!=PitchContour{}||!edit.drawn_curve.empty();
 }
@@ -20,7 +21,7 @@ inline bool segment_override_affects_audio(const PitchSegmentOverride& n) noexce
     }
 }
 inline bool has_audio_edits(const PitchInstance& instance) noexcept {
-    return !instance.bypass&&(!instance.segment_shifts.empty()||
+    return !instance.bypass&&(!instance.timing.empty()||!instance.segment_shifts.empty()||
         std::any_of(instance.edits.begin(),instance.edits.end(),affects_audio)||
         std::any_of(instance.segment_overrides.begin(),instance.segment_overrides.end(),segment_override_affects_audio));
 }
@@ -31,6 +32,24 @@ struct AnalysisNote {
     double midi_pitch{};
     bool operator==(const AnalysisNote&) const = default;
 };
+enum class TimingEdge { begin, end, attack };
+struct TimingBoundary {
+    std::size_t note{};
+    TimingEdge edge{};
+};
+struct TimingMove {
+    Sample delta{};
+    std::vector<PitchSegment> segments;
+};
+// Plan a single gesture in source coordinates. A shared edge moves once,
+// even when both adjoining notes are selected. Apply project snap to the
+// requested delta before planning, so hard bounds take precedence.
+TimingMove plan_timing_move(const std::vector<PitchSegment>& notes,
+                            const std::vector<TimingBoundary>& selection,
+                            Sample clip_begin, Sample clip_end, Sample requested_delta);
+Sample timing_output_sample(const std::vector<PitchTimingAnchor>&, Sample source);
+Sample timing_source_sample(const std::vector<PitchTimingAnchor>&, Sample output);
+std::optional<Sample> timing_vowel_attack(const Analysis&, const PitchSegment&);
 struct PitchFrame {
     Sample source_sample{};
     float hz{}, confidence{};
@@ -117,6 +136,20 @@ public:
 private:
     Clip expected_;
     std::optional<PitchInstance> next_;
+};
+class MoveNoteTiming final : public ICommand {
+public:
+    MoveNoteTiming(Clip expected, std::shared_ptr<const Analysis> analysis,
+                   std::vector<TimingBoundary> selection, Sample delta)
+        : expected_(std::move(expected)), analysis_(std::move(analysis)),
+          selection_(std::move(selection)), delta_(delta) {}
+    std::string_view name() const override { return "MR Pitch timing"; }
+    void apply(Project&) const override;
+private:
+    Clip expected_;
+    std::shared_ptr<const Analysis> analysis_;
+    std::vector<TimingBoundary> selection_;
+    Sample delta_{};
 };
 // A gesture captures the exact clip baseline and immutable, source-verified
 // analysis. The UI supplies only explicitly editable notes (never reference

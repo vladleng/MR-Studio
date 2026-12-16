@@ -183,14 +183,19 @@ std::uint64_t Application::audition_pitch(const std::shared_ptr<pitch::Session>&
        !device_config_||audio_name_=="Offline clock (no sound)"||!audio_running()||recording()||
        export_active()||engine_->state().playback==PlaybackState::playing)return 0;
     const auto current=session->find(clip.id);
-    if(!current||*current!=clip||!clip.pitch||clip.stretch||first<clip.source_offset||
-       first>=end||end>clip.source_offset+clip.length)return 0;
+    if(!current||*current!=clip||!clip.pitch||clip.stretch||first>=end)return 0;
+    const auto map=[&](Sample sample) {
+        return clip.pitch->bypass?sample:pitch::timing_output_sample(clip.pitch->timing,sample);
+    };
+    const auto output_first=std::max(clip.source_offset,map(first));
+    const auto output_end=std::min(clip.source_offset+clip.length,map(end));
+    if(output_first>=output_end)return 0;
     const auto input=assets_.find(clip.source);
     if(input==assets_.end())return 0;
     const auto source=input->second.data;
     const auto ready=clip_audio(clip,source);
     if(!ready)return 0; // Never fall back to dry audio while a correction is pending.
-    audio::PreviewRange range{first,end,[ready](std::stop_token){return ready;}};
+    audio::PreviewRange range{output_first,output_end,[ready](std::stop_token){return ready;}};
     if(shift){
         if(clip.pitch->bypass)return 0;
         const auto analysis=session->find_analysis(clip.pitch->analysis);
@@ -199,7 +204,7 @@ std::uint64_t Application::audition_pitch(const std::shared_ptr<pitch::Session>&
         const auto notes=pitch::effective_segments(*analysis,*clip.pitch);
         if(index>=notes.size())return 0;
         const auto& note=notes[index];
-        if(first<std::max(note.begin,clip.source_offset)||end>std::min(note.end,clip.source_offset+clip.length))
+        if(first<note.begin||end>note.end)
             return 0;
         // The current correction is already present in ready. Apply only
         // the additional drag interval until the model edit is committed.
@@ -208,7 +213,7 @@ std::uint64_t Application::audition_pitch(const std::shared_ptr<pitch::Session>&
         // Prefer a contiguous voiced run near the middle of the visible note.
         // Fall back to its centre if the analysis has no reliable pitch.
         const auto middle=first+(end-first)/2;
-        range.first=middle;
+        auto entry=middle;
         const auto skip=std::min<Sample>((end-first)/5,ready->sample_rate*40/1000);
         const auto& frames=analysis->frames;
         auto at=std::lower_bound(frames.begin(),frames.end(),first,
@@ -223,9 +228,10 @@ std::uint64_t Application::audition_pitch(const std::shared_ptr<pitch::Session>&
                 best=score;
                 // Enter the stable voiced region past the initial attack.
                 // Keep the entire remaining note up to the visible clip boundary.
-                range.first=std::min(centre,run+skip);
+                entry=std::min(centre,run+skip);
             }
         }
+        range.first=std::clamp(map(entry),output_first,output_end-1);
     }
     return engine_->play_editor_preview(std::move(range));
 }
@@ -247,23 +253,28 @@ std::uint64_t Application::audition_pitch_correction(const std::shared_ptr<pitch
     preview.clips.push_back(clip);
     pitch::EditSelectedNotes{{group},std::nullopt,correction}.apply(preview);
     auto instance=std::move(*preview.clips.front().pitch);
-    auto first=clip.source_offset+clip.length;
-    auto end=clip.source_offset;
+    const auto source_first=pitch::timing_source_sample(instance.timing,clip.source_offset);
+    const auto source_end=pitch::timing_source_sample(instance.timing,clip.source_offset+clip.length);
+    auto first=source_end;
+    auto end=source_first;
     const auto notes=pitch::effective_segments(*group.analysis,*clip.pitch);
     for(const auto index:group.notes){
         if(group.effective_segment_indices){
             if(index>=notes.size())return 0;
-            first=std::min(first,std::max(clip.source_offset,notes[index].begin));
-            end=std::max(end,std::min(clip.source_offset+clip.length,notes[index].end));
+            first=std::min(first,std::max(source_first,notes[index].begin));
+            end=std::max(end,std::min(source_end,notes[index].end));
         }else{
             if(index>=group.analysis->notes.size())return 0;
             const auto& note=group.analysis->notes[index];
-            first=std::min(first,std::max(clip.source_offset,note.begin));
-            end=std::max(end,std::min(clip.source_offset+clip.length,note.end));
+            first=std::min(first,std::max(source_first,note.begin));
+            end=std::max(end,std::min(source_end,note.end));
         }
     }
     if(instance==*clip.pitch)
         return audition_pitch(session,clip,first,end);
+    first=std::max(clip.source_offset,pitch::timing_output_sample(instance.timing,first));
+    end=std::min(clip.source_offset+clip.length,pitch::timing_output_sample(instance.timing,end));
+    if(first>=end)return 0;
 
     // The existing editor-preview worker owns temporary synthesis. It never
     // publishes this instance or its PCM to the project or playback graph.
@@ -287,6 +298,20 @@ std::uint64_t Application::audition_pitch_correction(const std::shared_ptr<pitch
 void Application::resegment_pitch_note(const std::shared_ptr<pitch::Session>& expected_session,
     const std::vector<Id>& editable_clips,const Clip& expected,
     std::shared_ptr<const pitch::Analysis> analysis,std::size_t index,std::optional<Sample> cut) {
+    const pitch::ResegmentNote command{expected,analysis,index,cut};
+    edit_pitch_layout(expected_session,editable_clips,expected,analysis,command);
+}
+
+void Application::move_pitch_timing(const std::shared_ptr<pitch::Session>& expected_session,
+    const std::vector<Id>& editable_clips,const Clip& expected,
+    std::shared_ptr<const pitch::Analysis> analysis,std::vector<pitch::TimingBoundary> selection,Sample delta) {
+    const pitch::MoveNoteTiming command{expected,analysis,std::move(selection),delta};
+    edit_pitch_layout(expected_session,editable_clips,expected,analysis,command);
+}
+
+void Application::edit_pitch_layout(const std::shared_ptr<pitch::Session>& expected_session,
+    const std::vector<Id>& editable_clips,const Clip& expected,
+    const std::shared_ptr<const pitch::Analysis>& analysis,const ICommand& command) {
     require_ai_owner();
     require_not_playing();
     if(export_active())throw std::runtime_error("Finish export or Freeze before editing MR Pitch");
@@ -299,14 +324,12 @@ void Application::resegment_pitch_note(const std::shared_ptr<pitch::Session>& ex
     if(!current||*current!=expected||!expected.pitch||!analysis||
        analysis!=expected_session->find_analysis(expected.pitch->analysis))
         throw std::invalid_argument("MR Pitch selection changed; retry edit");
-    const pitch::ResegmentNote command{expected,analysis,index,cut};
     const auto before=services_.projects->state().project;
     auto candidate=*before;
     command.apply(candidate);candidate.validate();
     if(candidate==*before)return;
     if(pitch_analysis(expected.id)!=analysis)
         throw std::invalid_argument("MR Pitch source changed; re-analyze the clip");
-    // Pure segmentation preserves the existing pitch render key and PCM.
     edit(command,{},true);
     retry_stretch();
 }

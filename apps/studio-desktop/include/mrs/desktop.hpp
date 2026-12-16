@@ -410,6 +410,9 @@ public:
     void resegment_pitch_note(const std::shared_ptr<pitch::Session>& expected_session,
         const std::vector<Id>& editable_clips,const Clip& expected,
         std::shared_ptr<const pitch::Analysis>,std::size_t index,std::optional<Sample> cut);
+    void move_pitch_timing(const std::shared_ptr<pitch::Session>&,
+        const std::vector<Id>&,const Clip&,std::shared_ptr<const pitch::Analysis>,
+        std::vector<pitch::TimingBoundary>,Sample delta);
     std::uint64_t audition_pitch_correction(const std::shared_ptr<pitch::Session>&,
         const pitch::NoteSelection&,pitch::PitchCorrection);
     std::shared_ptr<const pitch::Analysis> pitch_analysis(const Id&) const;
@@ -754,6 +757,10 @@ private:
     std::shared_ptr<const audio::AudioData> asset(const std::string&);
     void cache_asset(std::string, std::shared_ptr<const audio::AudioData>);
     void edit(const ICommand&,std::optional<Id> authoritative={},bool retain_inserts=false,bool force_graph_rebuild=false);
+#if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
+    void edit_pitch_layout(const std::shared_ptr<pitch::Session>&,
+        const std::vector<Id>&,const Clip&,const std::shared_ptr<const pitch::Analysis>&,const ICommand&);
+#endif
     void edit_clip_command(const ICommand&);
     bool edit_clip_state(const Project&,const ICommand*,std::optional<bool> history={});
     bool edit_midi_velocities(const Project&,const Project&,const ICommand*,std::optional<bool> history={});

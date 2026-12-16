@@ -778,7 +778,7 @@ std::vector<float> render_region(const audio::AudioData& source, const PitchGrid
 using Regions=std::vector<std::shared_ptr<const audio::PcmRegion>>;
 bool current_previous(const audio::AudioData& source,const PitchInstance& instance,
                       const PreviousPitchRender& previous){
-    return previous.cache&&previous.cache->source_current()&&
+    return previous.instance.timing.empty()&&previous.cache&&previous.cache->source_current()&&
         previous.instance.analysis==instance.analysis&&
         previous.cache->data->channels==source.channels&&
         previous.cache->data->sample_rate==source.sample_rate&&
@@ -861,6 +861,132 @@ Regions render_pitch_regions(const audio::AudioData& source,
         if(progress)progress(static_cast<float>(i+1)/static_cast<float>(regions.size()));
     }
     if(stop.stop_requested())throw std::runtime_error("PitchNet render cancelled");
+    return output;
+}
+
+Regions render_timing_regions(const audio::AudioData& source, const pitch::Analysis& analysis,
+                              const PitchInstance& instance, const Regions& corrected,
+                              const std::vector<std::uint8_t>& labels, std::stop_token stop) {
+    const auto& timing = instance.timing;
+    if (!valid_pitch_timing(timing, source.frames()))
+        throw std::invalid_argument("Invalid MR Pitch timing map");
+    const auto grid = make_pitch_grid(source, analysis, instance);
+    const auto read = [&](Sample first, std::span<float> pcm) {
+        if (stop.stop_requested()) throw std::runtime_error("MR Pitch timing cancelled");
+        const auto end = first + static_cast<Sample>(pcm.size() / source.channels);
+        if (source.file) source.file->read(first, pcm);
+        else std::copy_n(source.samples.data() + first * source.channels, pcm.size(), pcm.data());
+        for (const auto& region : corrected) {
+            const auto begin = std::max(first, region->first);
+            const auto last = std::min(end, region->first + static_cast<Sample>(region->samples.size() / source.channels));
+            if (begin < last)
+                std::copy_n(region->samples.data() + (begin - region->first) * source.channels,
+                            (last - begin) * source.channels, pcm.data() + (begin - first) * source.channels);
+            if (region->first >= end) break;
+        }
+    };
+    enum class RunKind { protected_audio, voiced, quiet };
+    struct Run { Sample first{}, end{}; RunKind kind{}; };
+    Regions output;
+    std::vector<float> probe(static_cast<std::size_t>(grid.hop) * source.channels);
+    const stretch::Config config{source.sample_rate, source.channels, 32768, 4096, true};
+    for (std::size_t i = 1; i < timing.size(); ++i) {
+        const auto& left = timing[i - 1];
+        const auto& right = timing[i];
+        const auto input_count = right.source - left.source;
+        const auto output_count = right.output - left.output;
+        const auto delta = output_count - input_count;
+        if (left.source == left.output && delta == 0 &&
+            std::none_of(corrected.begin(), corrected.end(), [&](const auto& r) {
+                return r->first < right.source && r->first + static_cast<Sample>(r->samples.size()/source.channels) > left.source;
+            })) continue;
+        auto block = std::make_shared<audio::PcmRegion>();
+        block->first = left.output;
+        block->samples.resize(static_cast<std::size_t>(output_count) * source.channels);
+        if (delta == 0) {
+            read(left.source, block->samples);
+            output.push_back(std::move(block));
+            continue;
+        }
+        std::vector<Run> runs;
+        Sample voiced_frames{}, quiet_frames{};
+        for (auto first = left.source; first < right.source;) {
+            if (stop.stop_requested()) throw std::runtime_error("MR Pitch timing cancelled");
+            const auto index = static_cast<std::size_t>(first / grid.hop);
+            const auto end = std::min(right.source, (static_cast<Sample>(index) + 1) * grid.hop);
+            auto kind = RunKind::protected_audio;
+            if (!breathsibilance::isNoise(breathsibilance::labelAt(labels, static_cast<int>(index)))) {
+                if (index < grid.voiced.size() && grid.voiced[index]) kind = RunKind::voiced;
+                else {
+                    auto samples = std::span<float>(probe).first(static_cast<std::size_t>(end - first) * source.channels);
+                    read(first, samples);
+                    if (std::all_of(samples.begin(), samples.end(), [](float value) { return std::abs(value) < .001f; }))
+                        kind = RunKind::quiet;
+                }
+            }
+            if (!runs.empty() && runs.back().kind == kind) runs.back().end = end;
+            else runs.push_back({first, end, kind});
+            if (kind == RunKind::voiced) voiced_frames += end - first;
+            if (kind == RunKind::quiet) quiet_frames += end - first;
+            first = end;
+        }
+        // A noise-only interval can be translated, but shortening it would
+        // discard protected material. Leave the last valid render published.
+        const auto scalable_kind = voiced_frames ? RunKind::voiced : RunKind::quiet;
+        const auto scalable_frames = voiced_frames ? voiced_frames : quiet_frames;
+        if (scalable_frames == 0 || scalable_frames + delta <= 0)
+            throw std::invalid_argument("MR Pitch timing needs more voiced audio to preserve consonants and breaths");
+        Sample positioned{}, consumed_voiced{}, written_voiced{};
+        for (const auto& run : runs) {
+            const auto count = run.end - run.first;
+            auto target = count;
+            if (run.kind == scalable_kind) {
+                consumed_voiced += count;
+                const auto next_voiced = static_cast<Sample>(std::llround(
+                    static_cast<double>(consumed_voiced) / static_cast<double>(scalable_frames) *
+                    static_cast<double>(scalable_frames + delta)));
+                target = next_voiced - written_voiced;
+                written_voiced = next_voiced;
+            }
+            auto pcm = std::span<float>(block->samples).subspan(
+                static_cast<std::size_t>(positioned) * source.channels,
+                static_cast<std::size_t>(target) * source.channels);
+            if (target == count) read(run.first, pcm);
+            else if (run.kind == RunKind::quiet) {
+                read(run.first, pcm.first(static_cast<std::size_t>(std::min(count,target)) * source.channels));
+            } else {
+                stretch::Parameters parameters;
+                parameters.duration_ratio = static_cast<double>(target) / static_cast<double>(count);
+                auto engine = stretch::make_signalsmith_engine();
+                const auto result = stretch::render(*engine, config, parameters, count,
+                    [&](Sample offset, std::span<float> samples) { read(run.first + offset, samples); return true; },
+                    [&](Sample offset, std::span<const float> samples) {
+                        std::copy(samples.begin(), samples.end(), pcm.begin() + offset * source.channels);
+                        return true;
+                    }, stop);
+                if (result.status != stretch::Status::ok || result.frames != target)
+                    throw std::runtime_error("MR Pitch timing exceeds the supported time-stretch ratio");
+                // Match the source endpoints inside the resynthesized run,
+                // leaving the neighbouring protected PCM completely intact.
+                const auto fade=std::min({count/2,target/2,static_cast<Sample>(source.sample_rate/500)});
+                for (const bool at_end : {false,true}) {
+                    if (fade==0) break;
+                    auto dry=std::span<float>(probe).first(static_cast<std::size_t>(fade)*source.channels);
+                    read(at_end?run.end-fade:run.first,dry);
+                    for(Sample frame=0;frame<fade;++frame) {
+                        const auto weight=static_cast<float>(at_end?fade-frame-1:frame)/static_cast<float>(fade);
+                        const auto position=(at_end?target-fade:0)+frame;
+                        for(std::uint32_t ch=0;ch<source.channels;++ch) {
+                            const auto index=static_cast<std::size_t>(position)*source.channels+ch;
+                            pcm[index]=std::lerp(dry[static_cast<std::size_t>(frame)*source.channels+ch],pcm[index],weight);
+                        }
+                    }
+                }
+            }
+            positioned += target;
+        }
+        output.push_back(std::move(block));
+    }
     return output;
 }
 
@@ -1016,6 +1142,8 @@ std::string PitchNetProcessor::render_cache_key(const PitchInstance& instance,
         for(const auto& point:span.curve)
             key<<":point:"<<point.sample<<':'<<std::hex<<std::bit_cast<std::uint64_t>(point.semitones)<<std::dec;
     }
+    for (const auto& anchor : instance.timing)
+        key << ":timing-v1:" << anchor.source << ':' << anchor.output;
     return sha256(key.str());
 }
 
@@ -1131,6 +1259,8 @@ std::shared_ptr<const audio::StretchCache> PitchNetProcessor::prepare_cache(
     const auto pcmStart=stats?DiagnosticClock::now():DiagnosticClock::time_point{};
     auto regions=render_pitch_regions(*source,instance,analysis,previous,labels,stats,stop,
         [&](float value){if(progress)progress(0.1f+value*0.75f);});
+    if (!instance.timing.empty())
+        regions=render_timing_regions(*source,analysis,instance,regions,*labels,stop);
     if(stats)stats->pcm_build_ms+=diagnostic_elapsed_ms(pcmStart);
     const auto publishStart=stats?DiagnosticClock::now():DiagnosticClock::time_point{};
     auto entry=make_regional_cache(source,std::move(regions),previous,previousValid,fingerprint,stop,stats);

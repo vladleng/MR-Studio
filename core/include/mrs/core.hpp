@@ -22,7 +22,7 @@ inline constexpr Tick ppq = 960;
 inline constexpr std::size_t max_project_midi_notes = 32768;
 inline constexpr Tick max_tick = 1'000'000'000'000;
 inline constexpr Sample max_sample = 4'503'599'627'370'496;
-inline constexpr std::uint32_t schema_version = 54;
+inline constexpr std::uint32_t schema_version = 55;
 struct Id {
     std::string value;
     bool operator==(const Id&) const = default;
@@ -373,6 +373,12 @@ struct PitchSegmentOverride {
     bool operator==(const PitchSegmentOverride&) const = default;
 };
 bool valid_segment_override(const PitchSegmentOverride&,Sample source_frames) noexcept;
+struct PitchTimingAnchor {
+    Sample source{}, output{};
+    bool operator==(const PitchTimingAnchor&) const = default;
+};
+inline constexpr std::size_t max_pitch_timing_anchors = 2 * max_pitch_notes_per_clip + 2;
+bool valid_pitch_timing(const std::vector<PitchTimingAnchor>&, Sample source_frames) noexcept;
 struct PitchInstance {
     PitchAnalysisKey analysis;
     std::vector<PitchNoteEdit> edits;
@@ -380,6 +386,7 @@ struct PitchInstance {
     std::vector<PitchSegment> segments{}; // Empty: use the immutable analysis notes.
     std::vector<PitchShiftSpan> segment_shifts{};
     std::vector<PitchSegmentOverride> segment_overrides{};
+    std::vector<PitchTimingAnchor> timing{};
     bool operator==(const PitchInstance&) const = default;
 };
 // Original analysis notes are supplied by the editor; persistence can still

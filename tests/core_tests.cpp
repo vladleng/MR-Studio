@@ -134,6 +134,57 @@ void pitch_model(){
     for(auto& publisher:publishers)publisher.join();
     for(const auto& result:concurrent)CHECK(result==shared);
     {
+        const std::vector<PitchSegment> notes{{100,300,60},{300,500,62},{600,800,64}};
+        const auto shared_edge=plan_timing_move(notes,
+            {{0,TimingEdge::end},{1,TimingEdge::begin}},0,1000,250);
+        CHECK(shared_edge.delta==199);
+        CHECK(shared_edge.segments[0].end==499&&shared_edge.segments[1].begin==499);
+        CHECK(shared_edge.segments[1].end==500&&shared_edge.segments[2]==notes[2]);
+
+        const auto group=plan_timing_move(notes,
+            {{1,TimingEdge::end},{2,TimingEdge::end}},0,1000,120);
+        CHECK(group.delta==99&&group.segments[1].end==599&&group.segments[2].end==899);
+        CHECK(group.segments[2].begin==600);
+
+        const auto left=plan_timing_move(notes,{{0,TimingEdge::begin}},80,1000,-100);
+        CHECK(left.delta==-20&&left.segments[0].begin==80&&left.segments[0].end==300);
+        rejects([&]{plan_timing_move(notes,{{0,TimingEdge::begin}},120,1000,10);});
+        rejects([&]{plan_timing_move(notes,{{3,TimingEdge::end}},0,1000,10);});
+    }
+    {
+        ProjectStore timing(*prepared);
+        const auto initial=timing.state().project;
+        const auto& original=initial->clips.front();
+        timing.execute(MoveNoteTiming{original,shared,{{0,TimingEdge::end}},75});
+        const auto moved=timing.state().project;
+        const auto& clip=moved->clips.front();
+        CHECK(timing_output_sample(clip.pitch->timing,500)==575);
+        CHECK(timing_output_sample(clip.pitch->timing,600)==600);
+        CHECK(clip.pitch->edits==original.pitch->edits&&clip.pitch->segments==original.pitch->segments);
+        CHECK(clip.source==original.source&&clip.start==original.start&&
+              clip.length==original.length&&clip.source_offset==original.source_offset);
+        CHECK(moved->clips[1]==initial->clips[1]&&moved->clips[2]==initial->clips[2]);
+        const auto encoded=serialize(*moved);
+        CHECK(encoded.starts_with("MRS_CORE_SNAPSHOT 55\n")&&deserialize(encoded)==*moved);
+        auto invalid=*moved;
+        invalid.clips.front().pitch->timing[1].output=0;
+        rejects([&]{invalid.validate();});
+        rejects([&]{timing.execute(MoveNoteTiming{original,shared,{{0,TimingEdge::end}},50});});
+        CHECK(timing.undo()&&*timing.state().project==*initial);
+        CHECK(timing.redo()&&*timing.state().project==*moved);
+        timing.execute(MoveNoteTiming{clip,shared,{{0,TimingEdge::end}},-75});
+        CHECK(*timing.state().project==*initial);
+        auto vowel_analysis=std::make_shared<Analysis>(analysis);
+        vowel_analysis->frames={{100,0.f,0.f},{140,261.6f,.95f},{160,261.6f,.95f}};
+        CHECK(timing_vowel_attack(*vowel_analysis,{100,500,60.25})==140);
+        timing.execute(MoveNoteTiming{original,vowel_analysis,{{0,TimingEdge::attack}},25});
+        const auto& attack_map=timing.state().project->clips.front().pitch->timing;
+        CHECK(timing_output_sample(attack_map,140)==165);
+        CHECK(timing_output_sample(attack_map,100)==125);
+        CHECK(timing_source_sample(attack_map,165)==140);
+        CHECK(timing_output_sample(attack_map,500)==500);
+    }
+    {
         auto shaped=*prepared;
         auto& edit=shaped.clips[0].pitch->edits.front();
         edit.drift_correction=.4;edit.contour={.7,-1.0,2.0};

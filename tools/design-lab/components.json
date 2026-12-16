@@ -171,6 +171,7 @@
         "Correction Target menu / scale root and mode / scale on white keys in track view / MIDI guide / smooth blue-to-red note deviation and selection outline",
         "Contextual Note Handles: Fine Pitch, Drift, Vibrato, Left Slope and Right Slope / double-click reset",
         "Draw Pitch / curve control points / Preview, Apply and Cancel",
+        "Timing Tool / note and shared boundaries / group selection / project Snap and vowel attack",
         "Separation Tool (native MRButton, mr-pitch-separation-tool) / click Split / double-click boundary Merge / Escape",
         "Compact View / Tracks menu and persistent project UI settings",
         "Active track dropdown",

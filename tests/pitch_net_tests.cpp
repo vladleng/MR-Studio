@@ -636,6 +636,44 @@ void real_vocal_persistence_contract(const std::filesystem::path& wav) {
         same_pcm(first,export_clip(app,clip.length),"Restoring real vocal baseline after segmentation changed PCM");
         std::cout<<"Real vocal split/independent shift/merge/export/Undo PASS\n";
     }
+    {
+        const auto session=app.pitch_session();
+        const auto currentAnalysis=app.pitch_analysis(clip.id);
+        const auto index=static_cast<std::size_t>(note-analysis->notes.begin());
+        const auto boundary=note->begin+(note->end-note->begin)/2;
+        app.resegment_pitch_note(session,{clip.id},*session->find(clip.id),currentAnalysis,index,boundary);
+        const auto baseline=*session->find(clip.id);
+        const auto revision=app.services().projects->state().revision;
+        using Edge=mrs::pitch::TimingEdge;
+        rejects([&]{app.move_pitch_timing(session,{},baseline,currentAnalysis,{{index,Edge::end}},441);},
+            "Timing Tool accepted a reference clip");
+        app.move_pitch_timing(session,{clip.id},baseline,currentAnalysis,{{index,Edge::end}},441);
+        require(app.services().projects->state().revision==revision+1,
+            "Timing Tool did not create exactly one history entry");
+        const auto timedInstance=*session->find(clip.id)->pitch;
+        require(mrs::pitch::timing_output_sample(timedInstance.timing,boundary)==boundary+441,
+            "Shared boundary did not move to the requested sample");
+        const auto timed=export_clip(app,clip.length);
+        require(timed!=first,"Real vocal timing did not reach export");
+        require(app.undo(),"Real vocal timing Undo failed");
+        same_pcm(first,export_clip(app,clip.length),"Real vocal timing Undo changed PCM");
+        require(app.redo(),"Real vocal timing Redo failed");
+        same_pcm(timed,export_clip(app,clip.length),"Real vocal timing Redo changed PCM");
+        app.save_project(projectFile);
+        app.open_project(projectFile);
+        require(app.pitch_session()->find(clip.id)->pitch==timedInstance,"Real vocal Save/Open lost timing");
+        app.connect(std::make_unique<ManualDevice>(),{0,44100,128,{}, {0,1}});
+        same_pcm(timed,export_clip(app,clip.length),"Real vocal Save/Open changed timing PCM");
+        auto freeze=app.prepare_instrument_freeze(clip.track,mrs::FreezeMode::with_inserts);
+        require(freeze->render().completed,"Real vocal timing Freeze render failed");
+        app.finish_instrument_freeze(freeze,true);
+        same_pcm(timed,export_clip(app,clip.length),"Real vocal Freeze changed timing PCM");
+        app.unfreeze_instrument(clip.track);
+        same_pcm(timed,export_clip(app,clip.length),"Real vocal Unfreeze changed timing PCM");
+        app.set_pitch_instance(clip.id,instance);
+        same_pcm(first,export_clip(app,clip.length),"Restoring real vocal timing baseline changed PCM");
+        std::cout<<"Real vocal timing export, Undo/Redo, Save/Open and Freeze/Unfreeze PASS\n";
+    }
     app.save_project(projectFile);
     instance.edits.front().semitones=-3.0;
     app.set_pitch_instance(clip.id,instance);
@@ -1713,6 +1751,44 @@ int main(int argc, char** argv) {
                 withGap->data->samples.begin()+rate+rate/40,drifting->samples.begin()+rate-rate/40),
                 "Pitch drawing replaced samples in the middle of a short unvoiced gap");
             std::cout<<"PitchNet synthetic pitch drawing and unvoiced gap PASS\n";
+            const mrs::PitchInstance original_timing{interrupted.key};
+            auto timed=original_timing;
+            timed.timing={{0,0},{rate/4,rate/4},{rate*3/2,rate*3/2+rate/8},{rate*2,rate*2}};
+            require(mrs::desktop::PitchNetProcessor::render_cache_key(timed,1)!=
+                    mrs::desktop::PitchNetProcessor::render_cache_key(original_timing,1),
+                "Timing must change the prepared PCM cache key");
+            const auto timePcm=gapProcessor.prepare_cache(drifting,timed,interrupted);
+            require(timePcm&&timePcm->data->frames()==drifting->frames()&&
+                    timePcm->data->samples!=drifting->samples,
+                "Timing did not alter playback at a fixed clip duration");
+            const auto& output=timePcm->data->samples;
+            require(std::equal(output.begin(),output.begin()+rate/4,drifting->samples.begin()),
+                "Timing changed PCM before the edited region");
+            const auto protectedFirst=drifting->samples.begin()+rate-rate/40;
+            const auto protectedEnd=drifting->samples.begin()+rate+rate/40;
+            require(std::search(output.begin()+rate*3/4,output.begin()+rate*5/4,protectedFirst,protectedEnd)
+                    !=output.begin()+rate*5/4,
+                "Timing changed the PCM or duration of an unvoiced run");
+            std::cout<<"PitchNet timing fixed-duration render and protected gap PASS\n";
+            auto syllable=std::make_shared<mrs::audio::AudioData>(*drifting);
+            constexpr int consonant=rate/8, attack=rate/4, advance=441;
+            std::fill_n(syllable->samples.begin(),consonant,0.f);
+            for(int i=consonant;i<attack;++i)
+                syllable->samples[static_cast<std::size_t>(i)]=(i%2==0?.09f:-.09f);
+            auto vowel=known;
+            vowel.key.source_sha256=mrs::audio::fingerprint_stretch_source(*syllable).digest;
+            vowel.notes={{consonant,rate*7/4,57.0}};
+            for(auto& frame:vowel.frames)if(frame.source_sample<attack){frame.hz=0.f;frame.confidence=0.f;}
+            const auto detected=mrs::pitch::timing_vowel_attack(vowel,{consonant,rate*7/4,57.0});
+            require(detected&&*detected>=attack&&*detected<attack+128,"Expected stable vowel attack after consonant");
+            auto aligned=original_timing;
+            aligned.analysis=vowel.key;
+            aligned.timing={{0,0},{consonant,consonant+advance},{*detected,*detected+advance},{rate*7/4,rate*7/4},{rate*2,rate*2}};
+            const auto vowelPcm=gapProcessor.prepare_cache(syllable,aligned,vowel);
+            require(vowelPcm&&std::equal(syllable->samples.begin()+consonant,syllable->samples.begin()+*detected,
+                    vowelPcm->data->samples.begin()+consonant+advance),
+                "Vowel alignment changed the leading consonant PCM or duration");
+            std::cout<<"PitchNet vowel attack alignment and leading consonant PCM PASS\n";
         }
         // Verify real model output passes the project analysis validation.
         mrs::pitch::AnalysisCache analysis_cache;

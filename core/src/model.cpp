@@ -312,7 +312,7 @@ void Project::validate() const {
             if (color[bus->id.value] == 0) { color[bus->id.value] = 1; stack.emplace_back(bus,0); }
         }
     }
-    std::size_t midi_notes{},midi_events{},pitch_notes{},pitch_curve_points{},pitch_segments{},pitch_shift_spans{},pitch_overrides{};
+    std::size_t midi_notes{},midi_events{},pitch_notes{},pitch_curve_points{},pitch_segments{},pitch_shift_spans{},pitch_overrides{},pitch_timing_anchors{};
     const auto validate_clip=[&](const Clip& clip) {
         add_id(clip.id);
         require(!clip.color||*clip.color<=0xFFFFFF,"invalid clip color");
@@ -347,6 +347,9 @@ void Project::validate() const {
             require(digest(key.source_sha256)&&digest(key.recipe)&&key.sample_rate==sample_rate&&
                     key.source_frames>0&&key.source_frames<=max_sample&&clip.source_offset<=key.source_frames&&
                     audio_source_span(clip)<=key.source_frames-clip.source_offset,"Invalid MR Pitch source identity");
+            require(instance.timing.size()<=max_project_pitch_notes-pitch_timing_anchors&&
+                    valid_pitch_timing(instance.timing,key.source_frames),"Invalid MR Pitch timing anchors");
+            pitch_timing_anchors+=instance.timing.size();
             require(std::none_of(ara_bindings.begin(),ara_bindings.end(),[&](const auto& b){return b.source==clip.source;}),"Detach ARA before enabling MR Pitch");
             require(instance.edits.size()<=max_pitch_notes_per_clip&&instance.edits.size()<=max_project_pitch_notes-pitch_notes,"Too many MR Pitch edits");
             pitch_notes+=instance.edits.size();
