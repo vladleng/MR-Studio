@@ -1931,7 +1931,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
                     static_cast<float>(mrs::ppq)*panel.beatWidth;
             };
             const auto& frames=analysis.frames;
-            const auto* drift=panel.displayedDrift(c,analysis);
+            const auto* shape=panel.displayedShape(c,analysis);
             const auto count=panel.noteCount(c,analysis);
             const auto first=std::lower_bound(frames.begin(),frames.end(),visibleFirst-1.0,
                 [](const auto& frame,double sample){return static_cast<double>(frame.source_sample)<sample;});
@@ -1963,17 +1963,12 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
                     shift=parts.manual+parts.center+cachedShift-cachedNominal+
                         (panel.dragging&&panel.isSelected(c.id,noteIndex)?panel.dragDelta:0.0);
                     const bool handleDraft=panel.noteHandles.getToggleState()&&panel.isSelected(c.id,noteIndex);
-                    const auto t=static_cast<double>(frame.source_sample-note.begin)/static_cast<double>(note.end-note.begin);
                     const auto modulation=handleDraft&&panel.vibratoHandle.gesturing()?cachedContour.modulation:parts.modulation;
-                    const auto left=handleDraft&&panel.leftSlopeHandle.gesturing()&&panel.correctionEdges.left==mrs::pitch::NoteAddress{c.id,noteIndex}?
-                        cachedContour.left_slope*(1.0-t):parts.left;
-                    const auto right=handleDraft&&panel.rightSlopeHandle.gesturing()&&panel.correctionEdges.right==mrs::pitch::NoteAddress{c.id,noteIndex}?
-                        cachedContour.right_slope*t:parts.right;
                     const auto drawing=panel.drawingNote&&panel.drawingNote->clip==c.id&&panel.drawingNote->index==noteIndex?
                         mrs::drawn_pitch_offset(panel.drawingCurve,note.begin,note.end,frame.source_sample):parts.drawing;
-                    contourShift=(modulation-1.0)*(original-parts.modAnchor)+left+right+drawing;
+                    contourShift=(modulation-1.0)*(original-parts.modAnchor)+drawing;
                 }else cachedNote=count;
-                const double midi=original+shift+contourShift+panel.driftAt(drift,sample);
+                const double midi=original+shift+contourShift+panel.shapeAt(shape,sample);
                 if(!std::isfinite(midi)||midi<panel.pitchMin||midi>panel.pitchMax){open=false;continue;}
                 const auto point=juce::Point<float>{xForSample(output),yForPitch(midi)};
                 if(!open){curve.startNewSubPath(point);open=true;}else curve.lineTo(point);
@@ -2507,7 +2502,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         return groups;
     }
     struct PointPresentation {
-        double manual{},center{},strength{},drift{},modulation{1.0},modAnchor{},left{},right{},drawing{};
+        double manual{},center{},strength{},drift{},modulation{1.0},modAnchor{},drawing{};
         double leftValue{},rightValue{};
         bool corrected{},hasStrength{};
     };
@@ -2518,13 +2513,11 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         const auto found=std::lower_bound(instance.edits.begin(),instance.edits.end(),sample,
             [](const auto& edit,mrs::Sample at){return edit.end<=at;});
         if(found!=instance.edits.end()&&found->begin<=sample){
-            const auto t=static_cast<double>(sample-found->begin)/static_cast<double>(found->end-found->begin);
             result.manual=found->semitones;result.center=found->center_offset;
             result.strength=found->center_strength.value_or(0.0);result.hasStrength=found->center_strength.has_value();
             result.drift=found->drift_correction;result.modulation=found->contour.modulation;
             result.modAnchor=found->original_pitch;
             result.leftValue=found->contour.left_slope;result.rightValue=found->contour.right_slope;
-            result.left=result.leftValue*(1.0-t);result.right=result.rightValue*t;
             result.drawing=mrs::drawn_pitch_offset(found->drawn_curve,found->begin,found->end,sample);
             result.corrected=true;
         }
@@ -2536,14 +2529,13 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
                 [](const auto& item,const auto& key){return item.parameter<key.first||
                     (item.parameter==key.first&&item.end<=key.second);});
             if(at==overrides.end()||at->parameter!=parameter||at->begin>sample)continue;
-            const auto t=static_cast<double>(sample-at->domain_begin)/static_cast<double>(at->domain_end-at->domain_begin);
             switch(parameter){
                 case Parameter::restore:result=PointPresentation{};result.modAnchor=note.midi_pitch;break;
                 case Parameter::center:result.center=at->value;result.strength=at->reference;result.hasStrength=true;break;
                 case Parameter::drift:result.drift=at->value;break;
                 case Parameter::modulation:result.modulation=at->value;result.modAnchor=at->reference;break;
-                case Parameter::left_slope:result.leftValue=at->value;result.left=at->value*(1.0-t);break;
-                case Parameter::right_slope:result.rightValue=at->value;result.right=at->value*t;break;
+                case Parameter::left_slope:result.leftValue=at->value;break;
+                case Parameter::right_slope:result.rightValue=at->value;break;
                 case Parameter::draw:result.drawing=mrs::drawn_pitch_offset(at->curve,at->domain_begin,at->domain_end,sample);break;
             }
             result.corrected=true;
@@ -2721,41 +2713,54 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
     }
     // Cache the response used by playback. Rebuilding the grid requires no
     // synthesis or WAV access and only happens when the edit/draft changes.
-    struct DisplayDrift {
+    struct DisplayShape {
         mrs::PitchInstance instance;
-        mrs::desktop::PitchNetDriftCurve curve;
+        mrs::desktop::PitchNetShapeCurve curve;
     };
-    std::map<std::string, DisplayDrift> displayDrifts;
+    std::map<std::string, DisplayShape> displayShapes;
 
-    const mrs::desktop::PitchNetDriftCurve* displayedDrift(const mrs::Clip& c,
+    const mrs::desktop::PitchNetShapeCurve* displayedShape(const mrs::Clip& c,
                                                           const mrs::pitch::Analysis& clipAnalysis) {
         if (!c.pitch || c.pitch->bypass) return nullptr;
-        auto draft = correctionStrength().drift;
-        if (noteHandles.getToggleState() && driftHandle.gesturing())
-            draft = driftHandle.value() / 100.0;
-        if (dragging || marquee || correctionRevision != projectionRevision) draft.reset();
-        const auto group = std::find_if(correctionGroups.begin(), correctionGroups.end(),
-            [&](const auto& selection) { return selection.expected == c; });
         auto instance = *c.pitch;
         try {
-            if (draft && group != correctionGroups.end()) {
-                mrs::Project project;
-                project.clips.push_back(c);
+            if (!dragging && !marquee && correctionRevision == projectionRevision) {
                 mrs::pitch::PitchCorrection correction;
-                correction.drift = draft;
-                mrs::pitch::EditSelectedNotes{{*group}, std::nullopt, correction}.apply(project);
-                instance = std::move(*project.clips.front().pitch);
+                correction.drift = correctionStrength().drift;
+                if (noteHandles.getToggleState()) {
+                    if (driftHandle.gesturing()) correction.drift = driftHandle.value() / 100.0;
+                    if (leftSlopeHandle.gesturing()) correction.left_slope = leftSlopeHandle.value();
+                    if (rightSlopeHandle.gesturing()) correction.right_slope = rightSlopeHandle.value();
+                }
+                if ((correction.drift || correction.left_slope || correction.right_slope) &&
+                    std::any_of(correctionGroups.begin(), correctionGroups.end(),
+                        [&](const auto& group) { return group.expected == c; })) {
+                    // Evaluate the same phrase selection as the actual command
+                    // so only its outer edges get the corresponding Slope.
+                    mrs::Project project;
+                    for (const auto& group : correctionGroups) project.clips.push_back(group.expected);
+                    mrs::pitch::EditSelectedNotes{correctionGroups, std::nullopt, correction}.apply(project);
+                    const auto updated = std::find_if(project.clips.begin(), project.clips.end(),
+                        [&](const auto& item) { return item.id == c.id; });
+                    instance = std::move(*updated->pitch);
+                }
             }
-            const auto hasDrift = std::any_of(instance.edits.begin(), instance.edits.end(),
-                [](const auto& edit) { return edit.drift_correction > 0.0; }) ||
-                std::any_of(instance.segment_overrides.begin(), instance.segment_overrides.end(),
-                [](const auto& edit) { return edit.parameter == mrs::PitchSegmentParameter::drift && edit.value > 0.0; });
-            if (!hasDrift) return nullptr;
-            const auto previous = displayDrifts.find(c.id.value);
-            if (previous != displayDrifts.end() && previous->second.instance == instance)
+            const auto hasShape = std::any_of(instance.edits.begin(), instance.edits.end(),
+                [](const auto& edit) {
+                    return edit.drift_correction > 0.0 ||
+                        edit.contour.left_slope != 0.0 || edit.contour.right_slope != 0.0;
+                }) || std::any_of(instance.segment_overrides.begin(), instance.segment_overrides.end(),
+                [](const auto& edit) {
+                    using Parameter = mrs::PitchSegmentParameter;
+                    return edit.value != 0.0 && (edit.parameter == Parameter::drift ||
+                        edit.parameter == Parameter::left_slope || edit.parameter == Parameter::right_slope);
+                });
+            if (!hasShape) return nullptr;
+            const auto previous = displayShapes.find(c.id.value);
+            if (previous != displayShapes.end() && previous->second.instance == instance)
                 return &previous->second.curve;
-            auto curve = mrs::desktop::PitchNetProcessor::drift_curve(clipAnalysis, instance);
-            return &displayDrifts.insert_or_assign(c.id.value, DisplayDrift{std::move(instance), std::move(curve)}).first->second.curve;
+            auto curve = mrs::desktop::PitchNetProcessor::shape_curve(clipAnalysis, instance);
+            return &displayShapes.insert_or_assign(c.id.value, DisplayShape{std::move(instance), std::move(curve)}).first->second.curve;
         } catch (const std::invalid_argument&) {
             return nullptr;
         } catch (const std::runtime_error&) {
@@ -2763,7 +2768,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         }
     }
 
-    static double driftAt(const mrs::desktop::PitchNetDriftCurve* curve, mrs::Sample sample) {
+    static double shapeAt(const mrs::desktop::PitchNetShapeCurve* curve, mrs::Sample sample) {
         if (!curve || curve->semitones.empty()) return 0.0;
         const double position = std::clamp(static_cast<double>(sample) / curve->hop, 0.0,
                                            static_cast<double>(curve->semitones.size() - 1));
@@ -2786,7 +2791,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
             clearSelection();loadView();projectionDirty=true;
         }
         if(projectionDirty||projectionRevision!=projectState.revision){
-            displayDrifts.clear();
+            displayShapes.clear();
             projectionDirty=false;projectionRevision=projectState.revision;
             if(selectionRevision!=projectState.revision){clearSelection();selectionRevision=projectState.revision;}
             auto previous=std::move(extraClips);extraClips.clear();
@@ -3707,8 +3712,8 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         const auto original=69.0+12.0*std::log2(static_cast<double>(frame->hz)/440.0);
         auto baseline=original;
         const auto parts=presentationAt(group.expected,note,at);
-        baseline+=parts.manual+parts.center+(parts.modulation-1.0)*(original-parts.modAnchor)+parts.left+parts.right;
-        return baseline+driftAt(displayedDrift(group.expected,*group.analysis),at);
+        baseline+=parts.manual+parts.center+(parts.modulation-1.0)*(original-parts.modAnchor);
+        return baseline+shapeAt(displayedShape(group.expected,*group.analysis),at);
     }
     void drawPoint(juce::Point<float> point){
         if(correctionGroups.size()!=1||correctionGroups.front().notes.size()!=1||
@@ -4929,26 +4934,26 @@ void pitchEditorSmoke(){
         }
         const auto middle=note.begin+(note.end-note.begin)/2;
         editor.driftStrength.setValue(100);
-        const auto preview=editor.driftAt(editor.displayedDrift(editor.clip,*fixture),middle);
+        const auto preview=editor.shapeAt(editor.displayedShape(editor.clip,*fixture),middle);
         auto applied=editor.clip;
         applied.pitch->edits.front().drift_correction=1.0;
-        const auto committed=editor.driftAt(editor.displayedDrift(applied,*fixture),middle);
+        const auto committed=editor.shapeAt(editor.displayedShape(applied,*fixture),middle);
         check(preview < -1.0&&std::abs(preview-committed)<1e-6&&
               d.app.services().projects->state().revision==revision,
               "Pitch Drift macro preview and saved edit use the same DSP response without changing history");
         editor.driftStrength.setValue(0);
-        check(editor.driftAt(editor.displayedDrift(editor.clip,*fixture),middle)==0.0,
+        check(editor.shapeAt(editor.displayedShape(editor.clip,*fixture),middle)==0.0,
               "Returning the macro to neutral restores its original display");
         editor.noteHandles.setToggleState(true,juce::dontSendNotification);editor.noteHandles.onClick();
         editor.driftHandle.beginGesture();editor.driftHandle.change(100);
-        check(std::abs(editor.driftAt(editor.displayedDrift(editor.clip,*fixture),middle)-committed)<1e-6,
+        check(std::abs(editor.shapeAt(editor.displayedShape(editor.clip,*fixture),middle)-committed)<1e-6,
               "Drift handle shows the DSP response while dragging");
         editor.driftHandle.cancelGesture();
-        check(editor.driftAt(editor.displayedDrift(editor.clip,*fixture),middle)==0.0,
+        check(editor.shapeAt(editor.displayedShape(editor.clip,*fixture),middle)==0.0,
               "Cancelling the Drift handle restores its previous curve");
         editor.noteHandles.setToggleState(false,juce::dontSendNotification);editor.noteHandles.onClick();
         fixture->frames=originalFrames;
-        editor.displayDrifts.clear();
+        editor.displayShapes.clear();
         editor.driftStrength.setValue(75);
     }
     editor.correctionCancel.onClick();
@@ -4978,6 +4983,28 @@ void pitchEditorSmoke(){
         "The Vibrato dial updates the selected contour before any history command");
     editor.vibratoHandle.cancelGesture();
     check(editor.displayedContour(editor.clip,note,0)==mrs::PitchContour{},"Cancelling a handle gesture restores its original contour");
+    {
+        const auto start=note.begin+(note.end-note.begin)/5;
+        const auto end=note.end-(note.end-note.begin)/5;
+        const auto nominalCenter=editor.displayedShift(editor.clip,note,0);
+        const auto bias=editor.shapeAt(editor.displayedShape(editor.clip,*fixture),start);
+        editor.leftSlopeHandle.beginGesture();editor.leftSlopeHandle.change(.40);
+        const auto* preview=editor.displayedShape(editor.clip,*fixture);
+        const auto left=editor.shapeAt(preview,start);
+        const auto right=editor.shapeAt(preview,end);
+        auto applied=editor.clip;
+        applied.pitch->edits.front().contour.left_slope=.40;
+        const auto* after=editor.displayedShape(applied,*fixture);
+        check(left>bias+.05&&right<bias-.05&&
+              std::abs(editor.shapeAt(after,start)-left)<1e-6&&
+              std::abs(editor.shapeAt(after,end)-right)<1e-6&&
+              editor.displayedShift(editor.clip,note,0)==nominalCenter&&
+              d.app.services().projects->state().revision==revision,
+              "Slope preview compensates both edges identically to Apply without changing Pitch Center");
+        editor.leftSlopeHandle.cancelGesture();
+        check(std::abs(editor.shapeAt(editor.displayedShape(editor.clip,*fixture),start)-bias)<1e-6,
+              "Slope cancellation restores the previous pitch curve");
+    }
     const auto turn=[&](kit::MRKnob& knob){
         const auto pointer=[&](float x){
             return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),{x,6.f},

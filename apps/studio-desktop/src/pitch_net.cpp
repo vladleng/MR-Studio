@@ -40,7 +40,7 @@
 namespace mrs::desktop {
 namespace {
 constexpr std::string_view pitchnet_commit = "bf41c3b81a2b7abd74813a0638db26d22682ac6c";
-constexpr std::string_view psola_revision = "pitchnet-psola-regional-v2";
+constexpr std::string_view psola_revision = "pitchnet-psola-regional-v3";
 constexpr std::uint32_t swift_sample_rate = 16000;
 constexpr int swift_hop_size = 256;
 constexpr int game_sample_rate = 44100;
@@ -396,6 +396,28 @@ PitchGrid make_pitch_grid(Sample source_frames, std::uint32_t sample_rate, const
             residual[i-first]=69.0+12.0*std::log2(grid.f0[i]/440.0)-edit.original_pitch;
         const bool voicedLeft=first>0&&grid.voiced[first-1]&&grid.voiced[first];
         const bool voicedRight=end<grid.voiced.size()&&grid.voiced[end-1]&&grid.voiced[end];
+        // Match the source join taper while keeping the summed pitch offset
+        // from the two slope controls zero across voiced frames.
+        const auto position = [first, end](std::size_t i) {
+            return end - first < 2 ? 0.0 : static_cast<double>(i - first) / static_cast<double>(end - first - 1);
+        };
+        const auto ease=[](std::size_t distance){
+            const auto t=static_cast<double>(std::min<std::size_t>(distance,3))/3.0;
+            return t*t*(3.0-2.0*t);
+        };
+        const auto edgeBlend = [&](std::size_t i) {
+            return (voicedLeft?ease(i-first):1.0)*(voicedRight?ease(end-1-i):1.0);
+        };
+        double weightedPosition{}, totalWeight{};
+        if(edit.contour.left_slope != 0.0 || edit.contour.right_slope != 0.0) {
+            for(auto i=first;i<end;++i) {
+                if(!grid.voiced[i]) continue;
+                const auto weight=edgeBlend(i);
+                totalWeight+=weight;
+                weightedPosition+=position(i)*weight;
+            }
+        }
+        const auto pivot=totalWeight>0.0?weightedPosition/totalWeight:0.0;
         for(std::size_t i=first;i<end;++i){
             if(!grid.voiced[i])continue;
             double contour=(edit.contour.modulation-1.0)*residual[i-first];
@@ -411,30 +433,20 @@ PitchGrid make_pitch_grid(Sample source_frames, std::uint32_t sample_rate, const
                 drift=-edit.drift_correction*sum/weight;
                 contour+=(edit.contour.modulation-1.0)*drift;
             }
-            if(end-first>=2){
-                const auto position=static_cast<double>(i-first)/static_cast<double>(end-first-1);
-                contour+=edit.contour.left_slope*(1.0-position)+edit.contour.right_slope*position;
-            }
+            const auto slopePosition=position(i)-pivot;
+            const auto left=-edit.contour.left_slope*slopePosition;
+            const auto right=edit.contour.right_slope*slopePosition;
             const auto sample=std::min(source_frames-1,static_cast<Sample>(i)*hop+hop/2);
-            contour+=drawn_pitch_offset(edit.drawn_curve,edit.begin,edit.end,sample);
-            // Return to the existing curve at a voiced join, blending only
-            // on the edited side. Gaps and neighbouring notes keep their F0.
-            const auto ease=[](std::size_t distance){
-                const auto t=static_cast<double>(std::min<std::size_t>(distance,3))/3.0;
-                return t*t*(3.0-2.0*t);
-            };
-            const auto blend=(voicedLeft?ease(i-first):1.0)*(voicedRight?ease(end-1-i):1.0);
+            contour+=left+right+drawn_pitch_offset(edit.drawn_curve,edit.begin,edit.end,sample);
+            const auto blend=edgeBlend(i);
             contour_shifts[i]=static_cast<float>(drift+contour*blend);
             if(!local.empty()){
                 auto& parts=local[i];
                 parts.drift=drift;
                 parts.mod_response=(edit.contour.modulation-1.0)*blend;
                 parts.modulation=parts.mod_response*(residual[i-first]+drift);
-                if(end-first>=2){
-                    const auto position=static_cast<double>(i-first)/static_cast<double>(end-first-1);
-                    parts.left=edit.contour.left_slope*(1.0-position)*blend;
-                    parts.right=edit.contour.right_slope*position*blend;
-                }
+                parts.left=left*blend;
+                parts.right=right*blend;
                 parts.draw=drawn_pitch_offset(edit.drawn_curve,edit.begin,edit.end,sample)*blend;
             }
         }
@@ -470,11 +482,18 @@ PitchGrid make_pitch_grid(Sample source_frames, std::uint32_t sample_rate, const
         for(std::size_t i=0;i<local.size();++i)local[i].center=center_curve[i];
         using Parameter=PitchSegmentParameter;
         Sample support_end{};auto previous_parameter=Parameter::restore;
+        std::vector<double> inheritedSlope;
         for(const auto& item:instance.segment_overrides){
             if(!valid_segment_override(item,source_frames)||item.parameter<previous_parameter||
                 (item.parameter==previous_parameter&&item.begin<support_end))
                 throw std::invalid_argument("Invalid MR Pitch segment correction");
+            const bool startsParameter=previous_parameter!=item.parameter;
             previous_parameter=item.parameter;support_end=item.end;
+            if(startsParameter&&(item.parameter==Parameter::left_slope||item.parameter==Parameter::right_slope)) {
+                inheritedSlope.resize(local.size());
+                for(std::size_t i=0;i<local.size();++i)
+                    inheritedSlope[i]=item.parameter==Parameter::left_slope?local[i].left:local[i].right;
+            }
             auto first=local.size();std::size_t end{};
             visit(item.domain_begin,item.domain_end,[&](std::size_t i){first=std::min(first,i);end=i+1;});
             if(first>=end)continue;
@@ -497,14 +516,37 @@ PitchGrid make_pitch_grid(Sample source_frames, std::uint32_t sample_rate, const
                     drift_weights[i]=std::exp(-0.5*distance*distance);
                 }
             }
+            const auto amountAt = [&](std::size_t i) {
+                return (voicedLeft?ease(i-first):1.0)*(voicedRight?ease(end-1-i):1.0);
+            };
+            const auto rawSlope = [&](std::size_t i) {
+                if(end-first<2) return 0.0;
+                const auto position=static_cast<double>(i-first)/static_cast<double>(end-first-1);
+                return item.value*(item.parameter==Parameter::left_slope?1.0-position:position);
+            };
+            double slopeOffset{};
+            if(item.parameter==Parameter::left_slope||item.parameter==Parameter::right_slope) {
+                // In a split/merged note a new slope replaces an inherited
+                // contribution. Center the change over its stable domain.
+                // If a later edit replaces only part of the domain, keep the
+                // surviving ramp and its compensation unchanged.
+                double changeSum{}, weightSum{};
+                visit(item.domain_begin,item.domain_end,[&](std::size_t i){
+                    if(!grid.voiced[i]) return;
+                    const auto old=inheritedSlope[i];
+                    const auto weight=amountAt(i);
+                    changeSum+=(rawSlope(i)-old)*weight;
+                    weightSum+=weight;
+                });
+                if(weightSum>0.0) slopeOffset=changeSum/weightSum;
+            }
             visit(item.begin,item.end,[&](std::size_t i){
                 if(!grid.voiced[i]){
                     if(item.parameter==Parameter::draw&&!item.curve.empty())grid.drawn_dry[i]=1;
                     return;
                 }
                 auto& parts=local[i];
-                const auto amount=(voicedLeft?ease(i-first):1.0)*(voicedRight?ease(end-1-i):1.0);
-                const auto position=end-first>=2?static_cast<double>(i-first)/static_cast<double>(end-first-1):0.0;
+                const auto amount=amountAt(i);
                 const auto replace_component=[&](double& old,double target){
                     const auto change=(target-old)*amount;
                     old+=change;parts.delta+=change;
@@ -546,8 +588,8 @@ PitchGrid make_pitch_grid(Sample source_frames, std::uint32_t sample_rate, const
                         parts.mod_response=std::lerp(parts.mod_response,item.value-1.0,amount);
                         break;
                     }
-                    case Parameter::left_slope:replace_component(parts.left,end-first>=2?item.value*(1.0-position):0.0);break;
-                    case Parameter::right_slope:replace_component(parts.right,end-first>=2?item.value*position:0.0);break;
+                    case Parameter::left_slope:replace_component(parts.left,rawSlope(i)-slopeOffset);break;
+                    case Parameter::right_slope:replace_component(parts.right,rawSlope(i)-slopeOffset);break;
                     case Parameter::draw:{
                         const auto sample=std::min(source_frames-1,static_cast<Sample>(i)*hop+hop/2);
                         replace_component(parts.draw,drawn_pitch_offset(item.curve,item.domain_begin,item.domain_end,sample));
@@ -1244,17 +1286,23 @@ std::string PitchNetProcessor::analysis_recipe() {
     return digest;
 }
 
-PitchNetDriftCurve PitchNetProcessor::drift_curve(const pitch::Analysis& analysis,
+PitchNetShapeCurve PitchNetProcessor::shape_curve(const pitch::Analysis& analysis,
                                                      const PitchInstance& instance) {
     if (analysis.key != instance.analysis || analysis.key.sample_rate == 0 || analysis.key.source_frames <= 0)
-        throw std::invalid_argument("Invalid MR Pitch drift projection");
+        throw std::invalid_argument("Invalid MR Pitch contour projection");
     auto neutral = instance;
-    for (auto& edit : neutral.edits) edit.drift_correction = 0.0;
+    for (auto& edit : neutral.edits) {
+        edit.drift_correction = 0.0;
+        edit.contour.left_slope = 0.0;
+        edit.contour.right_slope = 0.0;
+    }
     for (auto& edit : neutral.segment_overrides)
-        if (edit.parameter == PitchSegmentParameter::drift) edit.value = 0.0;
+        if (edit.parameter == PitchSegmentParameter::drift ||
+            edit.parameter == PitchSegmentParameter::left_slope ||
+            edit.parameter == PitchSegmentParameter::right_slope) edit.value = 0.0;
     const auto full = make_pitch_grid(analysis.key.source_frames, analysis.key.sample_rate, analysis, instance);
     const auto flat = make_pitch_grid(analysis.key.source_frames, analysis.key.sample_rate, analysis, neutral);
-    PitchNetDriftCurve result{full.hop, std::vector<float>(full.ratios.size())};
+    PitchNetShapeCurve result{full.hop, std::vector<float>(full.ratios.size())};
     for (std::size_t i = 0; i < full.ratios.size(); ++i)
         if (full.voiced[i])
             result.semitones[i] = 12.0f * std::log2(full.ratios[i] / flat.ratios[i]);

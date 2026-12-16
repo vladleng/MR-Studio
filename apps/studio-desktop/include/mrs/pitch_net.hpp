@@ -29,7 +29,7 @@ struct PitchRenderStats {
     std::size_t shared_regions{};
 };
 
-struct PitchNetDriftCurve {
+struct PitchNetShapeCurve {
     int hop{};
     std::vector<float> semitones;
 };
@@ -41,9 +41,9 @@ public:
     PitchNetProcessor(const PitchNetProcessor&) = delete;
     PitchNetProcessor& operator=(const PitchNetProcessor&) = delete;
 
-    // The drift contribution of the exact grid used by PSOLA, including
+    // The Drift and Slope contribution of the exact grid used by PSOLA, including
     // modulation and local overrides. No model or audio data is needed.
-    static PitchNetDriftCurve drift_curve(const pitch::Analysis&, const PitchInstance&);
+    static PitchNetShapeCurve shape_curve(const pitch::Analysis&, const PitchInstance&);
     static std::string analysis_recipe();
     static std::string render_cache_key(const PitchInstance&, std::uint32_t channels);
 

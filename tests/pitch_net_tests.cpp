@@ -1606,6 +1606,48 @@ int main(int argc, char** argv) {
             require(std::abs(steadyBands.second)<0.55*std::abs(dryVibrato),"Vibrato at zero retained modulation");
             auto left=modulation,right=modulation;
             left.edits.front().contour.left_slope=2.0;right.edits.front().contour.right_slope=2.0;
+            // Exercise the same contour that PSOLA consumes. A low-confidence
+            // gap asymmetrically placed inside the note must not bias its center.
+            auto asymmetric=known;
+            for(auto& frame:asymmetric.frames)
+                if(frame.source_sample>=rate/4&&frame.source_sample<rate/2) frame.confidence=0.0f;
+            const auto assert_centered=[](const mrs::desktop::PitchNetShapeCurve& curve) {
+                double sum{};
+                for(const auto pitch:curve.semitones) sum+=pitch;
+                require(std::abs(sum)<1e-3,"A slope shifted the average pitch of its voiced frames");
+            };
+            for(const auto* slope:{&left,&right}) {
+                const auto curve=processor.shape_curve(asymmetric,*slope);
+                assert_centered(curve);
+                require(std::abs(std::abs(curve.semitones.front()-curve.semitones.back())-2.0f)<1e-4f,
+                        "Center compensation changed the requested difference between the two edges");
+            }
+            auto split=left;
+            split.segments={{0,rate,57.0},{rate,rate*2,57.0}};
+            split.segment_overrides={{0,rate,0,rate,mrs::PitchSegmentParameter::left_slope,-3.0}};
+            const auto inherited=processor.shape_curve(asymmetric,left);
+            const auto overridden=processor.shape_curve(asymmetric,split);
+            assert_centered(overridden);
+            double splitDelta{};
+            for(std::size_t n=0;n<overridden.semitones.size();++n) {
+                if(static_cast<mrs::Sample>(n)*overridden.hop+overridden.hop/2<rate)
+                    splitDelta+=overridden.semitones[n]-inherited.semitones[n];
+                else require(overridden.semitones[n]==inherited.semitones[n],
+                             "Changing the slope of a split note changed its neighbor");
+            }
+            require(std::abs(splitDelta)<1e-3,"A slope on a split note shifted its average pitch");
+            // Trim a previously edited slope back to the surviving left
+            // segment. Its original domain still defines the compensation.
+            auto combinedSlope=left;
+            combinedSlope.segment_overrides={{0,rate*2,0,rate*2,mrs::PitchSegmentParameter::left_slope,-1.0}};
+            const auto beforeTrim=processor.shape_curve(asymmetric,combinedSlope);
+            combinedSlope.segment_overrides.front().end=rate;
+            combinedSlope.segment_overrides.push_back({rate,rate*2,rate,rate*2,mrs::PitchSegmentParameter::left_slope,3.0});
+            const auto afterTrim=processor.shape_curve(asymmetric,combinedSlope);
+            for(std::size_t n=0;n<afterTrim.semitones.size();++n)
+                if(static_cast<mrs::Sample>(n)*afterTrim.hop+afterTrim.hop/2<rate)
+                    require(afterTrim.semitones[n]==beforeTrim.semitones[n],
+                            "Replacing part of a slope changed its surviving ramp");
             const auto leftPcm=processor.prepare_cache(drifting,left,known);
             const auto rightPcm=processor.prepare_cache(drifting,right,known);
             require(leftPcm&&rightPcm&&processor.render_cache_key(left,1)!=processor.render_cache_key(right,1),
