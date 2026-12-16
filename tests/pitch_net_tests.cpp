@@ -1772,6 +1772,15 @@ int main(int argc, char** argv) {
             const auto& output=timePcm->data->samples;
             require(std::equal(output.begin(),output.begin()+rate/4,drifting->samples.begin()),
                 "Timing changed PCM before the edited region");
+            for(const auto anchor:timed.timing){
+                if(anchor.output==0||anchor.output==rate*2)continue;
+                const auto discontinuity=std::abs(output[static_cast<std::size_t>(anchor.output)]-
+                                                  output[static_cast<std::size_t>(anchor.output-1)]);
+                const auto source_step=std::abs(drifting->samples[static_cast<std::size_t>(anchor.source)]-
+                                                drifting->samples[static_cast<std::size_t>(anchor.source-1)]);
+                require(std::abs(discontinuity-source_step)<1.e-6f,
+                    "Timing introduced a sample discontinuity at a render join");
+            }
             const auto protectedFirst=drifting->samples.begin()+rate-rate/40;
             const auto protectedEnd=drifting->samples.begin()+rate+rate/40;
             require(std::search(output.begin()+rate*3/4,output.begin()+rate*5/4,protectedFirst,protectedEnd)

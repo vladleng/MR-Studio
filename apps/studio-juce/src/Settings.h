@@ -51,6 +51,7 @@ struct ViewSettings {
     int midiGridDivisor{16}, midiGridShape{}, midiGridSwing{}; bool midiGridSnap{true};
 #if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
     bool pitchSnapToSemitone{}; // MR Pitch note-drag preference; UI-only, never project audio state.
+    bool pitchTimingSnap{true};
     struct PitchClipView {
         int editorMode{}; // 0 automatic, 1 MR Pitch, 2 audio trim
         bool viewportValid{};
@@ -137,6 +138,7 @@ struct ViewSettings {
         object->setProperty("midiGridSwing",midiGridSwing); object->setProperty("midiGridSnap",midiGridSnap);
 #if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
         object->setProperty("pitchSnapToSemitone",pitchSnapToSemitone);
+        object->setProperty("pitchTimingSnap",pitchTimingSnap);
         juce::Array<juce::var> pitchViews;
         for(const auto& [id,state]:pitchEditorViews){
             auto* entry=new juce::DynamicObject;entry->setProperty("id",id);
@@ -243,6 +245,7 @@ struct ViewSettings {
         if(value["midiGridSnap"].isBool())result.midiGridSnap=static_cast<bool>(value["midiGridSnap"]);
 #if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
         if(value["pitchSnapToSemitone"].isBool())result.pitchSnapToSemitone=static_cast<bool>(value["pitchSnapToSemitone"]);
+        if(value["pitchTimingSnap"].isBool())result.pitchTimingSnap=static_cast<bool>(value["pitchTimingSnap"]);
         if(const auto* views=value["pitchEditorViews"].getArray())for(const auto& entry:*views){
             if(result.pitchEditorViews.size()>=32)break;
             const auto id=entry["id"].toString();

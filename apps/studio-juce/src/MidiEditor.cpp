@@ -2217,7 +2217,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
     kit::MRKnob centerStrength{{"pitch-correction-center","Pitch Center",kit::Unit::percent,0,100,0,1,kit::Mapping::linear,0},kit::KnobSize::mini},
         driftStrength{{"pitch-correction-drift","Pitch Drift",kit::Unit::percent,0,100,0,1,kit::Mapping::linear,0},kit::KnobSize::mini};
     kit::MRButton noteHandles{"Note Handles"};
-    kit::MRButton drawPitch{"Draw Pitch"},separationTool{"Separate"},timingTool{"Timing"};
+    kit::MRButton drawPitch{"Draw Pitch"},separationTool{"Separate"},timingTool{"Timing"},timingSnap{""};
     struct TimingDrag {
         mrs::Clip clip;
         std::shared_ptr<const mrs::pitch::Analysis> analysis;
@@ -3590,7 +3590,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         if (!timingDrag) return;
         auto& drag=*timingDrag;
         auto target=drag.anchor+canvas.outputForX(drag.clip,x)-drag.pointer;
-        if (owner.snap&&!bypassSnap)
+        if (owner.view.pitchTimingSnap&&!bypassSnap)
             target=owner.arrangement->snapSample(drag.clip.start+target-drag.clip.source_offset)
                 -drag.clip.start+drag.clip.source_offset;
         const auto requested=target-drag.anchor;
@@ -4187,6 +4187,15 @@ public:
         timingTool.setTooltip("Timing | Drag note edges. Ctrl-click selects a group. Shift bypasses Snap. Alt-click snaps the vowel attack.");
         timingTool.onClick=[this]{setTimingMode(timingTool.getToggleState());};
         addAndMakeVisible(timingTool);
+        timingSnap.setComponentID("mr-pitch-timing-snap");
+        timingSnap.setTitle("MR Pitch timing grid snap");
+        timingSnap.setTooltip("Snap MR Pitch timing to the project grid | Hold Shift to bypass");
+        timingSnap.getProperties().set("mrHostIcon","action_snap");
+        timingSnap.getProperties().set("mrSmallToolbarIcon",true);
+        timingSnap.setClickingTogglesState(true);
+        timingSnap.setToggleState(owner.view.pitchTimingSnap,juce::dontSendNotification);
+        timingSnap.onClick=[this]{owner.view.pitchTimingSnap=timingSnap.getToggleState();owner.saveSettings();};
+        addAndMakeVisible(timingSnap);
         const auto handles=handleControls();
         for(std::size_t i=0;i<handles.size();++i){
             auto& handle=*handles[i];
@@ -4330,8 +4339,8 @@ public:
         const auto leftWidth=std::max(0,correctionDividerX-14);
         const int rightX=correctionDividerX+6;
         const auto rightWidth=std::clamp(getWidth()-rightX-8,0,440);
-        place({8,6,leftWidth,24},std::array<juce::Component*,11>{&analyze,&bypass,&reset,&attach,&zoomOut,&zoomIn,&follow,&snap,&drawPitch,&separationTool,&timingTool},
-            std::array{82,66,56,66,28,28,47,45,82,72,65});
+        place({8,6,leftWidth,24},std::array<juce::Component*,12>{&analyze,&bypass,&reset,&attach,&zoomOut,&zoomIn,&follow,&snap,&drawPitch,&separationTool,&timingTool,&timingSnap},
+            std::array{82,66,56,66,28,28,47,45,82,72,65,32});
         if(parametersVisible){
             place({8,34,leftWidth,24},std::array<juce::Component*,7>{&activeTrack,&viewMenu,&noteDeltaLabel,&pitchShift,
                 &centDeltaLabel,&pitchCent,&restoreSelected},std::array{126,84,59,48,31,43,112});
@@ -4651,6 +4660,15 @@ void pitchEditorSmoke(){
     }
     {
         editor.setTimingMode(true);
+        const auto arrangeSnap=d.snap;
+        const auto savedTimingSnap=d.view.pitchTimingSnap;
+        d.snap=true;
+        editor.timingSnap.setToggleState(false,juce::dontSendNotification);
+        editor.timingSnap.onClick();
+        check(d.snap&&!d.view.pitchTimingSnap&&editor.timingSnap.getProperties()["mrHostIcon"].toString()=="action_snap",
+              "MR Pitch timing Snap has the Arrange icon and its own preference");
+        check(!ViewSettings::decode(d.view.encode()).pitchTimingSnap,
+              "MR Pitch timing Snap preference survives settings reload");
         const auto frame=fixture->notes.front().begin+window/8;
         const auto before=editor.canvas.xForSource(editor.clip,static_cast<double>(frame));
         const auto curveRight=[&](const mrs::Clip& rendered){
@@ -4672,8 +4690,19 @@ void pitchEditorSmoke(){
         check(editor.timingDrag&&editor.timingDrag->edges.size()==1&&
               editor.timingDrag->edges.front().edge==mrs::pitch::TimingEdge::end,
               "Timing Tool captures the visible note edge");
+        editor.updateTiming(edge.x+24.f,false);
+        check(editor.timingDrag&&editor.timingDrag->delta>0,"Arrange Snap does not snap MR Pitch timing");
+        const auto freeDelta=editor.timingDrag->delta;
+        d.snap=false;
+        editor.timingSnap.setToggleState(true,juce::dontSendNotification);
+        editor.timingSnap.onClick();
+        editor.updateTiming(edge.x+24.f,false);
+        const auto snapped=mrs::pitch::preview_note_timing(editor.timingDrag->clip,*fixture,editor.timingDrag->edges,
+            d.arrangement->snapSample(editor.clip.start+editor.timingDrag->anchor-editor.clip.source_offset+freeDelta)
+                -(editor.clip.start+editor.timingDrag->anchor-editor.clip.source_offset));
+        check(!d.snap&&editor.timingDrag->delta==snapped.delta,"MR Pitch Snap works with Arrange Snap off");
         editor.updateTiming(edge.x+24.f,true);
-        check(editor.timingDrag&&editor.timingDrag->delta>0,"Shift bypasses timing grid snap");
+        check(editor.timingDrag->delta==freeDelta,"Shift bypasses MR Pitch timing Snap");
         const auto during=editor.canvas.xForSource(editor.clip,static_cast<double>(frame));
         const auto duringCurve=curveRight(editor.clip);
         check(during>before,"Timing drag moves source pitch coordinates");
@@ -4690,6 +4719,9 @@ void pitchEditorSmoke(){
               d.app.services().projects->state().revision==revision,"Escape restores timing projection without an Undo entry");
         check(editor.canvas.xForSource(committed,static_cast<double>(frame))==during&&curveRight(committed)==duringCurve,
               "Committed pitch projection matches the timing drag preview");
+        d.snap=arrangeSnap;
+        editor.timingSnap.setToggleState(savedTimingSnap,juce::dontSendNotification);
+        editor.timingSnap.onClick();
         editor.setTimingMode(false);
     }
     editor.drawPitch.setToggleState(true,juce::dontSendNotification);editor.drawPitch.onClick();

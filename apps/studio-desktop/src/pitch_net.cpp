@@ -966,19 +966,46 @@ Regions render_timing_regions(const audio::AudioData& source, const pitch::Analy
                     }, stop);
                 if (result.status != stretch::Status::ok || result.frames != target)
                     throw std::runtime_error("MR Pitch timing exceeds the supported time-stretch ratio");
-                // Match the source endpoints inside the resynthesized run,
-                // leaving the neighbouring protected PCM completely intact.
-                const auto fade=std::min({count/2,target/2,static_cast<Sample>(source.sample_rate/500)});
+                // Align voiced cycles before blending the joins. Keep both
+                // fades inside the synthesized run so adjacent protected PCM
+                // is copied exactly, including its length and endpoints.
+                const auto fade=std::min({count/2,target/2,static_cast<Sample>(source.sample_rate*12/1000)});
                 for (const bool at_end : {false,true}) {
-                    if (fade==0) break;
-                    auto dry=std::span<float>(probe).first(static_cast<std::size_t>(fade)*source.channels);
+                    if (fade<2) break;
+                    const auto lag_limit=std::min(fade/3,static_cast<Sample>(source.sample_rate*6/1000));
+                    const auto window=fade+lag_limit;
+                    const auto offset=at_end?target-window:0;
+                    const auto wet=pcm.subspan(static_cast<std::size_t>(offset)*source.channels,
+                                              static_cast<std::size_t>(window)*source.channels);
+                    const std::vector<float> rendered(wet.begin(),wet.end());
+                    std::vector<float> dry(static_cast<std::size_t>(fade)*source.channels);
                     read(at_end?run.end-fade:run.first,dry);
+                    std::vector<float> dry_reference(static_cast<std::size_t>(window));
+                    std::vector<float> wet_reference(static_cast<std::size_t>(window));
+                    const auto edge_offset=at_end?lag_limit:0;
+                    for(Sample frame=0;frame<window;++frame)
+                        wet_reference[static_cast<std::size_t>(frame)]=rendered[static_cast<std::size_t>(frame)*source.channels];
+                    for(Sample frame=0;frame<fade;++frame)
+                        dry_reference[static_cast<std::size_t>(edge_offset+frame)]=dry[static_cast<std::size_t>(frame)*source.channels];
+                    const auto alignment=commitphase::findAlignment(dry_reference.data(),wet_reference.data(),
+                        static_cast<int>(window),static_cast<int>(edge_offset+fade/2),-1,
+                        static_cast<int>(std::max(Sample{1},fade/4)),static_cast<int>(lag_limit));
+                    const auto smooth=[](double t){return t*t*(3.0-2.0*t);};
                     for(Sample frame=0;frame<fade;++frame) {
-                        const auto weight=static_cast<float>(at_end?fade-frame-1:frame)/static_cast<float>(fade);
-                        const auto position=(at_end?target-fade:0)+frame;
+                        const auto distance=static_cast<double>(at_end?fade-frame-1:frame)/static_cast<double>(fade-1);
+                        const auto weight=static_cast<float>(smooth(distance));
+                        const auto lag_scale=1.0-smooth(std::clamp(2.0*distance-1.0,0.0,1.0));
+                        const auto source_position=std::clamp(static_cast<double>(edge_offset+frame)-alignment.left*lag_scale,
+                                                              0.0,static_cast<double>(window-1));
+                        const auto base=static_cast<std::size_t>(source_position);
+                        const auto next_frame=std::min(base+1,static_cast<std::size_t>(window-1));
+                        const auto fraction=static_cast<float>(source_position-static_cast<double>(base));
+                        const auto position=offset+edge_offset+frame;
                         for(std::uint32_t ch=0;ch<source.channels;++ch) {
                             const auto index=static_cast<std::size_t>(position)*source.channels+ch;
-                            pcm[index]=std::lerp(dry[static_cast<std::size_t>(frame)*source.channels+ch],pcm[index],weight);
+                            const auto aligned=std::lerp(rendered[base*source.channels+ch],
+                                                         rendered[next_frame*source.channels+ch],fraction);
+                            pcm[index]=std::lerp(dry[static_cast<std::size_t>(frame)*source.channels+ch],aligned,weight);
                         }
                     }
                 }
@@ -1143,7 +1170,7 @@ std::string PitchNetProcessor::render_cache_key(const PitchInstance& instance,
             key<<":point:"<<point.sample<<':'<<std::hex<<std::bit_cast<std::uint64_t>(point.semitones)<<std::dec;
     }
     for (const auto& anchor : instance.timing)
-        key << ":timing-v1:" << anchor.source << ':' << anchor.output;
+        key << ":timing-v2:" << anchor.source << ':' << anchor.output;
     return sha256(key.str());
 }
 
