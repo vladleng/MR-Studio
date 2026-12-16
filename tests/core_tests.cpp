@@ -189,6 +189,20 @@ void pitch_model(){
         CHECK(timing_output_sample(attack_map,100)==125);
         CHECK(timing_source_sample(attack_map,165)==140);
         CHECK(timing_output_sample(attack_map,500)==500);
+        auto gap_analysis=*vowel_analysis;
+        gap_analysis.frames={{100,261.6f,.95f},{120,261.6f,.95f},
+            {500,0.f,0.f},{600,0.f,0.f},{660,329.6f,.95f},{680,329.6f,.95f}};
+        const auto protected_gap=preview_note_timing(original,gap_analysis,{{1,TimingEdge::attack}},-45,true);
+        CHECK(protected_gap.delta==-45);
+        CHECK(timing_output_sample(protected_gap.anchors,500)==455);
+        CHECK(timing_output_sample(protected_gap.anchors,600)==555);
+        CHECK(timing_output_sample(protected_gap.anchors,660)==615);
+        CHECK(timing_output_sample(protected_gap.anchors,1000)==1000);
+
+        auto smooth=*initial;
+        smooth.clips.front().pitch->segment_overrides={{460,540,460,540,PitchSegmentParameter::transition,.5}};
+        const auto smooth_text=serialize(smooth);
+        CHECK(smooth_text.starts_with("MRS_CORE_SNAPSHOT 56\n")&&deserialize(smooth_text)==smooth);
     }
     {
         auto shaped=*prepared;

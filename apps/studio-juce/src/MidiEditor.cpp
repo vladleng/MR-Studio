@@ -2073,7 +2073,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
             if(panel.separationTool.getToggleState()){
                 panel.separationClickSplit=false;panel.separateAt(e.position,false);return;
             }
-            if(panel.drawPitch.getToggleState()){panel.beginDrawing(e.position);return;}
+            if(panel.drawPitch.getToggleState()){panel.grabKeyboardFocus();panel.beginDrawing(e.position);return;}
             if(panel.timingTool.getToggleState()){
                 panel.grabKeyboardFocus();
                 panel.beginTiming(e.position,e.mods);return;
@@ -2103,7 +2103,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         void mouseUp(const juce::MouseEvent&) override {
             if(panel.seekingRuler){panel.seekingRuler=false;panel.stopAudition();return;}
             if(panel.separationTool.getToggleState())return;
-            if(panel.drawPitch.getToggleState()){panel.brushDown=false;panel.lastBrushSample.reset();return;}
+            if(panel.drawPitch.getToggleState()){panel.endDrawing();return;}
             if(panel.timingTool.getToggleState()&&!panel.marquee){panel.endTiming();return;}
             panel.endGesture();
         }
@@ -2253,6 +2253,20 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
     mrs::PitchCurve drawingCurve;
     std::optional<mrs::Sample> lastBrushSample;
     bool brushDown{};
+    struct DrawingDraft {
+        std::optional<NoteKey> note;
+        mrs::PitchCurve curve;
+        bool operator==(const DrawingDraft&) const=default;
+    };
+    std::optional<DrawingDraft> beforeStroke;
+    std::vector<DrawingDraft> drawingUndo,drawingRedo;
+    kit::MRKnob transitionHandle{{"pitch-handle-transition","Transition",kit::Unit::percent,0,100,0,1,kit::Mapping::linear,0},kit::KnobSize::mini};
+    struct TransitionTarget {
+        mrs::Clip expected;
+        mrs::Sample boundary{}, reach{};
+        float pitch{};
+    };
+    std::optional<TransitionTarget> transitionTarget;
     int correctionDividerX{};
     bool resettingCorrection{};
     int recalledCenter{},recalledDrift{};
@@ -2745,6 +2759,8 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
                     instance = std::move(*updated->pitch);
                 }
             }
+            if (transitionHandle.gesturing() && transitionTarget && transitionTarget->expected==c)
+                setTransition(instance,*transitionTarget,transitionHandle.value()/100.0);
             const auto hasShape = std::any_of(instance.edits.begin(), instance.edits.end(),
                 [](const auto& edit) {
                     return edit.drift_correction > 0.0 ||
@@ -2753,7 +2769,8 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
                 [](const auto& edit) {
                     using Parameter = mrs::PitchSegmentParameter;
                     return edit.value != 0.0 && (edit.parameter == Parameter::drift ||
-                        edit.parameter == Parameter::left_slope || edit.parameter == Parameter::right_slope);
+                        edit.parameter == Parameter::left_slope || edit.parameter == Parameter::right_slope ||
+                        edit.parameter == Parameter::transition);
                 });
             if (!hasShape) return nullptr;
             const auto previous = displayShapes.find(c.id.value);
@@ -3118,8 +3135,91 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
             (targets.isEmpty()?juce::String{}:" | Selected: "+selectedTrackCaption));
         selectedLabel.setTooltip(targets.isEmpty()?juce::String("No note selected"):"Editing: "+selectedTrackCaption);
     }
+    static bool isTransitionAt(const mrs::PitchSegmentOverride& edit,mrs::Sample boundary){
+        return edit.parameter==mrs::PitchSegmentParameter::transition&&
+               edit.domain_begin+(edit.domain_end-edit.domain_begin)/2==boundary;
+    }
+    static void setTransition(mrs::PitchInstance& instance,const TransitionTarget& target,double amount){
+        std::erase_if(instance.segment_overrides,[&](const auto& edit){return isTransitionAt(edit,target.boundary);});
+        if(amount<=0.0)return;
+        const auto first=target.boundary-target.reach,last=target.boundary+target.reach;
+        using Parameter=mrs::PitchSegmentParameter;
+        instance.segment_overrides.push_back({first,last,first,last,Parameter::transition,amount});
+        std::sort(instance.segment_overrides.begin(),instance.segment_overrides.end(),[](const auto& a,const auto& b){
+            return a.parameter==b.parameter?a.begin<b.begin:a.parameter<b.parameter;
+        });
+    }
+    void positionTransitionHandle(){
+        if(!transitionTarget){transitionHandle.setVisible(false);return;}
+        const auto& target=*transitionTarget;
+        const auto x=static_cast<int>(std::lround(canvas.xForSource(target.expected,static_cast<double>(target.boundary))));
+        const auto y=static_cast<int>(std::lround(canvas.yForPitch(target.pitch)));
+        const auto view=viewport.getViewArea();
+        const auto top=std::max(view.getY()+rulerHeight,y-82);
+        const juce::Rectangle<int> bounds{x-38,top,76,80};
+        transitionHandle.setBounds(bounds);
+        transitionHandle.setVisible(bounds.getX()>=view.getX()+railWidth&&bounds.getY()>=view.getY()+rulerHeight&&
+                                    view.intersects(bounds));
+    }
+    void updateTransitionHandle(){
+        if(transitionHandle.gesturing()){
+            if(transitionTarget&&correctionGroups.size()==1&&selection.size()==2&&
+               correctionGroups.front().expected==transitionTarget->expected&&
+               !timingTool.getToggleState()&&!separationTool.getToggleState()&&!drawPitch.getToggleState()){
+                positionTransitionHandle();return;
+            }
+            transitionHandle.cancelGesture();
+        }
+        transitionTarget.reset();
+        if(!dragging&&!marquee&&!timingTool.getToggleState()&&!separationTool.getToggleState()&&
+           !drawPitch.getToggleState()&&correctionGroups.size()==1&&selection.size()==2){
+            const auto& group=correctionGroups.front();
+            if(group.notes.size()==2&&!group.expected.pitch->bypass&&group.notes[1]==group.notes[0]+1){
+                const auto left=editorNote(group.expected,*group.analysis,group.notes[0]);
+                const auto right=editorNote(group.expected,*group.analysis,group.notes[1]);
+                auto reach=std::min({(left.end-left.begin)/2,(right.end-right.begin)/2,
+                                          static_cast<mrs::Sample>(group.analysis->key.sample_rate*70/1000)});
+                for(const auto& edit:group.expected.pitch->segment_overrides){
+                    if(edit.parameter!=mrs::PitchSegmentParameter::transition||isTransitionAt(edit,left.end))continue;
+                    const auto gap=std::max({mrs::Sample{0},edit.begin-left.end,left.end-edit.end});
+                    reach=std::min(reach,gap);
+                }
+                const auto& frames=group.analysis->frames;
+                const auto join=std::lower_bound(frames.begin(),frames.end(),left.end,
+                    [](const auto& frame,mrs::Sample boundary){return frame.source_sample<boundary;});
+                const auto voiced=[](const auto& frame){return frame.hz>0.f&&frame.confidence>=.5f;};
+                if(left.end==right.begin&&reach>=static_cast<mrs::Sample>(group.analysis->key.sample_rate*512/44100)&&join!=frames.begin()&&join!=frames.end()&&
+                   voiced(*join)&&voiced(*std::prev(join))){
+                    const auto pitch=(left.midi_pitch+shiftForClip(group.expected,left)+
+                                      right.midi_pitch+shiftForClip(group.expected,right))/2.0;
+                    transitionTarget=TransitionTarget{group.expected,left.end,reach,static_cast<float>(pitch)};
+                    const auto& edits=group.expected.pitch->segment_overrides;
+                    const auto existing=std::find_if(edits.begin(),edits.end(),[&](const auto& edit){return isTransitionAt(edit,left.end);});
+                    transitionHandle.setValue(existing==edits.end()?0.0:existing->value*100.0);
+                }
+            }
+        }
+        positionTransitionHandle();
+    }
+    void commitTransition(double value){
+        if(!transitionTarget||selectionRevision!=owner.app.services().projects->state().revision)return;
+        auto target=*transitionTarget;
+        auto next=*target.expected.pitch;
+        setTransition(next,target,value/100.0);
+        if(next==*target.expected.pitch)return;
+        const auto keep=selection;
+        bool committed=false;
+        owner.run([&]{
+            owner.app.set_pitch_instance(target.expected.id,std::move(next));
+            committed=true;
+        });
+        reloadClip();projectionDirty=true;updateProjection(owner.app.stretch_status());
+        if(committed){selection=keep;selectionRevision=projectionRevision;}
+        updateSelectedControls();canvas.repaint();
+    }
     void updateSelectedControls(){
         syncCorrectionSelection();
+        updateTransitionHandle();
         updateCorrectionControls();
         updateTrackCaption();
         bypass.setToggleState(clip.pitch&&clip.pitch->bypass,juce::dontSendNotification);
@@ -3287,6 +3387,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
     bool correctionDirty() const{return drawingNote||centerStrength.value()!=recalledCenter||driftStrength.value()!=recalledDrift;}
     void clearDrawing(){
         drawingNote.reset();drawingCurve.clear();lastBrushSample.reset();brushDown=false;
+        beforeStroke.reset();drawingUndo.clear();drawingRedo.clear();
     }
     void resetCorrection(){
         const juce::ScopedValueSetter<bool> guard(resettingCorrection,true);
@@ -3697,9 +3798,33 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
             }
             if(correctionGroups.size()!=1||correctionGroups.front().notes.size()!=1)return;
         }
+        beforeStroke=DrawingDraft{drawingNote,drawingCurve};
         brushDown=true;
         lastBrushSample.reset();
         drawPoint(point);
+    }
+    void endDrawing(){
+        brushDown=false;lastBrushSample.reset();
+        if(beforeStroke&&*beforeStroke!=DrawingDraft{drawingNote,drawingCurve}){
+            if(drawingUndo.size()==128)drawingUndo.erase(drawingUndo.begin());
+            drawingUndo.push_back(std::move(*beforeStroke));drawingRedo.clear();
+        }
+        beforeStroke.reset();
+    }
+    bool traverseDrawingHistory(bool redo){
+        if(!drawPitch.getToggleState()||(!brushDown&&!drawingNote&&drawingUndo.empty()&&drawingRedo.empty()))
+            return false;
+        endDrawing();
+        auto& from=redo?drawingRedo:drawingUndo;
+        auto& to=redo?drawingUndo:drawingRedo;
+        if(!from.empty()){
+            stopAudition();
+            to.push_back({drawingNote,std::move(drawingCurve)});
+            drawingNote=from.back().note;drawingCurve=std::move(from.back().curve);
+            from.pop_back();
+            updateCorrectionControls();canvas.repaint();
+        }
+        return true;
     }
     std::optional<double> drawingReference(const mrs::pitch::NoteSelection& group,
                                                   const mrs::pitch::AnalysisNote& note,mrs::Sample at){
@@ -4113,7 +4238,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
                 viewport.setViewPosition(std::max(0,x),std::max(0,y));
             }
         }
-        canvas.repaint();overview.repaint();rememberView();
+        positionTransitionHandle();canvas.repaint();overview.repaint();rememberView();
     }
     void reloadClip(){
         const auto project=owner.project();
@@ -4200,7 +4325,7 @@ public:
         viewport.setComponentID("mr-pitch-viewport");addAndMakeVisible(viewport);viewport.setViewedComponent(&canvas,false);viewport.setScrollBarsShown(true,true);
         canvas.addChildComponent(listen);listen.setComponentID("mr-pitch-context-audition");
         listen.onClick=[this]{if(hovered)previewNote(*hovered);};
-        viewport.changed=[this]{hideSpeaker();canvas.repaint();canvas.refreshPlayhead();overview.repaint();rememberView();};
+        viewport.changed=[this]{hideSpeaker();positionTransitionHandle();canvas.repaint();canvas.refreshPlayhead();overview.repaint();rememberView();};
         addAndMakeVisible(overview);
         addAndMakeVisible(autoFit);autoFit.setComponentID("mr-pitch-auto-fit");
         autoFit.setTooltip("Fit displayed vocal and MIDI notes to the editor");
@@ -4240,7 +4365,7 @@ public:
         addAndMakeVisible(noteHandles);
         drawPitch.setComponentID("mr-pitch-draw-pitch");
         drawPitch.setClickingTogglesState(true);
-        drawPitch.setTooltip("Draw a pitch curve on one note, then Preview or Apply. Escape cancels the draft.");
+        drawPitch.setTooltip("Draw a pitch curve on one note, then Preview or Apply. Ctrl+Z and Ctrl+Y edit the draft history. Escape cancels the draft.");
         drawPitch.onClick=[this]{
             if(drawPitch.getToggleState()){
                 separationTool.setToggleState(false,juce::dontSendNotification);
@@ -4285,6 +4410,15 @@ public:
             };
             handle.setEnabled(false);addChildComponent(handle);
         }
+        transitionHandle.setComponentID(transitionHandle.spec().id);
+        transitionHandle.slider.setTooltip("Smooth the selected note boundary. Double-click to reset.");
+        transitionHandle.slider.setLookAndFeel(&correctionDialLook);
+        transitionHandle.slider.setColour(juce::Slider::rotarySliderFillColourId,juce::Colour(0xff32aaff));
+        transitionHandle.onEvent=[this](const kit::ControlEvent& event){
+            if(event.phase==kit::Phase::commit)commitTransition(event.value);
+            canvas.repaint();
+        };
+        canvas.addChildComponent(transitionHandle);
         correctCenter.setComponentID("mr-pitch-correction-center-enabled");
         fineHandle.slider.setRotaryDragUnitsPerPixel(.25);
         leftSlopeHandle.slider.setRotaryDragUnitsPerPixel(.01);
@@ -4371,8 +4505,8 @@ public:
         viewInitialized=true;restoringViewport=false;layoutCanvas();startTimerHz(10);
     }
     ~PitchClipPanel() override {
-        centerStrength.onEvent={};driftStrength.onEvent={};
-        centerStrength.slider.setLookAndFeel(nullptr);driftStrength.slider.setLookAndFeel(nullptr);
+        centerStrength.onEvent={};driftStrength.onEvent={};transitionHandle.onEvent={};
+        centerStrength.slider.setLookAndFeel(nullptr);driftStrength.slider.setLookAndFeel(nullptr);transitionHandle.slider.setLookAndFeel(nullptr);
         for(auto* handle:handleControls()){handle->onEvent={};handle->slider.setLookAndFeel(nullptr);}
         stopAudition();rememberView();
         owner.saveSettings();
@@ -4387,6 +4521,12 @@ public:
         if(!isVisible()&&viewInitialized){timingDrag.reset();cancelGesture();cancelCorrection();hideSpeaker();rememberView();owner.saveSettings();}
     }
     bool keyPressed(const juce::KeyPress& key) override {
+        const auto mods=key.getModifiers();
+        const auto code=key.getKeyCode();
+        if((mods.isCommandDown()||mods.isCtrlDown())&&!mods.isAltDown()){
+            if((code=='Z'||code=='z')&&traverseDrawingHistory(mods.isShiftDown()))return true;
+            if((code=='Y'||code=='y')&&traverseDrawingHistory(true))return true;
+        }
         if(key==juce::KeyPress::escapeKey&&timingTool.getToggleState()){
             if(marquee){cancelGesture();updateSelectedControls();canvas.repaint();}
             else if(timingDrag){timingDrag.reset();canvas.repaint();overview.repaint();}
@@ -4394,7 +4534,7 @@ public:
             return true;
         }
         if(key==juce::KeyPress::escapeKey&&separationTool.getToggleState()){setSeparationMode(false);return true;}
-        if(key==juce::KeyPress::escapeKey&&correctionDirty()&&!dragging&&!marquee){cancelCorrection();return true;}
+        if(key==juce::KeyPress::escapeKey&&(correctionDirty()||!drawingRedo.empty())&&!dragging&&!marquee){cancelCorrection();return true;}
         if(key==juce::KeyPress::escapeKey&&audition&&!dragging){stopAudition();return true;}
         if(key==juce::KeyPress::escapeKey&&(dragging||marquee||!selection.empty())){if(dragging||marquee)cancelGesture();else clearSelection();updateSelectedControls();canvas.repaint();return true;}
         return owner.workspaceShortcut(key);
@@ -4726,6 +4866,15 @@ void pitchEditorSmoke(){
         check(groups.size()==1&&groups.front().effective_segment_indices&&groups.front().notes==std::vector<std::size_t>{1}&&
             editor.pitchShift.isEnabled()&&editor.restoreSelected.isEnabled()&&std::abs(editor.fineHandle.value()-200.0)<.01,
             "Separated blob routes pitch tools to its own index and recalls correction");
+        editor.selection={splitBounds[0].first,splitBounds[1].first};editor.updateSelectedControls();
+        check(editor.transitionTarget&&editor.transitionTarget->boundary==cut,
+              "Selecting neighboring voiced notes offers one transition at their shared edge");
+        auto joinedShape=*editor.clip.pitch;
+        editor.setTransition(joinedShape,*editor.transitionTarget,.75);
+        check(joinedShape.segment_overrides.size()==1&&joinedShape.segment_overrides.front().value==.75,
+              "The transition stores one width for the shared boundary");
+        editor.setTransition(joinedShape,*editor.transitionTarget,0);
+        check(joinedShape.segment_overrides.empty(),"Zero transition restores the original boundary");
         editor.setSeparationMode(true);
         editor.drawPitch.setToggleState(true,juce::dontSendNotification);editor.drawPitch.onClick();
         check(!separationButton->getToggleState(),"Draw Pitch and Separation Tool are exclusive");
@@ -4824,6 +4973,17 @@ void pitchEditorSmoke(){
     check(std::abs(editor.drawingCurve.front().semitones-1.0)<.01&&editor.correctionApply.isEnabled()&&
         editor.correctionPreview.isEnabled()&&!editor.centerStrength.isEnabled()&&
         d.app.services().projects->state().revision==revision,"Drawing changes the draft and keeps history unchanged");
+    editor.endDrawing();
+    const auto firstStroke=editor.drawingCurve;
+    editor.beginDrawing({a.x,a.y+editor.rowHeight});editor.endDrawing();
+    const auto secondStroke=editor.drawingCurve;
+    const auto undoKey=juce::KeyPress('Z',juce::ModifierKeys::ctrlModifier,0);
+    const auto redoKey=juce::KeyPress('Y',juce::ModifierKeys::ctrlModifier,0);
+    check(firstStroke!=secondStroke&&editor.keyPressed(undoKey)&&editor.drawingCurve==firstStroke,
+          "Draw Pitch Undo restores the previous point in the draft");
+    check(editor.keyPressed(redoKey)&&editor.drawingCurve==secondStroke&&
+          d.app.services().projects->state().revision==revision,
+          "Draw Pitch Redo changes only the draft");
     check(editor.keyPressed(juce::KeyPress(juce::KeyPress::escapeKey))&&!editor.drawingNote&&
         !editor.correctionApply.isEnabled(),"Escape cancels the drawn curve without leaving Draw Pitch");
     editor.drawPitch.setToggleState(false,juce::dontSendNotification);editor.drawPitch.onClick();

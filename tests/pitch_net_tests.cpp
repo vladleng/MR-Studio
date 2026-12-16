@@ -1889,6 +1889,65 @@ int main(int argc, char** argv) {
                     vowelPcm->data->samples.begin()+consonant+advance),
                 "Vowel alignment changed the leading consonant PCM or duration");
             std::cout<<"PitchNet vowel attack alignment and leading consonant PCM PASS\n";
+            // Moving an attack earlier can run into a gap filled with sound.
+            // Reproduce the rejected map, then retime the previous vowel
+            // while carrying the protected gap and consonant intact.
+            constexpr int previousEnd=rate/2, noteStart=rate*3/4, vowelStart=rate;
+            auto protectedSource=std::make_shared<mrs::audio::AudioData>(*drifting);
+            for(int i=previousEnd;i<vowelStart;++i)
+                protectedSource->samples[i]=(i%2?.04f:-.04f);
+            auto attackAnalysis=known;
+            attackAnalysis.key.source_sha256=mrs::audio::fingerprint_stretch_source(*protectedSource).digest;
+            attackAnalysis.notes={{rate/8,previousEnd,57.0},{noteStart,rate*7/4,57.0}};
+            for(auto& frame:attackAnalysis.frames)
+                if(frame.source_sample>=previousEnd&&frame.source_sample<vowelStart){
+                    frame.hz=0.0f;frame.confidence=0.0f;
+                }
+            const auto stableAttack=mrs::pitch::timing_vowel_attack(attackAnalysis,{noteStart,rate*7/4,57.0});
+            require(stableAttack.has_value(),"Expected an attack after the protected lead-in");
+            mrs::Clip attackClip;
+            attackClip.length=rate*2;
+            attackClip.pitch=mrs::PitchInstance{attackAnalysis.key};
+            const std::vector<mrs::pitch::TimingBoundary> attackEdge{{1,mrs::pitch::TimingEdge::attack}};
+            const auto normalAttack=mrs::pitch::preview_note_timing(attackClip,attackAnalysis,attackEdge,-441);
+            auto protectedEdit=*attackClip.pitch;
+            protectedEdit.timing=normalAttack.anchors;
+            bool capacityRejected=false;
+            try {(void)processor.prepare_cache(protectedSource,protectedEdit,attackAnalysis);}
+            catch(const mrs::desktop::PitchTimingCapacityError&){capacityRejected=true;}
+            require(capacityRejected,"Fixture did not reproduce the protected-lead-in timing rejection");
+            const auto sharedAttack=mrs::pitch::preview_note_timing(attackClip,attackAnalysis,attackEdge,-441,true);
+            protectedEdit.timing=sharedAttack.anchors;
+            const auto retimedLead=processor.prepare_cache(protectedSource,protectedEdit,attackAnalysis);
+            require(retimedLead&&mrs::pitch::timing_output_sample(protectedEdit.timing,*stableAttack)==*stableAttack-441&&
+                    std::equal(protectedSource->samples.begin()+previousEnd,protectedSource->samples.begin()+*stableAttack,
+                               retimedLead->data->samples.begin()+previousEnd-441),
+                    "Attack timing changed the protected lead-in or missed its requested position");
+
+            auto stepped=known;
+            constexpr int join=512*80;
+            for(auto& frame:stepped.frames)frame.hz=frame.source_sample<join?220.f:330.f;
+            stepped.notes={{0,join,57.0},{join,rate*2,64.0}};
+            auto transition=mrs::PitchInstance{stepped.key};
+            transition.segment_overrides={{join-2048,join+2048,join-2048,join+2048,
+                mrs::PitchSegmentParameter::transition,1.0}};
+            const auto bridge=processor.shape_curve(stepped,transition);
+            require(bridge.semitones[join/512-1]>2.f&&bridge.semitones[join/512]<-2.f&&
+                    bridge.semitones[join/512-5]==0.f&&bridge.semitones[join/512+5]==0.f,
+                    "Transition did not smooth the pitch step locally");
+            transition.segment_overrides.front().value=.25;
+            const auto narrowBridge=processor.shape_curve(stepped,transition);
+            require(std::abs(bridge.semitones[join/512-3])>.1f&&narrowBridge.semitones[join/512-3]==0.f,
+                    "Transition control did not narrow the correction");
+            transition.segment_overrides.front().value=1.0;
+            for(auto& frame:stepped.frames)
+                if(frame.source_sample>=join-512&&frame.source_sample<=join+512){
+                    frame.hz=0.0f;frame.confidence=0.0f;
+                }
+            const auto separatedBridge=processor.shape_curve(stepped,transition);
+            require(std::all_of(separatedBridge.semitones.begin(),separatedBridge.semitones.end(),
+                        [](float shift){return shift==0.f;}),"Transition crossed an unvoiced boundary");
+            std::cout<<"PitchNet protected attack and local voiced transition PASS\n";
         }
         // Verify real model output passes the project analysis validation.
         mrs::pitch::AnalysisCache analysis_cache;

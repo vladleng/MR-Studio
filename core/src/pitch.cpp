@@ -54,6 +54,8 @@ bool valid_segment_override(const PitchSegmentOverride& n,Sample frames) noexcep
         case P::drift:return n.value>=0.0&&n.value<=1.0&&n.reference>=0.0&&n.reference<=127.0;
         case P::modulation:return n.value>=0.0&&n.value<=2.0&&n.reference>=0.0&&n.reference<=127.0;
         case P::left_slope:case P::right_slope:return std::abs(n.value)<=12.0&&n.reference==0.0;
+        case P::transition:return n.value>0.0&&n.value<=1.0&&n.reference==0.0&&
+            (n.domain_end-n.domain_begin)%2==0;
         case P::draw:return n.value==0.0&&n.reference==0.0&&
             valid_pitch_curve(n.curve,n.domain_begin,n.domain_end);
     }
@@ -326,7 +328,7 @@ TimingMove plan_timing_move(const std::vector<PitchSegment>& notes,
     return move;
 }
 NoteTimingPreview preview_note_timing(const Clip& clip,const Analysis& analysis,
-                                      const std::vector<TimingBoundary>& selection,Sample requested_delta) {
+                                      const std::vector<TimingBoundary>& selection,Sample requested_delta, bool share_lead_in) {
     if (!clip.pitch || clip.pitch->bypass || clip.midi || clip.stretch)
         throw std::invalid_argument("Invalid MR Pitch timing target");
     const auto& instance = *clip.pitch;
@@ -346,6 +348,10 @@ NoteTimingPreview preview_note_timing(const Clip& clip,const Analysis& analysis,
             if (edge != selection.end()) {
                 const auto attack = timing_vowel_attack(analysis, note);
                 if (!attack) throw std::invalid_argument("No voiced vowel attack found in the selected note");
+                // A lead-in with no stretchable samples can travel intact
+                // with the vowel. The preceding vowel takes up the change.
+                if (share_lead_in && !source_notes.empty() && source_notes.back().end < note.begin)
+                    edges.push_back({source_notes.size()-1, TimingEdge::end});
                 edges.push_back({source_notes.size(), TimingEdge::begin});
                 if (*attack > note.begin) {
                     source_notes.push_back({note.begin, *attack, note.midi_pitch});
@@ -413,7 +419,7 @@ NoteTimingPreview preview_note_timing(const Clip& clip,const Analysis& analysis,
 void MoveNoteTiming::apply(Project& project) const {
     if (!analysis_)
         throw std::invalid_argument("Invalid MR Pitch timing analysis");
-    auto plan=preview_note_timing(expected_,*analysis_,selection_,delta_);
+    auto plan=preview_note_timing(expected_,*analysis_,selection_,delta_,share_lead_in_);
     auto next=*expected_.pitch;
     next.timing=std::move(plan.anchors);
     SetInstance{expected_, std::move(next)}.apply(project);

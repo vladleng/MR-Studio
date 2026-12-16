@@ -305,8 +305,19 @@ void Application::resegment_pitch_note(const std::shared_ptr<pitch::Session>& ex
 void Application::move_pitch_timing(const std::shared_ptr<pitch::Session>& expected_session,
     const std::vector<Id>& editable_clips,const Clip& expected,
     std::shared_ptr<const pitch::Analysis> analysis,std::vector<pitch::TimingBoundary> selection,Sample delta) {
-    const pitch::MoveNoteTiming command{expected,analysis,std::move(selection),delta};
-    edit_pitch_layout(expected_session,editable_clips,expected,analysis,command);
+    const pitch::MoveNoteTiming command{expected,analysis,selection,delta};
+    try {
+        edit_pitch_layout(expected_session,editable_clips,expected,analysis,command);
+    } catch (const PitchTimingCapacityError&) {
+        if (!std::all_of(selection.begin(),selection.end(),[](auto edge){
+            return edge.edge==pitch::TimingEdge::attack;
+        })) throw;
+        const auto requested=pitch::preview_note_timing(expected,*analysis,selection,delta);
+        const auto alternative=pitch::preview_note_timing(expected,*analysis,selection,delta,true);
+        if(alternative.delta!=requested.delta||alternative.anchors==requested.anchors)throw;
+        const pitch::MoveNoteTiming protected_lead_in{expected,analysis,std::move(selection),delta,true};
+        edit_pitch_layout(expected_session,editable_clips,expected,analysis,protected_lead_in);
+    }
 }
 
 void Application::edit_pitch_layout(const std::shared_ptr<pitch::Session>& expected_session,

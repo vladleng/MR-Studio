@@ -17,6 +17,7 @@ inline bool segment_override_affects_audio(const PitchSegmentOverride& n) noexce
         case P::restore:return false; // only suppresses inherited edits
         case P::modulation:return n.value!=1.0;
         case P::draw:return !n.curve.empty();
+        case P::transition:return n.value>0.0;
         default:return n.value!=0.0;
     }
 }
@@ -55,7 +56,7 @@ struct NoteTimingPreview {
     std::vector<PitchTimingAnchor> anchors;
 };
 NoteTimingPreview preview_note_timing(const Clip&,const Analysis&,
-                                      const std::vector<TimingBoundary>&,Sample requested_delta);
+                                      const std::vector<TimingBoundary>&,Sample requested_delta, bool share_lead_in=false);
 struct PitchFrame {
     Sample source_sample{};
     float hz{}, confidence{};
@@ -146,9 +147,9 @@ private:
 class MoveNoteTiming final : public ICommand {
 public:
     MoveNoteTiming(Clip expected, std::shared_ptr<const Analysis> analysis,
-                   std::vector<TimingBoundary> selection, Sample delta)
+                   std::vector<TimingBoundary> selection, Sample delta, bool share_lead_in=false)
         : expected_(std::move(expected)), analysis_(std::move(analysis)),
-          selection_(std::move(selection)), delta_(delta) {}
+          selection_(std::move(selection)), delta_(delta), share_lead_in_(share_lead_in) {}
     std::string_view name() const override { return "MR Pitch timing"; }
     void apply(Project&) const override;
 private:
@@ -156,6 +157,7 @@ private:
     std::shared_ptr<const Analysis> analysis_;
     std::vector<TimingBoundary> selection_;
     Sample delta_{};
+    bool share_lead_in_{};
 };
 // A gesture captures the exact clip baseline and immutable, source-verified
 // analysis. The UI supplies only explicitly editable notes (never reference

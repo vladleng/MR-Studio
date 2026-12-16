@@ -199,7 +199,8 @@ Clip read_clip(std::istream& in,unsigned input_version){
                 for(auto& entry:p.segment_overrides){
                     unsigned parameter{};
                     in>>entry.begin>>entry.end>>entry.domain_begin>>entry.domain_end>>parameter>>entry.value>>entry.reference;
-                    if(parameter>static_cast<unsigned>(PitchSegmentParameter::draw))
+                    const auto last=input_version>=56?PitchSegmentParameter::transition:PitchSegmentParameter::draw;
+                    if(parameter>static_cast<unsigned>(last))
                         throw std::invalid_argument("Invalid MR Pitch segment parameter");
                     entry.parameter=static_cast<PitchSegmentParameter>(parameter);
                     const auto points=count(in);
@@ -260,7 +261,15 @@ std::string serialize(const Project& p) {
     const auto has_shifts=[](const Clip& c){return c.pitch&&!c.pitch->segment_shifts.empty();};
     const auto has_overrides=[](const Clip& c){return c.pitch&&!c.pitch->segment_overrides.empty();};
     const auto has_timing=[](const Clip& c){return c.pitch&&!c.pitch->timing.empty();};
-    const bool timing_wire=std::any_of(p.clips.begin(),p.clips.end(),has_timing)||
+    const auto has_transition=[](const Clip& c){
+        return c.pitch&&std::any_of(c.pitch->segment_overrides.begin(),c.pitch->segment_overrides.end(),
+            [](const auto& edit){return edit.parameter==PitchSegmentParameter::transition;});
+    };
+    const bool transition_wire=std::any_of(p.clips.begin(),p.clips.end(),has_transition)||
+        std::any_of(p.instrument_freezes.begin(),p.instrument_freezes.end(),[&](const auto& f){
+            return std::any_of(f.originals.begin(),f.originals.end(),has_transition);
+        });
+    const bool timing_wire=transition_wire||std::any_of(p.clips.begin(),p.clips.end(),has_timing)||
         std::any_of(p.instrument_freezes.begin(),p.instrument_freezes.end(),[&](const auto& f){
             return std::any_of(f.originals.begin(),f.originals.end(),has_timing);
         });
@@ -290,7 +299,7 @@ std::string serialize(const Project& p) {
     const bool pitch_wire=full_wire||std::any_of(p.clips.begin(),p.clips.end(),has_pitch)||
         std::any_of(p.instrument_freezes.begin(),p.instrument_freezes.end(),[&](const auto& f){return std::any_of(f.originals.begin(),f.originals.end(),has_pitch);});
     const bool wire40=fade_curves||has_freeze||pitch_wire;
-    out << "MRS_CORE_SNAPSHOT " << (timing_wire ? 55 : override_wire ? 54 : shift_wire ? 53 : segment_wire ? 52 : drawn_wire ? 51 : contour_wire ? 50 : strength_wire ? 49 : guided_wire ? 48 : drift_wire ? 47 : harmony_wire ? 46 : full_wire ? 45 : pitch_wire ? 44 : has_freeze ? (audio_freeze ? 43 : freeze_chain ? 42 : 41) : fade_curves ? 40 : clip_mute ? 39 : note_color_views ? 38 : drum_views ? 37 : drum_maps ? 36 : !p.transcription_results.empty()?35:p.separation_results.empty()?32:std::all_of(p.separation_results.begin(),p.separation_results.end(),legacy_separation)?33:34) << '\n';
+    out << "MRS_CORE_SNAPSHOT " << (transition_wire ? 56 : timing_wire ? 55 : override_wire ? 54 : shift_wire ? 53 : segment_wire ? 52 : drawn_wire ? 51 : contour_wire ? 50 : strength_wire ? 49 : guided_wire ? 48 : drift_wire ? 47 : harmony_wire ? 46 : full_wire ? 45 : pitch_wire ? 44 : has_freeze ? (audio_freeze ? 43 : freeze_chain ? 42 : 41) : fade_curves ? 40 : clip_mute ? 39 : note_color_views ? 38 : drum_views ? 37 : drum_maps ? 36 : !p.transcription_results.empty()?35:p.separation_results.empty()?32:std::all_of(p.separation_results.begin(),p.separation_results.end(),legacy_separation)?33:34) << '\n';
     out << "PROJECT " << std::quoted(p.id.value) << ' ' << std::quoted(p.title) << ' '
         << std::quoted(p.artist) << ' ' << p.sample_rate << '\n';
     section(out, "TEMPOS", p.time.tempos);

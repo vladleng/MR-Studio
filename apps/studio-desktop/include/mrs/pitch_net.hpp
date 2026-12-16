@@ -8,6 +8,7 @@
 #include <functional>
 #include <memory>
 #include <stop_token>
+#include <stdexcept>
 #include <string>
 
 namespace mrs::desktop {
@@ -27,6 +28,10 @@ struct PitchRenderStats {
     bool waveform_from_prepared_pcm{};
     bool regional_waveform_update{};
     std::size_t shared_regions{};
+};
+
+struct PitchTimingCapacityError : std::invalid_argument {
+    using std::invalid_argument::invalid_argument;
 };
 
 struct PitchNetShapeCurve {

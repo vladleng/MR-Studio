@@ -484,6 +484,7 @@ PitchGrid make_pitch_grid(Sample source_frames, std::uint32_t sample_rate, const
         Sample support_end{};auto previous_parameter=Parameter::restore;
         std::vector<double> inheritedSlope;
         for(const auto& item:instance.segment_overrides){
+            if(item.parameter==Parameter::transition) continue;
             if(!valid_segment_override(item,source_frames)||item.parameter<previous_parameter||
                 (item.parameter==previous_parameter&&item.begin<support_end))
                 throw std::invalid_argument("Invalid MR Pitch segment correction");
@@ -590,6 +591,7 @@ PitchGrid make_pitch_grid(Sample source_frames, std::uint32_t sample_rate, const
                     }
                     case Parameter::left_slope:replace_component(parts.left,rawSlope(i)-slopeOffset);break;
                     case Parameter::right_slope:replace_component(parts.right,rawSlope(i)-slopeOffset);break;
+                    case Parameter::transition:break; // applied to the completed contour below
                     case Parameter::draw:{
                         const auto sample=std::min(source_frames-1,static_cast<Sample>(i)*hop+hop/2);
                         replace_component(parts.draw,drawn_pitch_offset(item.curve,item.domain_begin,item.domain_end,sample));
@@ -625,6 +627,44 @@ PitchGrid make_pitch_grid(Sample source_frames, std::uint32_t sample_rate, const
             if(!grid.voiced[i])continue;
             const auto amount=(voicedLeft?ease(i-first):1.0)*(voicedRight?ease(end-1-i):1.0);
             grid.ratios[i]*=static_cast<float>(std::pow(2.0,span.semitones*amount/12.0));
+        }
+    }
+    auto unsmoothed=std::vector<float>{};
+    for(const auto& item:instance.segment_overrides){
+        if(item.parameter!=PitchSegmentParameter::transition)continue;
+        if(!valid_segment_override(item,source_frames))
+            throw std::invalid_argument("Invalid MR Pitch note transition");
+        const auto boundary=item.domain_begin+(item.domain_end-item.domain_begin)/2;
+        const auto reach=boundary-item.domain_begin;
+        if(reach<hop)continue;
+        const auto requestedWidth=item.value*static_cast<double>(reach);
+        const auto strength=std::min(1.0,requestedWidth/hop);
+        const auto width=std::max(static_cast<Sample>(hop),static_cast<Sample>(std::llround(requestedWidth)));
+        auto left=grid.voiced.size();
+        std::size_t end{};
+        visit(boundary-width,boundary+width,[&](std::size_t i){left=std::min(left,i);end=i+1;});
+        const auto middle=static_cast<std::size_t>(std::max(Sample{0},(boundary+hop/2-1)/hop));
+        if(middle<=left||middle>=end||!grid.voiced[middle-1]||!grid.voiced[middle])continue;
+        auto first=middle-1;
+        while(first>left&&grid.voiced[first-1])--first;
+        auto last=middle+1;
+        while(last<end&&grid.voiced[last])++last;
+        if(unsmoothed.empty())unsmoothed=grid.ratios;
+        // Smooth the step in the corrected F0 with a local additive ramp.
+        // Leave the recorded fluctuations in each pitch contour in place.
+        const auto leftPitch=grid.f0[middle-1]*unsmoothed[middle-1];
+        const auto rightPitch=grid.f0[middle]*unsmoothed[middle];
+        const auto interval=12.0*std::log2(static_cast<double>(rightPitch)/leftPitch);
+        const auto smooth=[](double t){return t*t*(3.0-2.0*t);};
+        for(auto i=first;i<last;++i){
+            const auto center=static_cast<Sample>(i)*hop+hop/2;
+            if(center<item.begin||center>=item.end)continue;
+            const auto distance=static_cast<double>(center-boundary);
+            const auto span=distance<0?middle-first:last-middle;
+            const auto steps=distance<0?middle-i-1:i-middle;
+            const auto progress=static_cast<double>(steps)/static_cast<double>(std::max<std::size_t>(1,span-1));
+            const auto delta=(distance<0?1.0:-1.0)*.5*interval*strength*(1.0-smooth(progress));
+            grid.ratios[i]*=static_cast<float>(std::exp2(delta/12.0));
         }
     }
     return grid;
@@ -996,7 +1036,7 @@ Regions render_timing_regions(const audio::AudioData& source, const pitch::Analy
         // MR Studio keeps protected audio at full length even when a gesture
         // would squeeze the vowel past PitchNet Classic's 30% floor.
         if (scalable == 0 || scalable + delta < std::max(Sample{1}, (voiced * 3 + 9) / 10))
-            throw std::invalid_argument("MR Pitch timing needs more voiced audio to preserve consonants and breaths");
+            throw PitchTimingCapacityError("MR Pitch timing needs more voiced audio to preserve consonants and breaths");
         Sample consumed{}, written{}, output = left.output;
         for (auto j = begin; j < map.size(); ++j) {
             auto& run = map[j];
@@ -1022,6 +1062,7 @@ Regions render_timing_regions(const audio::AudioData& source, const pitch::Analy
         auto& next = map[i];
         if (!preceding.synthesize || next.synthesize ||
             next.kind != RunKind::protected_audio || next.length != next.end - next.first ||
+            next.output != next.first ||
             next.first == 0 || !vowel[(next.first - 1) / hop]) continue;
         auto edge = next.first;
         while (edge < next.end && vowel[edge / hop])
@@ -1300,6 +1341,7 @@ PitchNetShapeCurve PitchNetProcessor::shape_curve(const pitch::Analysis& analysi
         if (edit.parameter == PitchSegmentParameter::drift ||
             edit.parameter == PitchSegmentParameter::left_slope ||
             edit.parameter == PitchSegmentParameter::right_slope) edit.value = 0.0;
+    std::erase_if(neutral.segment_overrides,[](const auto& edit){return edit.parameter==PitchSegmentParameter::transition;});
     const auto full = make_pitch_grid(analysis.key.source_frames, analysis.key.sample_rate, analysis, instance);
     const auto flat = make_pitch_grid(analysis.key.source_frames, analysis.key.sample_rate, analysis, neutral);
     PitchNetShapeCurve result{full.hop, std::vector<float>(full.ratios.size())};

@@ -22,7 +22,7 @@ inline constexpr Tick ppq = 960;
 inline constexpr std::size_t max_project_midi_notes = 32768;
 inline constexpr Tick max_tick = 1'000'000'000'000;
 inline constexpr Sample max_sample = 4'503'599'627'370'496;
-inline constexpr std::uint32_t schema_version = 55;
+inline constexpr std::uint32_t schema_version = 56;
 struct Id {
     std::string value;
     bool operator==(const Id&) const = default;
@@ -361,7 +361,7 @@ struct PitchShiftSpan {
     bool operator==(const PitchShiftSpan&) const = default;
 };
 enum class PitchSegmentParameter : unsigned {
-    restore,center,drift,modulation,left_slope,right_slope,draw
+    restore,center,drift,modulation,left_slope,right_slope,draw,transition
 };
 struct PitchSegmentOverride {
     Sample begin{},end{}; // applied support [begin,end)
