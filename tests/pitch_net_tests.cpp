@@ -647,6 +647,14 @@ void real_vocal_persistence_contract(const std::filesystem::path& wav) {
         using Edge=mrs::pitch::TimingEdge;
         rejects([&]{app.move_pitch_timing(session,{},baseline,currentAnalysis,{{index,Edge::end}},441);},
             "Timing Tool accepted a reference clip");
+        rejects([&]{app.move_pitch_timing(session,{clip.id},baseline,currentAnalysis,
+            {{index,Edge::end}},note->end-boundary-1);},
+            "Timing Tool published a near-zero vowel that cannot render");
+        require(app.services().projects->state().revision==revision&&*session->find(clip.id)==baseline,
+            "Rejected timing changed project history or the clip");
+        app.play();
+        app.stop();
+        same_pcm(first,export_clip(app,clip.length),"Rejected timing invalidated the previous playable PCM");
         app.move_pitch_timing(session,{clip.id},baseline,currentAnalysis,{{index,Edge::end}},441);
         require(app.services().projects->state().revision==revision+1,
             "Timing Tool did not create exactly one history entry");

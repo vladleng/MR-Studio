@@ -3060,7 +3060,10 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         updateTrackCaption();
         bypass.setToggleState(clip.pitch&&clip.pitch->bypass,juce::dontSendNotification);
         bypass.setEnabled(clip.pitch.has_value()&&static_cast<bool>(analysis));
-        reset.setEnabled(clip.pitch.has_value()&&(!clip.pitch->edits.empty()||!clip.pitch->segment_shifts.empty()||
+        const auto resettingTiming=timingTool.getToggleState();
+        reset.setTooltip(resettingTiming?"Reset timing for this clip":"Reset pitch corrections for this clip");
+        reset.setEnabled(clip.pitch.has_value()&&(resettingTiming?!clip.pitch->timing.empty():
+            !clip.pitch->edits.empty()||!clip.pitch->segment_shifts.empty()||
             !clip.pitch->segment_overrides.empty()||clip.pitch->bypass));
         bool canSeparate=false;
         visitEditable([&](const auto& c,const auto& a){canSeparate=canSeparate||noteCount(c,*a)>0;});
@@ -4070,8 +4073,6 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
             if(clip.pitch){bypass.setToggleState(clip.pitch->bypass,juce::dontSendNotification);analyze.setButtonText("Re-analyze");}
             else{bypass.setToggleState(false,juce::dontSendNotification);analyze.setButtonText("Analyze");analysis.reset();analysisKey.reset();}
             bypass.setEnabled(clip.pitch.has_value());
-            reset.setEnabled(clip.pitch.has_value()&&(!clip.pitch->edits.empty()||!clip.pitch->segment_shifts.empty()||
-            !clip.pitch->segment_overrides.empty()||clip.pitch->bypass));
             updateSelectedControls();fitPitchRangeToAnalysis();layoutCanvas();canvas.repaint();
         }
         if(geometry){clearSelection();projectionDirty=true;layoutCanvas();}
@@ -4259,7 +4260,21 @@ public:
         snap.onClick=[this]{owner.view.pitchSnapToSemitone=snap.getToggleState();owner.saveSettings();};
         analyze.onClick=[this]{owner.run([this]{owner.app.prepare_pitch(id);});};
         bypass.setClickingTogglesState(true);bypass.onClick=[this]{if(!clip.pitch)return;owner.run([this]{auto next=*clip.pitch;next.bypass=bypass.getToggleState();owner.app.set_pitch_instance(id,std::move(next));});reloadClip();updateSelectedControls();};
-        reset.onClick=[this]{if(!clip.pitch)return;owner.run([this]{auto next=*clip.pitch;next.edits.clear();next.segment_shifts.clear();next.segment_overrides.clear();next.bypass=false;owner.app.set_pitch_instance(id,std::move(next));});reloadClip();updateSelectedControls();};
+        reset.onClick=[this]{
+            if(!clip.pitch)return;
+            owner.run([this]{
+                auto next=*clip.pitch;
+                if(timingTool.getToggleState())next.timing.clear();
+                else {
+                    next.edits.clear();
+                    next.segment_shifts.clear();
+                    next.segment_overrides.clear();
+                    next.bypass=false;
+                }
+                owner.app.set_pitch_instance(id,std::move(next));
+            });
+            reloadClip();updateSelectedControls();
+        };
         attach.onClick=[this]{juce::Component::SafePointer<PitchClipPanel> safe(this);juce::MessageManager::callAsync([safe]{if(safe){const bool next=!static_cast<bool>(safe->getProperties()["mrs-attached"]);safe->owner.attachClipEditor(safe,safe->hostId,next);safe->attach.setButtonText(next?"Detach":"Attach");}});};
         zoomOut.setTooltip("Zoom out at last grid pointer (or centre) | Ctrl+wheel vertical, Ctrl+Shift+wheel horizontal");
         zoomIn.setTooltip("Zoom in at last grid pointer (or centre) | Ctrl+wheel vertical, Ctrl+Shift+wheel horizontal");

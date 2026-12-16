@@ -330,6 +330,27 @@ void Application::edit_pitch_layout(const std::shared_ptr<pitch::Session>& expec
     if(candidate==*before)return;
     if(pitch_analysis(expected.id)!=analysis)
         throw std::invalid_argument("MR Pitch source changed; re-analyze the clip");
+    const auto changed=std::find_if(candidate.clips.begin(),candidate.clips.end(),
+        [&](const Clip& clip){return clip.id==expected.id;});
+    if(changed!=candidate.clips.end()&&pitch_processed(*changed)&&!changed->pitch->timing.empty()&&
+       changed->pitch->timing!=expected.pitch->timing){
+        // A geometrically valid move can still exceed the available voiced
+        // material. Prepare the replacement before changing history or the
+        // playback graph. The commit reuses these exact samples.
+        const auto input=asset(changed->source);
+        const auto key=pitch_key(*changed,input->channels);
+        const auto cache=stretch_cache_.find(key);
+        if(cache==stretch_cache_.end()||!cache->second->source_current()){
+            const auto source=open_pitch_source(pitch_source_file(expected.id),input);
+            if(!pitch_processor_)pitch_processor_=std::make_shared<PitchNetProcessor>();
+            auto prepared=pitch_processor_->prepare_cache(source,*changed->pitch,*analysis,{},
+                                                           expected_session->stop_token());
+            if(!prepared||!prepared->source_current())
+                throw std::runtime_error("MR Pitch timing PCM is unavailable; the previous timing was kept");
+            stretch_cache_.insert_or_assign(key,std::move(prepared));
+            stretch_cache_used_[key]=++stretch_cache_clock_;
+        }
+    }
     edit(command,{},true);
     retry_stretch();
 }
