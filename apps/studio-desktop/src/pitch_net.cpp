@@ -886,135 +886,242 @@ Regions render_timing_regions(const audio::AudioData& source, const pitch::Analy
         }
     };
     enum class RunKind { protected_audio, voiced, quiet };
-    struct Run { Sample first{}, end{}; RunKind kind{}; };
-    Regions output;
-    std::vector<float> probe(static_cast<std::size_t>(grid.hop) * source.channels);
-    const stretch::Config config{source.sample_rate, source.channels, 32768, 4096, true};
+    struct Run {
+        Sample first{}, end{}, output{}, length{};
+        RunKind kind{};
+        bool synthesize{};
+        Sample output_end() const { return output + length; }
+    };
+    const auto hop = grid.hop;
+    const auto frames = source.frames();
+    const auto frame_count = static_cast<int>(grid.voiced.size());
+    const auto is_noise = [&](int frame) {
+        return breathsibilance::isNoise(breathsibilance::labelAt(labels, frame));
+    };
+    // PitchNet NoteTimeMap bridges up to two missed pitch frames inside a
+    // vowel, unless the detector marked a breath/sibilant there.
+    auto vowel = grid.voiced;
+    for (int i = 0, last = -1; i < frame_count; ++i) {
+        if (!grid.voiced[i] || is_noise(i)) {
+            vowel[i] = 0;
+            continue;
+        }
+        if (last >= 0 && i - last <= 3 &&
+            std::none_of(labels.begin() + last + 1, labels.begin() + i,
+                         [](auto label) { return breathsibilance::isNoise(label); }))
+            std::fill(vowel.begin() + last + 1, vowel.begin() + i, std::uint8_t{1});
+        last = i;
+    }
+    for (int i = 0; i < frame_count;) {
+        if (!vowel[i]) { ++i; continue; }
+        const int first = i++;
+        while (i < frame_count && vowel[i]) ++i;
+        if (i - first < 3) std::fill(vowel.begin() + first, vowel.begin() + i, std::uint8_t{0});
+    }
+
+    std::vector<Run> map;
+    std::vector<float> probe(static_cast<std::size_t>(hop) * source.channels);
     for (std::size_t i = 1; i < timing.size(); ++i) {
         const auto& left = timing[i - 1];
         const auto& right = timing[i];
-        const auto input_count = right.source - left.source;
-        const auto output_count = right.output - left.output;
-        const auto delta = output_count - input_count;
-        if (left.source == left.output && delta == 0 &&
-            std::none_of(corrected.begin(), corrected.end(), [&](const auto& r) {
-                return r->first < right.source && r->first + static_cast<Sample>(r->samples.size()/source.channels) > left.source;
-            })) continue;
-        auto block = std::make_shared<audio::PcmRegion>();
-        block->first = left.output;
-        block->samples.resize(static_cast<std::size_t>(output_count) * source.channels);
+        const auto delta = (right.output - left.output) - (right.source - left.source);
         if (delta == 0) {
-            read(left.source, block->samples);
-            output.push_back(std::move(block));
+            map.push_back({left.source, right.source, left.output,
+                           right.source - left.source, RunKind::protected_audio, false});
             continue;
         }
-        std::vector<Run> runs;
-        Sample voiced_frames{}, quiet_frames{};
+        const auto begin = map.size();
+        Sample voiced{}, quiet{};
         for (auto first = left.source; first < right.source;) {
-            if (stop.stop_requested()) throw std::runtime_error("MR Pitch timing cancelled");
-            const auto index = static_cast<std::size_t>(first / grid.hop);
-            const auto end = std::min(right.source, (static_cast<Sample>(index) + 1) * grid.hop);
+            const auto frame = static_cast<int>(first / hop);
+            const auto end = std::min(right.source, (static_cast<Sample>(frame) + 1) * hop);
             auto kind = RunKind::protected_audio;
-            if (!breathsibilance::isNoise(breathsibilance::labelAt(labels, static_cast<int>(index)))) {
-                if (index < grid.voiced.size() && grid.voiced[index]) kind = RunKind::voiced;
-                else {
-                    auto samples = std::span<float>(probe).first(static_cast<std::size_t>(end - first) * source.channels);
-                    read(first, samples);
-                    if (std::all_of(samples.begin(), samples.end(), [](float value) { return std::abs(value) < .001f; }))
-                        kind = RunKind::quiet;
-                }
+            if (vowel[frame]) kind = RunKind::voiced;
+            else if (!is_noise(frame)) {
+                auto pcm = std::span<float>(probe).first(static_cast<std::size_t>(end - first) * source.channels);
+                read(first, pcm);
+                if (std::all_of(pcm.begin(), pcm.end(), [](float x) { return std::abs(x) < .001f; }))
+                    kind = RunKind::quiet;
             }
-            if (!runs.empty() && runs.back().kind == kind) runs.back().end = end;
-            else runs.push_back({first, end, kind});
-            if (kind == RunKind::voiced) voiced_frames += end - first;
-            if (kind == RunKind::quiet) quiet_frames += end - first;
+            if (map.size() > begin && map.back().kind == kind) map.back().end = end;
+            else map.push_back({first, end, 0, 0, kind, false});
+            if (kind == RunKind::voiced) voiced += end - first;
+            if (kind == RunKind::quiet) quiet += end - first;
             first = end;
         }
-        // A noise-only interval can be translated, but shortening it would
-        // discard protected material. Leave the last valid render published.
-        const auto scalable_kind = voiced_frames ? RunKind::voiced : RunKind::quiet;
-        const auto scalable_frames = voiced_frames ? voiced_frames : quiet_frames;
-        if (scalable_frames == 0 || scalable_frames + delta <= 0)
+        const auto scalable = voiced ? voiced : quiet;
+        const auto kind = voiced ? RunKind::voiced : RunKind::quiet;
+        // MR Studio keeps protected audio at full length even when a gesture
+        // would squeeze the vowel past PitchNet Classic's 30% floor.
+        if (scalable == 0 || scalable + delta < std::max(Sample{1}, (voiced * 3 + 9) / 10))
             throw std::invalid_argument("MR Pitch timing needs more voiced audio to preserve consonants and breaths");
-        Sample positioned{}, consumed_voiced{}, written_voiced{};
-        for (const auto& run : runs) {
-            const auto count = run.end - run.first;
-            auto target = count;
-            if (run.kind == scalable_kind) {
-                consumed_voiced += count;
-                const auto next_voiced = static_cast<Sample>(std::llround(
-                    static_cast<double>(consumed_voiced) / static_cast<double>(scalable_frames) *
-                    static_cast<double>(scalable_frames + delta)));
-                target = next_voiced - written_voiced;
-                written_voiced = next_voiced;
+        Sample consumed{}, written{}, output = left.output;
+        for (auto j = begin; j < map.size(); ++j) {
+            auto& run = map[j];
+            run.output = output;
+            run.length = run.end - run.first;
+            if (run.kind == kind) {
+                consumed += run.length;
+                const auto next = static_cast<Sample>(std::llround(
+                    static_cast<double>(consumed) * (scalable + delta) / scalable));
+                run.length = next - written;
+                written = next;
+                run.synthesize = run.kind == RunKind::voiced && run.length > 0;
             }
-            auto pcm = std::span<float>(block->samples).subspan(
-                static_cast<std::size_t>(positioned) * source.channels,
-                static_cast<std::size_t>(target) * source.channels);
-            if (target == count) read(run.first, pcm);
-            else if (run.kind == RunKind::quiet) {
-                read(run.first, pcm.first(static_cast<std::size_t>(std::min(count,target)) * source.channels));
-            } else {
-                stretch::Parameters parameters;
-                parameters.duration_ratio = static_cast<double>(target) / static_cast<double>(count);
-                auto engine = stretch::make_signalsmith_engine();
-                const auto result = stretch::render(*engine, config, parameters, count,
-                    [&](Sample offset, std::span<float> samples) { read(run.first + offset, samples); return true; },
-                    [&](Sample offset, std::span<const float> samples) {
-                        std::copy(samples.begin(), samples.end(), pcm.begin() + offset * source.channels);
-                        return true;
-                    }, stop);
-                if (result.status != stretch::Status::ok || result.frames != target)
-                    throw std::runtime_error("MR Pitch timing exceeds the supported time-stretch ratio");
-                // Align voiced cycles before blending the joins. Keep both
-                // fades inside the synthesized run so adjacent protected PCM
-                // is copied exactly, including its length and endpoints.
-                const auto fade=std::min({count/2,target/2,static_cast<Sample>(source.sample_rate*12/1000)});
-                for (const bool at_end : {false,true}) {
-                    if (fade<2) break;
-                    const auto lag_limit=std::min(fade/3,static_cast<Sample>(source.sample_rate*6/1000));
-                    const auto window=fade+lag_limit;
-                    const auto offset=at_end?target-window:0;
-                    const auto wet=pcm.subspan(static_cast<std::size_t>(offset)*source.channels,
-                                              static_cast<std::size_t>(window)*source.channels);
-                    const std::vector<float> rendered(wet.begin(),wet.end());
-                    std::vector<float> dry(static_cast<std::size_t>(fade)*source.channels);
-                    read(at_end?run.end-fade:run.first,dry);
-                    std::vector<float> dry_reference(static_cast<std::size_t>(window));
-                    std::vector<float> wet_reference(static_cast<std::size_t>(window));
-                    const auto edge_offset=at_end?lag_limit:0;
-                    for(Sample frame=0;frame<window;++frame)
-                        wet_reference[static_cast<std::size_t>(frame)]=rendered[static_cast<std::size_t>(frame)*source.channels];
-                    for(Sample frame=0;frame<fade;++frame)
-                        dry_reference[static_cast<std::size_t>(edge_offset+frame)]=dry[static_cast<std::size_t>(frame)*source.channels];
-                    const auto alignment=commitphase::findAlignment(dry_reference.data(),wet_reference.data(),
-                        static_cast<int>(window),static_cast<int>(edge_offset+fade/2),-1,
-                        static_cast<int>(std::max(Sample{1},fade/4)),static_cast<int>(lag_limit));
-                    const auto smooth=[](double t){return t*t*(3.0-2.0*t);};
-                    for(Sample frame=0;frame<fade;++frame) {
-                        const auto distance=static_cast<double>(at_end?fade-frame-1:frame)/static_cast<double>(fade-1);
-                        const auto weight=static_cast<float>(smooth(distance));
-                        const auto lag_scale=1.0-smooth(std::clamp(2.0*distance-1.0,0.0,1.0));
-                        const auto source_position=std::clamp(static_cast<double>(edge_offset+frame)-alignment.left*lag_scale,
-                                                              0.0,static_cast<double>(window-1));
-                        const auto base=static_cast<std::size_t>(source_position);
-                        const auto next_frame=std::min(base+1,static_cast<std::size_t>(window-1));
-                        const auto fraction=static_cast<float>(source_position-static_cast<double>(base));
-                        const auto position=offset+edge_offset+frame;
-                        for(std::uint32_t ch=0;ch<source.channels;++ch) {
-                            const auto index=static_cast<std::size_t>(position)*source.channels+ch;
-                            const auto aligned=std::lerp(rendered[base*source.channels+ch],
-                                                         rendered[next_frame*source.channels+ch],fraction);
-                            pcm[index]=std::lerp(dry[static_cast<std::size_t>(frame)*source.channels+ch],aligned,weight);
+            output += run.length;
+        }
+    }
+
+    // Before returning to unchanged PCM on the right, follow the continuous
+    // vowel to its end (PitchNet Classic's voicedRunEnd). This keeps the edit
+    // boundary inside the same synthesis pass when a note ends mid-vowel.
+    for (std::size_t i = 1; i < map.size(); ++i) {
+        const auto& preceding = map[i - 1];
+        auto& next = map[i];
+        if (!preceding.synthesize || next.synthesize ||
+            next.kind != RunKind::protected_audio || next.length != next.end - next.first ||
+            next.first == 0 || !vowel[(next.first - 1) / hop]) continue;
+        auto edge = next.first;
+        while (edge < next.end && vowel[edge / hop])
+            edge = std::min(next.end, (edge / hop + 1) * hop);
+        if (edge == next.first) continue;
+        const auto length = edge - next.first;
+        const Run rest{edge, next.end, next.output + length, next.length - length, next.kind, false};
+        next.end = edge;
+        next.length = length;
+        next.synthesize = true;
+        if (rest.length) map.insert(map.begin() + i + 1, rest);
+    }
+
+    const auto source_at = [&](double output) {
+        const auto it = std::upper_bound(map.begin(), map.end(), output,
+            [](double sample, const Run& run) { return sample < run.output_end(); });
+        if (it == map.end()) return static_cast<double>(frames);
+        return it->first + (output - it->output) * (it->end - it->first) / it->length;
+    };
+
+    // The dry reference copies protected PCM from its *new* position on the
+    // time map. Pitch-only PCM is retained for material outside the synthesis
+    // and for frames that play at the recorded duration.
+    Regions result;
+    std::vector<std::shared_ptr<audio::PcmRegion>> rendered_runs(map.size());
+    for (std::size_t i = 0; i < map.size(); ++i) {
+        const auto& run = map[i];
+        if (!run.length) continue;
+        if (run.output == run.first && run.length == run.end - run.first &&
+            !run.synthesize &&
+            std::none_of(corrected.begin(), corrected.end(), [&](const auto& region) {
+                return region->first < run.end &&
+                       region->first + static_cast<Sample>(region->samples.size() / source.channels) > run.first;
+            })) continue;
+        auto block = std::make_shared<audio::PcmRegion>();
+        block->first = run.output;
+        block->samples.resize(static_cast<std::size_t>(run.length) * source.channels);
+        if (!run.synthesize) {
+            const auto copy = std::min(run.length, run.end - run.first);
+            read(run.first, std::span<float>(block->samples).first(static_cast<std::size_t>(copy) * source.channels));
+        }
+        rendered_runs[i] = block;
+        result.push_back(std::move(block));
+    }
+
+    const auto cancel = std::make_shared<std::atomic<bool>>(false);
+    std::stop_callback stop_callback(stop, [cancel] { cancel->store(true, std::memory_order_release); });
+    const auto margin = scale_44100(4096, source.sample_rate);
+    const auto nominal_fade = scale_44100(512, source.sample_rate);
+    const auto max_lag = scale_44100(commitphase::kMaxLagSamples, source.sample_rate);
+    for (std::size_t first = 0; first < map.size();) {
+        if (!map[first].synthesize) { ++first; continue; }
+        // Render nearby vowel runs together, including the adjoining syllables
+        // as context. There is only one PSOLA pass over each covered range.
+        auto last = first;
+        for (auto next = first + 1; next < map.size(); ++next) {
+            if (map[next].output - map[last].output_end() > 2 * margin) break;
+            if (map[next].synthesize) last = next;
+        }
+        const auto begin = std::max(Sample{0}, map[first].output - margin) / hop;
+        const auto end = (std::min(frames, map[last].output_end() + margin) + hop - 1) / hop;
+        const auto source_begin = std::max(Sample{0}, static_cast<Sample>(source_at(static_cast<double>(begin * hop))) - margin);
+        const auto source_end = std::min(frames, static_cast<Sample>(std::ceil(source_at(static_cast<double>(end * hop)))) + margin);
+        DspSynthesisRequest request;
+        request.sourceStartSample = static_cast<int>(source_begin);
+        request.sourceF0 = grid.f0;
+        request.sourceVoiced = vowel;
+        request.hopSize = hop;
+        request.numOutputFrames = static_cast<int>(end - begin);
+        request.sampleRate = static_cast<int>(source.sample_rate);
+        for (auto frame = begin; frame < end; ++frame) {
+            const double mapped = source_at(std::min(frames - .5, (frame + .5) * hop)) / hop - .5;
+            request.sourceFrame.push_back(mapped);
+            request.pitchRatio.push_back(dspSynthesis::samplePitchRatio(grid.ratios, mapped, frame_count));
+        }
+        std::vector<std::vector<float>> channels;
+        for (std::uint32_t ch = 0; ch < source.channels; ++ch) {
+            request.source = read_channel(source, ch, stop, source_begin, source_end);
+            auto pcm = PsolaSynthesizer::render(request, cancel);
+            if (stop.stop_requested()) throw std::runtime_error("MR Pitch timing cancelled");
+            if (pcm.size() != static_cast<std::size_t>((end - begin) * hop))
+                throw std::runtime_error("PitchNet PSOLA returned an incomplete timing render");
+            channels.push_back(std::move(pcm));
+        }
+        for (auto i = first; i <= last;) {
+            if (!map[i].synthesize) { ++i; continue; }
+            auto j = i;
+            // Keep a single waveform across adjacent retimed vowels, including
+            // an edited boundary between two adjoining notes.
+            while (j < last && map[j + 1].synthesize) ++j;
+            const auto from = static_cast<int>(map[i].output - begin * hop);
+            const auto to = static_cast<int>(map[j].output_end() - begin * hop);
+            const auto fade = static_cast<int>(std::min({static_cast<Sample>(nominal_fade),
+                static_cast<Sample>((to - from) / 4), map[i].end - map[i].first, map[j].end - map[j].first}));
+            std::vector<float> dry_left(static_cast<std::size_t>(fade) * source.channels);
+            std::vector<float> dry_right(dry_left.size());
+            if (fade > 0) {
+                read(map[i].first, dry_left);
+                read(map[j].end - fade, dry_right);
+            }
+
+            // Compare against the recorded edges and apply one phase alignment
+            // to the entire span. Never unwind a phase shift inside a fade.
+            std::vector<float> reference(channels.front().size());
+            for (int n = 0; n < fade; ++n) {
+                reference[from + n] = dry_left[static_cast<std::size_t>(n) * source.channels];
+                reference[to - fade + n] = dry_right[static_cast<std::size_t>(n) * source.channels];
+            }
+            const auto alignment = commitphase::findAlignment(
+                reference.data(), channels.front().data(), static_cast<int>(reference.size()),
+                fade > 1 ? from + fade / 2 : -1, fade > 1 ? to - fade / 2 : -1,
+                fade / 2, max_lag);
+            for (std::uint32_t ch = 0; ch < source.channels; ++ch) {
+                auto aligned = channels[ch];
+                if (!alignment.isIdentity())
+                    commitphase::writeAligned(channels[ch], alignment, from, to, from, to, aligned);
+                for (auto k = i; k <= j; ++k) {
+                    auto& block = *rendered_runs[k];
+                    const auto start = static_cast<int>(block.first - begin * hop);
+                    for (int n = 0; n < map[k].length; ++n) {
+                        const int pos = start + n;
+                        auto value = aligned[pos];
+                        const int left = pos - from;
+                        const int right = to - 1 - pos;
+                        if (std::min(left, right) < fade) {
+                            const bool at_start = left < right;
+                            const float t = static_cast<float>(std::min(left, right)) / fade;
+                            const float weight = t * t * (3.f - 2.f * t);
+                            const auto& dry = at_start ? dry_left : dry_right;
+                            const auto index = at_start ? left : fade - 1 - right;
+                            value = std::lerp(dry[static_cast<std::size_t>(index) * source.channels + ch],
+                                              value, weight);
                         }
+                        block.samples[static_cast<std::size_t>(n) * source.channels + ch] = value;
                     }
                 }
             }
-            positioned += target;
+            i = j + 1;
         }
-        output.push_back(std::move(block));
+        first = last + 1;
     }
-    return output;
+    return result;
 }
 
 std::shared_ptr<const audio::StretchCache> make_regional_cache(
@@ -1170,7 +1277,7 @@ std::string PitchNetProcessor::render_cache_key(const PitchInstance& instance,
             key<<":point:"<<point.sample<<':'<<std::hex<<std::bit_cast<std::uint64_t>(point.semitones)<<std::dec;
     }
     for (const auto& anchor : instance.timing)
-        key << ":timing-v2:" << anchor.source << ':' << anchor.output;
+        key << ":timing-psola-v1:" << anchor.source << ':' << anchor.output;
     return sha256(key.str());
 }
 

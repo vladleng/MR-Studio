@@ -1773,7 +1773,7 @@ int main(int argc, char** argv) {
             require(std::equal(output.begin(),output.begin()+rate/4,drifting->samples.begin()),
                 "Timing changed PCM before the edited region");
             for(const auto anchor:timed.timing){
-                if(anchor.output==0||anchor.output==rate*2)continue;
+                if(anchor.source != rate/4) continue;
                 const auto discontinuity=std::abs(output[static_cast<std::size_t>(anchor.output)]-
                                                   output[static_cast<std::size_t>(anchor.output-1)]);
                 const auto source_step=std::abs(drifting->samples[static_cast<std::size_t>(anchor.source)]-
@@ -1781,6 +1781,47 @@ int main(int argc, char** argv) {
                 require(std::abs(discontinuity-source_step)<1.e-6f,
                     "Timing introduced a sample discontinuity at a render join");
             }
+            // A shared boundary is inside one PSOLA pass. Measure the entire
+            // neighborhood rather than asking it to reproduce a dry sample pair.
+            const auto interior = timed.timing[2].output;
+            float maxSourceStep = 0.f;
+            const auto sourceBoundary = timed.timing[2].source;
+            for (auto n = sourceBoundary - 1024; n < sourceBoundary + 1024; ++n)
+                maxSourceStep = std::max(maxSourceStep, std::abs(drifting->samples[n] - drifting->samples[n-1]));
+            for (auto n = interior - 512; n < interior + 512; ++n)
+                require(std::abs(output[n] - output[n-1]) <= 1.5f * maxSourceStep,
+                        "Timing produced a click near a shared voiced boundary");
+
+            // A constant-level low vowel with harmonics crosses a shared edge.
+            // One 110.25 Hz cycle is exactly 400 samples at 44.1 kHz.
+            auto tone = std::make_shared<mrs::audio::AudioData>(*drifting);
+            for (std::size_t n = 0; n < tone->samples.size(); ++n) {
+                double value = 0;
+                for (int h = 1; h <= 5; ++h)
+                    value += std::sin(2.0 * std::acos(-1.0) * h * n / 400.0 + 0.7 * h) / h;
+                tone->samples[n] = static_cast<float>(0.3 * value);
+            }
+            auto toneAnalysis = known;
+            toneAnalysis.key.source_sha256 = mrs::audio::fingerprint_stretch_source(*tone).digest;
+            for (auto& frame : toneAnalysis.frames) { frame.hz = 110.25f; frame.confidence = 1.f; }
+            auto toneEdit = timed;
+            toneEdit.analysis = toneAnalysis.key;
+            // Finish the time warp inside the same vowel and leave a unity tail.
+            toneEdit.timing.insert(toneEdit.timing.end() - 1, {rate * 7 / 4, rate * 7 / 4});
+            const auto tonePcm = gapProcessor.prepare_cache(tone,toneEdit,toneAnalysis);
+            require(tonePcm && tonePcm->data->frames() == tone->frames(), "Timing low vowel did not render");
+            const auto energy = [](const auto& audio, mrs::Sample begin) {
+                double sum = 0;
+                for (auto n = begin; n < begin + 400; ++n)
+                    sum += static_cast<double>(audio[n]) * audio[n];
+                return sum;
+            };
+            const auto expected = energy(tone->samples, 0);
+            double worstDb = 0;
+            for (auto begin = interior - 1024; begin < interior + 624; begin += 8)
+                worstDb = std::min(worstDb, 10.0 * std::log10(energy(tonePcm->data->samples, begin) / expected));
+            std::cout << "Timing low-vowel joins worst RMS delta " << worstDb << " dB\n";
+            require(worstDb >= -.5, "Timing introduced a level dip near the shared vowel boundary");
             const auto protectedFirst=drifting->samples.begin()+rate-rate/40;
             const auto protectedEnd=drifting->samples.begin()+rate+rate/40;
             require(std::search(output.begin()+rate*3/4,output.begin()+rate*5/4,protectedFirst,protectedEnd)
