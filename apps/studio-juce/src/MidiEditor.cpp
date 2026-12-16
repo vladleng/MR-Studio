@@ -18,6 +18,7 @@
 #include <stop_token>
 #include <vector>
 #include <mrs/vst3.hpp>
+#include <mrs/pitch_net.hpp>
 namespace ui {
 class MidiClipPanel final : public juce::Component {
 public:
@@ -1930,6 +1931,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
                     static_cast<float>(mrs::ppq)*panel.beatWidth;
             };
             const auto& frames=analysis.frames;
+            const auto* drift=panel.displayedDrift(c,analysis);
             const auto count=panel.noteCount(c,analysis);
             const auto first=std::lower_bound(frames.begin(),frames.end(),visibleFirst-1.0,
                 [](const auto& frame,double sample){return static_cast<double>(frame.source_sample)<sample;});
@@ -1971,7 +1973,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
                         mrs::drawn_pitch_offset(panel.drawingCurve,note.begin,note.end,frame.source_sample):parts.drawing;
                     contourShift=(modulation-1.0)*(original-parts.modAnchor)+left+right+drawing;
                 }else cachedNote=count;
-                const double midi=original+shift+contourShift;
+                const double midi=original+shift+contourShift+panel.driftAt(drift,sample);
                 if(!std::isfinite(midi)||midi<panel.pitchMin||midi>panel.pitchMax){open=false;continue;}
                 const auto point=juce::Point<float>{xForSample(output),yForPitch(midi)};
                 if(!open){curve.startNewSubPath(point);open=true;}else curve.lineTo(point);
@@ -2098,14 +2100,16 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
             }
             if(panel.separationTool.getToggleState())return;
             if(panel.drawPitch.getToggleState()){if(panel.brushDown)panel.drawPoint(e.position);return;}
-            if(panel.timingTool.getToggleState()){panel.updateTiming(e.position.x,e.mods.isShiftDown());return;}
+            if(panel.timingTool.getToggleState()&&!panel.marquee){
+                panel.updateTiming(e.position.x,e.mods.isShiftDown());return;
+            }
             panel.dragGesture(e.position,e.mods.isShiftDown());
         }
         void mouseUp(const juce::MouseEvent&) override {
             if(panel.seekingRuler){panel.seekingRuler=false;panel.stopAudition();return;}
             if(panel.separationTool.getToggleState())return;
             if(panel.drawPitch.getToggleState()){panel.brushDown=false;panel.lastBrushSample.reset();return;}
-            if(panel.timingTool.getToggleState()){panel.endTiming();return;}
+            if(panel.timingTool.getToggleState()&&!panel.marquee){panel.endTiming();return;}
             panel.endGesture();
         }
         void mouseWheelMove(const juce::MouseEvent& e,const juce::MouseWheelDetails& wheel) override {
@@ -2715,6 +2719,60 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         }
         return value;
     }
+    // Cache the response used by playback. Rebuilding the grid requires no
+    // synthesis or WAV access and only happens when the edit/draft changes.
+    struct DisplayDrift {
+        mrs::PitchInstance instance;
+        mrs::desktop::PitchNetDriftCurve curve;
+    };
+    std::map<std::string, DisplayDrift> displayDrifts;
+
+    const mrs::desktop::PitchNetDriftCurve* displayedDrift(const mrs::Clip& c,
+                                                          const mrs::pitch::Analysis& clipAnalysis) {
+        if (!c.pitch || c.pitch->bypass) return nullptr;
+        auto draft = correctionStrength().drift;
+        if (noteHandles.getToggleState() && driftHandle.gesturing())
+            draft = driftHandle.value() / 100.0;
+        if (dragging || marquee || correctionRevision != projectionRevision) draft.reset();
+        const auto group = std::find_if(correctionGroups.begin(), correctionGroups.end(),
+            [&](const auto& selection) { return selection.expected == c; });
+        auto instance = *c.pitch;
+        try {
+            if (draft && group != correctionGroups.end()) {
+                mrs::Project project;
+                project.clips.push_back(c);
+                mrs::pitch::PitchCorrection correction;
+                correction.drift = draft;
+                mrs::pitch::EditSelectedNotes{{*group}, std::nullopt, correction}.apply(project);
+                instance = std::move(*project.clips.front().pitch);
+            }
+            const auto hasDrift = std::any_of(instance.edits.begin(), instance.edits.end(),
+                [](const auto& edit) { return edit.drift_correction > 0.0; }) ||
+                std::any_of(instance.segment_overrides.begin(), instance.segment_overrides.end(),
+                [](const auto& edit) { return edit.parameter == mrs::PitchSegmentParameter::drift && edit.value > 0.0; });
+            if (!hasDrift) return nullptr;
+            const auto previous = displayDrifts.find(c.id.value);
+            if (previous != displayDrifts.end() && previous->second.instance == instance)
+                return &previous->second.curve;
+            auto curve = mrs::desktop::PitchNetProcessor::drift_curve(clipAnalysis, instance);
+            return &displayDrifts.insert_or_assign(c.id.value, DisplayDrift{std::move(instance), std::move(curve)}).first->second.curve;
+        } catch (const std::invalid_argument&) {
+            return nullptr;
+        } catch (const std::runtime_error&) {
+            return nullptr;
+        }
+    }
+
+    static double driftAt(const mrs::desktop::PitchNetDriftCurve* curve, mrs::Sample sample) {
+        if (!curve || curve->semitones.empty()) return 0.0;
+        const double position = std::clamp(static_cast<double>(sample) / curve->hop, 0.0,
+                                           static_cast<double>(curve->semitones.size() - 1));
+        const auto first = static_cast<std::size_t>(position);
+        const auto next = std::min(first + 1, curve->semitones.size() - 1);
+        return std::lerp(static_cast<double>(curve->semitones[first]),
+                        static_cast<double>(curve->semitones[next]), position - first);
+    }
+
     void updateProjection(const mrs::desktop::Application::StretchStatus& state){
         const auto session=owner.app.pitch_session();
         const auto projectState=owner.app.services().projects->state();
@@ -2728,6 +2786,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
             clearSelection();loadView();projectionDirty=true;
         }
         if(projectionDirty||projectionRevision!=projectState.revision){
+            displayDrifts.clear();
             projectionDirty=false;projectionRevision=projectState.revision;
             if(selectionRevision!=projectState.revision){clearSelection();selectionRevision=projectState.revision;}
             auto previous=std::move(extraClips);extraClips.clear();
@@ -3549,9 +3608,14 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
                 hitBounds=bounds;
             }
         });
-        if (!hit) return;
+        const auto view=viewport.getViewArea();
+        if(point.x<view.getX()+railWidth||point.y<view.getY()+rulerHeight)return;
         if (selectionRevision!=revision) selection.clear();
         selectionRevision=revision;
+        if (!hit) {
+            beginNoteMarquee(point,modifiers.isCtrlDown()||modifiers.isCommandDown());
+            updateSelectedControls();canvas.repaint();return;
+        }
         if (modifiers.isCtrlDown()||modifiers.isCommandDown()) {
             toggleSelection(*hit);updateSelectedControls();canvas.repaint();return;
         }
@@ -3632,7 +3696,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         lastBrushSample.reset();
         drawPoint(point);
     }
-    static std::optional<double> drawingReference(const mrs::pitch::NoteSelection& group,
+    std::optional<double> drawingReference(const mrs::pitch::NoteSelection& group,
                                                   const mrs::pitch::AnalysisNote& note,mrs::Sample at){
         const auto& frames=group.analysis->frames;
         auto frame=std::lower_bound(frames.begin(),frames.end(),at,
@@ -3644,7 +3708,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         auto baseline=original;
         const auto parts=presentationAt(group.expected,note,at);
         baseline+=parts.manual+parts.center+(parts.modulation-1.0)*(original-parts.modAnchor)+parts.left+parts.right;
-        return baseline;
+        return baseline+driftAt(displayedDrift(group.expected,*group.analysis),at);
     }
     void drawPoint(juce::Point<float> point){
         if(correctionGroups.size()!=1||correctionGroups.front().notes.size()!=1||
@@ -3699,6 +3763,14 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         commitGroups(projectionSession,editableIds(),std::move(groups),std::nullopt,
             mrs::pitch::PitchCorrection{1.0,std::nullopt,targetMode});
     }
+    void beginNoteMarquee(juce::Point<float> point,bool toggle) {
+        marquee=true;
+        marqueeToggle=toggle;
+        marqueeBase=selection;
+        marqueeStart=marqueeEnd=point;
+        if(!toggle)selection.clear();
+    }
+
     void beginGesture(juce::Point<float> point,bool toggle=false){
         cancelGesture();
         const auto revision=owner.app.services().projects->state().revision;
@@ -3720,9 +3792,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
             lastDragPoint=point;
             previewDrag(false);
         }else{
-            marquee=true;marqueeToggle=toggle;
-            marqueeBase=selection;marqueeStart=marqueeEnd=point;
-            if(!toggle)selection.clear();
+            beginNoteMarquee(point,toggle);
         }
         updateSelectedControls();canvas.repaint();
     }
@@ -4313,7 +4383,8 @@ public:
     }
     bool keyPressed(const juce::KeyPress& key) override {
         if(key==juce::KeyPress::escapeKey&&timingTool.getToggleState()){
-            if(timingDrag){timingDrag.reset();canvas.repaint();overview.repaint();}
+            if(marquee){cancelGesture();updateSelectedControls();canvas.repaint();}
+            else if(timingDrag){timingDrag.reset();canvas.repaint();overview.repaint();}
             else setTimingMode(false);
             return true;
         }
@@ -4660,6 +4731,22 @@ void pitchEditorSmoke(){
     }
     {
         editor.setTimingMode(true);
+        const auto box=bounds[0].second.getUnion(bounds[1].second).expanded(4.f);
+        const auto timingMouse=[&](juce::Point<float> point,bool down){
+            const auto time=juce::Time::getCurrentTime();
+            return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),point,
+                juce::ModifierKeys(down?juce::ModifierKeys::leftButtonModifier:0),1,0,0,0,0,
+                &editor.canvas,&editor.canvas,time,box.getTopLeft(),time,1,point!=box.getTopLeft());
+        };
+        editor.canvas.mouseDown(timingMouse(box.getTopLeft(),true));
+        editor.canvas.mouseDrag(timingMouse(box.getBottomRight(),true));
+        check(editor.marquee&&editor.selection.size()==2&&!editor.timingDrag,
+              "Timing LMB marquee captures editable notes only");
+        editor.canvas.mouseUp(timingMouse(box.getBottomRight(),false));
+        check(!editor.marquee&&editor.selection.size()==2&&
+              d.app.services().projects->state().revision==revision,
+              "Timing marquee preserves selection and creates no edit");
+        editor.clearSelection();
         const auto arrangeSnap=d.snap;
         const auto savedTimingSnap=d.view.pitchTimingSnap;
         d.snap=true;
@@ -4833,6 +4920,37 @@ void pitchEditorSmoke(){
     editor.driftStrength.setValue(75);
     check(!editor.correctionStrength().center&&editor.correctionStrength().drift==.75,
         "Correct Pitch can preview drift without applying center correction");
+    {
+        const auto originalFrames=fixture->frames;
+        for (auto& frame : fixture->frames) {
+            const double t=static_cast<double>(frame.source_sample-note.begin)/(note.end-note.begin);
+            const auto semitones=1.5+2.0*t+0.12*std::sin(12.0*t);
+            frame.hz=static_cast<float>(261.62555*std::exp2(semitones/12.0));
+        }
+        const auto middle=note.begin+(note.end-note.begin)/2;
+        editor.driftStrength.setValue(100);
+        const auto preview=editor.driftAt(editor.displayedDrift(editor.clip,*fixture),middle);
+        auto applied=editor.clip;
+        applied.pitch->edits.front().drift_correction=1.0;
+        const auto committed=editor.driftAt(editor.displayedDrift(applied,*fixture),middle);
+        check(preview < -1.0&&std::abs(preview-committed)<1e-6&&
+              d.app.services().projects->state().revision==revision,
+              "Pitch Drift macro preview and saved edit use the same DSP response without changing history");
+        editor.driftStrength.setValue(0);
+        check(editor.driftAt(editor.displayedDrift(editor.clip,*fixture),middle)==0.0,
+              "Returning the macro to neutral restores its original display");
+        editor.noteHandles.setToggleState(true,juce::dontSendNotification);editor.noteHandles.onClick();
+        editor.driftHandle.beginGesture();editor.driftHandle.change(100);
+        check(std::abs(editor.driftAt(editor.displayedDrift(editor.clip,*fixture),middle)-committed)<1e-6,
+              "Drift handle shows the DSP response while dragging");
+        editor.driftHandle.cancelGesture();
+        check(editor.driftAt(editor.displayedDrift(editor.clip,*fixture),middle)==0.0,
+              "Cancelling the Drift handle restores its previous curve");
+        editor.noteHandles.setToggleState(false,juce::dontSendNotification);editor.noteHandles.onClick();
+        fixture->frames=originalFrames;
+        editor.displayDrifts.clear();
+        editor.driftStrength.setValue(75);
+    }
     editor.correctionCancel.onClick();
     check(editor.correctionGroups.size()==2&&editor.correctionApply.isVisible()&&editor.correctionApply.isEnabled()&&editor.canvas.isEnabled()&&
         editor.selection.size()==2&&std::abs(editor.displayedShift(editor.clip,note,0)-.35)<1e-9&&

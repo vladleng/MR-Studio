@@ -270,22 +270,22 @@ int scale_44100(int samples, std::uint32_t rate) {
     return std::max(1, static_cast<int>(std::lround(static_cast<double>(samples) * rate / game_sample_rate)));
 }
 
-PitchGrid make_pitch_grid(const audio::AudioData& source, const pitch::Analysis& analysis,
+PitchGrid make_pitch_grid(Sample source_frames, std::uint32_t sample_rate, const pitch::Analysis& analysis,
                           const PitchInstance& instance) {
     if (analysis.frames.empty()) throw std::runtime_error("PitchNet analysis has no F0 frames");
     PitchGrid grid;
     // Keep the upstream frame duration when rendering native-rate PCM.
     // 44.1 kHz uses exactly the upstream 512-sample grid.
-    grid.hop = scale_44100(psola_hop_size, source.sample_rate);
+    grid.hop = scale_44100(psola_hop_size, sample_rate);
     const int hop = grid.hop;
-    const auto frame_count = static_cast<int>((source.frames() + hop - 1) / hop);
+    const auto frame_count = static_cast<int>((source_frames + hop - 1) / hop);
     grid.f0.resize(static_cast<std::size_t>(frame_count));
     grid.voiced.resize(static_cast<std::size_t>(frame_count));
     grid.ratios.assign(static_cast<std::size_t>(frame_count), 1.0f);
 
     std::size_t voiced_count{};
     for (int frame = 0; frame < frame_count; ++frame) {
-        const auto sample = std::min<Sample>(static_cast<Sample>(frame) * hop, source.frames() - 1);
+        const auto sample = std::min<Sample>(static_cast<Sample>(frame) * hop, source_frames - 1);
         const auto hz = interpolate_frame(analysis.frames, static_cast<double>(sample), false);
         const auto confidence = interpolate_frame(analysis.frames, static_cast<double>(sample), true);
         if (std::isfinite(hz) && hz > 0.0f && confidence >= swift_confidence_threshold) {
@@ -337,7 +337,7 @@ PitchGrid make_pitch_grid(const audio::AudioData& source, const pitch::Analysis&
         const auto first = std::max<Sample>(0, begin / hop);
         const auto last = std::min<Sample>(frame_count, (end + hop - 1) / hop);
         for (Sample frame = first; frame < last; ++frame) {
-            const auto center = std::min(source.frames() - 1, frame * hop + hop / 2);
+            const auto center = std::min(source_frames - 1, frame * hop + hop / 2);
             if (center >= begin && center < end) fn(static_cast<std::size_t>(frame));
         }
     };
@@ -348,7 +348,7 @@ PitchGrid make_pitch_grid(const audio::AudioData& source, const pitch::Analysis&
     std::sort(edits.begin(), edits.end(), [](const auto& a, const auto& b) { return a.begin < b.begin; });
     Sample previous_end{};
     for (const auto& edit : edits) {
-        if (edit.begin < 0 || edit.begin >= edit.end || edit.end > source.frames() ||
+        if (edit.begin < 0 || edit.begin >= edit.end || edit.end > source_frames ||
             !std::isfinite(edit.pitch_shift()) || !std::isfinite(edit.original_pitch) ||
             !std::isfinite(edit.drift_correction) || edit.drift_correction<0 || edit.drift_correction>1 ||
             !std::isfinite(edit.contour.modulation)||edit.contour.modulation<0||edit.contour.modulation>2||
@@ -382,7 +382,7 @@ PitchGrid make_pitch_grid(const audio::AudioData& source, const pitch::Analysis&
             // PitchNet scalePitchDrift uses a symmetric 2 Hz Gaussian with
             // edge normalization and measures the residual around the blob.
             constexpr double two_pi=6.283185307179586;
-            const auto sigma=std::sqrt(std::log(2.0))/(two_pi*2.0)*source.sample_rate/static_cast<double>(hop);
+            const auto sigma=std::sqrt(std::log(2.0))/(two_pi*2.0)*sample_rate/static_cast<double>(hop);
             const auto radius=static_cast<std::size_t>(std::ceil(3.0*sigma));
             drift_weights.resize(radius+1);
             for(std::size_t i=0;i<drift_weights.size();++i){
@@ -415,7 +415,7 @@ PitchGrid make_pitch_grid(const audio::AudioData& source, const pitch::Analysis&
                 const auto position=static_cast<double>(i-first)/static_cast<double>(end-first-1);
                 contour+=edit.contour.left_slope*(1.0-position)+edit.contour.right_slope*position;
             }
-            const auto sample=std::min(source.frames()-1,static_cast<Sample>(i)*hop+hop/2);
+            const auto sample=std::min(source_frames-1,static_cast<Sample>(i)*hop+hop/2);
             contour+=drawn_pitch_offset(edit.drawn_curve,edit.begin,edit.end,sample);
             // Return to the existing curve at a voiced join, blending only
             // on the edited side. Gaps and neighbouring notes keep their F0.
@@ -471,7 +471,7 @@ PitchGrid make_pitch_grid(const audio::AudioData& source, const pitch::Analysis&
         using Parameter=PitchSegmentParameter;
         Sample support_end{};auto previous_parameter=Parameter::restore;
         for(const auto& item:instance.segment_overrides){
-            if(!valid_segment_override(item,source.frames())||item.parameter<previous_parameter||
+            if(!valid_segment_override(item,source_frames)||item.parameter<previous_parameter||
                 (item.parameter==previous_parameter&&item.begin<support_end))
                 throw std::invalid_argument("Invalid MR Pitch segment correction");
             previous_parameter=item.parameter;support_end=item.end;
@@ -489,7 +489,7 @@ PitchGrid make_pitch_grid(const audio::AudioData& source, const pitch::Analysis&
                 grid.drawn_dry.resize(grid.voiced.size());
             if(item.parameter==Parameter::drift&&item.value>0.0&&drift_weights.empty()){
                 constexpr double two_pi=6.283185307179586;
-                const auto sigma=std::sqrt(std::log(2.0))/(two_pi*2.0)*source.sample_rate/static_cast<double>(hop);
+                const auto sigma=std::sqrt(std::log(2.0))/(two_pi*2.0)*sample_rate/static_cast<double>(hop);
                 const auto radius=static_cast<std::size_t>(std::ceil(3.0*sigma));
                 drift_weights.resize(radius+1);
                 for(std::size_t i=0;i<drift_weights.size();++i){
@@ -549,7 +549,7 @@ PitchGrid make_pitch_grid(const audio::AudioData& source, const pitch::Analysis&
                     case Parameter::left_slope:replace_component(parts.left,end-first>=2?item.value*(1.0-position):0.0);break;
                     case Parameter::right_slope:replace_component(parts.right,end-first>=2?item.value*position:0.0);break;
                     case Parameter::draw:{
-                        const auto sample=std::min(source.frames()-1,static_cast<Sample>(i)*hop+hop/2);
+                        const auto sample=std::min(source_frames-1,static_cast<Sample>(i)*hop+hop/2);
                         replace_component(parts.draw,drawn_pitch_offset(item.curve,item.domain_begin,item.domain_end,sample));
                         break;
                     }
@@ -564,7 +564,7 @@ PitchGrid make_pitch_grid(const audio::AudioData& source, const pitch::Analysis&
     // The short transition stays on the newly edited side of a voiced join.
     Sample shift_end{};
     for(const auto& span:instance.segment_shifts){
-        if(span.begin<shift_end||span.end<=span.begin||span.end>source.frames()||
+        if(span.begin<shift_end||span.end<=span.begin||span.end>source_frames||
             !std::isfinite(span.semitones)||std::abs(span.semitones)<=1.0e-9||std::abs(span.semitones)>48)
             throw std::invalid_argument("Invalid MR Pitch segment shift");
         shift_end=span.end;
@@ -792,13 +792,13 @@ Regions render_pitch_regions(const audio::AudioData& source,
                              std::shared_ptr<const std::vector<std::uint8_t>>& labels,
                              PitchRenderStats* stats,std::stop_token stop,
                              std::function<void(float)> progress) {
-    const auto grid=make_pitch_grid(source,analysis,instance);
+    const auto grid=make_pitch_grid(source.frames(), source.sample_rate, analysis, instance);
     const auto regions=render_regions(instance,grid);
     const auto frames=source.frames();
     const bool previousValid=current_previous(source,instance,previous);
     std::vector<bool> reuse(regions.size(),false);
     if(previousValid){
-        const auto oldGrid=make_pitch_grid(source,analysis,previous.instance);
+        const auto oldGrid=make_pitch_grid(source.frames(), source.sample_rate, analysis, previous.instance);
         const auto old=render_regions(previous.instance,oldGrid);
         for(std::size_t i=0;i<regions.size();++i)
             reuse[i]=reusable_region(regions[i],grid,old,oldGrid);
@@ -870,7 +870,7 @@ Regions render_timing_regions(const audio::AudioData& source, const pitch::Analy
     const auto& timing = instance.timing;
     if (!valid_pitch_timing(timing, source.frames()))
         throw std::invalid_argument("Invalid MR Pitch timing map");
-    const auto grid = make_pitch_grid(source, analysis, instance);
+    const auto grid = make_pitch_grid(source.frames(), source.sample_rate, analysis, instance);
     const auto read = [&](Sample first, std::span<float> pcm) {
         if (stop.stop_requested()) throw std::runtime_error("MR Pitch timing cancelled");
         const auto end = first + static_cast<Sample>(pcm.size() / source.channels);
@@ -1243,6 +1243,24 @@ std::string PitchNetProcessor::analysis_recipe() {
         "|GAME:44100Hz/512hop/D3PM-steps1|PitchNet:NoteEdges/BreathSibilance-v1");
     return digest;
 }
+
+PitchNetDriftCurve PitchNetProcessor::drift_curve(const pitch::Analysis& analysis,
+                                                     const PitchInstance& instance) {
+    if (analysis.key != instance.analysis || analysis.key.sample_rate == 0 || analysis.key.source_frames <= 0)
+        throw std::invalid_argument("Invalid MR Pitch drift projection");
+    auto neutral = instance;
+    for (auto& edit : neutral.edits) edit.drift_correction = 0.0;
+    for (auto& edit : neutral.segment_overrides)
+        if (edit.parameter == PitchSegmentParameter::drift) edit.value = 0.0;
+    const auto full = make_pitch_grid(analysis.key.source_frames, analysis.key.sample_rate, analysis, instance);
+    const auto flat = make_pitch_grid(analysis.key.source_frames, analysis.key.sample_rate, analysis, neutral);
+    PitchNetDriftCurve result{full.hop, std::vector<float>(full.ratios.size())};
+    for (std::size_t i = 0; i < full.ratios.size(); ++i)
+        if (full.voiced[i])
+            result.semitones[i] = 12.0f * std::log2(full.ratios[i] / flat.ratios[i]);
+    return result;
+}
+
 
 std::string PitchNetProcessor::render_cache_key(const PitchInstance& instance,
                                                 std::uint32_t channels) {
