@@ -54,10 +54,20 @@ jobs:
           Remove-Item -LiteralPath "$fixture/extracted" -Recurse -Force
           Remove-Item -LiteralPath $archive
           Write-Host 'vocadito track 6, A1/A2: Bittner et al., CC BY 4.0, DOI 10.5281/zenodo.5578807'
+      - name: Prepare CC0 real solo instrument fixture
+        shell: pwsh
+        run: |
+          # Versilian Community Sample Library, CC0 1.0.
+          # https://github.com/sgossner/VCSL/tree/c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e
+          $instrument = Join-Path $pwd 'build/pitch-fixtures/tenor.wav'
+          Invoke-WebRequest 'https://raw.githubusercontent.com/sgossner/VCSL/c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e/Aerophones/Reed%20Aerophones/Tenor%20Saxophone/Non-Vibrato/BrettTenor_NV_Main_A%233_vl2_rr1.wav' -OutFile $instrument
+          $blob = git hash-object --no-filters $instrument
+          if($LASTEXITCODE -or $blob -ne 'bc92516cc9cbd3016ac9e2b7fa8bd679ffaf6c96'){throw 'VCSL tenor fixture pinned blob mismatch'}
+          Write-Host 'VCSL Brett tenor sax non-vibrato A#3 vl2 rr1: CC0 1.0, pinned original WAV'
       - name: Configure isolated Studio runtime contracts
         shell: pwsh
         run: |
-          cmake -S . -B build/pitch-runtime -G "Visual Studio 17 2022" -A x64 -DBUILD_TESTING=ON -DMRS_BUILD_DESKTOP=OFF -DMRS_BUILD_LIVE=OFF -DMRS_BUILD_ASIO=OFF -DMRS_BUILD_ARA=OFF -DMRS_BUILD_JUCE_UI=ON -DMRS_BUILD_VST3=ON -DMRS_ENABLE_PITCHNET=ON -DFETCHCONTENT_FULLY_DISCONNECTED=ON -DMRS_PITCHNET_ALLOW_PINNED_FETCH=ON "-DMRS_PITCHNET_REAL_VOICE_FIXTURE_DIR=$pwd/build/pitch-fixtures" "-DMRS_JUCE_SDK_ROOT=$pwd/build/sdk/juce" "-DMRS_VST3_SDK_ROOT=$pwd/build/sdk/vst3"
+          cmake -S . -B build/pitch-runtime -G "Visual Studio 17 2022" -A x64 -DBUILD_TESTING=ON -DMRS_BUILD_DESKTOP=OFF -DMRS_BUILD_LIVE=OFF -DMRS_BUILD_ASIO=OFF -DMRS_BUILD_ARA=OFF -DMRS_BUILD_JUCE_UI=ON -DMRS_BUILD_VST3=ON -DMRS_ENABLE_PITCHNET=ON -DFETCHCONTENT_FULLY_DISCONNECTED=ON -DMRS_PITCHNET_ALLOW_PINNED_FETCH=ON "-DMRS_PITCHNET_REAL_VOICE_FIXTURE_DIR=$pwd/build/pitch-fixtures" "-DMRS_PITCHNET_REAL_INSTRUMENT_FIXTURE=$pwd/build/pitch-fixtures/tenor.wav" "-DMRS_JUCE_SDK_ROOT=$pwd/build/sdk/juce" "-DMRS_VST3_SDK_ROOT=$pwd/build/sdk/vst3"
           if($LASTEXITCODE){throw 'PitchNet runtime configure failed'}
       - name: Compile and link targeted runtime test only
         shell: pwsh
@@ -78,7 +88,7 @@ jobs:
       - name: Execute SwiftF0 GAME PSOLA and cache contracts
         shell: pwsh
         run: |
-          ctest --test-dir build/pitch-runtime -C Release --verbose --no-tests=error -R '^pitchnet_(runtime|game_real_voice)$' --output-junit "$pwd/build/pitch-runtime/pitch-runtime.xml"
+          ctest --test-dir build/pitch-runtime -C Release --verbose --no-tests=error -R '^pitchnet_(runtime|game_real_voice|real_instrument)$' --output-junit "$pwd/build/pitch-runtime/pitch-runtime.xml"
           if($LASTEXITCODE){throw 'PitchNet runtime test failed'}
       - name: Upload runtime evidence
         if: always()

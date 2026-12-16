@@ -1,6 +1,7 @@
 #pragma once
 #include <mrs/core.hpp>
 #include <cmath>
+#include <algorithm>
 #include <map>
 #include <stop_token>
 #include <mutex>
@@ -8,6 +9,20 @@
 namespace mrs::pitch {
 inline bool affects_audio(const PitchNoteEdit& edit) noexcept {
     return std::abs(edit.pitch_shift())>1.0e-9||edit.drift_correction>0.0||edit.contour!=PitchContour{}||!edit.drawn_curve.empty();
+}
+inline bool segment_override_affects_audio(const PitchSegmentOverride& n) noexcept {
+    using P=PitchSegmentParameter;
+    switch(n.parameter){
+        case P::restore:return false; // only suppresses inherited edits
+        case P::modulation:return n.value!=1.0;
+        case P::draw:return !n.curve.empty();
+        default:return n.value!=0.0;
+    }
+}
+inline bool has_audio_edits(const PitchInstance& instance) noexcept {
+    return !instance.bypass&&(!instance.segment_shifts.empty()||
+        std::any_of(instance.edits.begin(),instance.edits.end(),affects_audio)||
+        std::any_of(instance.segment_overrides.begin(),instance.segment_overrides.end(),segment_override_affects_audio));
 }
 // Immutable runtime analysis; never mutated by a clip edit. Caller provides
 // content and recipe digests (including model, preprocessing and parameters).
@@ -112,6 +127,24 @@ struct NoteSelection {
     std::vector<std::size_t> notes;
     std::map<std::size_t,int> center_targets{}; // Resolved guide pitches for the captured notes.
     std::map<std::size_t,PitchCurve> drawn_curves{}; // Replacement contours for captured notes.
+    bool effective_segment_indices{}; // Explicit opt-in; legacy UI indices refer to analysis notes.
+};
+// Source coordinates only; never mutate the immutable analysis or DSP edits.
+std::vector<PitchSegment> effective_segments(const Analysis&,const PitchInstance&);
+// A cut splits the addressed note; absent cut merges with the next note in
+// this clip. The captured clip and source-verified analysis guard stale gestures.
+class ResegmentNote final : public ICommand {
+public:
+    ResegmentNote(Clip expected,std::shared_ptr<const Analysis> analysis,
+                  std::size_t index,std::optional<Sample> cut)
+        :expected_(std::move(expected)),analysis_(std::move(analysis)),index_(index),cut_(cut){}
+    std::string_view name() const override {return cut_?"MR Pitch split note":"MR Pitch merge notes";}
+    void apply(Project&) const override;
+private:
+    Clip expected_;
+    std::shared_ptr<const Analysis> analysis_;
+    std::size_t index_{};
+    std::optional<Sample> cut_;
 };
 struct NoteAddress {
     Id clip;

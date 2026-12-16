@@ -571,6 +571,71 @@ void real_vocal_persistence_contract(const std::filesystem::path& wav) {
     app.set_pitch_instance(clip.id,instance);
     wait_for(app,[&]{return app.stretch_status().message=="MR Pitch ready";});
     const auto first=export_clip(app,clip.length);
+    {
+        const auto index=static_cast<std::size_t>(note-analysis->notes.begin());
+        const auto splitAt=note->begin+(note->end-note->begin)/2;
+        const auto initial=*app.pitch_session()->find(clip.id);
+        const auto segmentationSession=app.pitch_session();
+        const auto revision=app.services().projects->state().revision;
+        rejects([&]{app.resegment_pitch_note(segmentationSession,{},initial,analysis,index,splitAt);},
+            "Separation Tool allowed editing a reference");
+        app.resegment_pitch_note(segmentationSession,{clip.id},initial,analysis,index,splitAt);
+        require(app.services().projects->state().revision==revision+1,
+            "Separation Tool did not create exactly one history entry");
+        rejects([&]{app.resegment_pitch_note(segmentationSession,{clip.id},initial,analysis,index,splitAt);},
+            "Separation Tool accepted a stale baseline");
+        same_pcm(first,export_clip(app,clip.length),"Real vocal pure split changed exported PCM");
+        auto session=app.pitch_session();
+        mrs::pitch::NoteSelection group{*session->find(clip.id),analysis,{index+1}};
+        group.effective_segment_indices=true;
+        app.edit_pitch_notes(session,{clip.id},{group},2.0);
+        const auto local=export_clip(app,clip.length);
+        require(local!=first,"Real vocal independent segment shift did not reach export");
+        require(app.pitch_session()->find(clip.id)->pitch->edits==instance.edits,
+            "Real vocal independent segment shift replaced inherited edits");
+        group.expected=*session->find(clip.id);
+        group.drawn_curves[index+1]={{splitAt+(note->end-splitAt)/3,2.0},
+            {splitAt+2*(note->end-splitAt)/3,2.0}};
+        mrs::pitch::PitchCorrection localContour;localContour.modulation=.6;localContour.drift=.4;
+        app.edit_pitch_notes(session,{clip.id},{group},std::nullopt,localContour);
+        const auto shaped=export_clip(app,clip.length);
+        require(shaped!=local&&session->find(clip.id)->pitch->edits==instance.edits,
+            "Real vocal local contour did not reach export or lost inherited correction");
+        app.resegment_pitch_note(session,{clip.id},*session->find(clip.id),analysis,index,std::nullopt);
+        same_pcm(shaped,export_clip(app,clip.length),"Real vocal merge changed independently corrected PCM");
+        require(app.undo(),"Real vocal segmentation merge Undo failed");
+        same_pcm(shaped,export_clip(app,clip.length),"Real vocal merge Undo changed PCM");
+        group.expected=*session->find(clip.id);group.drawn_curves.clear();
+        app.edit_pitch_notes(session,{clip.id},{group},std::nullopt);
+        require(export_clip(app,clip.length)!=shaped,"Real vocal segment Restore did not reach export");
+        require(app.undo(),"Real vocal segment Restore Undo failed");
+        same_pcm(shaped,export_clip(app,clip.length),"Real vocal segment Restore Undo changed PCM");
+        std::cout<<"Real vocal local contour and Restore export/Undo PASS\n";
+        const auto segmented=*app.pitch_session()->find(clip.id)->pitch;
+        app.save_project(projectFile);
+        app.open_project(projectFile);
+        require(app.pitch_session()->find(clip.id)->pitch==segmented,
+            "Real vocal Save/Open lost segmentation or local correction");
+        require(app.pitch_session()->cache()->find(analysis->key)&&
+            *app.pitch_session()->cache()->find(analysis->key)==*analysis,
+            "Real vocal segmented Open lost immutable analysis");
+        app.connect(std::make_unique<ManualDevice>(),{0,44100,128,{}, {0,1}});
+        wait_for(app,[&]{return app.stretch_status().message=="MR Pitch ready";});
+        same_pcm(shaped,export_clip(app,clip.length),"Reopened segmented vocal changed PCM");
+        auto freeze=app.prepare_instrument_freeze(clip.track,mrs::FreezeMode::with_inserts);
+        require(freeze->render().completed,"Segmented vocal Freeze render failed");
+        app.finish_instrument_freeze(freeze,true);
+        same_pcm(shaped,export_clip(app,clip.length),"Segmented vocal Freeze changed corrected PCM");
+        app.unfreeze_instrument(clip.track);
+        wait_for(app,[&]{return app.stretch_status().message=="MR Pitch ready";});
+        require(app.pitch_session()->find(clip.id)->pitch==segmented,
+            "Segmented vocal Unfreeze lost local correction");
+        same_pcm(shaped,export_clip(app,clip.length),"Segmented vocal Unfreeze changed PCM");
+        std::cout<<"Real vocal segmentation Save/Open and Freeze/Unfreeze PASS\n";
+        app.set_pitch_instance(clip.id,instance);
+        same_pcm(first,export_clip(app,clip.length),"Restoring real vocal baseline after segmentation changed PCM");
+        std::cout<<"Real vocal split/independent shift/merge/export/Undo PASS\n";
+    }
     app.save_project(projectFile);
     instance.edits.front().semitones=-3.0;
     app.set_pitch_instance(clip.id,instance);
@@ -1259,9 +1324,100 @@ void desktop_contracts(const mrs::audio::AudioData& source, bool persistent = fa
 }
 }
 
+namespace {
+// VCSL, CC0 1.0, Brett tenor saxophone, non-vibrato A#3, vl2 rr1.
+// CI obtains the original immutable Git blob; no user audio is needed.
+void real_instrument_separation_contract(const std::filesystem::path& models,
+                                         const std::filesystem::path& wav){
+    const auto source=std::make_shared<mrs::audio::AudioData>(mrs::audio::load_wav(wav));
+    source->validate();
+    const auto rate=source->sample_rate;
+    const auto keyFor=[](const mrs::audio::AudioData& data){
+        return mrs::PitchAnalysisKey{mrs::audio::fingerprint_stretch_source(data).digest,
+            mrs::desktop::PitchNetProcessor::analysis_recipe(),data.sample_rate,data.frames()};
+    };
+    const auto key=keyFor(*source);
+    mrs::desktop::PitchNetProcessor processor(models);
+    const auto analysis=processor.analyze(source,key);
+    auto immutable=std::make_shared<const mrs::pitch::Analysis>(analysis);
+    auto selected=analysis.notes.end();
+    for(auto at=analysis.notes.begin();at!=analysis.notes.end();++at){
+        const auto length=at->end-at->begin;
+        if(length<static_cast<mrs::Sample>(rate)*3/4)continue;
+        if(median_f0(analysis,at->begin+length/8,at->begin+3*length/8)<=0.f||
+           median_f0(analysis,at->begin+5*length/8,at->begin+7*length/8)<=0.f)continue;
+        if(selected==analysis.notes.end()||length>selected->end-selected->begin)selected=at;
+    }
+    require(selected!=analysis.notes.end(),"Real tenor sax fixture has no suitable sustained voiced note");
+    const auto index=static_cast<std::size_t>(selected-analysis.notes.begin());
+    const auto length=selected->end-selected->begin;
+    const auto cut=selected->begin+length/2;
+    mrs::PitchInstance initial{key,{{selected->begin,selected->end,selected->midi_pitch,1.0}},false};
+    auto& edit=initial.edits.front();
+    edit.drift_correction=.25;edit.contour={.8,.4,-.4};
+    edit.drawn_curve={{selected->begin+length/4,.5},{selected->begin+3*length/4,-.5}};
+    mrs::Project project;project.id=mrs::new_id();project.sample_rate=rate;
+    const mrs::Track track{mrs::new_id(),"Tenor sax",mrs::TrackKind::audio,{}};
+    project.tracks={track};
+    mrs::Clip clip{mrs::new_id(),track.id,"Sax",0,source->frames(),0,"Audio/tenor.wav"};
+    clip.pitch=initial;project.clips={clip};
+    mrs::ProjectStore store(project);
+    const auto baseline=processor.prepare_cache(source,initial,analysis);
+    require(baseline&&baseline->data->frames()==source->frames(),"Tenor baseline render failed");
+    store.execute(mrs::pitch::ResegmentNote{clip,immutable,index,cut});
+    const auto split=*store.state().project;
+    const auto separated=*split.clips.front().pitch;
+    require(processor.render_cache_key(initial,source->channels)==processor.render_cache_key(separated,source->channels),
+        "Tenor split changed render key");
+    mrs::desktop::PitchNetProcessor cold(models);
+    const auto splitPcm=cold.prepare_cache(source,separated,analysis);
+    require(splitPcm&&splitPcm->data->samples==baseline->data->samples,
+        "Tenor pure split changed cold-rendered corrected PCM");
+    mrs::pitch::NoteSelection group{split.clips.front(),immutable,{index+1}};
+    group.effective_segment_indices=true;
+    store.execute(mrs::pitch::EditSelectedNotes{{group},3.0});
+    const auto shifted=mrs::deserialize(mrs::serialize(*store.state().project));
+    require(shifted==*store.state().project&&shifted.clips.front().pitch->edits==initial.edits,
+        "Tenor independent shift lost persistent inherited contour");
+    const auto wet=processor.prepare_cache(source,*shifted.clips.front().pitch,analysis);
+    require(wet&&wet->data->frames()==source->frames()&&wet->data->channels==source->channels&&
+        wet->data->sample_rate==rate&&wet->data->samples!=baseline->data->samples,
+        "Tenor independent shift failed to change PCM or preserve geometry");
+    const auto beforeAnalysis=processor.analyze(baseline->data,keyFor(*baseline->data));
+    const auto afterAnalysis=processor.analyze(wet->data,keyFor(*wet->data));
+    const auto leftBefore=median_f0(beforeAnalysis,selected->begin+length/8,selected->begin+3*length/8);
+    const auto leftAfter=median_f0(afterAnalysis,selected->begin+length/8,selected->begin+3*length/8);
+    const auto rightBefore=median_f0(beforeAnalysis,selected->begin+5*length/8,selected->begin+7*length/8);
+    const auto rightAfter=median_f0(afterAnalysis,selected->begin+5*length/8,selected->begin+7*length/8);
+    require(leftBefore>0.f&&leftAfter>0.f&&rightBefore>0.f&&rightAfter>0.f,
+        "Tenor A/B lacks sufficient confident F0");
+    const auto leftDelta=12.0*std::log2(leftAfter/leftBefore);
+    const auto rightDelta=12.0*std::log2(rightAfter/rightBefore);
+    std::cout<<"Real tenor sax F0 A/B: left="<<leftDelta<<" st, right="<<rightDelta<<" st (target +3)\n";
+    require(std::abs(leftDelta)<.5&&std::abs(rightDelta-3.0)<1.0,
+        "Tenor independent shift changed neighbouring pitch or missed target");
+    store.execute(mrs::pitch::ResegmentNote{shifted.clips.front(),immutable,index,std::nullopt});
+    const auto merged=*store.state().project->clips.front().pitch;
+    require(processor.render_cache_key(merged,source->channels)==
+        processor.render_cache_key(*shifted.clips.front().pitch,source->channels),
+        "Tenor corrected merge changed render key");
+    mrs::desktop::PitchNetProcessor coldMerge(models);
+    const auto mergedPcm=coldMerge.prepare_cache(source,merged,analysis);
+    require(mergedPcm&&mergedPcm->data->samples==wet->data->samples,
+        "Tenor corrected merge changed cold-rendered PCM");
+    require(store.undo()&&*store.state().project==shifted&&store.redo()&&
+        *store.state().project->clips.front().pitch==merged,"Tenor merge Undo/Redo failed");
+    std::cout<<"PitchNet real solo instrument Split/shift/merge/Save state/Undo/Redo A/B PASS\n";
+}
+}
+
 int main(int argc, char** argv) {
     juce::ScopedJuceInitialiser_GUI juce_initialiser;
     try {
+        if(argc==3){
+            real_instrument_separation_contract(std::filesystem::path(argv[1]),std::filesystem::path(argv[2]));
+            return 0;
+        }
         if (argc==5) {
             game_real_voice(std::filesystem::path(argv[1]),std::filesystem::path(argv[2]),
                 std::filesystem::path(argv[3]),std::filesystem::path(argv[4]));
@@ -1427,6 +1583,125 @@ int main(int argc, char** argv) {
             require(cycles(painted->data->samples,rate/4,rate/2)>cycles(steady->data->samples,rate/4,rate/2)+4&&
                 cycles(painted->data->samples,rate*3/2,rate*7/4)<cycles(steady->data->samples,rate*3/2,rate*7/4)-4,
                 "Drawn contour failed to raise and lower separate regions of a note");
+            // A pure source-coordinate segmentation must not alter any render
+            // parameters, even with multiple boundary-dependent corrections.
+            auto combined=drawn;
+            combined.edits.front().drift_correction=.4;
+            combined.edits.front().contour={.7,1.0,-1.0};
+            combined.edits.front().center_offset=.3;
+            const auto baseline=processor.prepare_cache(drifting,combined,known);
+            require(static_cast<bool>(baseline),"Separation baseline preparation failed");
+            mrs::Project segmentationProject;segmentationProject.id=mrs::new_id();
+            segmentationProject.sample_rate=rate;
+            mrs::Track track{mrs::new_id(),"Separation",mrs::TrackKind::audio,{}};
+            segmentationProject.tracks={track};
+            mrs::Clip clip{mrs::new_id(),track.id,"Voice",0,rate*2,0,"Audio/voice.wav"};
+            clip.pitch=combined;segmentationProject.clips={clip};
+            mrs::ProjectStore segmentation(segmentationProject);
+            auto immutable=std::make_shared<const mrs::pitch::Analysis>(known);
+            segmentation.execute(mrs::pitch::ResegmentNote{clip,immutable,0,rate});
+            const auto persisted=mrs::deserialize(mrs::serialize(*segmentation.state().project));
+            const auto& separated=*persisted.clips.front().pitch;
+            require(processor.render_cache_key(combined,1)==processor.render_cache_key(separated,1),
+                "Pure segmentation changed the render key");
+            mrs::desktop::PitchNetProcessor coldProcessor(models);
+            const auto cold=coldProcessor.prepare_cache(drifting,separated,known);
+            require(cold&&cold->data->samples==baseline->data->samples,
+                "Pure split changed cold-rendered corrected PCM");
+            segmentation.execute(mrs::pitch::ResegmentNote{segmentation.state().project->clips.front(),immutable,0,std::nullopt});
+            require(*segmentation.state().project==segmentationProject,
+                "Merge after split did not restore original segmentation");
+            std::cout<<"PitchNet synthetic segmentation PCM neutrality contract PASS\n";
+            // New split parts must change only their local pitch target;
+            // inherited nonlinear correction and curve interpolation stay intact.
+            segmentation.execute(mrs::pitch::ResegmentNote{clip,immutable,0,rate});
+            mrs::pitch::NoteSelection selected{segmentation.state().project->clips.front(),immutable,{1}};
+            selected.effective_segment_indices=true;
+            segmentation.execute(mrs::pitch::EditSelectedNotes{{selected},4.0});
+            const auto shiftedProject=mrs::deserialize(mrs::serialize(*segmentation.state().project));
+            const auto shifted=*shiftedProject.clips.front().pitch;
+            require(shifted.edits==combined.edits&&
+                shifted.segment_shifts==std::vector<mrs::PitchShiftSpan>{{rate,rate*2,4.0}},
+                "Independent shift replaced inherited edits or changed the wrong source interval");
+            require(processor.render_cache_key(shifted,1)!=processor.render_cache_key(combined,1),
+                "Independent segment shift was omitted from the render key");
+            const auto shiftedPcm=processor.prepare_cache(drifting,shifted,known);
+            require(shiftedPcm&&shiftedPcm->data->frames()==drifting->frames(),
+                "Independent shift changed source geometry");
+            require(std::abs(cycles(shiftedPcm->data->samples,rate/4,rate/2)-
+                cycles(baseline->data->samples,rate/4,rate/2))<=2&&
+                cycles(shiftedPcm->data->samples,rate*3/2,rate*7/4)>
+                cycles(baseline->data->samples,rate*3/2,rate*7/4)+5,
+                "Independent segment shift changed the other pitch target or did not raise the selected target");
+            segmentation.execute(mrs::pitch::ResegmentNote{segmentation.state().project->clips.front(),immutable,0,std::nullopt});
+            const auto joined=*segmentation.state().project->clips.front().pitch;
+            require(joined.segments.empty()&&processor.render_cache_key(joined,1)==processor.render_cache_key(shifted,1),
+                "Merge after independent correction changed render identity");
+            mrs::desktop::PitchNetProcessor coldShiftProcessor(models);
+            const auto joinedPcm=coldShiftProcessor.prepare_cache(drifting,joined,known);
+            require(joinedPcm&&joinedPcm->data->samples==shiftedPcm->data->samples,
+                "Merge after independent correction changed cold-rendered PCM");
+            require(segmentation.undo()&&*segmentation.state().project==shiftedProject,
+                "Undo merge did not restore independently corrected segments");
+            auto offsetOnly=shifted;offsetOnly.edits.clear();
+            const auto offsetPcm=coldShiftProcessor.prepare_cache(drifting,offsetOnly,known);
+            require(offsetPcm&&cycles(offsetPcm->data->samples,rate*3/2,rate*7/4)>
+                cycles(drifting->samples,rate*3/2,rate*7/4)+5,
+                "Offset-only instance bypassed the render path");
+            std::cout<<"PitchNet independent segment shift and corrected merge A/B PASS\n";
+            // Each control independently replaces its own contribution on the
+            // selected segment, while the other half retains its pitch target.
+            const auto localControl=[&](mrs::pitch::PitchCorrection correction,
+                mrs::PitchCurve curve={},bool drawing=false){
+                mrs::ProjectStore edits(persisted);
+                mrs::pitch::NoteSelection g{edits.state().project->clips.front(),immutable,{1}};
+                g.effective_segment_indices=true;
+                if(drawing)g.drawn_curves[1]=std::move(curve);
+                edits.execute(mrs::pitch::EditSelectedNotes{{g},std::nullopt,correction});
+                const auto state=mrs::deserialize(mrs::serialize(*edits.state().project));
+                const auto& p=*state.clips.front().pitch;
+                require(p.edits==combined.edits&&!p.segment_overrides.empty(),"Local correction lost inherited edit state");
+                const auto pcm=processor.prepare_cache(drifting,p,known);
+                require(pcm&&pcm->data->samples!=baseline->data->samples&&
+                    std::abs(cycles(pcm->data->samples,rate/4,rate/2)-
+                        cycles(baseline->data->samples,rate/4,rate/2))<=2,
+                    "Local correction did not change selected pitch or changed the other half");
+                return std::pair{p,pcm};
+            };
+            mrs::pitch::PitchCorrection localCenter;localCenter.center=1.0;
+            (void)localControl(localCenter);
+            mrs::pitch::PitchCorrection localDrift;localDrift.drift=1.0;
+            (void)localControl(localDrift);
+            mrs::pitch::PitchCorrection localVibrato;localVibrato.modulation=0.0;
+            (void)localControl(localVibrato);
+            mrs::pitch::PitchCorrection localSlopes;localSlopes.left_slope=2.0;localSlopes.right_slope=3.0;
+            (void)localControl(localSlopes);
+            const auto [localDraw,localDrawPcm]=localControl({},{{rate*5/4,3.0},{rate*7/4,3.0}},true);
+            require(cycles(localDrawPcm->data->samples,rate*3/2,rate*7/4)>
+                cycles(baseline->data->samples,rate*3/2,rate*7/4)+5,
+                "Local Draw Pitch did not replace inherited curve on the selected half");
+            auto withDrawing=persisted;withDrawing.clips.front().pitch=localDraw;
+            mrs::ProjectStore recut(withDrawing);
+            recut.execute(mrs::pitch::ResegmentNote{withDrawing.clips.front(),immutable,1,rate*3/2});
+            const auto cutDraw=*recut.state().project->clips.front().pitch;
+            require(processor.render_cache_key(cutDraw,1)==processor.render_cache_key(localDraw,1),
+                "Resplitting local drawing changed render key");
+            const auto recutPcm=coldShiftProcessor.prepare_cache(drifting,cutDraw,known);
+            require(recutPcm&&recutPcm->data->samples==localDrawPcm->data->samples,
+                "Resplitting local drawing changed cold PCM");
+            mrs::ProjectStore restored(shiftedProject);
+            mrs::pitch::NoteSelection restore{restored.state().project->clips.front(),immutable,{1}};
+            restore.effective_segment_indices=true;
+            restored.execute(mrs::pitch::EditSelectedNotes{{restore},std::nullopt});
+            const auto dryRight=*restored.state().project->clips.front().pitch;
+            const auto dryRightPcm=processor.prepare_cache(drifting,dryRight,known);
+            require(dryRight.segment_shifts.empty()&&dryRight.edits==combined.edits&&
+                dryRightPcm&&std::abs(cycles(dryRightPcm->data->samples,rate*3/2,rate*7/4)-
+                    cycles(drifting->samples,rate*3/2,rate*7/4))<=2&&
+                std::abs(cycles(dryRightPcm->data->samples,rate/4,rate/2)-
+                    cycles(baseline->data->samples,rate/4,rate/2))<=2,
+                "Restore Original did not restore the selected pitch or affected the other half");
+            std::cout<<"PitchNet local Center Drift Vibrato Slopes Draw and Restore A/B PASS\n";
             auto interrupted=known;
             for(auto& frame:interrupted.frames)
                 if(frame.source_sample>=rate-rate/20&&frame.source_sample<rate+rate/20){frame.hz=0.0f;frame.confidence=0.0f;}

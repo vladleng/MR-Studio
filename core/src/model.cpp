@@ -312,7 +312,7 @@ void Project::validate() const {
             if (color[bus->id.value] == 0) { color[bus->id.value] = 1; stack.emplace_back(bus,0); }
         }
     }
-    std::size_t midi_notes{},midi_events{},pitch_notes{},pitch_curve_points{};
+    std::size_t midi_notes{},midi_events{},pitch_notes{},pitch_curve_points{},pitch_segments{},pitch_shift_spans{},pitch_overrides{};
     const auto validate_clip=[&](const Clip& clip) {
         add_id(clip.id);
         require(!clip.color||*clip.color<=0xFFFFFF,"invalid clip color");
@@ -350,6 +350,41 @@ void Project::validate() const {
             require(std::none_of(ara_bindings.begin(),ara_bindings.end(),[&](const auto& b){return b.source==clip.source;}),"Detach ARA before enabling MR Pitch");
             require(instance.edits.size()<=max_pitch_notes_per_clip&&instance.edits.size()<=max_project_pitch_notes-pitch_notes,"Too many MR Pitch edits");
             pitch_notes+=instance.edits.size();
+            require(instance.segments.size()<=max_pitch_notes_per_clip&&
+                instance.segments.size()<=max_project_pitch_notes-pitch_segments,"Too many MR Pitch segments");
+            pitch_segments+=instance.segments.size();
+            Sample segment_end{};
+            for(const auto& segment:instance.segments){
+                require(segment.begin>=segment_end&&segment.end>segment.begin&&segment.end<=key.source_frames&&
+                    std::isfinite(segment.midi_pitch)&&segment.midi_pitch>=0&&segment.midi_pitch<=127,
+                    "Invalid MR Pitch segment");
+                segment_end=segment.end;
+            }
+            require(instance.segment_shifts.size()<=max_pitch_notes_per_clip&&
+                instance.segment_shifts.size()<=max_project_pitch_notes-pitch_shift_spans,
+                "Too many MR Pitch segment shifts");
+            pitch_shift_spans+=instance.segment_shifts.size();
+            Sample shift_end{};
+            for(const auto& span:instance.segment_shifts){
+                require(span.begin>=shift_end&&span.end>span.begin&&span.end<=key.source_frames&&
+                    std::isfinite(span.semitones)&&std::abs(span.semitones)>1.0e-9&&std::abs(span.semitones)<=48,
+                    "Invalid MR Pitch segment shift");
+                shift_end=span.end;
+            }
+            require(instance.segment_overrides.size()<=max_pitch_notes_per_clip&&
+                instance.segment_overrides.size()<=max_project_pitch_notes-pitch_overrides,
+                "Too many MR Pitch segment corrections");
+            pitch_overrides+=instance.segment_overrides.size();
+            Sample support_end{};
+            auto previous_parameter=PitchSegmentParameter::restore;
+            for(const auto& item:instance.segment_overrides){
+                require(valid_segment_override(item,key.source_frames)&&item.parameter>=previous_parameter&&
+                    (item.parameter!=previous_parameter||item.begin>=support_end),"Invalid MR Pitch segment correction");
+                previous_parameter=item.parameter;support_end=item.end;
+                require(item.curve.size()<=max_project_pitch_curve_points-pitch_curve_points,
+                    "Too many MR Pitch curve points in project");
+                pitch_curve_points+=item.curve.size();
+            }
             Sample previous_end{};
             for(const auto& note:instance.edits){
                 require(note.begin>=previous_end&&note.end>note.begin&&note.end<=key.source_frames&&
@@ -371,6 +406,7 @@ void Project::validate() const {
                     "Too many MR Pitch curve points in project");
                 pitch_curve_points+=note.drawn_curve.size();
             }
+            require(valid_segment_pitch_ranges(instance,{}),"Invalid combined MR Pitch segment shift");
         }
     };
     for(const auto& clip:clips){

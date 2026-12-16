@@ -22,7 +22,7 @@ inline constexpr Tick ppq = 960;
 inline constexpr std::size_t max_project_midi_notes = 32768;
 inline constexpr Tick max_tick = 1'000'000'000'000;
 inline constexpr Sample max_sample = 4'503'599'627'370'496;
-inline constexpr std::uint32_t schema_version = 51;
+inline constexpr std::uint32_t schema_version = 54;
 struct Id {
     std::string value;
     bool operator==(const Id&) const = default;
@@ -345,12 +345,46 @@ bool valid_pitch_curve(const PitchCurve&,Sample begin,Sample end) noexcept;
 double drawn_pitch_offset(const PitchCurve&,Sample begin,Sample end,Sample sample) noexcept;
 inline constexpr std::size_t max_pitch_notes_per_clip = 32768;
 inline constexpr std::size_t max_project_pitch_notes = 100000;
+// User-facing source segmentation is independent of the original analysis
+// and of the intervals used to calculate the existing correction contour.
+struct PitchSegment {
+    Sample begin{},end{};
+    double midi_pitch{};
+    bool operator==(const PitchSegment&) const = default;
+};
+// Additional pitch offsets after a segmentation edit. Their support is
+// independent of blob boundaries; the inherited analysis/edits are untouched.
+// Sorted, nonoverlapping, nonzero spans in untrimmed source samples.
+struct PitchShiftSpan {
+    Sample begin{},end{};
+    double semitones{};
+    bool operator==(const PitchShiftSpan&) const = default;
+};
+enum class PitchSegmentParameter : unsigned {
+    restore,center,drift,modulation,left_slope,right_slope,draw
+};
+struct PitchSegmentOverride {
+    Sample begin{},end{}; // applied support [begin,end)
+    Sample domain_begin{},domain_end{}; // stable interpolation/filter domain
+    PitchSegmentParameter parameter{};
+    double value{}; // absolute parameter contribution/settings
+    double reference{}; // Center strength, or original MIDI anchor for Drift/Modulation
+    PitchCurve curve{};
+    bool operator==(const PitchSegmentOverride&) const = default;
+};
+bool valid_segment_override(const PitchSegmentOverride&,Sample source_frames) noexcept;
 struct PitchInstance {
     PitchAnalysisKey analysis;
     std::vector<PitchNoteEdit> edits;
     bool bypass{};
+    std::vector<PitchSegment> segments{}; // Empty: use the immutable analysis notes.
+    std::vector<PitchShiftSpan> segment_shifts{};
+    std::vector<PitchSegmentOverride> segment_overrides{};
     bool operator==(const PitchInstance&) const = default;
 };
+// Original analysis notes are supplied by the editor; persistence can still
+// validate every combined range anchored by an inherited edit without them.
+bool valid_segment_pitch_ranges(const PitchInstance&,const std::vector<PitchSegment>& original_notes);
 struct Clip {
     Id id;
     Id track;
