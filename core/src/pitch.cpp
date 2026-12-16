@@ -325,25 +325,26 @@ TimingMove plan_timing_move(const std::vector<PitchSegment>& notes,
     }
     return move;
 }
-void MoveNoteTiming::apply(Project& project) const {
-    if (!expected_.pitch || expected_.pitch->bypass || expected_.midi || expected_.stretch || !analysis_)
+NoteTimingPreview preview_note_timing(const Clip& clip,const Analysis& analysis,
+                                      const std::vector<TimingBoundary>& selection,Sample requested_delta) {
+    if (!clip.pitch || clip.pitch->bypass || clip.midi || clip.stretch)
         throw std::invalid_argument("Invalid MR Pitch timing target");
-    auto next = *expected_.pitch;
-    const auto original_notes = effective_segments(*analysis_, next);
+    const auto& instance = *clip.pitch;
+    const auto original_notes = effective_segments(analysis, instance);
     auto source_notes = original_notes;
     std::vector<TimingBoundary> edges;
-    edges.reserve(selection_.size());
-    if (std::any_of(selection_.begin(), selection_.end(), [](auto edge) { return edge.edge == TimingEdge::attack; })) {
+    edges.reserve(selection.size());
+    if (std::any_of(selection.begin(), selection.end(), [](auto edge) { return edge.edge == TimingEdge::attack; })) {
         // A vowel attack becomes a timing anchor only; the editable note
         // segmentation and the pitch edits retain their original bounds.
         source_notes.clear();
         std::size_t attacks{};
         for (std::size_t i = 0; i < original_notes.size(); ++i) {
             const auto& note = original_notes[i];
-            const auto edge = std::find_if(selection_.begin(), selection_.end(),
+            const auto edge = std::find_if(selection.begin(), selection.end(),
                 [i](auto item) { return item.note == i && item.edge == TimingEdge::attack; });
-            if (edge != selection_.end()) {
-                const auto attack = timing_vowel_attack(*analysis_, note);
+            if (edge != selection.end()) {
+                const auto attack = timing_vowel_attack(analysis, note);
                 if (!attack) throw std::invalid_argument("No voiced vowel attack found in the selected note");
                 edges.push_back({source_notes.size(), TimingEdge::begin});
                 if (*attack > note.begin) {
@@ -354,17 +355,17 @@ void MoveNoteTiming::apply(Project& project) const {
                 source_notes.push_back({*attack, note.end, note.midi_pitch});
             } else source_notes.push_back(note);
         }
-        if (attacks != selection_.size())
+        if (attacks != selection.size())
             throw std::invalid_argument("Invalid MR Pitch vowel attack selection");
-    } else edges = selection_;
+    } else edges = selection;
     auto visible_notes = source_notes;
     for (auto& note : visible_notes) {
-        note.begin = timing_output_sample(next.timing, note.begin);
-        note.end = timing_output_sample(next.timing, note.end);
+        note.begin = timing_output_sample(instance.timing, note.begin);
+        note.end = timing_output_sample(instance.timing, note.end);
     }
-    const auto source_end = next.analysis.source_frames;
-    const auto clip_begin = expected_.source_offset;
-    const auto clip_end = clip_begin + expected_.length;
+    const auto source_end = instance.analysis.source_frames;
+    const auto clip_begin = clip.source_offset;
+    const auto clip_end = clip_begin + clip.length;
     for (const auto& boundary : edges) {
         if (boundary.note >= source_notes.size())
             throw std::invalid_argument("Invalid MR Pitch timing note");
@@ -376,17 +377,15 @@ void MoveNoteTiming::apply(Project& project) const {
     // Implicit source endpoints are fixed. A one-sample margin also keeps a
     // moved interior anchor from coinciding with either endpoint.
     const auto move = plan_timing_move(visible_notes, edges, std::max(Sample{1}, clip_begin),
-                                       std::min(source_end - 1, clip_end), delta_);
-    if (move.delta == 0) {
-        SetInstance{expected_, expected_.pitch}.apply(project);
-        return;
-    }
+                                       std::min(source_end - 1, clip_end), requested_delta);
+    if (move.delta == 0)
+        return {0,instance.timing};
 
     // A gesture is a warp of the current output, composed with the existing
     // source map. The original note and pitch correction coordinates stay valid.
     std::map<Sample, Sample> gesture{{0, 0}, {source_end, source_end}};
     std::set<Sample> sources{0, source_end};
-    for (const auto& anchor : next.timing)
+    for (const auto& anchor : instance.timing)
         sources.insert(anchor.source);
     for (std::size_t i = 0; i < source_notes.size(); ++i) {
         const auto& source = source_notes[i];
@@ -404,12 +403,19 @@ void MoveNoteTiming::apply(Project& project) const {
     std::vector<PitchTimingAnchor> composed;
     composed.reserve(sources.size());
     for (const auto source : sources)
-        composed.push_back({source, timing_output_sample(output_warp, timing_output_sample(next.timing, source))});
+        composed.push_back({source, timing_output_sample(output_warp, timing_output_sample(instance.timing, source))});
     if (std::none_of(composed.begin(), composed.end(), [](const auto& anchor) { return anchor.source != anchor.output; }))
         composed.clear();
     if (!valid_pitch_timing(composed, source_end))
         throw std::invalid_argument("MR Pitch timing would collapse an existing anchor");
-    next.timing = std::move(composed);
+    return {move.delta,std::move(composed)};
+}
+void MoveNoteTiming::apply(Project& project) const {
+    if (!analysis_)
+        throw std::invalid_argument("Invalid MR Pitch timing analysis");
+    auto plan=preview_note_timing(expected_,*analysis_,selection_,delta_);
+    auto next=*expected_.pitch;
+    next.timing=std::move(plan.anchors);
     SetInstance{expected_, std::move(next)}.apply(project);
 }
 void ResegmentNote::apply(Project& project) const{

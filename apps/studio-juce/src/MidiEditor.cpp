@@ -1635,6 +1635,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
     }
     class Canvas final : public juce::Component {
         friend class PitchClipPanel;
+        friend void pitchEditorSmoke();
         PitchClipPanel& panel;
         PlayheadLine playhead;
         juce::Rectangle<float> playheadBounds() const {
@@ -1663,9 +1664,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
             return mrs::Timeline(project->time,project->sample_rate).to_ticks(panel.rangeEnd());
         }
         float xForSource(const mrs::Clip& c,double sourceSample) const {
-            if(c.pitch&&!c.pitch->bypass&&!c.pitch->timing.empty())
-                sourceSample=static_cast<double>(mrs::pitch::timing_output_sample(c.pitch->timing,static_cast<mrs::Sample>(std::llround(sourceSample))));
-            return xForOutput(c,sourceSample);
+            return xForOutput(c,static_cast<double>(panel.visualOutput(c,static_cast<mrs::Sample>(std::llround(sourceSample)))));
         }
         float xForOutput(const mrs::Clip& c,double sourceSample) const {
             const auto project=panel.owner.project();
@@ -1677,10 +1676,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
             return static_cast<float>(railWidth)+static_cast<float>(tick-first)/static_cast<float>(mrs::ppq)*panel.beatWidth;
         }
         double sourceForX(const mrs::Clip& c,float x) const {
-            const auto output=outputForX(c,x);
-            if(c.pitch&&!c.pitch->bypass&&!c.pitch->timing.empty())
-                return static_cast<double>(mrs::pitch::timing_source_sample(c.pitch->timing,output));
-            return static_cast<double>(output);
+            return static_cast<double>(panel.visualSource(c,outputForX(c,x)));
         }
         mrs::Sample outputForX(const mrs::Clip& c,float x) const {
             const auto project=panel.owner.project();
@@ -1688,7 +1684,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
             const auto first=startTick();
             const auto tick=first+static_cast<mrs::Tick>(std::llround(
                 static_cast<double>(x-railWidth)/panel.beatWidth*static_cast<double>(mrs::ppq)));
-            const auto sample=map.to_samples(tick);
+            const auto sample=map.to_samples(std::clamp(tick,mrs::Tick{0},mrs::max_tick));
             return c.source_offset+sample-c.start;
         }
         float yForPitch(double pitch) const {
@@ -1837,14 +1833,14 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
                     g.drawVerticalLine(static_cast<int>(x0),rulerHeight,static_cast<float>(getHeight()));
                     g.drawVerticalLine(static_cast<int>(x1),rulerHeight,static_cast<float>(getHeight()));
                 }
-                const auto sourceFirst=panel.noteSource(c,c.source_offset+std::max<mrs::Sample>(0,
+                const auto sourceFirst=panel.visualSource(c,c.source_offset+std::max<mrs::Sample>(0,
                     map.to_samples(first+static_cast<mrs::Tick>(std::floor(
                         std::max(0,visible.getX()-railWidth)/panel.beatWidth*mrs::ppq)))-c.start));
                 const auto count=panel.noteCount(c,*item.analysis);
                 for(auto index=panel.firstEditorNote(c,*item.analysis,sourceFirst);index<count;++index){
                     const auto note=panel.editorNote(c,*item.analysis,index);
-                    const auto begin=std::max(panel.noteOutput(c,note.begin),c.source_offset);
-                    const auto end=std::min(panel.noteOutput(c,note.end),c.source_offset+c.length);
+                    const auto begin=std::max(panel.visualOutput(c,note.begin),c.source_offset);
+                    const auto end=std::min(panel.visualOutput(c,note.end),c.source_offset+c.length);
                     if(begin>=c.source_offset+c.length)break;
                     if(end<=begin)continue;
                     const auto a=std::max(first,map.to_ticks(c.start+begin-c.source_offset));
@@ -1880,8 +1876,8 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         }
         void drawNoteEnvelope(juce::Graphics& g,const mrs::Clip& c,const mrs::pitch::AnalysisNote& note,std::size_t index,
                               const mrs::audio::Waveform& wave,const juce::Rectangle<int>& visible) {
-            const auto first=std::max(note.begin,panel.noteSource(c,c.source_offset));
-            const auto last=std::min(note.end,panel.noteSource(c,c.source_offset+c.length));
+            const auto first=std::max(note.begin,panel.visualSource(c,c.source_offset));
+            const auto last=std::min(note.end,panel.visualSource(c,c.source_offset+c.length));
             if(last<=first)return;
             const auto pitch=note.midi_pitch+panel.displayedShift(c,note,index)+
                 (panel.dragging&&panel.isSelected(c.id,index)?panel.dragDelta:0.0);
@@ -1927,9 +1923,8 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
             const auto project=panel.owner.project();
             const mrs::Timeline map(project->time,project->sample_rate);
             const auto clipFirstTick=startTick();
-            const auto xForSample=[&](double sourceSample){
-                const auto sample=static_cast<mrs::Sample>(std::llround(
-                    static_cast<double>(c.start)+sourceSample-static_cast<double>(c.source_offset)));
+            const auto xForSample=[&](mrs::Sample output){
+                const auto sample=c.start+output-c.source_offset;
                 const auto tick=map.to_ticks(sample);
                 return static_cast<float>(railWidth)+static_cast<float>(tick-clipFirstTick)/
                     static_cast<float>(mrs::ppq)*panel.beatWidth;
@@ -1946,8 +1941,9 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
             juce::Path curve;bool open=false;
             for(auto at=first;at!=last;++at){
                 const auto& frame=*at;
-                const auto sample=static_cast<double>(frame.source_sample);
-                if(sample<c.source_offset||sample>=c.source_offset+c.length||
+                const auto sample=frame.source_sample;
+                const auto output=panel.visualOutput(c,sample);
+                if(output<c.source_offset||output>=c.source_offset+c.length||
                    frame.hz<=0.f||frame.confidence<=0.f||!std::isfinite(frame.confidence)){
                     open=false;continue;
                 }
@@ -1977,7 +1973,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
                 }else cachedNote=count;
                 const double midi=original+shift+contourShift;
                 if(!std::isfinite(midi)||midi<panel.pitchMin||midi>panel.pitchMax){open=false;continue;}
-                const auto point=juce::Point<float>{xForSample(sample),yForPitch(midi)};
+                const auto point=juce::Point<float>{xForSample(output),yForPitch(midi)};
                 if(!open){curve.startNewSubPath(point);open=true;}else curve.lineTo(point);
             }
             g.setColour(juce::Colour(0xffffd17c));
@@ -1985,8 +1981,8 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         }
         void drawFullClip(juce::Graphics& g,const mrs::Clip& c,const mrs::pitch::Analysis& analysis,
                           const juce::Rectangle<int>& visible){
-            const auto visibleFirst=std::max(static_cast<double>(panel.noteSource(c,c.source_offset)),sourceForX(c,static_cast<float>(visible.getX())));
-            const auto visibleLast=std::min(static_cast<double>(panel.noteSource(c,c.source_offset+c.length)),sourceForX(c,static_cast<float>(visible.getRight())));
+            const auto visibleFirst=std::max(static_cast<double>(panel.visualSource(c,c.source_offset)),sourceForX(c,static_cast<float>(visible.getX())));
+            const auto visibleLast=std::min(static_cast<double>(panel.visualSource(c,c.source_offset+c.length)),sourceForX(c,static_cast<float>(visible.getRight())));
             if(visibleLast<=visibleFirst)return;
             if(const auto* wave=panel.owner.app.waveform(c.source)){
                 const auto firstSample=static_cast<mrs::Sample>(std::max(0.0,std::floor(visibleFirst)));
@@ -2227,6 +2223,8 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         std::shared_ptr<const mrs::pitch::Analysis> analysis;
         std::vector<mrs::pitch::TimingBoundary> edges;
         mrs::Sample anchor{},pointer{},delta{};
+        std::optional<mrs::Sample> requested{};
+        std::vector<mrs::PitchTimingAnchor> preview{};
     };
     std::optional<TimingDrag> timingDrag;
     kit::MRKnob fineHandle{{"pitch-handle-fine","Fine Pitch (ct)",kit::Unit::none,-4800,4800,0,1,kit::Mapping::linear,0},kit::KnobSize::mini},
@@ -2425,6 +2423,16 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
     }
     static mrs::Sample noteSource(const mrs::Clip& c,mrs::Sample output) {
         return c.pitch&&!c.pitch->bypass?mrs::pitch::timing_source_sample(c.pitch->timing,output):output;
+    }
+    mrs::Sample visualOutput(const mrs::Clip& c,mrs::Sample source) const {
+        if(timingDrag&&timingDrag->clip.id==c.id&&timingDrag->requested)
+            return mrs::pitch::timing_output_sample(timingDrag->preview,source);
+        return noteOutput(c,source);
+    }
+    mrs::Sample visualSource(const mrs::Clip& c,mrs::Sample output) const {
+        if(timingDrag&&timingDrag->clip.id==c.id&&timingDrag->requested)
+            return mrs::pitch::timing_source_sample(timingDrag->preview,output);
+        return noteSource(c,output);
     }
     bool pinned(const mrs::Id& track) const {
         return std::find(pinnedTracks.begin(),pinnedTracks.end(),track)!=pinnedTracks.end();
@@ -3582,8 +3590,18 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         if (owner.snap&&!bypassSnap)
             target=owner.arrangement->snapSample(drag.clip.start+target-drag.clip.source_offset)
                 -drag.clip.start+drag.clip.source_offset;
-        drag.delta=target-drag.anchor;
-        canvas.repaint();
+        const auto requested=target-drag.anchor;
+        if(drag.requested==requested)return;
+        try {
+            auto plan=mrs::pitch::preview_note_timing(drag.clip,*drag.analysis,drag.edges,requested);
+            drag.preview=std::move(plan.anchors);
+            drag.delta=plan.delta;
+            drag.requested=requested;
+        } catch(const std::invalid_argument&) {
+            // Keep the last legal preview when an existing anchor would collapse.
+            return;
+        }
+        canvas.repaint();overview.repaint();
     }
     void endTiming() {
         if (!timingDrag) return;
@@ -3814,8 +3832,8 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         const auto vocal=[&](const mrs::Clip& c,const mrs::pitch::Analysis& a,juce::Colour tint){
             for(std::size_t i=0;i<noteCount(c,a);++i){
                 const auto note=editorNote(c,a,i);
-                const auto begin=std::max(noteOutput(c,note.begin),c.source_offset);
-                const auto end=std::min(noteOutput(c,note.end),c.source_offset+c.length);
+                const auto begin=std::max(visualOutput(c,note.begin),c.source_offset);
+                const auto end=std::min(visualOutput(c,note.end),c.source_offset+c.length);
                 if(end<=begin)continue;
                 const auto left=std::max(first,time.to_ticks(c.start+begin-c.source_offset));
                 const auto right=std::min(last,time.to_ticks(c.start+end-c.source_offset));
@@ -4271,7 +4289,7 @@ public:
     }
     bool keyPressed(const juce::KeyPress& key) override {
         if(key==juce::KeyPress::escapeKey&&timingTool.getToggleState()){
-            if(timingDrag){timingDrag.reset();canvas.repaint();}
+            if(timingDrag){timingDrag.reset();canvas.repaint();overview.repaint();}
             else setTimingMode(false);
             return true;
         }
@@ -4557,6 +4575,8 @@ void pitchEditorSmoke(){
     auto fixture=std::make_shared<mrs::pitch::Analysis>();
     fixture->notes.push_back({clip->source_offset+window/4,clip->source_offset+window/2,60.0});
     fixture->key.sample_rate=project->sample_rate;
+    fixture->key.source_frames=editor.clip.source_offset+window;
+    editor.clip.pitch->analysis=fixture->key;
     for(auto time=fixture->notes.front().begin;time<fixture->notes.front().end;time+=128)
         fixture->frames.push_back({time,261.62555f,1.0f});
     editor.analysis=fixture;
@@ -4616,6 +4636,22 @@ void pitchEditorSmoke(){
     }
     {
         editor.setTimingMode(true);
+        const auto frame=fixture->notes.front().begin+window/8;
+        const auto before=editor.canvas.xForSource(editor.clip,static_cast<double>(frame));
+        const auto curveRight=[&](const mrs::Clip& rendered){
+            const auto width=editor.canvas.getWidth();
+            const auto height=editor.canvas.getHeight();
+            juce::Image image(juce::Image::ARGB,width,height,true,juce::SoftwareImageType{});
+            {
+                juce::Graphics graphics(image);
+                editor.canvas.drawPitchCurve(graphics,rendered,*fixture,graphics.getClipBounds());
+            }
+            for(int x=width-1;x>=0;--x)
+                for(int row=0;row<height;++row)
+                    if(image.getPixelAt(x,row).getAlpha()>0)return x;
+            return -1;
+        };
+        const auto beforeCurve=curveRight(editor.clip);
         const auto edge=juce::Point<float>{bounds[0].second.getRight()-1.f,bounds[0].second.getCentreY()};
         editor.beginTiming(edge,juce::ModifierKeys{});
         check(editor.timingDrag&&editor.timingDrag->edges.size()==1&&
@@ -4623,8 +4659,22 @@ void pitchEditorSmoke(){
               "Timing Tool captures the visible note edge");
         editor.updateTiming(edge.x+24.f,true);
         check(editor.timingDrag&&editor.timingDrag->delta>0,"Shift bypasses timing grid snap");
+        const auto during=editor.canvas.xForSource(editor.clip,static_cast<double>(frame));
+        const auto duringCurve=curveRight(editor.clip);
+        check(during>before,"Timing drag moves source pitch coordinates");
+        check(editor.visualOutput(editor.clip,fixture->notes.front().end)>
+                  editor.noteOutput(editor.clip,fixture->notes.front().end),"Timing drag moves the visible note edge");
+        if(beforeCurve<0||duringCurve<=beforeCurve)
+            throw std::runtime_error("Timing drag must move the rendered F0 curve (before="+
+                std::to_string(beforeCurve)+", during="+std::to_string(duringCurve)+")");
+        check(d.app.services().projects->state().revision==revision,"Timing preview does not commit the edit");
+        auto committed=editor.clip;
+        committed.pitch->timing=editor.timingDrag->preview;
         check(editor.keyPressed(juce::KeyPress(juce::KeyPress::escapeKey))&&!editor.timingDrag&&
-              d.app.services().projects->state().revision==revision,"Escape cancels timing without an Undo entry");
+              editor.canvas.xForSource(editor.clip,static_cast<double>(frame))==before&&
+              d.app.services().projects->state().revision==revision,"Escape restores timing projection without an Undo entry");
+        check(editor.canvas.xForSource(committed,static_cast<double>(frame))==during&&curveRight(committed)==duringCurve,
+              "Committed pitch projection matches the timing drag preview");
         editor.setTimingMode(false);
     }
     editor.drawPitch.setToggleState(true,juce::dontSendNotification);editor.drawPitch.onClick();

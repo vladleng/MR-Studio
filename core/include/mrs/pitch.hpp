@@ -50,6 +50,12 @@ TimingMove plan_timing_move(const std::vector<PitchSegment>& notes,
 Sample timing_output_sample(const std::vector<PitchTimingAnchor>&, Sample source);
 Sample timing_source_sample(const std::vector<PitchTimingAnchor>&, Sample output);
 std::optional<Sample> timing_vowel_attack(const Analysis&, const PitchSegment&);
+struct NoteTimingPreview {
+    Sample delta{};
+    std::vector<PitchTimingAnchor> anchors;
+};
+NoteTimingPreview preview_note_timing(const Clip&,const Analysis&,
+                                      const std::vector<TimingBoundary>&,Sample requested_delta);
 struct PitchFrame {
     Sample source_sample{};
     float hz{}, confidence{};

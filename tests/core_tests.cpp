@@ -155,6 +155,12 @@ void pitch_model(){
         ProjectStore timing(*prepared);
         const auto initial=timing.state().project;
         const auto& original=initial->clips.front();
+        const auto preview=preview_note_timing(original,*shared,{{0,TimingEdge::end},{1,TimingEdge::end}},75);
+        CHECK(preview.delta==75&&timing_output_sample(preview.anchors,500)==575&&
+              timing_output_sample(preview.anchors,1000)==1075);
+        CHECK(timing_output_sample(preview.anchors,300)>300&&
+              timing_output_sample(preview.anchors,800)>800);
+        CHECK(timing.state().project==initial&&!timing.state().can_undo);
         timing.execute(MoveNoteTiming{original,shared,{{0,TimingEdge::end}},75});
         const auto moved=timing.state().project;
         const auto& clip=moved->clips.front();
