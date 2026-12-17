@@ -1953,30 +1953,41 @@ void chordTrackSmoke(){
     auto* arranger=dynamic_cast<juce::TextButton*>(control("inspector-smart-arranger"));
     auto* mode=dynamic_cast<juce::Label*>(control("inspector-arranger-mode"));
     auto* role=dynamic_cast<juce::ComboBox*>(control("inspector-arranger-role"));
-    check(arranger!=nullptr,"Smart Arranger registered in instrument inspector");
+    auto* advanced=dynamic_cast<juce::TextButton*>(control("inspector-arranger-advanced"));
+    auto* presets=control("inspector-arranger-routing");
+    check(arranger&&role&&mode&&advanced&&presets&&role->isVisible()&&role->getSelectedId()==1&&
+          arranger->getButtonText().contains(juce::String::fromUTF8("Добавить")),"MIDI tools and own clips");
     arranger->onClick();
     juce::PopupMenu::dismissAllActiveMenus();pump();
     d.run([&]{d.app.select_smart_voicing_main(track,track);});
-    check(mode&&mode->isVisible()&&mode->getText().contains("Brass")&&!role->isVisible(),
-          "Main exposes the musical profile and hides the part picker");
     auto* voicing=dynamic_cast<juce::ComboBox*>(control("inspector-arranger-voicing"));
     auto* tension=dynamic_cast<juce::ComboBox*>(control("inspector-arranger-tension"));
-    check(voicing&&voicing->getItemText(1).contains("37")&&tension&&
-          tension->findColour(juce::ComboBox::textColourId)==juce::Colour(0xff94c8d5),
-          "Main exposes original key labels and Clean colour");
+    check(mode->isVisible()&&mode->getText().contains("Smart Voicing")&&!role->isVisible()&&
+          advanced->isVisible()&&voicing&&!voicing->isVisible()&&tension&&!tension->isVisible()&&!presets->isVisible(),
+          "Smart Voicing works with advanced controls collapsed");
+    advanced->onClick();
+    check(voicing->isVisible()&&tension->isVisible()&&presets->isVisible()&&voicing->getItemText(1).contains("37")&&
+          tension->findColour(juce::ComboBox::textColourId)==juce::Colour(0xff94c8d5),"Clean and keyswitch labels");
     tension->setSelectedId(2,juce::sendNotificationSync);
     check(tension->findColour(juce::ComboBox::textColourId)==juce::Colour(0xffe2a161),"Color keeps the original amber");
+    tension->setSelectedId(3,juce::sendNotificationSync);
+    check(tension->findColour(juce::ComboBox::textColourId)==juce::Colour(0xffe06d68),"Rich keeps the original red");
+    advanced->onClick();
     d.selectedTrack=harmonyTrack;d.refresh(true);
     const auto first=d.project()->smart_arrangers.front().id;
-    d.run([&]{d.app.set_track_arranger_part(harmonyTrack,mrs::ArrangerPartSource{first,"v2"});});
-    check(role&&role->isVisible()&&role->getNumItems()==5&&!mode->isVisible()&&arranger->isVisible(),
-          "Part exposes the voice selector without Main settings");
-    check(role->getSelectedId()==3&&d.message.isEmpty(),"assign Voice 2 to the harmony track");
+    check(role->isVisible()&&role->getNumItems()==5&&!mode->isVisible()&&!advanced->isVisible(),"accompaniment");
+    role->setSelectedId(3,juce::sendNotificationSync);
+    check(role->getSelectedId()==3&&d.message.isEmpty()&&
+          std::ranges::find(d.project()->tracks,harmonyTrack,&mrs::Track::id)->arranger_part==
+          mrs::ArrangerPartSource(first,"v2"),"assign Voice 2 from the receiving track");
+    role->setSelectedId(1,juce::sendNotificationSync);
+    check(!std::ranges::find(d.project()->tracks,harmonyTrack,&mrs::Track::id)->arranger_part,"own clips");
     d.run([&]{d.app.select_smart_voicing_main(harmonyTrack,harmonyTrack);});
-    check(d.project()->smart_arrangers.size()==2&&d.project()->smart_arrangers.back().name=="Smart Voicing 2",
-          "a second Main creates a separately named instance");
+    check(d.project()->smart_arrangers.size()==2&&d.project()->smart_arrangers.back().name=="Smart Arranger 2",
+          "a second MIDI tool creates a separately named instance");
     d.selectedTrack=track;d.refresh(true);
-    check(mode->isVisible()&&!role->isVisible()&&arranger->getToggleState(),"Main keeps its inline settings");
+    check(mode->isVisible()&&!role->isVisible()&&!voicing->isVisible()&&arranger->getToggleState()&&
+          tension->getSelectedId()==3,"collapsed advanced settings retained");
     auto field=[&](const char* id){return form()->getCustomComponent(0)->findChildWithID(id);};
     auto input=[&](const char* id){auto* editor=dynamic_cast<juce::TextEditor*>(field(id));check(editor!=nullptr,"chord input");return editor;};
     const auto formatPosition=[&](mrs::Tick tick){

@@ -2223,7 +2223,7 @@ void Application::select_smart_voicing_main(const Id& owner,std::optional<Id> le
     const auto found=std::ranges::find(project->smart_arrangers,owner,&SmartArranger::owner);
     struct SelectMain final:ICommand {
         SmartArranger value;
-        std::string_view name() const override{return "Select Smart Voicing Main";}
+        std::string_view name() const override{return "Add Smart Arranger";}
         void apply(Project& p) const override{
             SetSmartArranger{value}.apply(p);
             if(value.lead){
@@ -2235,9 +2235,9 @@ void Application::select_smart_voicing_main(const Id& owner,std::optional<Id> le
     } command;
     if(found!=project->smart_arrangers.end())command.value=*found;
     else {
-        std::string name="Smart Voicing";
+        std::string name="Smart Arranger";
         for(int number=2;std::ranges::find(project->smart_arrangers,name,&SmartArranger::name)!=project->smart_arrangers.end();++number)
-            name="Smart Voicing "+std::to_string(number);
+            name="Smart Arranger "+std::to_string(number);
         command.value={new_id(),std::move(name),owner,lead};
     }
     command.value.enabled=true;
@@ -2262,7 +2262,7 @@ bool Application::set_smart_voicing_settings(const Id& id,SmartVoicingSettings s
     const auto project=services_.projects->state().project;
     const auto instance=std::ranges::find(project->smart_arrangers,id,&SmartArranger::id);
     require(instance!=project->smart_arrangers.end()&&instance->input==SmartArrangerInput::track,
-            "Select Smart Voicing Main before editing settings");
+            "Add Smart Arranger before editing settings");
     if(instance->settings==settings)return true;
     auto next=*instance;
     next.settings=std::move(settings);

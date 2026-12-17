@@ -674,6 +674,11 @@ void project_arranger_routes() {
     app.set_track_arranger_part(brass,ArrangerPartSource{second.id,"v2"});
     CHECK(notes()[2]==wet[4]&&notes()[3]==wet[3]);
     CHECK(app.undo()&&notes()==wet);
+    CHECK(app.redo()&&notes()[2]==wet[4]);
+    CHECK(app.undo()&&notes()==wet);
+    app.set_track_arranger_part(brass,std::nullopt);
+    CHECK(notes()[2]==dry[2]&&notes()[3]==wet[3]&&notes()[4]==wet[4]);
+    CHECK(app.undo()&&notes()==wet);
     first.enabled=false;
     app.set_smart_arranger(first);
     CHECK(notes()[2]==dry[2]&&notes()[3].empty()&&notes()[4]==wet[4]);
@@ -709,7 +714,7 @@ void automatic_smart_voicing_take() {
     const auto lead=app.add_instrument_track("Lead"),part=app.add_instrument_track("Brass V2");
     app.select_smart_voicing_main(lead,lead);
     const auto first=app.snapshot().project.smart_arrangers.front();
-    CHECK(first.name=="Smart Voicing"&&first.input==SmartArrangerInput::track);
+    CHECK(first.name=="Smart Arranger"&&first.input==SmartArrangerInput::track);
     CHECK(app.snapshot().project.tracks.front().arranger_part==ArrangerPartSource(first.id,"v1"));
     app.set_track_arranger_part(part,ArrangerPartSource{first.id,"v2"});
     app.set_midi_input(lead,"fixture:smart-voicing-no-hardware",-1,true);
@@ -772,6 +777,13 @@ void arranger_project_roundtrip() {
     SmartArranger other{new_id(),"Voice",voice,voice};
     app.set_smart_arranger(other);
     rejects([&]{app.set_track_arranger_part(lead,ArrangerPartSource{other.id,"v2"});});
+    NativeInsert synth;synth.id=new_id();synth.kind=InsertKind::vst3;
+    synth.plugin_path="C:/missing/Trombone.vst3";synth.class_id=std::string(32,'A');
+    app.services().projects->execute(SetInserts{voice,{synth}});
+    synth.id=new_id();synth.plugin_path="C:/missing/Sax.vst3";synth.class_id=std::string(32,'B');
+    app.services().projects->execute(SetInserts{voice,{synth}});
+    CHECK(std::ranges::find(app.services().projects->state().project->tracks,voice,&Track::id)->arranger_part==part);
+    app.services().projects->execute(SetInserts{voice,{}});
     app.rename_track(lead,"Trumpet");
     app.rename_track(voice,"Trombone");
     const auto one=app.duplicate_arranger_tracks(voice);
