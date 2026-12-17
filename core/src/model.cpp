@@ -237,6 +237,11 @@ void Project::validate() const {
     }
     std::unordered_set<std::string> track_ids;
     for (const auto& track : tracks) {
+        if (const auto& source = track.arranger_part) {
+            require(track.kind == TrackKind::instrument, "Smart Arranger destination requires an instrument track");
+            require(!source->arranger.value.empty() && text(source->arranger.value, 128) &&
+                    !source->part.empty() && text(source->part, 128), "invalid Smart Arranger source");
+        }
         track.mix.validate(); physical(track.hardware_outputs); inserts(track.inserts);
         require(!track.fx_channel||track.kind==TrackKind::bus,"FX role requires bus");
         require(track.kind != TrackKind::midi || track.inserts.empty(),"audio inserts require an audio track or bus");
@@ -275,6 +280,27 @@ void Project::validate() const {
     }
     std::unordered_map<std::string, const Track*> channels;
     for (const auto& track : tracks) channels.emplace(track.id.value,&track);
+    const auto midi_track = [&](const Id& id) {
+        const auto track = channels.find(id.value);
+        return track != channels.end() &&
+            (track->second->kind == TrackKind::instrument || track->second->kind == TrackKind::midi);
+    };
+    for (const auto& arranger : smart_arrangers) {
+        add_id(arranger.id);
+        require(!arranger.name.empty() && text(arranger.name, 128), "invalid Smart Arranger name");
+        require(folder_by_id.contains(arranger.owner.value) || midi_track(arranger.owner),
+                "missing Smart Arranger owner");
+        require(!arranger.lead || midi_track(*arranger.lead), "missing Smart Arranger lead");
+        require(arranger.type == SmartArrangerType::smart_voicing &&
+                arranger.input >= SmartArrangerInput::track && arranger.input <= SmartArrangerInput::live_direct &&
+                arranger.settings.type >= SmartVoicingType::closed && arranger.settings.type <= SmartVoicingType::cluster &&
+                arranger.settings.tension >= SmartVoicingTension::clean && arranger.settings.tension <= SmartVoicingTension::rich &&
+                arranger.distribution >= DirectMidiDistribution::top_down && arranger.distribution <= DirectMidiDistribution::fill_four,
+                "invalid Smart Arranger settings");
+        if (const auto& key = arranger.settings.key)
+            require(key->root >= 0 && key->root < 12 && (key->intervals & 1u) && key->intervals < 4096,
+                    "invalid Smart Arranger key");
+    }
     std::unordered_set<std::string> linked_buses;
     for(const auto& folder:folders)if(folder.bus){
         require(channels.contains(folder.bus->value)&&channels.at(folder.bus->value)->kind==TrackKind::bus,"Missing folder Bus");

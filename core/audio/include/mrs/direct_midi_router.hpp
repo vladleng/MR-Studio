@@ -1,9 +1,10 @@
 #pragma once
 
 #include <mrs/processing.hpp>
+#include <mrs/core.hpp>
 
 namespace mrs::audio {
-enum class DirectMidiDistribution { top_down, bottom_up, fill_four };
+using mrs::DirectMidiDistribution;
 
 struct DirectMidiEvent {
     std::size_t voice{};

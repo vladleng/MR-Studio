@@ -63,7 +63,33 @@ void RemoveTrackFolder::apply(Project& p) const{
     for(auto& track:p.tracks)if(track.folder==id_)track.folder=parent;
     for(auto& folder:p.folders)if(folder.parent==id_)folder.parent=parent;
     std::erase_if(p.folders,[&](const auto& folder){return folder.id==id_;});
+    std::erase_if(p.smart_arrangers,[&](const auto& arranger){return arranger.owner==id_;});
     // Dissolving a folder preserves tracks, clips and the audible Bus routing.
+}
+void SetSmartArranger::apply(Project& p) const {
+    const auto existing = std::find_if(p.smart_arrangers.begin(), p.smart_arrangers.end(),
+        [&](const SmartArranger& arranger) { return arranger.id == arranger_.id; });
+    if (existing == p.smart_arrangers.end()) p.smart_arrangers.push_back(arranger_);
+    else *existing = arranger_;
+}
+void RemoveSmartArranger::apply(Project& p) const {
+    if (!std::erase_if(p.smart_arrangers, [&](const SmartArranger& arranger) { return arranger.id == id_; }))
+        throw std::invalid_argument("unknown Smart Arranger");
+}
+void SetArrangerPart::apply(Project& p) const {
+    const auto track = std::find_if(p.tracks.begin(), p.tracks.end(),
+        [&](const Track& candidate) { return candidate.id == track_; });
+    if (track == p.tracks.end() || track->kind != TrackKind::instrument)
+        throw std::invalid_argument("Smart Arranger destination requires an instrument track");
+    if (source_) {
+        const auto arranger = std::find_if(p.smart_arrangers.begin(), p.smart_arrangers.end(),
+            [&](const SmartArranger& candidate) { return candidate.id == source_->arranger; });
+        if (arranger == p.smart_arrangers.end())
+            throw std::invalid_argument("unknown Smart Arranger");
+        if (source_->part != "v1" && source_->part != "v2" && source_->part != "v3" && source_->part != "v4")
+            throw std::invalid_argument("unknown Smart Voicing part");
+    }
+    track->arranger_part = source_;
 }
 void LinkFolderBus::apply(Project& p) const{
     (void)track_folder(p,folder_);

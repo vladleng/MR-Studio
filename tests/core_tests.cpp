@@ -1136,6 +1136,48 @@ void track_folders(){
 }
 void serialization() {
     {
+        using namespace mrs;
+        auto project = demo_project();
+        project.folders.push_back({{"brass-folder"}, "Brass"});
+        for (const auto* name : {"lead", "trombone", "double", "sax"})
+            project.tracks.push_back({{name}, name, TrackKind::instrument});
+        CHECK(deserialize(serialize(project)) == project);
+        ProjectStore store{project};
+        SmartArranger brass{{"brass-arranger"}, "Brass", {"brass-folder"}, Id{"lead"}};
+        brass.settings = {SmartVoicingType::drop2, SmartVoicingTension::color, SmartVoicingKey{2, 0x555}};
+        SmartArranger sax{{"sax-arranger"}, "Sax", {"lead"}, Id{"lead"}};
+        sax.input = SmartArrangerInput::live_direct;
+        sax.distribution = DirectMidiDistribution::bottom_up;
+        store.execute(SetSmartArranger{brass});
+        store.execute(SetSmartArranger{sax});
+        const ArrangerPartSource brass_v2{brass.id, "v2"}, sax_v2{sax.id, "v2"};
+        store.execute(SetArrangerPart{{"trombone"}, brass_v2});
+        store.execute(SetArrangerPart{{"double"}, brass_v2});
+        store.execute(SetArrangerPart{{"sax"}, sax_v2});
+        const auto assigned = *store.state().project;
+        CHECK(deserialize(serialize(assigned)) == assigned);
+        CHECK(assigned.tracks[project.tracks.size()-3].arranger_part == brass_v2);
+        CHECK(assigned.tracks.back().arranger_part == sax_v2);
+        rejects([&] { store.execute(SetArrangerPart{{"sax"}, ArrangerPartSource{brass.id, "bass"}}); });
+        CHECK(*store.state().project == assigned);
+        store.execute(RemoveSmartArranger{brass.id});
+        const auto removed = *store.state().project;
+        CHECK(removed.smart_arrangers.size() == 1 && removed.smart_arrangers.front().id == sax.id);
+        CHECK(removed.tracks[project.tracks.size()-3].arranger_part == brass_v2);
+        CHECK(deserialize(serialize(removed)) == removed);
+        CHECK(store.undo() && *store.state().project == assigned);
+        CHECK(store.redo() && *store.state().project == removed);
+        CHECK(store.undo());
+        store.execute(RemoveTrack{{"lead"}});
+        const auto without_lead = *store.state().project;
+        CHECK(without_lead.smart_arrangers.size() == 1 && !without_lead.smart_arrangers.front().lead);
+        CHECK(without_lead.tracks.back().arranger_part == sax_v2);
+        CHECK(store.undo() && *store.state().project == assigned);
+        store.execute(RemoveTrackFolder{{"brass-folder"}});
+        CHECK(store.state().project->smart_arrangers.size() == 1);
+        CHECK(store.undo() && *store.state().project == assigned);
+    }
+    {
         auto project = mrs::demo_project();
         project.chords = {{{"dm"}, "Dm7", 0, 960}, {{"g"}, "G7(b9)", 960, 1920},
                           {{"c"}, "C/G", 1920, 2880}, {{"label"}, "Custom cue", 3840, 4800}};

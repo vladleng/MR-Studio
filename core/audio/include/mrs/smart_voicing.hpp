@@ -5,22 +5,10 @@
 
 namespace mrs::audio {
 
-enum class SmartVoicingType {
-    closed, drop2, unison, octaves, doubling, drop3, drop24, spread, quartal, ust, cluster
-};
-enum class SmartVoicingTension { clean = 1, color, rich };
-
-struct SmartVoicingKey {
-    int root{};
-    std::uint16_t intervals{}; // bit n denotes a pitch class relative to the tonic
-    bool operator==(const SmartVoicingKey&) const = default;
-};
-struct SmartVoicingSettings {
-    SmartVoicingType type{SmartVoicingType::closed};
-    SmartVoicingTension tension{SmartVoicingTension::clean};
-    std::optional<SmartVoicingKey> key{};
-    bool operator==(const SmartVoicingSettings&) const = default;
-};
+using mrs::SmartVoicingKey;
+using mrs::SmartVoicingSettings;
+using mrs::SmartVoicingTension;
+using mrs::SmartVoicingType;
 
 // Immutable sample-domain view, prepared from the Studio project on the control thread.
 class LiveVoicingTimeline {

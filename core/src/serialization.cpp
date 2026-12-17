@@ -265,7 +265,10 @@ std::string serialize(const Project& p) {
         return c.pitch&&std::any_of(c.pitch->segment_overrides.begin(),c.pitch->segment_overrides.end(),
             [](const auto& edit){return edit.parameter==PitchSegmentParameter::transition;});
     };
-    const bool transition_wire=std::any_of(p.clips.begin(),p.clips.end(),has_transition)||
+    const auto arranger_parts = std::count_if(p.tracks.begin(), p.tracks.end(),
+        [](const Track& track) { return track.arranger_part.has_value(); });
+    const bool arranger_wire = !p.smart_arrangers.empty() || arranger_parts != 0;
+    const bool transition_wire=arranger_wire||std::any_of(p.clips.begin(),p.clips.end(),has_transition)||
         std::any_of(p.instrument_freezes.begin(),p.instrument_freezes.end(),[&](const auto& f){
             return std::any_of(f.originals.begin(),f.originals.end(),has_transition);
         });
@@ -299,7 +302,7 @@ std::string serialize(const Project& p) {
     const bool pitch_wire=full_wire||std::any_of(p.clips.begin(),p.clips.end(),has_pitch)||
         std::any_of(p.instrument_freezes.begin(),p.instrument_freezes.end(),[&](const auto& f){return std::any_of(f.originals.begin(),f.originals.end(),has_pitch);});
     const bool wire40=fade_curves||has_freeze||pitch_wire;
-    out << "MRS_CORE_SNAPSHOT " << (transition_wire ? 56 : timing_wire ? 55 : override_wire ? 54 : shift_wire ? 53 : segment_wire ? 52 : drawn_wire ? 51 : contour_wire ? 50 : strength_wire ? 49 : guided_wire ? 48 : drift_wire ? 47 : harmony_wire ? 46 : full_wire ? 45 : pitch_wire ? 44 : has_freeze ? (audio_freeze ? 43 : freeze_chain ? 42 : 41) : fade_curves ? 40 : clip_mute ? 39 : note_color_views ? 38 : drum_views ? 37 : drum_maps ? 36 : !p.transcription_results.empty()?35:p.separation_results.empty()?32:std::all_of(p.separation_results.begin(),p.separation_results.end(),legacy_separation)?33:34) << '\n';
+    out << "MRS_CORE_SNAPSHOT " << (arranger_wire ? 57 : transition_wire ? 56 : timing_wire ? 55 : override_wire ? 54 : shift_wire ? 53 : segment_wire ? 52 : drawn_wire ? 51 : contour_wire ? 50 : strength_wire ? 49 : guided_wire ? 48 : drift_wire ? 47 : harmony_wire ? 46 : full_wire ? 45 : pitch_wire ? 44 : has_freeze ? (audio_freeze ? 43 : freeze_chain ? 42 : 41) : fade_curves ? 40 : clip_mute ? 39 : note_color_views ? 38 : drum_views ? 37 : drum_maps ? 36 : !p.transcription_results.empty()?35:p.separation_results.empty()?32:std::all_of(p.separation_results.begin(),p.separation_results.end(),legacy_separation)?33:34) << '\n';
     out << "PROJECT " << std::quoted(p.id.value) << ' ' << std::quoted(p.title) << ' '
         << std::quoted(p.artist) << ' ' << p.sample_rate << '\n';
     section(out, "TEMPOS", p.time.tempos);
@@ -406,6 +409,24 @@ std::string serialize(const Project& p) {
             section(out,f.originals.front().midi?"ORIGINAL_MIDI":"ORIGINAL_AUDIO",f.originals);
             for(const auto& clip:f.originals)write_clip(out,clip,true,true,pitch_wire,drift_wire,strength_wire,contour_wire,drawn_wire,segment_wire,shift_wire,override_wire,timing_wire);
         }
+    }
+    if (arranger_wire) {
+        section(out, "SMART_ARRANGERS", p.smart_arrangers);
+        for (const auto& arranger : p.smart_arrangers) {
+            out << std::quoted(arranger.id.value) << ' ' << std::quoted(arranger.name) << ' '
+                << std::quoted(arranger.owner.value) << ' ' << std::quoted(arranger.lead ? arranger.lead->value : "")
+                << ' ' << arranger.enabled << ' ' << static_cast<int>(arranger.type)
+                << ' ' << static_cast<int>(arranger.input) << ' ' << static_cast<int>(arranger.settings.type)
+                << ' ' << static_cast<int>(arranger.settings.tension) << ' ' << static_cast<int>(arranger.distribution)
+                << ' ' << arranger.settings.key.has_value();
+            if (const auto& key = arranger.settings.key) out << ' ' << key->root << ' ' << key->intervals;
+            out << '\n';
+        }
+        out << "ARRANGER_PARTS " << arranger_parts << '\n';
+        for (const auto& track : p.tracks)
+            if (const auto& source = track.arranger_part)
+                out << std::quoted(track.id.value) << ' ' << std::quoted(source->arranger.value)
+                    << ' ' << std::quoted(source->part) << '\n';
     }
     out << "END\n";
     auto result = out.str();
@@ -672,6 +693,46 @@ Project deserialize(std::string_view bytes) {
             p.instrument_freezes.push_back(std::move(f));
         }
         in>>ending;check_stream(in);
+    }
+    if (input_version >= 57) {
+        if (ending != "SMART_ARRANGERS") throw std::invalid_argument("missing Smart Arranger records");
+        const auto arrangers = count(in);
+        for (std::size_t i = 0; i < arrangers; ++i) {
+            SmartArranger arranger;
+            arranger.id = {quoted(in)};
+            arranger.name = quoted(in);
+            arranger.owner = {quoted(in)};
+            auto lead = quoted(in);
+            if (!lead.empty()) arranger.lead = Id{std::move(lead)};
+            int type{}, input{}, voicing{}, tension{}, distribution{};
+            bool has_key{};
+            in >> arranger.enabled >> type >> input >> voicing >> tension >> distribution >> has_key;
+            if (has_key) {
+                SmartVoicingKey key;
+                in >> key.root >> key.intervals;
+                arranger.settings.key = key;
+            }
+            check_stream(in);
+            arranger.type = static_cast<SmartArrangerType>(type);
+            arranger.input = static_cast<SmartArrangerInput>(input);
+            arranger.settings.type = static_cast<SmartVoicingType>(voicing);
+            arranger.settings.tension = static_cast<SmartVoicingTension>(tension);
+            arranger.distribution = static_cast<DirectMidiDistribution>(distribution);
+            p.smart_arrangers.push_back(std::move(arranger));
+        }
+        tag(in, "ARRANGER_PARTS");
+        const auto parts = count(in);
+        if (parts > p.tracks.size()) throw std::invalid_argument("too many Smart Arranger destinations");
+        for (std::size_t i = 0; i < parts; ++i) {
+            const auto id = quoted(in);
+            const auto track = std::find_if(p.tracks.begin(), p.tracks.end(),
+                [&](const Track& candidate) { return candidate.id.value == id; });
+            if (track == p.tracks.end() || track->arranger_part)
+                throw std::invalid_argument("invalid or duplicate Smart Arranger destination");
+            track->arranger_part = ArrangerPartSource{Id{quoted(in)}, quoted(in)};
+        }
+        in >> ending;
+        check_stream(in);
     }
     if(ending!="END")throw std::invalid_argument("invalid snapshot ending");
     in >> std::ws;

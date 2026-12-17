@@ -22,7 +22,7 @@ inline constexpr Tick ppq = 960;
 inline constexpr std::size_t max_project_midi_notes = 32768;
 inline constexpr Tick max_tick = 1'000'000'000'000;
 inline constexpr Sample max_sample = 4'503'599'627'370'496;
-inline constexpr std::uint32_t schema_version = 56;
+inline constexpr std::uint32_t schema_version = 57;
 struct Id {
     std::string value;
     bool operator==(const Id&) const = default;
@@ -219,6 +219,11 @@ struct DrumMapBinding {
 };
 enum class MidiNoteColorMode { velocity = 1, clip = 2, instrument = 3 };
 inline constexpr std::uint32_t default_channel_color = 0x3797ef;
+struct ArrangerPartSource {
+    Id arranger;
+    std::string part;
+    bool operator==(const ArrangerPartSource&) const = default;
+};
 struct Track {
     Id id;
     std::string name;
@@ -257,6 +262,8 @@ struct Track {
     std::optional<DrumMapBinding> drum_map{}; // display only, instrument tracks
     bool midi_drum_mode{}; // MIDI editor presentation only; instrument tracks
     MidiNoteColorMode midi_note_color_mode{MidiNoteColorMode::velocity}; // MIDI editor display only
+    // Keep a missing source reference so the Inspector can show it as unassigned.
+    std::optional<ArrangerPartSource> arranger_part;
     std::uint32_t default_clip_color() const noexcept { return color.value_or(default_channel_color); }
     bool operator==(const Track&) const = default;
 };
@@ -497,6 +504,36 @@ struct InstrumentFreeze {
     std::vector<Clip> originals;
     bool operator==(const InstrumentFreeze&) const = default;
 };
+enum class SmartArrangerType { smart_voicing = 1 };
+enum class SmartArrangerInput { track = 1, live_melody, live_direct };
+enum class SmartVoicingType {
+    closed, drop2, unison, octaves, doubling, drop3, drop24, spread, quartal, ust, cluster
+};
+enum class SmartVoicingTension { clean = 1, color, rich };
+enum class DirectMidiDistribution { top_down, bottom_up, fill_four };
+struct SmartVoicingKey {
+    int root{};
+    std::uint16_t intervals{}; // bit n denotes a pitch class relative to the tonic
+    bool operator==(const SmartVoicingKey&) const = default;
+};
+struct SmartVoicingSettings {
+    SmartVoicingType type{SmartVoicingType::closed};
+    SmartVoicingTension tension{SmartVoicingTension::clean};
+    std::optional<SmartVoicingKey> key;
+    bool operator==(const SmartVoicingSettings&) const = default;
+};
+struct SmartArranger {
+    Id id;
+    std::string name;
+    Id owner; // Project entity IDs are unique across tracks and folders.
+    std::optional<Id> lead;
+    bool enabled{true};
+    SmartArrangerType type{SmartArrangerType::smart_voicing};
+    SmartArrangerInput input{SmartArrangerInput::track};
+    SmartVoicingSettings settings;
+    DirectMidiDistribution distribution{DirectMidiDistribution::top_down};
+    bool operator==(const SmartArranger&) const = default;
+};
 struct Project {
     static constexpr float minimum_master_gain=0,maximum_master_gain=16,initial_master_gain=1;
     std::uint32_t version{schema_version};
@@ -518,6 +555,7 @@ struct Project {
     std::vector<SeparationResult> separation_results;
     std::vector<TranscriptionRecord> transcription_results;
     std::vector<InstrumentFreeze> instrument_freezes;
+    std::vector<SmartArranger> smart_arrangers;
     const InstrumentFreeze* freeze_for(const Id&) const noexcept;
     void validate() const;
     bool operator==(const Project&) const = default;
@@ -651,6 +689,32 @@ public:
     // A command that captures an external live state can supply the exact
     // pre-edit snapshot for Undo. Does not publish an intermediate revision.
     virtual std::optional<Project> undo_baseline(const Project&) const {return std::nullopt;}
+};
+class SetSmartArranger final : public ICommand {
+public:
+    explicit SetSmartArranger(SmartArranger arranger): arranger_(std::move(arranger)) {}
+    std::string_view name() const override { return "Set Smart Arranger"; }
+    void apply(Project&) const override;
+private:
+    SmartArranger arranger_;
+};
+class RemoveSmartArranger final : public ICommand {
+public:
+    explicit RemoveSmartArranger(Id id): id_(std::move(id)) {}
+    std::string_view name() const override { return "Remove Smart Arranger"; }
+    void apply(Project&) const override;
+private:
+    Id id_;
+};
+class SetArrangerPart final : public ICommand {
+public:
+    SetArrangerPart(Id track, std::optional<ArrangerPartSource> source)
+        : track_(std::move(track)), source_(std::move(source)) {}
+    std::string_view name() const override { return "Set Arranger Part"; }
+    void apply(Project&) const override;
+private:
+    Id track_;
+    std::optional<ArrangerPartSource> source_;
 };
 class SetAraBindings final : public ICommand {
 public:
