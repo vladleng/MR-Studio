@@ -377,9 +377,9 @@ private:
         arrangerMode.setFont(ui::Theme::detailFont());
         midiHeading.setText(label("MIDI-инструменты"),juce::dontSendNotification);
         partHeading.setText(label("Партия"),juce::dontSendNotification);
-        for(auto* heading:{&midiHeading,&partHeading}){
-            heading->setFont(ui::Theme::detailFont());
-            addChildComponent(*heading);
+        for(auto* sectionLabel:{&midiHeading,&partHeading}){
+            sectionLabel->setFont(ui::Theme::detailFont());
+            addChildComponent(*sectionLabel);
         }
         advanced.setComponentID("inspector-arranger-advanced");
         advanced.getProperties().set("stripFont",true);
