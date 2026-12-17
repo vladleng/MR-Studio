@@ -242,7 +242,7 @@ public:
         arrangerRole.setEnabled(stopped);
         const auto instance=currentArranger();
         const bool editable=stopped||(instance&&instance->input==mrs::SmartArrangerInput::track);
-        arrangerVoicing.setEnabled(editable);arrangerTension.setEnabled(editable);
+        choices.setEnabled(editable);
     }
     void syncStretchSelection(){
         if(!targetTrack||!stretchMode.isVisible())return;
@@ -289,11 +289,9 @@ public:
             area.removeFromTop(4);arrangerMode.setBounds(area.removeFromTop(20));
             area.removeFromTop(4);advanced.setBounds(area.removeFromTop(24));
         }
-        if(arrangerVoicing.isVisible()){
+        if(choices.isVisible()){
             area.removeFromTop(4);
-            auto row=area.removeFromTop(24);
-            arrangerVoicing.setBounds(row.removeFromLeft(row.getWidth()/2+12));
-            row.removeFromLeft(4);arrangerTension.setBounds(row);
+            choices.setBounds(area.removeFromTop(juce::jlimit(106,244,area.getHeight()-174)));
             area.removeFromTop(4);arrangerRouting.setBounds(area.removeFromTop(24));
         }
         if(stretchMode.isVisible()){
@@ -365,12 +363,91 @@ public:
         insertList();sendList();resized();repaint();
     }
 private:
-    static constexpr std::array tensionColours{0xff94c8d5u,0xffe2a161u,0xffe06d68u};
+    struct Choice final:juce::TextButton {
+        juce::String key;
+        juce::Colour indicator{0xff94c8d5},fill{0xff35454b};
+        void paintButton(juce::Graphics& g,bool over,bool down) override{
+            const bool active=getToggleState();
+            const auto bounds=getLocalBounds();
+            const float cy=getHeight()*.5f;
+            if(!isEnabled())g.beginTransparencyLayer(.42f);
+            if(active||over||down){
+                g.setColour(active?fill:juce::Colour(0xff292c2f).brighter(.08f));
+                g.fillRoundedRectangle(bounds.toFloat(),3.f);
+            }
+            g.setColour(active?indicator:juce::Colour(0xff687377));
+            g.drawEllipse(4.5f,cy-4.5f,9.f,9.f,1.2f);
+            if(active)g.fillEllipse(7.f,cy-2.f,4.f,4.f);
+            auto text=bounds.withTrimmedLeft(18).withTrimmedRight(3);
+            auto keyArea=text.removeFromRight(40);
+            g.setColour(active?juce::Colour(0xfff1f4f4):juce::Colour(0xffb9c2c5));
+            g.setFont(ui::Theme::detailFont().withHeight(12.f).withStyle(active?juce::Font::bold:juce::Font::plain));
+            g.drawFittedText(getButtonText(),text,juce::Justification::centredLeft,1);
+            g.setColour(active?indicator:juce::Colour(0xff95a0a4));
+            g.setFont(10.5f);
+            g.drawFittedText(key,keyArea,juce::Justification::centredRight,1);
+            if(hasKeyboardFocus(false)){g.setColour(indicator);g.drawRoundedRectangle(bounds.toFloat().reduced(.5f),3.f,1.f);}
+            if(!isEnabled())g.endTransparencyLayer();
+        }
+    };
+    struct Choices final:juce::Component {
+        using Type=mrs::SmartVoicingType;
+        static constexpr std::array order{Type::closed,Type::drop2,Type::drop3,Type::drop24,Type::spread,
+            Type::quartal,Type::ust,Type::cluster,Type::unison,Type::octaves,Type::doubling};
+        std::array<Choice,order.size()> voicing;
+        std::array<Choice,3> tension;
+        juce::Component rows;
+        juce::Viewport scroll;
+        int split() const{return getWidth()*55/100;}
+        Choices(){
+            addAndMakeVisible(scroll);
+            scroll.setViewedComponent(&rows,false);
+            scroll.setScrollBarsShown(true,false);
+            scroll.setScrollBarThickness(7);
+            for(auto& button:voicing)rows.addAndMakeVisible(button);
+            for(auto& button:tension)addAndMakeVisible(button);
+            tension[1].indicator=juce::Colour(0xffe2a161);tension[1].fill=juce::Colour(0xff4a392d);
+            tension[2].indicator=juce::Colour(0xffe06d68);tension[2].fill=juce::Colour(0xff4b3032);
+        }
+        void paint(juce::Graphics& g) override{
+            g.fillAll(juce::Colour(0xff292c2f));
+            g.setColour(juce::Colour(0xff95a0a4));
+            g.setFont(ui::Theme::detailFont().withHeight(10.5f).boldened());
+            g.drawText(label("ВОЙСИНГ"),6,0,split()-8,19,juce::Justification::centredLeft);
+            g.drawText("TENSIONS",split()+5,0,getWidth()-split()-6,19,juce::Justification::centredLeft);
+            g.setColour(juce::Colour(0xff404549));g.fillRect(4,19,getWidth()-8,1);
+        }
+        void resized() override{
+            const int h=juce::jmax(0,getHeight()-24);
+            const int step=juce::jlimit(18,20,h/static_cast<int>(order.size()));
+            const int total=step*static_cast<int>(order.size());
+            scroll.setBounds(2,22,split()-4,h);
+            rows.setSize(scroll.getWidth()-(total>h?scroll.getScrollBarThickness():0),total);
+            int y=0;
+            for(auto& button:voicing){button.setBounds(0,y,rows.getWidth(),step);y+=step;}
+            y=22;
+            for(auto& button:tension){button.setBounds(split(),y,getWidth()-split()-2,step);y+=step+3;}
+        }
+        void select(const mrs::SmartVoicingSettings& settings){
+            for(std::size_t i=0;i<order.size();++i){
+                const bool active=settings.type==order[i];
+                auto& button=voicing[i];
+                if(active&&!button.getToggleState()){
+                    const int top=scroll.getViewPositionY();
+                    if(button.getY()<top||button.getBottom()>top+scroll.getHeight())
+                        scroll.setViewPosition(0,button.getY());
+                }
+                button.setToggleState(active,juce::dontSendNotification);
+            }
+            for(std::size_t i=0;i<tension.size();++i)
+                tension[i].setToggleState(static_cast<std::size_t>(settings.tension)==i+1,juce::dontSendNotification);
+        }
+    };
     void setupArrangerControls(){
         const auto configure=[this](juce::ComboBox& box,const char* id,const char* title,
-                                    const juce::StringArray& choices){
+                                    const juce::StringArray& items){
             box.setComponentID(id);box.setTitle(title);box.setTooltip(title);
-            box.addItemList(choices,1);box.setSelectedId(1,juce::dontSendNotification);
+            box.addItemList(items,1);box.setSelectedId(1,juce::dontSendNotification);
             addChildComponent(box);
         };
         arrangerMode.setComponentID("inspector-arranger-mode");
@@ -384,31 +461,25 @@ private:
         advanced.setComponentID("inspector-arranger-advanced");
         advanced.getProperties().set("stripFont",true);
         addChildComponent(advanced);
-        advanced.onClick=[this]{expanded=!expanded;sync();};
+        advanced.onClick=[this]{
+            const auto instance=currentArranger();
+            if(!instance)return;
+            if(std::erase(openArrangers,instance->id)==0)openArrangers.push_back(instance->id);
+            sync();
+        };
         addChildComponent(arrangerMode);
-        const juce::StringArray voicingNames{"Closed","Drop 2","Unison","Octaves","Doubling","Drop 3",
-            "Drop 2+4","Spread","Quartal","UST","Cluster"};
-        juce::StringArray voicingItems;
-        for(int i=0;i<voicingNames.size();++i)
-            voicingItems.add(voicingNames[i]+"  ["+keyswitchLabel(mrs::audio::arranger_voicing_key(static_cast<mrs::SmartVoicingType>(i)))+"]");
-        configure(arrangerVoicing,"inspector-arranger-voicing","Voicing and MIDI keyswitch",voicingItems);
-        configure(arrangerTension,"inspector-arranger-tension","Tension and MIDI keyswitch",
-            {"Clean  ["+keyswitchLabel(43)+"]","Color  ["+keyswitchLabel(44)+"]","Rich  ["+keyswitchLabel(45)+"]"});
-        for(juce::PopupMenu::MenuItemIterator item(*arrangerTension.getRootMenu());item.next();){
-            auto& row=item.getItem();
-            row.colour=juce::Colour(tensionColours[static_cast<std::size_t>(row.itemID-1)]);
-        }
+        addChildComponent(choices);
         configure(arrangerRole,"inspector-arranger-role","Партия",{});
         arrangerRouting.setComponentID("inspector-arranger-routing");
         arrangerRouting.setTooltip("Smart Voicing presets");
         arrangerRouting.getProperties().set("stripFont",true);
         addChildComponent(arrangerRouting);
         arrangerRouting.onClick=[this]{arrangerMenu(true);};
-        const auto changeSettings=[this]{
+        const auto changeSettings=[this](bool isTension,std::size_t i){
             auto next=currentArranger();
             if(!next||!arrangerMode.isVisible())return;
-            next->settings.type=static_cast<mrs::SmartVoicingType>(arrangerVoicing.getSelectedId()-1);
-            next->settings.tension=static_cast<mrs::SmartVoicingTension>(arrangerTension.getSelectedId());
+            if(isTension)next->settings.tension=static_cast<mrs::SmartVoicingTension>(i+1);
+            else next->settings.type=Choices::order[i];
             if(next->input!=mrs::SmartArrangerInput::track){
                 next->input=mrs::SmartArrangerInput::track;
                 applyArranger(std::move(*next));
@@ -420,8 +491,21 @@ private:
             });
             sync();
         };
-        arrangerVoicing.onChange=changeSettings;
-        arrangerTension.onChange=changeSettings;
+        const auto configureChoice=[changeSettings](Choice& button,const char* name,int note,bool isTension,std::size_t i){
+            button.setComponentID(juce::String("inspector-arranger-key-")+juce::String(note));
+            button.setButtonText(name);
+            button.key=keyswitchLabel(note);
+            button.setTitle(button.getButtonText()+" "+button.key);
+            button.setTooltip(button.getTitle());
+            button.setWantsKeyboardFocus(true);
+            button.onClick=[changeSettings,isTension,i]{changeSettings(isTension,i);};
+        };
+        constexpr std::array names{"Closed","Drop 2","Drop 3","Drop 2+4","Spread","Quartal","UST","Cluster","Unison","Octaves","Doubling"};
+        constexpr std::array levels{"Clean","Color","Rich"};
+        for(std::size_t i=0;i<names.size();++i)
+            configureChoice(choices.voicing[i],names[i],mrs::audio::arranger_voicing_key(Choices::order[i]),false,i);
+        for(std::size_t i=0;i<levels.size();++i)
+            configureChoice(choices.tension[i],levels[i],43+static_cast<int>(i),true,i);
         arrangerRole.onChange=[this]{
             const auto choice=arrangerRole.getSelectedId();
             if(!targetTrack||choice<1||choice>static_cast<int>(arrangerSources.size()))return;
@@ -457,24 +541,20 @@ private:
         const auto current=currentArranger();
         arranger.setVisible(arrangerOwner.has_value());
         midiHeading.setVisible(arranger.isVisible());
-        const auto instanceId=current?std::optional{current->id}:std::nullopt;
-        if(instanceId!=shownInstance){shownInstance=instanceId;expanded=false;}
+        const auto store=owner.app.services().projects;
+        if(openProject.lock()!=store){openArrangers.clear();openProject=store;}
+        const bool expanded=current&&std::ranges::find(openArrangers,current->id)!=openArrangers.end();
         arranger.setButtonText(current?label(current->name)+(current->enabled?"":" (Bypass)"):label("+ Добавить"));
         arranger.setToggleState(current&&current->enabled,juce::dontSendNotification);
         arrangerMode.setVisible(current.has_value());
         advanced.setVisible(current.has_value());
         advanced.setButtonText(label(expanded?"− Дополнительно":"+ Дополнительно"));
         arrangerRouting.setVisible(expanded);
-        arrangerVoicing.setVisible(expanded);
-        arrangerTension.setVisible(expanded);
+        choices.setVisible(expanded);
         if(current){
             arrangerMode.setText(current->input==mrs::SmartArrangerInput::track?
                 label("Smart Voicing  ·  4 голоса"):"Smart Voicing (Legacy)",juce::dontSendNotification);
-            arrangerVoicing.setSelectedId(static_cast<int>(current->settings.type)+1,juce::dontSendNotification);
-            arrangerTension.setSelectedId(static_cast<int>(current->settings.tension),juce::dontSendNotification);
-            arrangerVoicing.setColour(juce::ComboBox::textColourId,juce::Colour(0xff94c8d5));
-            arrangerTension.setColour(juce::ComboBox::textColourId,
-                juce::Colour(tensionColours[static_cast<std::size_t>(static_cast<int>(current->settings.tension)-1)]));
+            choices.select(current->settings);
             arrangerRouting.setButtonText(label("Пресеты"));
         }
         const bool part=instrumentTrack&&!current;
@@ -699,9 +779,10 @@ private:
     std::vector<std::optional<mrs::ArrangerPartSource>> arrangerSources;
     juce::Label arrangerMode,midiHeading,partHeading;
     juce::TextButton advanced;
-    bool expanded{};
-    std::optional<mrs::Id> shownInstance;
-    juce::ComboBox arrangerVoicing,arrangerTension,arrangerRole;
+    std::weak_ptr<mrs::IProjectStore> openProject;
+    std::vector<mrs::Id> openArrangers;
+    Choices choices;
+    juce::ComboBox arrangerRole;
     juce::TextButton arrangerRouting{"Parts / Setup"};
     Handle gain{false},pan{false};
     juce::TextButton mute{"M"},solo{"S"},output{"Out: Master"},instrument{"Instrument"},arranger{"Smart Arranger"},

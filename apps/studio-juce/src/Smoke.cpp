@@ -1960,19 +1960,27 @@ void chordTrackSmoke(){
     arranger->onClick();
     juce::PopupMenu::dismissAllActiveMenus();pump();
     d.run([&]{d.app.select_smart_voicing_main(track,track);});
-    auto* voicing=dynamic_cast<juce::ComboBox*>(control("inspector-arranger-voicing"));
-    auto* tension=dynamic_cast<juce::ComboBox*>(control("inspector-arranger-tension"));
+    auto choice=[&](int note){
+        const auto id=juce::String("inspector-arranger-key-")+juce::String(note);
+        auto* button=dynamic_cast<juce::TextButton*>(control(id.toRawUTF8()));
+        check(button&&button->getTitle().contains(juce::String(note)),"keyswitch choice and MIDI number");
+        return button;
+    };
+    for(int note=32;note<=45;++note)choice(note);
     check(mode->isVisible()&&mode->getText().contains("Smart Voicing")&&!role->isVisible()&&
-          advanced->isVisible()&&voicing&&!voicing->isVisible()&&tension&&!tension->isVisible()&&!presets->isVisible(),
-          "Smart Voicing works with advanced controls collapsed");
+          advanced->isVisible()&&!presets->isVisible(),"advanced controls initially collapsed");
     advanced->onClick();
-    check(voicing->isVisible()&&tension->isVisible()&&presets->isVisible()&&voicing->getItemText(1).contains("37")&&
-          tension->findColour(juce::ComboBox::textColourId)==juce::Colour(0xff94c8d5),"Clean and keyswitch labels");
-    tension->setSelectedId(2,juce::sendNotificationSync);
-    check(tension->findColour(juce::ComboBox::textColourId)==juce::Colour(0xffe2a161),"Color keeps the original amber");
-    tension->setSelectedId(3,juce::sendNotificationSync);
-    check(tension->findColour(juce::ComboBox::textColourId)==juce::Colour(0xffe06d68),"Rich keeps the original red");
-    advanced->onClick();
+    check(presets->isVisible()&&choice(36)->getToggleState()&&choice(43)->getToggleState(),"Closed and Clean");
+    choice(37)->onClick();choice(44)->onClick();
+    check(choice(37)->getToggleState()&&!choice(36)->getToggleState()&&choice(44)->getToggleState()&&
+          !choice(43)->getToggleState(),"Drop 2 and Color are independent");
+    auto* panel=choice(44)->getParentComponent();
+    const auto oldBounds=panel->getBounds();
+    panel->setSize(220,244);
+    referencePreview(*panel,"smart-arranger");
+    panel->setBounds(oldBounds);
+    choice(45)->onClick();
+    check(choice(45)->getToggleState()&&!choice(44)->getToggleState(),"Rich selected");
     d.selectedTrack=harmonyTrack;d.refresh(true);
     const auto first=d.project()->smart_arrangers.front().id;
     check(role->isVisible()&&role->getNumItems()==5&&!mode->isVisible()&&!advanced->isVisible(),"accompaniment");
@@ -1986,8 +1994,14 @@ void chordTrackSmoke(){
     check(d.project()->smart_arrangers.size()==2&&d.project()->smart_arrangers.back().name=="Smart Arranger 2",
           "a second MIDI tool creates a separately named instance");
     d.selectedTrack=track;d.refresh(true);
-    check(mode->isVisible()&&!role->isVisible()&&!voicing->isVisible()&&arranger->getToggleState()&&
-          tension->getSelectedId()==3,"collapsed advanced settings retained");
+    check(presets->isVisible()&&choice(37)->getToggleState()&&choice(45)->getToggleState(),
+          "returning to the first instance preserves its open panel and choices");
+    d.selectedTrack=harmonyTrack;d.refresh(true);
+    check(!presets->isVisible()&&choice(36)->getToggleState(),"second instance stays collapsed");
+    d.selectedTrack=track;d.refresh(true);
+    advanced->onClick();
+    d.selectedTrack=harmonyTrack;d.refresh(true);d.selectedTrack=track;d.refresh(true);
+    check(!presets->isVisible()&&choice(45)->getToggleState(),"explicit collapse retained");
     auto field=[&](const char* id){return form()->getCustomComponent(0)->findChildWithID(id);};
     auto input=[&](const char* id){auto* editor=dynamic_cast<juce::TextEditor*>(field(id));check(editor!=nullptr,"chord input");return editor;};
     const auto formatPosition=[&](mrs::Tick tick){
