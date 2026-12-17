@@ -1958,14 +1958,16 @@ void chordTrackSmoke(){
     check(mode&&mode->isVisible()&&mode->getNumItems()==3&&juce::Component::getCurrentlyModalComponent()==nullptr,
           "Smart Arranger expands inline with the track source and both live modes");
     d.selectedTrack=harmonyTrack;d.refresh(true);
-    check(role&&role->isVisible()&&role->getNumItems()==4&&!mode->isVisible()&&!arranger->isVisible(),
-          "harmony track only shows one role selector");
-    role->setSelectedId(2,juce::sendNotificationSync);
-    check(role->getSelectedId()==2&&d.message.isEmpty(),"assign Voice 2 from the harmony track");
-    d.selectedTrack=track;d.refresh(true);
-    check(mode->isVisible()&&!role->isVisible()&&arranger->getToggleState(),"lead keeps its inline settings");
+    check(role&&role->isVisible()&&role->getNumItems()==5&&!mode->isVisible()&&arranger->isVisible(),
+          "harmony track offers a source and can own another arranger");
+    role->setSelectedId(3,juce::sendNotificationSync);
+    check(role->getSelectedId()==3&&d.message.isEmpty(),"assign Voice 2 from the harmony track");
     arranger->onClick();
-    check(!mode->isVisible()&&juce::Component::getCurrentlyModalComponent()==nullptr,"disable Smart Arranger inline");
+    check(d.project()->smart_arrangers.size()==2&&role->getSelectedId()==3,"separate arranger and part source");
+    d.selectedTrack=track;d.refresh(true);
+    check(mode->isVisible()&&role->isVisible()&&arranger->getToggleState(),"lead keeps its inline settings");
+    arranger->onClick();
+    check(mode->isVisible()&&!arranger->getToggleState()&&juce::Component::getCurrentlyModalComponent()==nullptr,"bypass retains the arranger");
     auto field=[&](const char* id){return form()->getCustomComponent(0)->findChildWithID(id);};
     auto input=[&](const char* id){auto* editor=dynamic_cast<juce::TextEditor*>(field(id));check(editor!=nullptr,"chord input");return editor;};
     const auto formatPosition=[&](mrs::Tick tick){

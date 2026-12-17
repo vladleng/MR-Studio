@@ -285,8 +285,10 @@ void Project::validate() const {
         return track != channels.end() &&
             (track->second->kind == TrackKind::instrument || track->second->kind == TrackKind::midi);
     };
+    std::unordered_map<std::string, const SmartArranger*> arranger_by_id;
     for (const auto& arranger : smart_arrangers) {
         add_id(arranger.id);
+        arranger_by_id.emplace(arranger.id.value,&arranger);
         require(!arranger.name.empty() && text(arranger.name, 128), "invalid Smart Arranger name");
         require(folder_by_id.contains(arranger.owner.value) || midi_track(arranger.owner),
                 "missing Smart Arranger owner");
@@ -300,6 +302,21 @@ void Project::validate() const {
         if (const auto& key = arranger.settings.key)
             require(key->root >= 0 && key->root < 12 && (key->intervals & 1u) && key->intervals < 4096,
                     "invalid Smart Arranger key");
+    }
+    // Each destination has one input. Follow its upstream lead until reaching
+    // authored MIDI. V1 on its own lead is the supported monitor route.
+    for (const auto& track : tracks) {
+        std::unordered_set<std::string> visited;
+        const auto* destination=&track;
+        while(destination->arranger_part) {
+            const auto& source=*destination->arranger_part;
+            const auto instance=arranger_by_id.find(source.arranger.value);
+            if(instance==arranger_by_id.end()||!instance->second->lead)break;
+            const auto& lead=*instance->second->lead;
+            if(lead==destination->id&&source.part=="v1")break;
+            require(visited.insert(destination->id.value).second,"Smart Arranger routing cycle");
+            destination=channels.at(lead.value);
+        }
     }
     std::unordered_set<std::string> linked_buses;
     for(const auto& folder:folders)if(folder.bus){

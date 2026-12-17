@@ -15,6 +15,7 @@ struct ArrangerMidiInputRoute {
     audio::DirectMidiDistribution mode{};
     std::optional<audio::SmartVoicingSettings> melody{};
     bool preview{};
+    std::optional<Id> instance;
     bool operator==(const ArrangerMidiInputRoute&) const = default;
 };
 // Owned by the non-RT MIDI bridge. Each route keeps its own held notes and sustain.
@@ -37,6 +38,7 @@ private:
 // -> engine SPSC -> device-owned instrument processor. No graph pointers cross here.
 class MidiInputs {
 public:
+    struct Keyswitch { Id instance; int pitch{}; std::uint64_t generation{}; };
     explicit MidiInputs(std::shared_ptr<audio::AudioEngine>);
     ~MidiInputs();
     static std::vector<MidiInputPort> ports();
@@ -45,6 +47,7 @@ public:
                 std::shared_ptr<const audio::LiveVoicingTimeline> harmony={});
     std::string status(const std::string&) const;
     std::bitset<128> held_notes(const std::string& port, int channel) const;
+    std::vector<Keyswitch> take_keyswitches();
 private:
     struct Impl;std::unique_ptr<Impl> impl_;
 };

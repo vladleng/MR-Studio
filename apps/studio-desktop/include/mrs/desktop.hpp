@@ -334,6 +334,7 @@ public:
     void set_smart_arranger(SmartArranger);
     void remove_smart_arranger(const Id&);
     void set_track_arranger_part(const Id&, std::optional<ArrangerPartSource>);
+    Id duplicate_arranger_tracks(const Id& track_or_folder);
     MidiQuantizePreferences midi_quantize_preferences() const;
     void set_midi_quantize_preferences(MidiQuantizePreferences);
     Id duplicate_clip(const Id&);

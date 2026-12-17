@@ -10,6 +10,17 @@ using mrs::SmartVoicingSettings;
 using mrs::SmartVoicingTension;
 using mrs::SmartVoicingType;
 
+struct SmartVoicingPreset {
+    SmartArrangerInput input{SmartArrangerInput::track};
+    SmartVoicingSettings settings;
+    DirectMidiDistribution distribution{DirectMidiDistribution::top_down};
+    bool operator==(const SmartVoicingPreset&) const = default;
+};
+std::string encode_smart_voicing_preset(const SmartVoicingPreset&);
+SmartVoicingPreset decode_smart_voicing_preset(std::string_view);
+bool is_arranger_keyswitch(SmartArrangerInput, int pitch) noexcept;
+bool apply_arranger_keyswitch(SmartArranger&, int pitch);
+
 // Immutable sample-domain view, prepared from the Studio project on the control thread.
 class LiveVoicingTimeline {
 public:

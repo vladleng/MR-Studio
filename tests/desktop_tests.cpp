@@ -702,6 +702,43 @@ void project_arranger_routes() {
     CHECK(notes()==wet);
     app.stop();pump();
 }
+void arranger_project_roundtrip() {
+    Application app;
+    app.new_project(48000);
+    const auto lead=app.add_instrument_track("Lead"),voice=app.add_instrument_track("Voice");
+    const auto folder=app.create_track_folder("Brass",{lead,voice});
+    SmartArranger brass{new_id(),"Brass",folder,lead};
+    brass.settings={SmartVoicingType::drop2,SmartVoicingTension::color,SmartVoicingKey{0,0x0ab5}};
+    app.set_smart_arranger(brass);
+    const ArrangerPartSource part{brass.id,"v2"};
+    app.set_track_arranger_part(voice,part);
+    SmartArranger other{new_id(),"Voice",voice,voice};
+    app.set_smart_arranger(other);
+    rejects([&]{app.set_track_arranger_part(lead,ArrangerPartSource{other.id,"v2"});});
+    app.rename_track(lead,"Trumpet");
+    app.rename_track(voice,"Trombone");
+    const auto one=app.duplicate_arranger_tracks(voice);
+    auto project=app.snapshot().project;
+    CHECK((std::ranges::find(project.tracks,one,&Track::id)->arranger_part==part));
+    CHECK(app.undo());
+    const auto copy=app.duplicate_arranger_tracks(folder);
+    project=app.snapshot().project;
+    const auto copied=std::ranges::find(project.smart_arrangers,copy,&SmartArranger::owner);
+    CHECK(copied!=project.smart_arrangers.end()&&copied->id!=brass.id&&copied->lead!=brass.lead);
+    const auto copy_voice=std::ranges::find_if(project.tracks,[&](const auto& track){
+        return track.folder==copy&&track.name=="Trombone";
+    });
+    CHECK(copy_voice!=project.tracks.end()&&copy_voice->arranger_part==ArrangerPartSource(copied->id,"v2"));
+    CHECK(app.undo()&&app.redo()&&app.snapshot().project==project);
+    Directory dir;
+    const auto file=dir.path/"Arrangers.mrsproject";
+    app.save_project(file);
+    app.open_project(file);
+    CHECK(app.snapshot().project==project);
+    app.remove_smart_arranger(brass.id);
+    CHECK(std::ranges::find(app.services().projects->state().project->tracks,voice,&Track::id)->arranger_part==part);
+    CHECK(app.undo()&&app.snapshot().project==project);
+}
 void multiple_live_arranger_routes() {
     using Kind=processing::MidiKind;
     auto engine=std::make_unique<audio::AudioEngine>();
@@ -2615,6 +2652,7 @@ int main(int argc, char** argv) {
         if(name=="sections"){sections();std::cout<<"PASS desktop sections\n";return 0;}
         if(name=="chords"){chords();std::cout<<"PASS desktop chords\n";return 0;}
         if(name=="arranger_routes"){project_arranger_routes();multiple_live_arranger_routes();std::cout<<"PASS desktop arranger_routes\n";return 0;}
+        if(name=="arranger_project"){arranger_project_roundtrip();std::cout<<"PASS desktop arranger_project\n";return 0;}
         if(name=="markers"){markers();std::cout<<"PASS desktop markers\n";return 0;}
         if(name=="cab_combo")cab_combo();else if(name=="cab_collection")cab_collection();else if(name=="reverb")reverb();else if(name=="cab_ir")cab_ir();else if (name == "inserts") inserts(); else if (name == "multi_input") multi_input(); else if (name == "hardware") hardware(); else if (name == "offline_export") {offline_export();offline_external_ir();offline_wav_file();offline_worker_export();offline_stem_plan();offline_stem_wavs();} else if (name == "profiles") profiles(); else if (name == "sends") sends(); else if (name == "buses") buses(); else if (name == "mixer") mixer(); else if (name == "workspaces") workspaces(); else if (name == "transport") transport();
         else if (name == "files") files(); else if (name == "freeze_recovery") freeze_recovery(); else if(name=="audio_freeze") audio_freeze(); else if(name=="freeze_batch") freeze_batch(); else if (name == "assets") assets();

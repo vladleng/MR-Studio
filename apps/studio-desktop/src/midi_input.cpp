@@ -5,12 +5,20 @@
 #include <map>
 #include <mutex>
 #include <thread>
+#include <utility>
 #ifdef _WIN32
 #define NOMINMAX
 #include <windows.h>
 #include <mmsystem.h>
 #endif
 namespace mrs::desktop {
+namespace {
+bool arranger_control_note(const ArrangerMidiInputRoute& route,processing::MidiEvent event){
+    using Kind=processing::MidiKind;
+    return route.instance&&(event.kind==Kind::note_on||event.kind==Kind::note_off)&&
+        audio::is_arranger_keyswitch(route.melody?SmartArrangerInput::live_melody:SmartArrangerInput::live_direct,event.data1);
+}
+}
 bool decode_midi_short(std::uint32_t raw,processing::MidiEvent& e) noexcept {
     using K=processing::MidiKind;
     const auto status=raw&255U;const auto type=status>>4;
@@ -78,7 +86,7 @@ void ArrangerMidiRouter::input(std::size_t source, processing::MidiEvent event, 
                               const audio::LiveVoicingTimeline::Harmony& harmony) {
     using Kind=processing::MidiKind;
     for (auto& arranger : arrangers_) {
-        if (arranger.route.source != source) continue;
+        if (arranger.route.source != source||arranger_control_note(arranger.route,event)) continue;
         if (arranger.melody) {
             const bool note=event.kind==Kind::note_on||event.kind==Kind::note_off;
             if (timestamp!=arranger.timestamp||!note) {
@@ -117,6 +125,7 @@ struct MidiInputs::Impl {
     std::vector<ArrangerMidiInputRoute> requested_arrangers;
     std::bitset<audio::max_mixer_tracks> requested_arranged_tracks;
     std::shared_ptr<const audio::LiveVoicingTimeline> requested_harmony;
+    std::vector<MidiInputs::Keyswitch> keyswitches;
     std::uint64_t generation{},request_serial{};
     std::map<std::string,std::string> statuses;
     std::map<std::string,std::array<std::bitset<128>,16>> held;
@@ -216,7 +225,16 @@ struct MidiInputs::Impl {
                             for(const auto track:part)suppressed.set(track);
                     }
                     for(const auto& route:active)if(matches(route)){
-                        engine->enqueue_live_midi({active_generation,route.track,event,message.timestamp,0,0,suppressed.test(route.track)});
+                        bool keyswitch=false;
+                        for(const auto& arranger:active_config)if(arranger.source==route.track&&arranger_control_note(arranger,event)){
+                            keyswitch=true;
+                            if(event.kind==Kind::note_on&&event.data2){
+                                std::lock_guard lock(requests);
+                                if(keyswitches.size()<128)
+                                    keyswitches.push_back({*arranger.instance,event.data1,active_generation});
+                            }
+                        }
+                        if(!keyswitch)engine->enqueue_live_midi({active_generation,route.track,event,message.timestamp,0,0,suppressed.test(route.track)});
                         arranger_router.input(route.track,event,message.timestamp,harmony);
                     }
                 }
@@ -241,6 +259,10 @@ void MidiInputs::routes(std::vector<MidiInputRoute> routes,std::uint64_t generat
     }
 }
 std::string MidiInputs::status(const std::string& port)const{if(port.empty())return "MIDI: off";std::lock_guard lock(impl_->requests);const auto at=impl_->statuses.find(port);return at==impl_->statuses.end()?"MIDI: opening":at->second;}
+std::vector<MidiInputs::Keyswitch> MidiInputs::take_keyswitches(){
+    std::lock_guard lock(impl_->requests);
+    return std::exchange(impl_->keyswitches,{});
+}
 std::bitset<128> MidiInputs::held_notes(const std::string& port, int channel) const {
     std::lock_guard lock(impl_->requests);
     const auto found = impl_->held.find(port);

@@ -312,6 +312,24 @@ void melody_live() {
     out.clear();melody.reset();melody.refresh(chords.at(0),out);
     check(out.empty(),"transport reset forgets the old voice");
 }
+
+void preset_and_keyswitch() {
+    SmartArranger arranger{{"a"},"Brass",{"folder"},Id{"lead"}};
+    arranger.input=SmartArrangerInput::live_melody;
+    check(apply_arranger_keyswitch(arranger,37)&&arranger.settings.type==SmartVoicingType::drop2,"Drop 2 keyswitch");
+    check(apply_arranger_keyswitch(arranger,44)&&arranger.settings.tension==SmartVoicingTension::color,"Color keyswitch");
+    check(apply_arranger_keyswitch(arranger,46)&&arranger.input==SmartArrangerInput::live_direct,"Direct keyswitch");
+    check(!apply_arranger_keyswitch(arranger,37),"Direct mode keeps low musical notes");
+    check(apply_arranger_keyswitch(arranger,47)&&arranger.input==SmartArrangerInput::live_melody,"Melody keyswitch");
+    const SmartVoicingPreset preset{arranger.input,arranger.settings,DirectMidiDistribution::bottom_up};
+    const auto bytes=encode_smart_voicing_preset(preset);
+    check(decode_smart_voicing_preset(bytes)==preset,"portable preset settings");
+    check(bytes.find("folder")==std::string::npos&&bytes.find("lead")==std::string::npos,"preset excludes project routing");
+    bool rejected=false;
+    try{(void)decode_smart_voicing_preset("MR_SMART_VOICING 2\n");}
+    catch(const std::invalid_argument&){rejected=true;}
+    check(rejected,"unknown preset version rejected");
+}
 }
 
 int main(int argc, char** argv) {
@@ -322,6 +340,7 @@ int main(int argc, char** argv) {
         direct_router();
         direct_live_ingress();
         melody_live();
+        preset_and_keyswitch();
         std::cout << "PASS 264 Harma Waves reference rows, MIDI playback, Direct Router and live Melody Harmonize\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

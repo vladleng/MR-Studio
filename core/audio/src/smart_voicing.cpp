@@ -7,6 +7,8 @@
 #include "LiveReharmonizer.h"
 
 #include <algorithm>
+#include <locale>
+#include <sstream>
 #include <stdexcept>
 
 namespace mrs::audio {
@@ -255,6 +257,60 @@ SmartVoicingParts compile_melody(const Project& project, const SmartVoicingSetti
     }
     return parts;
 }
+}
+
+std::string encode_smart_voicing_preset(const SmartVoicingPreset& preset) {
+    validate_settings(preset.settings);
+    (void)normalize_key(preset.settings.key);
+    if(preset.input<SmartArrangerInput::track||preset.input>SmartArrangerInput::live_direct||
+       preset.distribution<DirectMidiDistribution::top_down||preset.distribution>DirectMidiDistribution::fill_four)
+        throw std::invalid_argument("Invalid Smart Voicing preset");
+    std::ostringstream out;
+    out.imbue(std::locale::classic());
+    out<<"MR_SMART_VOICING 1\n"<<static_cast<int>(preset.input)<<' '<<static_cast<int>(preset.distribution)
+       <<' '<<static_cast<int>(preset.settings.type)<<' '<<static_cast<int>(preset.settings.tension)
+       <<' '<<preset.settings.key.has_value();
+    if(const auto& key=preset.settings.key)out<<' '<<key->root<<' '<<key->intervals;
+    out<<'\n';
+    return out.str();
+}
+SmartVoicingPreset decode_smart_voicing_preset(std::string_view bytes) {
+    if(bytes.size()>4096)throw std::invalid_argument("Smart Voicing preset is too large");
+    std::istringstream in{std::string(bytes)};
+    in.imbue(std::locale::classic());
+    std::string tag;
+    int version{},input{},distribution{},voicing{},tension{};
+    bool key{};
+    if(!(in>>tag>>version>>input>>distribution>>voicing>>tension>>key)||tag!="MR_SMART_VOICING"||version!=1)
+        throw std::invalid_argument("Unsupported Smart Voicing preset");
+    SmartVoicingPreset preset{static_cast<SmartArrangerInput>(input),
+        {static_cast<SmartVoicingType>(voicing),static_cast<SmartVoicingTension>(tension),{}},
+        static_cast<DirectMidiDistribution>(distribution)};
+    if(key){
+        SmartVoicingKey value;
+        if(!(in>>value.root>>value.intervals))throw std::invalid_argument("Invalid Smart Voicing preset key");
+        preset.settings.key=value;
+    }
+    in>>std::ws;
+    if(!in.eof())throw std::invalid_argument("Unexpected Smart Voicing preset data");
+    (void)encode_smart_voicing_preset(preset);
+    return preset;
+}
+bool is_arranger_keyswitch(SmartArrangerInput input,int pitch) noexcept {
+    return (input==SmartArrangerInput::live_melody&&pitch>=32&&pitch<=47)||
+           (input==SmartArrangerInput::live_direct&&pitch>=46&&pitch<=47);
+}
+bool apply_arranger_keyswitch(SmartArranger& arranger,int pitch) {
+    if(!is_arranger_keyswitch(arranger.input,pitch))return false;
+    if(pitch>=46)arranger.input=pitch==46?SmartArrangerInput::live_direct:SmartArrangerInput::live_melody;
+    else if(pitch>=43)arranger.settings.tension=static_cast<SmartVoicingTension>(pitch-42);
+    else {
+        constexpr std::array voicing{SmartVoicingType::ust,SmartVoicingType::cluster,SmartVoicingType::quartal,
+            SmartVoicingType::spread,SmartVoicingType::closed,SmartVoicingType::drop2,SmartVoicingType::drop3,
+            SmartVoicingType::drop24,SmartVoicingType::unison,SmartVoicingType::octaves,SmartVoicingType::doubling};
+        arranger.settings.type=voicing[static_cast<std::size_t>(pitch-32)];
+    }
+    return true;
 }
 
 SmartVoicingParts compile_smart_voicing(const Project& project, const Id& source,

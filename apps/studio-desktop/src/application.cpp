@@ -2153,7 +2153,7 @@ void Application::publish_midi_routes(){
             const auto source=mixer_index(*arranger.lead);
             if(!source||!has_input(*source))continue;
             arrangers.push_back({*source,std::move(destinations),arranger.distribution,
-                arranger.input==SmartArrangerInput::live_melody ? std::optional{arranger.settings} : std::nullopt});
+                arranger.input==SmartArrangerInput::live_melody ? std::optional{arranger.settings} : std::nullopt,false,arranger.id});
         }
         if(snapshot.project->smart_arrangers.empty()&&live_arranger_preview_&&live_arranger_store_.lock()==services_.projects){
             const auto& preview=*live_arranger_preview_;
@@ -2222,6 +2222,84 @@ void Application::set_track_arranger_part(const Id& track,std::optional<Arranger
     require(workspace_!=Workspace::live&&!performance_plan_,"Smart Arranger is Studio-only");
     require_not_recording();
     edit(SetArrangerPart{track,std::move(part)}, {}, true);
+}
+Id Application::duplicate_arranger_tracks(const Id& root){
+    require(workspace_!=Workspace::live&&!performance_plan_,"Track duplication is Studio-only");
+    require_not_recording();
+    require_not_playing();
+    const auto published=services_.projects->state().project;
+    auto snapshot=*published;
+    capture_insert_state(snapshot);
+    const auto* source=&snapshot;
+    struct Duplicate final:ICommand {
+        Project value;
+        std::string_view name() const override{return "Duplicate tracks";}
+        void apply(Project& p) const override{p=value;}
+    } command;
+    command.value=*published;
+    const auto by_id=[](const Id& left,const Id& right){return left.value<right.value;};
+    std::map<Id,Id,decltype(by_id)> folders,tracks,arrangers;
+    const bool folder=std::ranges::find(source->folders,root,&Folder::id)!=source->folders.end();
+    if(folder){
+        folders.emplace(root,new_id());
+        for(bool changed=true;changed;){
+            changed=false;
+            for(const auto& item:source->folders)if(item.parent&&folders.contains(*item.parent)&&!folders.contains(item.id)){
+                folders.emplace(item.id,new_id());changed=true;
+            }
+        }
+        for(const auto& track:source->tracks)
+            if(track.folder&&folders.contains(*track.folder))tracks.emplace(track.id,new_id());
+    }else{
+        require(std::ranges::find(source->tracks,root,&Track::id)!=source->tracks.end(),"Unknown track");
+        tracks.emplace(root,new_id());
+    }
+    const auto remap=[](std::optional<Id>& value,const auto& ids){
+        if(value)if(const auto match=ids.find(*value);match!=ids.end())value=match->second;
+    };
+    for(auto item:source->folders)if(folders.contains(item.id)){
+        if(item.id==root)item.name+=" Copy";
+        item.id=folders.at(item.id);
+        remap(item.parent,folders);
+        if(item.bus&&!tracks.contains(*item.bus))item.bus.reset();
+        remap(item.bus,tracks);
+        command.value.folders.push_back(std::move(item));
+    }
+    for(auto item:source->smart_arrangers)if(folders.contains(item.owner)||tracks.contains(item.owner)){
+        // A single track copy keeps its incoming assignment. Only a group
+        // copy remaps internal Arranger references.
+        if(!folder)continue;
+        const auto id=new_id();
+        arrangers.emplace(item.id,id);
+        item.id=id;
+        if(item.name.size()<=123)item.name+=" Copy";
+        item.owner=folders.contains(item.owner)?folders.at(item.owner):tracks.at(item.owner);
+        remap(item.lead,tracks);
+        command.value.smart_arrangers.push_back(std::move(item));
+    }
+    for(auto track:source->tracks)if(tracks.contains(track.id)){
+        require(!source->freeze_for(track.id),"Unfreeze tracks before duplicating");
+        if(track.id==root)track.name+=" Copy";
+        track.id=tracks.at(track.id);
+        remap(track.folder,folders);
+        remap(track.output,tracks);
+        for(auto& send:track.sends)if(tracks.contains(send.bus))send.bus=tracks.at(send.bus);
+        for(auto& insert:track.inserts)insert.id=new_id();
+        if(track.arranger_part&&arrangers.contains(track.arranger_part->arranger))
+            track.arranger_part->arranger=arrangers.at(track.arranger_part->arranger);
+        command.value.tracks.push_back(std::move(track));
+    }
+    for(auto clip:source->clips)if(tracks.contains(clip.track)){
+        clip.id=new_id();
+        clip.track=tracks.at(clip.track);
+        if(clip.midi){
+            for(auto& note:clip.midi->notes)note.id=new_id();
+            for(auto& event:clip.midi->events)event.id=new_id();
+        }
+        command.value.clips.push_back(std::move(clip));
+    }
+    edit(command,{},true);
+    return folder?folders.at(root):tracks.at(root);
 }
 Id Application::add_bus(std::string name) {
     require(!name.empty() && name.size() <= 4096,"enter a bus name");
@@ -4219,6 +4297,18 @@ void Application::poll() {
     poll_staged_playback();
     poll_live_insert_switch();
     poll_reverbs();
+    if(midi_inputs_&&workspace_!=Workspace::live&&!performance_plan_){
+        const auto generation=engine_->midi_generation();
+        for(const auto& change:midi_inputs_->take_keyswitches()){
+            if(change.generation!=generation)continue;
+            const auto project=services_.projects->state().project;
+            const auto current=std::ranges::find(project->smart_arrangers,change.instance,&SmartArranger::id);
+            if(current==project->smart_arrangers.end()||!current->enabled)continue;
+            auto next=*current;
+            if(audio::apply_arranger_keyswitch(next,change.pitch)&&next!=*current)
+                services_.projects->execute(SetSmartArranger{std::move(next)});
+        }
+    }
     publish_midi_routes();
     publish_inserts();
     for(auto& [key,r]:insert_runtime_){(void)key;if(r.graph && r.graph->consume_edits()){unsaved_=true;++plugin_edit_revision_;}}
