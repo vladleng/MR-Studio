@@ -583,6 +583,9 @@ void smart_voicing_preview() {
     const auto clip=app.create_midi_clip(melody,0,4*ppq);
     app.set_midi_notes(clip,{{new_id(),0,4*ppq,71,90,0}});
     app.add_chord("Cmaj7",0,4*ppq);
+    const auto second=app.create_midi_clip(melody,5*ppq,2*ppq);
+    app.set_midi_notes(second,{{new_id(),0,2*ppq,67,84,0}});
+    app.add_chord("Dm7",5*ppq,7*ppq);
     const auto before=*app.services().projects->state().project;
     auto device=std::make_unique<ManualDevice>();
     auto* driver=device.get();
@@ -590,9 +593,14 @@ void smart_voicing_preview() {
     const auto notes=[&]{return app.engine()->stopped_graph().midi_notes;};
     const auto dry=notes();
     CHECK(dry[1].empty()&&dry[2].empty()&&dry[3].empty());
-    app.set_smart_voicing_preview(audio::SmartVoicingRoute{clip,{v2,v3,v4},{}});
+    app.set_smart_voicing_preview(audio::SmartVoicingRoute{melody,{v2,v3,v4},{},true});
     const auto wet=notes();
     CHECK(wet[0]==dry[0]&&!wet[1].empty()&&!wet[2].empty()&&!wet[3].empty());
+    const Timeline timeline(before.time,before.sample_rate);
+    for(std::size_t voice=1;voice<wet.size();++voice){
+        CHECK(wet[voice].size()==2&&wet[voice][0].end==timeline.to_samples(4*ppq));
+        CHECK(wet[voice][1].start==timeline.to_samples(5*ppq)&&wet[voice][1].velocity==84);
+    }
     CHECK(*app.services().projects->state().project==before);
     rejects([&]{app.set_smart_voicing_preview(audio::SmartVoicingRoute{clip,{v2,v2,v4},{}});});
     CHECK(notes()==wet);

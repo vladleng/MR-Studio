@@ -2970,10 +2970,17 @@ void Application::set_smart_voicing_preview(std::optional<audio::SmartVoicingRou
     require(clip_updates_.empty(),"Wait for the pending clip edit before changing Smart Voicing");
     const auto project=services_.projects->state().project;
     if(route){
-        const auto source=std::find_if(project->clips.begin(),project->clips.end(),
-                                      [&](const Clip& clip){return clip.id==route->source;});
-        require(source!=project->clips.end()&&source->midi,"Select a MIDI clip for Smart Voicing");
-        require(!project->freeze_for(source->track),"Unfreeze the Smart Voicing source track");
+        Id source_track=route->source;
+        if(!route->whole_track){
+            const auto source=std::find_if(project->clips.begin(),project->clips.end(),
+                                          [&](const Clip& clip){return clip.id==route->source;});
+            require(source!=project->clips.end()&&source->midi,"Select a MIDI clip for Smart Voicing");
+            source_track=source->track;
+        }
+        require(std::any_of(project->tracks.begin(),project->tracks.end(),[&](const Track& track){
+            return track.id==source_track&&track.kind==TrackKind::instrument;
+        }),"Select an instrument lead track for Smart Voicing");
+        require(!project->freeze_for(source_track),"Unfreeze the Smart Voicing source track");
         bool assigned=false;
         for(const auto& id:route->harmony_tracks)if(id){
             assigned=true;

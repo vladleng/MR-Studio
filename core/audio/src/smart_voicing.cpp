@@ -189,32 +189,33 @@ void LiveMelodyVoicing::notes(std::span<const processing::MidiEvent> group,const
     }
 }
 
-SmartVoicingParts compile_smart_voicing(const Project& project, const Id& source,
-                                        const SmartVoicingSettings& settings) {
-    const auto found = std::find_if(project.clips.begin(),project.clips.end(),
-                                    [&](const Clip& clip) { return clip.id == source; });
-    if (found == project.clips.end() || !found->midi)
-        throw std::invalid_argument("Select a MIDI clip for Smart Voicing");
+namespace {
+SmartVoicingParts compile_melody(const Project& project, const SmartVoicingSettings& settings,
+                                  const Id& source, bool whole_track) {
     validate_settings(settings);
     SmartVoicingParts parts;
-    if (found->muted) return parts;
     const auto key = normalize_key(settings.key);
-    const auto& clip = *found->midi;
     const Timeline timeline(project.time,project.sample_rate);
     const auto by_start = [](Tick tick, const Chord& chord) { return tick < chord.start; };
 
-    std::vector<const MidiNote*> notes;
-    notes.reserve(clip.notes.size());
-    for (const auto& note : clip.notes)
-        if (note.start < clip.source_offset + clip.length && note.start + note.length > clip.source_offset)
-            notes.push_back(&note);
-    std::stable_sort(notes.begin(),notes.end(),[](auto a,auto b) { return a->start < b->start; });
+    struct Input {Tick start,end;const MidiNote* note;};
+    std::vector<Input> notes;
+    for (const auto& source_clip : project.clips) {
+        if (!source_clip.midi || source_clip.muted || (whole_track ? source_clip.track : source_clip.id) != source) continue;
+        const auto& clip = *source_clip.midi;
+        for (const auto& note : clip.notes) {
+            const auto begin = std::max(note.start,clip.source_offset);
+            const auto end = std::min(note.start + note.length,clip.source_offset + clip.length);
+            if (begin < end)
+                notes.push_back({clip.start + (begin - clip.source_offset),
+                                 clip.start + (end - clip.source_offset),&note});
+        }
+    }
+    std::stable_sort(notes.begin(),notes.end(),[](const auto& a,const auto& b) { return a.start < b.start; });
 
     hw::VoiceLeadingState history;
     Tick previous_end = -1;
-    for (const auto* note : notes) {
-        const auto start = clip.start + (std::max(note->start,clip.source_offset) - clip.source_offset);
-        const auto end = clip.start + (std::min(note->start + note->length,clip.source_offset + clip.length) - clip.source_offset);
+    for (const auto& [start,end,note] : notes) {
         if (start < previous_end)
             throw std::invalid_argument("Smart Voicing needs a monophonic melody");
         if (start > previous_end) history.reset();
@@ -250,14 +251,29 @@ SmartVoicingParts compile_smart_voicing(const Project& project, const Id& source
     }
     return parts;
 }
+}
+
+SmartVoicingParts compile_smart_voicing(const Project& project, const Id& source,
+                                        const SmartVoicingSettings& settings) {
+    if(std::none_of(project.clips.begin(),project.clips.end(),[&](const Clip& clip){
+        return clip.id==source&&clip.midi.has_value();
+    }))throw std::invalid_argument("Select a MIDI clip for Smart Voicing");
+    return compile_melody(project,settings,source,false);
+}
 
 void append_smart_voicing(const Project& project, std::span<const Id> mixer_tracks,
                           const SmartVoicingRoute& route, std::vector<std::vector<PlaybackMidiNote>>& schedule) {
     if (schedule.size() != mixer_tracks.size())
         throw std::invalid_argument("Smart Voicing mixer schedule size mismatch");
-    const auto source = std::find_if(project.clips.begin(),project.clips.end(),
-                                    [&](const Clip& clip) { return clip.id == route.source; });
-    if (source == project.clips.end() || !source->midi || project.freeze_for(source->track)) return;
+    Id source_track=route.source;
+    if(!route.whole_track){
+        const auto clip=std::find_if(project.clips.begin(),project.clips.end(),
+                                     [&](const Clip& value){return value.id==route.source;});
+        if(clip==project.clips.end()||!clip->midi)return;
+        source_track=clip->track;
+    }
+    if(std::find(mixer_tracks.begin(),mixer_tracks.end(),source_track)==mixer_tracks.end()||
+       project.freeze_for(source_track))return;
     std::array<std::optional<std::size_t>,3> destinations{};
     for (std::size_t i = 0; i < destinations.size(); ++i) {
         const auto& id = route.harmony_tracks[i];
@@ -268,12 +284,12 @@ void append_smart_voicing(const Project& project, std::span<const Id> mixer_trac
         if (track == project.tracks.end() || track->kind != TrackKind::instrument ||
             mixer == mixer_tracks.end() || project.freeze_for(*id)) continue;
         const auto index = static_cast<std::size_t>(mixer-mixer_tracks.begin());
-        if (*id == source->track || std::find(destinations.begin(),destinations.end(),index) != destinations.end())
+        if (*id == source_track || std::find(destinations.begin(),destinations.end(),index) != destinations.end())
             throw std::invalid_argument("Smart Voicing requires distinct harmony destinations");
         destinations[i] = index;
     }
     if (std::none_of(destinations.begin(),destinations.end(),[](auto index){return index.has_value();})) return;
-    const auto parts = compile_smart_voicing(project,route.source,route.settings);
+    const auto parts = compile_melody(project,route.settings,route.source,route.whole_track);
     for (std::size_t i = 0; i < destinations.size(); ++i) {
         if (!destinations[i]) continue;
         auto& notes = schedule[*destinations[i]];

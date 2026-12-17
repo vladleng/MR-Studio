@@ -57,6 +57,7 @@ struct SmartVoicingRoute {
     Id source;
     std::array<std::optional<Id>, 3> harmony_tracks;
     SmartVoicingSettings settings;
+    bool whole_track{}; // source is a track ID when enabled
 };
 
 // Control thread. Prepare independent playback lanes from one project MIDI clip.

@@ -1936,6 +1936,7 @@ void chordTrackSmoke(){
         void start()override{}void stop()override{}void close()noexcept override{}mrs::audio::DeviceStatus status()override{return {mrs::audio::DevicePhase::running,48000};}
     };
     Desktop d(true);d.app.new_project();const auto track=d.app.add_instrument_track("Keys");
+    const auto harmonyTrack=d.app.add_instrument_track("Harmony keys");
     d.app.create_midi_clip(track,0,4*mrs::ppq);d.app.connect(std::make_unique<Clock>(),{0,48000,128,{}, {0,1}});
     d.setSize(1200,800);d.setWorkspace(mrs::desktop::Workspace::arrange);d.setVisible(true);d.refresh(true);
     d.addToDesktop(juce::ComponentPeer::windowIsTemporary);
@@ -1943,17 +1944,28 @@ void chordTrackSmoke(){
     auto pump=[](){for(int pass=0;pass<15;++pass){MSG msg{};int limit=0;while(limit++<200&&PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){TranslateMessage(&msg);DispatchMessageW(&msg);}juce::Thread::sleep(1);}};
     auto form=[&](){auto* alert=dynamic_cast<juce::AlertWindow*>(juce::Component::getCurrentlyModalComponent());check(alert!=nullptr,"chord form opens");return alert;};
     d.selectedTrack=track;d.refresh(true);
-    const auto findArranger=[](auto&& visit,juce::Component& parent)->juce::TextButton*{
-        if(parent.getComponentID()=="inspector-smart-arranger")return dynamic_cast<juce::TextButton*>(&parent);
-        for(auto* child:parent.getChildren())if(auto* button=visit(visit,*child))return button;
+    const auto findControl=[](auto&& visit,juce::Component& parent,const char* id)->juce::Component*{
+        if(parent.getComponentID()==id)return &parent;
+        for(auto* child:parent.getChildren())if(auto* control=visit(visit,*child,id))return control;
         return nullptr;
     };
-    auto* arranger=findArranger(findArranger,d);
+    const auto control=[&](const char* id){return findControl(findControl,d,id);};
+    auto* arranger=dynamic_cast<juce::TextButton*>(control("inspector-smart-arranger"));
+    auto* mode=dynamic_cast<juce::ComboBox*>(control("inspector-arranger-mode"));
+    auto* role=dynamic_cast<juce::ComboBox*>(control("inspector-arranger-role"));
     check(arranger!=nullptr,"Smart Arranger registered in instrument inspector");
     arranger->onClick();
-    check(form()->getComboBoxComponent("mode")->getNumItems()==3&&form()->getComboBoxComponent("voice4"),
-          "Smart Arranger exposes clip preview and both live modes");
-    form()->exitModalState(0);pump();
+    check(mode&&mode->isVisible()&&mode->getNumItems()==3&&juce::Component::getCurrentlyModalComponent()==nullptr,
+          "Smart Arranger expands inline with the track source and both live modes");
+    d.selectedTrack=harmonyTrack;d.refresh(true);
+    check(role&&role->isVisible()&&role->getNumItems()==4&&!mode->isVisible()&&!arranger->isVisible(),
+          "harmony track only shows one role selector");
+    role->setSelectedId(2,juce::sendNotificationSync);
+    check(role->getSelectedId()==2&&d.message.isEmpty(),"assign Voice 2 from the harmony track");
+    d.selectedTrack=track;d.refresh(true);
+    check(mode->isVisible()&&!role->isVisible()&&arranger->getToggleState(),"lead keeps its inline settings");
+    arranger->onClick();
+    check(!mode->isVisible()&&juce::Component::getCurrentlyModalComponent()==nullptr,"disable Smart Arranger inline");
     auto field=[&](const char* id){return form()->getCustomComponent(0)->findChildWithID(id);};
     auto input=[&](const char* id){auto* editor=dynamic_cast<juce::TextEditor*>(field(id));check(editor!=nullptr,"chord input");return editor;};
     const auto formatPosition=[&](mrs::Tick tick){
