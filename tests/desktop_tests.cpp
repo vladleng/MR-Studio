@@ -707,6 +707,56 @@ void project_arranger_routes() {
     CHECK(notes()==wet);
     app.stop();pump();
 }
+void arranger_expression() {
+    Application app;
+    app.new_project(48000);
+    const auto a=app.add_instrument_track("Brass"),b=app.add_instrument_track("Strings");
+    const auto own=app.add_instrument_track("Local expression"),copy=app.add_instrument_track("Double");
+    const auto other=app.add_instrument_track("Other V2");
+    const auto third=app.add_instrument_track("V3"),fourth=app.add_instrument_track("V4");
+    const auto lead=app.create_midi_clip(a,0,ppq),second=app.create_midi_clip(b,0,ppq);
+    app.set_midi_notes(lead,{{new_id(),0,ppq,71,90,0}});
+    app.set_midi_notes(second,{{new_id(),0,ppq,67,80,0}});
+    app.set_midi_events(lead,{{new_id(),0,2,0,11,30},{new_id(),ppq/2,2,0,11,110},
+                              {new_id(),0,2,0,1,55},{new_id(),0,2,0,64,127}});
+    app.set_midi_events(second,{{new_id(),0,2,0,11,70}});
+    const auto local=app.create_midi_clip(own,0,ppq);
+    app.set_midi_events(local,{{new_id(),0,2,0,11,95}});
+    app.add_chord("Cmaj7",0,ppq);
+    app.select_smart_voicing_main(a,a);
+    app.select_smart_voicing_main(b,b);
+    const auto instances=app.snapshot().project.smart_arrangers;
+    for(const auto& track:{own,copy})app.set_track_arranger_part(track,ArrangerPartSource{instances[0].id,"v2"});
+    app.set_track_arranger_part(other,ArrangerPartSource{instances[1].id,"v2"});
+    app.set_track_arranger_part(third,ArrangerPartSource{instances[0].id,"v3"});
+    app.set_track_arranger_part(fourth,ArrangerPartSource{instances[0].id,"v4"});
+    app.connect(std::make_unique<ManualDevice>(),{0,48000,128,{}, {0,1}});
+    const auto values=[&](std::size_t track,int cc){
+        const auto& graph=app.engine()->stopped_graph();
+        std::vector<int> result;
+        for(const auto& e:graph.midi_events[track])if(e.event.kind==processing::MidiKind::cc&&e.event.data1==cc){
+            CHECK(e.event.channel==graph.midi_notes[track].at(0).channel);
+            result.push_back(e.event.data2);
+        }
+        return result;
+    };
+    const std::vector<int> expression{30,110};
+    CHECK(values(0,11)==expression);
+    CHECK(values(2,11)==std::vector<int>{95}&&values(2,1)==std::vector<int>{55});
+    CHECK(values(3,11)==expression&&values(4,11)==std::vector<int>{70});
+    CHECK(values(0,64).empty()&&values(3,64).empty());
+    CHECK(values(5,11)==expression&&values(6,11)==expression);
+    std::array<float,256> out{};
+    const auto pump=[&]{app.engine()->process(nullptr,out.data(),128);app.poll();};
+    app.play();pump();
+    app.set_midi_events(local,{});pump();
+    CHECK(values(2,11)==expression);
+    CHECK(app.undo());pump();
+    CHECK(values(2,11)==std::vector<int>{95});
+    CHECK(app.redo());pump();
+    CHECK(values(2,11)==expression);
+    app.stop();pump();
+}
 void automatic_smart_voicing_take() {
     using Kind=processing::MidiKind;
     Application app;
@@ -2738,7 +2788,7 @@ int main(int argc, char** argv) {
         if(name=="tempo"){tempo();std::cout<<"PASS desktop tempo\n";return 0;}
         if(name=="sections"){sections();std::cout<<"PASS desktop sections\n";return 0;}
         if(name=="chords"){chords();std::cout<<"PASS desktop chords\n";return 0;}
-        if(name=="arranger_routes"){project_arranger_routes();multiple_live_arranger_routes();automatic_smart_voicing_take();std::cout<<"PASS desktop arranger_routes\n";return 0;}
+        if(name=="arranger_routes"){arranger_expression();project_arranger_routes();multiple_live_arranger_routes();automatic_smart_voicing_take();std::cout<<"PASS desktop arranger_routes\n";return 0;}
         if(name=="arranger_project"){arranger_project_roundtrip();std::cout<<"PASS desktop arranger_project\n";return 0;}
         if(name=="markers"){markers();std::cout<<"PASS desktop markers\n";return 0;}
         if(name=="cab_combo")cab_combo();else if(name=="cab_collection")cab_collection();else if(name=="reverb")reverb();else if(name=="cab_ir")cab_ir();else if (name == "inserts") inserts(); else if (name == "multi_input") multi_input(); else if (name == "hardware") hardware(); else if (name == "offline_export") {offline_export();offline_external_ir();offline_wav_file();offline_worker_export();offline_stem_plan();offline_stem_wavs();} else if (name == "profiles") profiles(); else if (name == "sends") sends(); else if (name == "buses") buses(); else if (name == "mixer") mixer(); else if (name == "workspaces") workspaces(); else if (name == "transport") transport();

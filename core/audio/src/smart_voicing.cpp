@@ -395,18 +395,55 @@ ArrangerDestinations arranger_destinations(const Project& project, std::span<con
     return destinations;
 }
 
+namespace {
+// An arranged voice has one output channel. A local curve replaces only its
+// matching controller for the whole track. Sustain is already in note lengths.
+std::vector<PlaybackMidiEvent> voice_controls(const std::vector<PlaybackMidiEvent>& lead,
+                                               const std::vector<PlaybackMidiEvent>& local,
+                                               std::uint8_t channel) {
+    using processing::MidiKind;
+    const auto lane=[](const processing::MidiEvent& event)->int {
+        if(event.kind==MidiKind::cc && event.data1<120 && event.data1!=64)return event.data1;
+        if(event.kind==MidiKind::pitch_bend)return 128;
+        if(event.kind==MidiKind::pressure)return 129;
+        return -1;
+    };
+    std::array<bool,130> overridden{};
+    std::vector<PlaybackMidiEvent> result;
+    for(auto point:local){
+        const int key=lane(point.event);
+        if(key<0)continue;
+        overridden[static_cast<std::size_t>(key)]=true;
+        point.event.channel=channel;
+        result.push_back(point);
+    }
+    if(&lead!=&local)for(auto point:lead){
+        const int key=lane(point.event);
+        if(key<0||overridden[static_cast<std::size_t>(key)])continue;
+        point.event.channel=channel;
+        result.push_back(point);
+    }
+    // Validate merged lanes before publishing the edit, including without a device.
+    if(!result.empty()){MidiPlayback check;check.prepare({},result);}
+    return result;
+}
+}
+
 void apply_project_arrangers(const Project& project, std::span<const Id> mixer_tracks,
                             std::vector<std::vector<PlaybackMidiNote>>& notes,
                             std::vector<std::vector<PlaybackMidiEvent>>& events) {
     if (notes.size() != mixer_tracks.size() || events.size() != mixer_tracks.size())
         throw std::invalid_argument("Smart Arranger schedule size mismatch");
+    if(project.smart_arrangers.empty()&&std::ranges::none_of(project.tracks,[](const Track& t){return t.arranger_part.has_value();}))return;
+    // Keep source lanes independent of destination iteration order, including V1.
+    std::vector<std::optional<std::vector<PlaybackMidiEvent>>> routed(events.size());
     for (const auto& track : project.tracks) {
         if (!arranger_replaces_track_midi(project,track)) continue;
         const auto mixer = std::find(mixer_tracks.begin(),mixer_tracks.end(),track.id);
         if (mixer != mixer_tracks.end()) {
             const auto index = static_cast<std::size_t>(mixer-mixer_tracks.begin());
             notes[index].clear();
-            events[index].clear();
+            routed[index].emplace();
         }
     }
     for (const auto& arranger : project.smart_arrangers) {
@@ -414,10 +451,18 @@ void apply_project_arrangers(const Project& project, std::span<const Id> mixer_t
         const auto destinations = arranger_destinations(project, mixer_tracks, arranger);
         if (std::ranges::all_of(destinations, [](const auto& tracks) { return tracks.empty(); })) continue;
         const auto parts = compile_melody(project, arranger.settings, *arranger.lead, true, true);
+        const auto source=std::find(mixer_tracks.begin(),mixer_tracks.end(),*arranger.lead);
+        const auto index=static_cast<std::size_t>(source-mixer_tracks.begin());
+        const std::vector<PlaybackMidiEvent> empty;
+        const auto& lead=source==mixer_tracks.end()?empty:events[index];
         for (std::size_t voice = 0; voice < destinations.size(); ++voice)
-            for (const auto track : destinations[voice])
+            for (const auto track : destinations[voice]) {
                 notes[track] = parts[voice];
+                routed[track]=voice_controls(lead,events[track],static_cast<std::uint8_t>(voice));
+            }
     }
+    for(std::size_t i=0;i<events.size();++i)
+        if(routed[i])events[i]=std::move(*routed[i]);
 }
 
 void append_smart_voicing(const Project& project, std::span<const Id> mixer_tracks,
