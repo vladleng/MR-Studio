@@ -7,6 +7,7 @@
 #include <mrs/persistence.hpp>
 #include <mrs/pitch.hpp>
 #include <mrs/musical.hpp>
+#include <mrs/smart_voicing.hpp>
 #include <mrs/device.hpp>
 #include <fstream>
 #include <stop_token>
@@ -321,6 +322,15 @@ public:
     // carries its exact gesture baseline, so a stale target aborts the whole edit.
     struct MidiNoteBatchEdit { Clip before; std::vector<MidiNote> notes; };
     void set_midi_notes_batch(std::vector<MidiNoteBatchEdit>);
+    // Transient Studio playback route. The source clip keeps its own melody.
+    void set_smart_voicing_preview(std::optional<audio::SmartVoicingRoute>);
+    struct LiveArrangerPreview {
+        Id source_track;
+        std::array<std::optional<Id>,4> destinations;
+        audio::DirectMidiDistribution distribution{};
+        std::optional<audio::SmartVoicingSettings> melody{};
+    };
+    void set_live_arranger_preview(std::optional<LiveArrangerPreview>);
     MidiQuantizePreferences midi_quantize_preferences() const;
     void set_midi_quantize_preferences(MidiQuantizePreferences);
     Id duplicate_clip(const Id&);
@@ -592,6 +602,10 @@ private:
     std::unique_ptr<MidiOutputs> midi_outputs_;
     std::map<std::string,std::string> instrument_errors_;
     std::uint64_t midi_route_revision_{~std::uint64_t{}},midi_route_generation_{};
+    std::weak_ptr<IProjectStore> live_arranger_store_;
+    std::optional<LiveArrangerPreview> live_arranger_preview_;
+    std::shared_ptr<const Project> live_arranger_harmony_source_;
+    std::shared_ptr<const audio::LiveVoicingTimeline> live_arranger_harmony_;
     void publish_midi_routes();
     std::shared_ptr<audio::EngineTransport> transport_;
     audio::ClickSettings click_settings_{};
@@ -663,7 +677,11 @@ private:
     bool history(bool redo);
     void edit_metadata(const ICommand&,bool staged=false);
     void edit_track_folders(const ICommand&);
-    bool edit_timing(Project,const ICommand*,std::optional<bool> history={},bool midi=false,bool allow_loop=false);
+    bool edit_timing(Project,const ICommand*,std::optional<bool> history={},bool midi=false,bool allow_loop=false,
+                     bool harmony_metadata=false);
+    std::weak_ptr<IProjectStore> smart_voicing_store_;
+    std::optional<audio::SmartVoicingRoute> smart_voicing_preview_;
+    const audio::SmartVoicingRoute* smart_voicing_route() const;
     void sync_arm();
     void require_not_recording() const;
     std::filesystem::path path_, asset_root_;

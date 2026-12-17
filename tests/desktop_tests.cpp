@@ -575,8 +575,65 @@ void lane_group_regressions(){
     app.remove_chords(before.chords);CHECK(app.services().projects->state().project->chords.empty()&&app.undo());app.remove_markers(before.markers);CHECK(app.services().projects->state().project->markers.empty()&&app.undo());
     auto bad=colored;bad.color=0x1000000;rejects([&]{app.update_chord(colored,bad);});
 }
+void smart_voicing_preview() {
+    Application app;
+    app.new_project(44100);
+    const auto melody=app.add_instrument_track("Lead");
+    const auto v2=app.add_instrument_track("Voice 2"),v3=app.add_instrument_track("Voice 3"),v4=app.add_instrument_track("Voice 4");
+    const auto clip=app.create_midi_clip(melody,0,4*ppq);
+    app.set_midi_notes(clip,{{new_id(),0,4*ppq,71,90,0}});
+    app.add_chord("Cmaj7",0,4*ppq);
+    const auto before=*app.services().projects->state().project;
+    auto device=std::make_unique<ManualDevice>();
+    auto* driver=device.get();
+    app.connect(std::move(device),{0,44100,128,{}, {0,1}});
+    const auto notes=[&]{return app.engine()->stopped_graph().midi_notes;};
+    const auto dry=notes();
+    CHECK(dry[1].empty()&&dry[2].empty()&&dry[3].empty());
+    app.set_smart_voicing_preview(audio::SmartVoicingRoute{clip,{v2,v3,v4},{}});
+    const auto wet=notes();
+    CHECK(wet[0]==dry[0]&&!wet[1].empty()&&!wet[2].empty()&&!wet[3].empty());
+    CHECK(*app.services().projects->state().project==before);
+    rejects([&]{app.set_smart_voicing_preview(audio::SmartVoicingRoute{clip,{v2,v2,v4},{}});});
+    CHECK(notes()==wet);
+    const auto upper=before.chords.front();
+    auto changed=upper;changed.symbol="G7(b9)";
+    app.play();
+    std::array<float,256> out{};
+    const auto pump=[&]{app.engine()->process(nullptr,out.data(),128);app.poll();};
+    pump();
+    const auto generation=app.insert_generation();
+    app.update_chord(upper,changed);pump();
+    CHECK(app.engine()->state().playback==PlaybackState::playing&&driver->opens==1);
+    CHECK(notes()!=wet&&notes()[0]==dry[0]&&app.insert_generation()==generation);
+    CHECK(app.undo());pump();
+    CHECK(notes()==wet);
+    app.stop();pump();
+    app.set_tempos(before.time,{{0,70}});
+    const auto slow=notes();
+    CHECK(slow[0].front().end>wet[0].front().end&&slow[3].back().end>wet[3].back().end);
+    app.set_smart_voicing_preview(std::nullopt);
+    CHECK(notes()[0]==slow[0]&&notes()[1].empty()&&notes()[2].empty()&&notes()[3].empty());
+    CHECK(app.services().projects->state().project->clips==before.clips);
+    const Application::LiveArrangerPreview direct{melody,{melody,v2,v3,v4},audio::DirectMidiDistribution::fill_four};
+    rejects([&]{app.set_live_arranger_preview(direct);});
+    app.set_midi_input(melody,"winmm:smart-arranger-test-unavailable",-1,true);
+    const auto revision=app.services().projects->state().revision;
+    app.set_live_arranger_preview(direct);
+    auto invalid=direct;invalid.destinations[1]=melody;
+    rejects([&]{app.set_live_arranger_preview(invalid);});
+    auto harmonize=direct;
+    harmonize.melody=audio::SmartVoicingSettings{audio::SmartVoicingType::closed,audio::SmartVoicingTension::clean,
+                                                audio::SmartVoicingKey{0,0x0ab5}};
+    app.set_live_arranger_preview(harmonize);
+    auto invalid_key=harmonize;invalid_key.melody->key=audio::SmartVoicingKey{12,1};
+    rejects([&]{app.set_live_arranger_preview(invalid_key);});
+    app.set_live_arranger_preview(std::nullopt);
+    CHECK(app.services().projects->state().revision==revision&&app.insert_generation()==generation);
+}
 void chords() {
     lane_group_regressions();
+    smart_voicing_preview();
     Directory dir;const auto media=dir.path/"tone.wav";wav(media);
     Application app;app.import_wav(media);const auto before=*app.services().projects->state().project;
     auto device=std::make_unique<ManualDevice>();auto* driver=device.get();

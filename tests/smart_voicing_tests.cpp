@@ -1,0 +1,330 @@
+#include <mrs/smart_voicing.hpp>
+#include <mrs/audio.hpp>
+#include <mrs/direct_midi_router.hpp>
+#include <mrs/midi_recording.hpp>
+
+#include <algorithm>
+#include <fstream>
+#include <iostream>
+#include <stdexcept>
+
+namespace {
+using namespace mrs;
+using namespace mrs::audio;
+
+void check(bool value, const char* message) {
+    if (!value) throw std::runtime_error(message);
+}
+
+SmartVoicingKey c_major() {
+    return {0, 1u | (1u << 2) | (1u << 4) | (1u << 5) | (1u << 7) | (1u << 9) | (1u << 11)};
+}
+
+Project project_with_melody(MidiClip melody) {
+    auto project = demo_project();
+    project.tracks[2].kind = TrackKind::instrument;
+    Clip source;
+    source.id = {"melody"};
+    source.track = project.tracks[2].id;
+    source.name = "Melody";
+    source.midi = std::move(melody);
+    project.clips.push_back(std::move(source));
+    return project;
+}
+
+void reference(const char* fixture) {
+    auto project = project_with_melody(MidiClip{0,8*ppq,0});
+    auto& clip = project.clips.back();
+    int step = 0;
+    for (const int pitch : {67,69,71,72,74,71,69,67}) {
+        clip.midi->notes.push_back({{"note" + std::to_string(step)},step*ppq,ppq,pitch,90,0});
+        ++step;
+    }
+    project.chords = {{{"c"},"Cmaj7",0,2*ppq},{{"g"},"G7",2*ppq,6*ppq},{{"end"},"Cmaj7",6*ppq,8*ppq}};
+    project.validate();
+    const Timeline timeline(project.time,project.sample_rate);
+    std::ifstream stream(fixture);
+    std::string expected;
+    check(static_cast<bool>(std::getline(stream,expected)) &&
+          expected == "mode,tension,step,chord,input,v1,v2,v3,v4","read Harma Waves reference header");
+    for (int mode = 0; mode <= static_cast<int>(SmartVoicingType::cluster); ++mode) {
+        for (int tension = 1; tension <= static_cast<int>(SmartVoicingTension::rich); ++tension) {
+            const auto parts = compile_smart_voicing(project,clip.id,
+                {static_cast<SmartVoicingType>(mode),static_cast<SmartVoicingTension>(tension),c_major()});
+            check(parts[0].size() == 8,"eight melody notes");
+            for (std::size_t i = 0; i < parts[0].size(); ++i) {
+                const auto& input = clip.midi->notes[i];
+                const auto position = timeline.to_samples(input.start);
+                check(parts[0][i].pitch == input.pitch,"preserve the reference melody");
+                auto actual = std::to_string(mode) + "," + std::to_string(tension) + "," +
+                    std::to_string(i) + (i >= 2 && i < 6 ? ",G7," : ",Cmaj7,") + std::to_string(input.pitch);
+                for (const auto& part : parts) {
+                    const auto active = std::find_if(part.begin(),part.end(),[position](const auto& note) {
+                        return note.start <= position && position < note.end;
+                    });
+                    actual += "," + std::to_string(active == part.end() ? -1 : active->pitch);
+                }
+                if (!std::getline(stream,expected) || actual != expected)
+                    throw std::runtime_error("Harma Waves parity: expected " + expected + ", got " + actual);
+            }
+        }
+    }
+    check(!std::getline(stream,expected) && stream.eof(),"all reference rows consumed");
+}
+
+void audition_schedule() {
+    auto project = project_with_melody(MidiClip{0,3*ppq,ppq,{{{"held"},0,5*ppq,71,91,2}}});
+    project.time.tempos = {{0,120},{ppq,60}};
+    const auto& clip = project.clips.back();
+    project.chords = {{{"g"},"G7(b9)",0,ppq,{},ChordHarmony{7,1u|(1u<<4)|(1u<<10)|(1u<<13),{}}},
+                      {{"c"},"C/G",ppq,2*ppq}};
+    project.validate();
+    const auto parts = compile_smart_voicing(project,clip.id,{SmartVoicingType::closed,SmartVoicingTension::clean,c_major()});
+    const Timeline timeline(project.time,project.sample_rate);
+    const auto change = timeline.to_samples(ppq), gap = timeline.to_samples(2*ppq);
+    check(parts[0] == std::vector<PlaybackMidiNote>{{0,timeline.to_samples(3*ppq),71,91,2}},
+          "clip trim and tempo map preserve one sustained melody");
+    for (std::size_t i = 1; i < parts.size(); ++i) {
+        const auto& part = parts[i];
+        check(!part.empty() && part.front().start == 0 && part.back().end == gap,"no generated harmonies in gap");
+    }
+    check(std::any_of(parts[3].begin(),parts[3].end(),[&](const auto& note) {
+        return note.start <= change && change < note.end && note.pitch % 12 == 7;
+    }),"C/G retains G as bass");
+    MidiPlayback player;
+    player.prepare(parts[3]);
+    processing::MidiBuffer buffer;
+    using Kind = processing::MidiKind;
+    const auto emitted = [&](Kind kind) {
+        return std::any_of(buffer.view().begin(),buffer.view().end(),
+                           [kind](const auto& item) { return item.kind == kind; });
+    };
+    check(player.render(0,128,true,buffer) && emitted(Kind::note_on),"scheduled note on");
+    buffer.clear();
+    check(player.render(gap,128,true,buffer) && emitted(Kind::note_off),"seek into gap releases note");
+    buffer.clear();
+    check(player.render(0,128,true,buffer) && emitted(Kind::note_on),"loop wrap chases notes");
+    buffer.clear();
+    check(player.render(128,128,false,buffer) && emitted(Kind::note_off),"stop releases note");
+
+    auto queue = std::make_shared<ExternalMidiQueue>();
+    auto engine = std::make_unique<AudioEngine>();
+    RenderGraph graph;
+    graph.mixer.resize(parts.size());
+    graph.external_midi = queue;
+    graph.external_midi_tracks.assign(parts.size(),true);
+    graph.midi_notes.assign(parts.begin(),parts.end());
+    engine->prepare({project.sample_rate,0,2,128},std::move(graph));
+    std::array<float,256> audio{};
+    const auto render = [&] { engine->process(nullptr,audio.data(),128); };
+    const auto note_ons = [&] {
+        std::array<int,4> count{};
+        ExternalMidiQueue::Packet packet;
+        while (queue->pop(packet)) {
+            if (packet.event.kind != Kind::note_on) continue;
+            check(packet.track < count.size(),"voice routed to an existing track");
+            ++count[packet.track];
+        }
+        return count;
+    };
+    check(engine->enqueue({ControlKind::loop,0,96}) && engine->enqueue({ControlKind::play}),"start loop");
+    render();
+    check(note_ons() == std::array{2,2,2,2},"four independent tracks restart on loop");
+    check(engine->enqueue({ControlKind::loop,0,0}) && engine->enqueue({ControlKind::seek,gap}),"seek into gap");
+    render();
+    check(note_ons() == std::array{1,0,0,0},"only melody chased inside chord gap");
+    const auto epoch = queue->epoch();
+    check(engine->enqueue({ControlKind::stop}),"stop transport");
+    render();
+    check(queue->epoch() > epoch && note_ons() == std::array{0,0,0,0},"stop cancels pending voice events");
+}
+
+void direct_router() {
+    using Kind=processing::MidiKind;
+    std::vector<DirectMidiEvent> output;
+    const auto chord=[&](DirectMidiDistribution mode,std::initializer_list<int> pitches) {
+        DirectMidiRouter router(mode);
+        output.clear();
+        for(const auto pitch:pitches)router.input({0,Kind::note_on,0,static_cast<std::uint8_t>(pitch),90},0,output);
+        router.flush(output);
+        std::array<int,4> sounding{-1,-1,-1,-1};
+        for(const auto& item:output){
+            check(item.midi.kind==Kind::note_on&&item.midi.channel==item.voice,"one routed note-on per voice");
+            sounding[item.voice]=item.midi.data1;
+        }
+        return sounding;
+    };
+    check(chord(DirectMidiDistribution::top_down,{60,64,67,71,74})==std::array{74,71,67,64},"Top Down four highest pitches");
+    check(chord(DirectMidiDistribution::bottom_up,{60,64})==std::array{-1,-1,64,60},"Bottom Up starts with low voice");
+    check(chord(DirectMidiDistribution::bottom_up,{60,64,67,71,74})==std::array{71,67,64,60},"Bottom Up four lowest pitches");
+    check(chord(DirectMidiDistribution::fill_four,{60})==std::array{60,60,60,60},"Fill Four one pitch");
+    check(chord(DirectMidiDistribution::fill_four,{60,67})==std::array{67,67,60,60},"Fill Four doubles dyad");
+    check(chord(DirectMidiDistribution::fill_four,{60,64,67})==std::array{67,64,60,60},"Fill Four doubles lowest triad pitch");
+
+    DirectMidiRouter router;
+    const auto event=[&](Kind kind,int pitch,int value,std::uint64_t time){
+        router.input({0,kind,0,static_cast<std::uint8_t>(pitch),static_cast<std::uint8_t>(value)},time,output);
+        router.flush(output);
+    };
+    output.clear();event(Kind::note_on,60,100,0);
+    event(Kind::note_on,64,80,10'000'000);
+    check(output.size()==4&&output[1].midi.kind==Kind::note_off&&output[2].midi.data1==64&&output[3].voice==1,
+          "staggered notes within the chord gesture reframe voices");
+    output.clear();event(Kind::note_on,65,90,90'000'000);
+    check(output.size()==1&&output[0].voice==0,"later note uses nearest voice without moving held notes");
+    output.clear();event(Kind::cc,64,127,100'000'000);
+    check(output.size()==4,"sustain sent to all four voices");
+    output.clear();event(Kind::note_off,65,0,110'000'000);
+    check(output.empty(),"sustain retains released note");
+    event(Kind::note_on,65,73,120'000'000);
+    check(output.size()==2&&output[0].midi.kind==Kind::note_off&&output[1].midi.data2==73,"restrike under pedal");
+    output.clear();event(Kind::note_on,65,71,121'000'000);
+    event(Kind::note_off,65,0,125'000'000);
+    event(Kind::cc,64,0,130'000'000);
+    check(output.size()==4,"one release cannot end two held note-ons");
+    output.clear();event(Kind::note_off,65,0,140'000'000);
+    check(output.size()==1&&output[0].midi.kind==Kind::note_off,"last note-off releases the owned voice");
+    output.clear();event(Kind::cc,123,0,150'000'000);
+    event(Kind::note_off,64,0,160'000'000);
+    check(output.size()==4,"all notes off clears ownership");
+    event(Kind::cc,64,127,170'000'000);
+    output.clear();event(Kind::cc,123,0,180'000'000);
+    check(output.size()==8&&output.front().midi.data1==64&&output.front().midi.data2==0,
+          "all notes off also releases sustain on routed tracks");
+}
+
+void direct_live_ingress() {
+    using Kind=processing::MidiKind;
+    auto queue=std::make_shared<ExternalMidiQueue>();
+    auto engine=std::make_unique<AudioEngine>();
+    RenderGraph graph;
+    graph.mixer.resize(5);
+    graph.live_midi.assign(5,true);
+    graph.midi_monitor={true,false,false,false,false};
+    graph.external_midi=queue;
+    graph.external_midi_tracks.assign(5,true);
+    auto source_take=std::make_shared<MidiRecorder>(0);
+    auto destination_take=std::make_shared<MidiRecorder>(0);
+    graph.midi_recordings={{0,source_take},{1,destination_take}};
+    engine->prepare({48000,0,2,128},std::move(graph));
+    std::array<float,256> audio{};
+    const auto raw=processing::MidiEvent{0,Kind::note_on,0,60,90};
+    const auto generation=engine->midi_generation();
+    const auto epoch=engine->midi_router_epoch();
+    check(engine->enqueue({ControlKind::play}),"start recording clock");
+    check(engine->enqueue_live_midi({generation,0,raw,0,0,0,true}),"accept original input for capture without monitoring");
+    DirectMidiRouter router(DirectMidiDistribution::fill_four);
+    std::vector<DirectMidiEvent> routed;
+    router.input(raw,0,routed);router.flush(routed);
+    for(const auto& item:routed)
+        check(engine->enqueue_live_midi({generation,item.voice+1,item.midi,0,0,epoch}),"enqueue generated live voice");
+    engine->process(nullptr,audio.data(),128);
+    std::array<int,5> sounding{};
+    ExternalMidiQueue::Packet packet;
+    while(queue->pop(packet))if(packet.event.kind==Kind::note_on)++sounding.at(packet.track);
+    check(sounding==std::array{0,1,1,1,1},"dry input suppressed and four destinations monitored");
+    const auto release=processing::MidiEvent{0,Kind::note_off,0,60,0};
+    check(engine->enqueue_live_midi({generation,0,release,0,0,0,true}),"capture original release");
+    check(engine->enqueue_live_midi({generation,1,release,0,0,epoch}),"release generated destination");
+    engine->process(nullptr,audio.data(),128);
+    check(engine->enqueue({ControlKind::prepared_seek,512}),"seek during live monitor");
+    check(engine->enqueue_live_midi({generation,1,raw,0,0,epoch}),"queue generated event at seek");
+    engine->process(nullptr,audio.data(),128);
+    const auto after_seek=engine->midi_router_epoch();
+    check(after_seek!=epoch,"prepared seek resets the live monitor");
+    while(queue->pop(packet))check(packet.event.kind!=Kind::note_on,"no stale note after seek");
+    check(engine->enqueue({ControlKind::stop}),"stop direct routing");
+    check(engine->enqueue_live_midi({generation,1,raw,0,0,after_seek}),"queue stale event before stop takes effect");
+    engine->process(nullptr,audio.data(),128);
+    check(engine->midi_router_epoch()!=after_seek,"stop invalidates old routed events");
+    while(queue->pop(packet))check(packet.event.kind!=Kind::note_on,"no stale note after stop");
+    const Timeline timeline(TimeMap{},48000);
+    const auto source=source_take->finish(timeline);
+    check(source.notes.size()==1&&source.notes[0].pitch==60,"raw performance records on the source");
+    check(destination_take->finish(timeline).notes.empty(),"generated monitor events stay out of raw capture");
+}
+
+void melody_live() {
+    using Kind=processing::MidiKind;
+    auto project=project_with_melody(MidiClip{0,4*ppq,0,{{{"held"},0,4*ppq,71,91,0}}});
+    project.time.tempos={{0,120},{ppq,60}};
+    project.chords={{{"c"},"Cmaj7",0,ppq},{{"g"},"G7(b9)",ppq,2*ppq},{{"slash"},"C/G",3*ppq,4*ppq}};
+    project.validate();
+    const SmartVoicingSettings settings{SmartVoicingType::closed,SmartVoicingTension::clean,c_major()};
+    const Timeline timeline(project.time,project.sample_rate);
+    const LiveVoicingTimeline chords(project);
+    const auto parts=compile_smart_voicing(project,project.clips.back().id,settings);
+    const auto boundary=timeline.to_samples(ppq),gap=timeline.to_samples(2*ppq);
+    check(chords.at(boundary-1).chord->root==0&&chords.at(boundary).chord->root==7&&
+          !chords.at(gap).chord,"live timeline uses half-open sample ranges through a tempo change");
+    LiveMelodyVoicing melody(settings);
+    std::vector<DirectMidiEvent> out;
+    std::array<int,4> sounding{-1,-1,-1,-1};
+    const auto apply=[&]{
+        for(const auto& item:out){
+            if(item.midi.kind==Kind::note_on)sounding[item.voice]=item.midi.data1;
+            if(item.midi.kind==Kind::note_off)sounding[item.voice]=-1;
+        }
+        out.clear();
+    };
+    const auto check_playback=[&](Sample sample){
+        for(std::size_t voice=0;voice<parts.size();++voice){
+            const auto& lane=parts[voice];
+            const auto at=std::find_if(lane.begin(),lane.end(),[sample](const auto& note){
+                return note.start<=sample&&sample<note.end;
+            });
+            check(sounding[voice]==(at==lane.end()?-1:at->pitch),"live and clip voicing match at chord change");
+        }
+    };
+    melody.input({0,Kind::note_on,0,71,91},chords.at(0),out);apply();check_playback(0);
+    melody.refresh(chords.at(boundary-1),out);
+    check(out.empty(),"same harmony does not re-trigger voices");
+    melody.refresh(chords.at(boundary),out);
+    check(!out.empty()&&std::none_of(out.begin(),out.end(),[](const auto& item){return item.voice==0;}),
+          "chord change leaves melody sounding");
+    apply();check_playback(boundary);
+    melody.input({0,Kind::cc,0,64,127},chords.at(boundary),out);
+    check(out.empty(),"Melody Harmonize consumes sustain instead of holding old instrument voices");
+    melody.input({0,Kind::note_off,0,71,0},chords.at(boundary),out);
+    check(out.empty(),"sustain owns the released melody");
+    melody.refresh(chords.at(gap),out);apply();check_playback(gap);
+    check(sounding==std::array{71,-1,-1,-1},"gap keeps only the sustained melody");
+    const auto slash_position=timeline.to_samples(3*ppq);
+    melody.refresh(chords.at(slash_position),out);apply();check_playback(slash_position);
+    melody.refresh(chords.at(0),out);
+    check(std::none_of(out.begin(),out.end(),[](const auto& item){return item.voice==0;}),
+          "loop wrap can revoice lower parts without retriggering melody");
+    apply();
+    melody.input({0,Kind::cc,0,64,0},chords.at(0),out);apply();
+    check(sounding==std::array{-1,-1,-1,-1},"pedal release stops all generated notes");
+
+    // At one input timestamp the note-on wins, even when the off is last.
+    const std::array same_sample{
+        processing::MidiEvent{0,Kind::note_on,0,67,80},
+        processing::MidiEvent{0,Kind::note_on,0,71,91},
+        processing::MidiEvent{0,Kind::note_off,0,71,0}};
+    melody.reset();
+    melody.notes(same_sample,chords.at(boundary),out);
+    check(std::count_if(out.begin(),out.end(),[](const auto& item){
+        return item.voice==0&&item.midi.kind==Kind::note_on&&item.midi.data1==71;
+    })==1&&std::none_of(out.begin(),out.end(),[](const auto& item){return item.midi.kind==Kind::note_off;}),
+          "coincident note messages do not emit an intermediate voicing");
+    out.clear();melody.reset();melody.refresh(chords.at(0),out);
+    check(out.empty(),"transport reset forgets the old voice");
+}
+}
+
+int main(int argc, char** argv) {
+    try {
+        check(argc == 2,"expected the Harma Waves reference CSV path");
+        reference(argv[1]);
+        audition_schedule();
+        direct_router();
+        direct_live_ingress();
+        melody_live();
+        std::cout << "PASS 264 Harma Waves reference rows, MIDI playback, Direct Router and live Melody Harmonize\n";
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

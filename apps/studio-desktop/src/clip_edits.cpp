@@ -46,7 +46,8 @@ bool Application::edit_clip_state(const Project& candidate,const ICommand* comma
     const bool audio_changed=!std::ranges::equal(before.clips|std::views::filter(wave),
                                                   candidate.clips|std::views::filter(wave));
     const bool midi_changed=!std::ranges::equal(before.clips|std::views::filter(midi),
-                                                 candidate.clips|std::views::filter(midi));
+                                                 candidate.clips|std::views::filter(midi)) ||
+        (smart_voicing_route() && before.chords != candidate.chords);
     if(workspace_==Workspace::live&&midi_changed)return false;
     if(audio_changed&&(!before.ara_bindings.empty()||!candidate.ara_bindings.empty()))return false;
     candidate.validate();
@@ -80,7 +81,7 @@ bool Application::edit_clip_state(const Project& candidate,const ICommand* comma
         }else{
             std::optional<audio::AudioEngine::TimingPlan> timing;
             std::optional<std::vector<audio::Voice>> voices;
-            if(prepare_midi)timing=engine_->prepare_timing(candidate,mixer_tracks_);
+            if(prepare_midi)timing=engine_->prepare_timing(candidate,mixer_tracks_,false,smart_voicing_route());
             if(audio_changed)voices=prepare_clip_voices(candidate);
             plan=engine_->prepare_clip_transition(std::move(voices),std::move(timing),prior);
             if(!plan)return false;
@@ -88,7 +89,8 @@ bool Application::edit_clip_state(const Project& candidate,const ICommand* comma
     }else if(midi_changed){
         std::vector<Id> tracks;
         for(const auto& track:candidate.tracks)if(track.kind!=TrackKind::midi)tracks.push_back(track.id);
-        (void)audio::compile_midi_clips(candidate,tracks);
+        auto notes=audio::compile_midi_clips(candidate,tracks);
+        if(const auto* route=smart_voicing_route())audio::append_smart_voicing(candidate,tracks,*route,notes);
         (void)audio::compile_midi_events(candidate,tracks);
     }
     auto transaction=services_.projects->prepare_transaction(command,history);

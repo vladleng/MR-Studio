@@ -35,6 +35,8 @@ struct MidiInputs::Impl {
     std::shared_ptr<audio::AudioEngine> engine;
     mutable std::mutex requests;
     std::vector<MidiInputRoute> requested;
+    std::optional<ArrangerMidiInputRoute> requested_direct;
+    std::shared_ptr<const audio::LiveVoicingTimeline> requested_harmony;
     std::uint64_t generation{},request_serial{};
     std::map<std::string,std::string> statuses;
     std::map<std::string,std::array<std::bitset<128>,16>> held;
@@ -60,6 +62,14 @@ struct MidiInputs::Impl {
             std::vector<MidiInputRoute> active;std::uint64_t applied_request=~std::uint64_t{};
 #ifdef _WIN32
             std::uint64_t active_generation=~std::uint64_t{};
+            std::uint64_t router_epoch=engine->midi_router_epoch();
+            std::optional<ArrangerMidiInputRoute> active_direct;
+            std::shared_ptr<const audio::LiveVoicingTimeline> active_harmony;
+            audio::DirectMidiRouter router;
+            std::unique_ptr<audio::LiveMelodyVoicing> melody;
+            audio::RealtimeState position;
+            std::vector<audio::DirectMidiEvent> routed;
+            std::vector<processing::MidiEvent> melody_group;
 #endif
             std::vector<MidiInputPort> inventory;
             auto check=std::chrono::steady_clock::time_point{};
@@ -70,13 +80,24 @@ struct MidiInputs::Impl {
                 bool changed=false;
                 {std::lock_guard lock(requests);if(applied_request!=request_serial){changed=active!=requested;active=requested;
 #ifdef _WIN32
+                    if(active_direct!=requested_direct){
+                        engine->reset_live_router();
+                        active_direct=requested_direct;
+                        router=audio::DirectMidiRouter(active_direct?active_direct->mode:audio::DirectMidiDistribution::top_down);
+                        melody=active_direct&&active_direct->melody
+                            ?std::make_unique<audio::LiveMelodyVoicing>(*active_direct->melody):nullptr;
+                    }
+                    if(active_generation!=generation||changed){router.reset();if(melody)melody->reset();}
                     active_generation=generation;
+                    active_harmony=requested_harmony;
 #endif
                     applied_request=request_serial;}}
                 const auto now=std::chrono::steady_clock::now();
                 if(now>=check){auto current=ports();changed|=current!=inventory;inventory=std::move(current);check=now+std::chrono::seconds(1);}
                 if(changed){
 #ifdef _WIN32
+                    router.reset();
+                    if(melody)melody->reset();
                     if(!opened.empty())engine->midi_input_lost();opened.clear();std::map<std::string,std::string> state;
                     for(const auto& route:active){if(state.contains(route.port))continue;auto at=std::find_if(inventory.begin(),inventory.end(),[&](const auto& p){return p.id==route.port;});
                         if(at==inventory.end()){state[route.port]="MIDI: missing";continue;}
@@ -90,6 +111,24 @@ struct MidiInputs::Impl {
 #endif
                 }
 #ifdef _WIN32
+                const auto now_epoch=engine->midi_router_epoch();
+                if(router_epoch!=now_epoch){router.reset();if(melody)melody->reset();router_epoch=now_epoch;}
+                engine->try_state(position);
+                const auto harmony=active_harmony?active_harmony->at(position.sample):audio::LiveVoicingTimeline::Harmony{};
+                const auto forward_routed=[&](std::uint64_t timestamp) {
+                    if(!active_direct)return;
+                    for(const auto& item:routed)if(const auto& destination=active_direct->destinations[item.voice])
+                        engine->enqueue_live_midi({active_generation,*destination,item.midi,timestamp,0,router_epoch});
+                    routed.clear();
+                };
+                std::uint64_t last_timestamp{};
+                const auto flush_melody=[&]{
+                    if(!melody_group.empty()){
+                        melody->notes(melody_group,harmony,routed);
+                        melody_group.clear();
+                        forward_routed(last_timestamp);
+                    }
+                };
                 for(auto& port:opened)for(int n=0;n<1023;++n){Port::Message message{};{std::lock_guard lock(port->mutex);if(!port->queue.pop(message))break;}
                     processing::MidiEvent event;if(!decode_midi_short(message.raw,event))continue;
                     using Kind = processing::MidiKind;
@@ -100,8 +139,36 @@ struct MidiInputs::Impl {
                         if (event.kind == Kind::cc) notes.reset();
                         else notes.set(event.data1,event.kind == Kind::note_on);
                     }
-                    for(const auto& route:active)if(route.port==port->info.id&&(route.channel<0||route.channel==event.channel))engine->enqueue_live_midi({active_generation,route.track,event,message.timestamp});
+                    const auto matches=[&](const MidiInputRoute& route){
+                        return route.port==port->info.id&&(route.channel<0||route.channel==event.channel);
+                    };
+                    const bool routed_input=active_direct&&std::any_of(active.begin(),active.end(),[&](const auto& route){
+                        return route.track==active_direct->source&&matches(route);
+                    });
+                    for(const auto& route:active)if(matches(route)){
+                        const bool distribute=routed_input&&route.track==active_direct->source;
+                        const bool managed_destination=routed_input&&std::find(active_direct->destinations.begin(),
+                            active_direct->destinations.end(),route.track)!=active_direct->destinations.end();
+                        engine->enqueue_live_midi({active_generation,route.track,event,message.timestamp,0,0,distribute||managed_destination});
+                        if(distribute){
+                            if(melody){
+                                const bool note=event.kind==Kind::note_on||event.kind==Kind::note_off;
+                                if(message.timestamp!=last_timestamp||!note)flush_melody();
+                                if(note)melody_group.push_back(event);
+                                else{melody->input(event,harmony,routed);forward_routed(message.timestamp);}
+                            }else{
+                                router.input(event,message.timestamp,routed);
+                                forward_routed(message.timestamp);
+                            }
+                            last_timestamp=message.timestamp;
+                        }
+                    }
                 }
+                if(melody){
+                    flush_melody();
+                    melody->refresh(harmony,routed);
+                    forward_routed(audio::midi_clock_ns());
+                }else if(active_direct){router.flush(routed);forward_routed(last_timestamp);}
 #endif
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
             }
@@ -110,7 +177,14 @@ struct MidiInputs::Impl {
 };
 MidiInputs::MidiInputs(std::shared_ptr<audio::AudioEngine> engine):impl_(std::make_unique<Impl>(std::move(engine))){}
 MidiInputs::~MidiInputs()=default;
-void MidiInputs::routes(std::vector<MidiInputRoute> routes,std::uint64_t generation){std::lock_guard lock(impl_->requests);if(impl_->requested!=routes||impl_->generation!=generation){impl_->requested=std::move(routes);impl_->generation=generation;++impl_->request_serial;}}
+void MidiInputs::routes(std::vector<MidiInputRoute> routes,std::uint64_t generation,
+                       std::optional<ArrangerMidiInputRoute> direct,std::shared_ptr<const audio::LiveVoicingTimeline> harmony){
+    std::lock_guard lock(impl_->requests);
+    if(impl_->requested!=routes||impl_->generation!=generation||impl_->requested_direct!=direct||impl_->requested_harmony!=harmony){
+        impl_->requested=std::move(routes);impl_->generation=generation;
+        impl_->requested_direct=std::move(direct);impl_->requested_harmony=std::move(harmony);++impl_->request_serial;
+    }
+}
 std::string MidiInputs::status(const std::string& port)const{if(port.empty())return "MIDI: off";std::lock_guard lock(impl_->requests);const auto at=impl_->statuses.find(port);return at==impl_->statuses.end()?"MIDI: opening":at->second;}
 std::bitset<128> MidiInputs::held_notes(const std::string& port, int channel) const {
     std::lock_guard lock(impl_->requests);

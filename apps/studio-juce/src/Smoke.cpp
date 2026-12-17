@@ -1942,6 +1942,18 @@ void chordTrackSmoke(){
     auto& a=*d.arrangement;auto& lane=*a.chords;a.pixelsPerSecond=120;a.horizontal=0;d.snap=false;
     auto pump=[](){for(int pass=0;pass<15;++pass){MSG msg{};int limit=0;while(limit++<200&&PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){TranslateMessage(&msg);DispatchMessageW(&msg);}juce::Thread::sleep(1);}};
     auto form=[&](){auto* alert=dynamic_cast<juce::AlertWindow*>(juce::Component::getCurrentlyModalComponent());check(alert!=nullptr,"chord form opens");return alert;};
+    d.selectedTrack=track;d.refresh(true);
+    const auto findArranger=[](auto&& visit,juce::Component& parent)->juce::TextButton*{
+        if(parent.getComponentID()=="inspector-smart-arranger")return dynamic_cast<juce::TextButton*>(&parent);
+        for(auto* child:parent.getChildren())if(auto* button=visit(visit,*child))return button;
+        return nullptr;
+    };
+    auto* arranger=findArranger(findArranger,d);
+    check(arranger!=nullptr,"Smart Arranger registered in instrument inspector");
+    arranger->onClick();
+    check(form()->getComboBoxComponent("mode")->getNumItems()==3&&form()->getComboBoxComponent("voice4"),
+          "Smart Arranger exposes clip preview and both live modes");
+    form()->exitModalState(0);pump();
     auto field=[&](const char* id){return form()->getCustomComponent(0)->findChildWithID(id);};
     auto input=[&](const char* id){auto* editor=dynamic_cast<juce::TextEditor*>(field(id));check(editor!=nullptr,"chord input");return editor;};
     const auto formatPosition=[&](mrs::Tick tick){

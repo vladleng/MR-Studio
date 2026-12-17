@@ -118,6 +118,7 @@ void validate_voice_capacity(std::span<const Voice>);
 struct MonitorRoute { std::uint32_t input_channel{}, output_channel{}; float gain{1}; std::size_t mixer_track{no_mixer_track}; };
 struct SendRoute { std::size_t destination{}; float gain{1}; bool pre_fader{}; };
 class ExternalMidiQueue;
+struct SmartVoicingRoute;
 struct RenderGraph {
     std::optional<PerformancePlan> performance{};
     std::uint64_t performance_token{};
@@ -314,7 +315,12 @@ struct StemBlockCapture {
 };
 class AudioEngine {
 public:
-    struct LiveMidi {std::uint64_t generation{};std::size_t track{};processing::MidiEvent event;std::uint64_t timestamp_ns{};std::uint32_t audition_release_ms{};};
+    struct LiveMidi {
+        std::uint64_t generation{};std::size_t track{};processing::MidiEvent event;
+        std::uint64_t timestamp_ns{};std::uint32_t audition_release_ms{};
+        std::uint64_t router_epoch{}; // generated monitor events are scoped to this reset epoch
+        bool suppress_monitor{}; // retain the original input in the recorder
+    };
     // Single non-RT MIDI bridge producer, device callback consumer. No graph access here.
     bool enqueue_live_midi(const LiveMidi& message) noexcept {
         if (live_midi_queue_.push(message)) {
@@ -341,6 +347,11 @@ public:
     void midi_overflow() noexcept {++midi_dropped_;midi_panic_=true;midi_record_fault_=true;}
     void midi_input_lost() noexcept {midi_panic_=true;midi_record_fault_=true;}
     std::uint64_t midi_generation() const noexcept {return midi_generation_.load();}
+    std::uint64_t midi_router_epoch() const noexcept {return midi_router_epoch_.load(std::memory_order_relaxed);}
+    void reset_live_router() noexcept {
+        ++midi_router_epoch_;
+        midi_panic_=true;
+    }
     std::uint64_t midi_dropped() const noexcept {return midi_dropped_.load();}
     AudioEngine();
     ~AudioEngine();
@@ -398,7 +409,8 @@ public:
         std::vector<MidiPlayback> playback,external;
         std::optional<std::vector<Voice>> voices; // optional stopped PCM replacement; swap also rolls back
     };
-    TimingPlan prepare_timing(const Project&,std::span<const Id>,bool capture_voices=false) const; // control thread; no mutation
+    TimingPlan prepare_timing(const Project&,std::span<const Id>,bool capture_voices=false,
+                              const SmartVoicingRoute* smart_voicing=nullptr) const; // control thread; no mutation
     std::shared_ptr<PreparedTransition> prepare_clip_transition(
         std::optional<std::vector<Voice>>, std::optional<TimingPlan>,
         const std::shared_ptr<PreparedTransition>& prior = {});
@@ -480,6 +492,8 @@ private:
     void adopt_midi_velocities() noexcept;
     std::array<bool,max_mixer_tracks> external_gate_{};
     std::atomic<std::uint64_t> midi_generation_{},midi_dropped_{};
+    std::atomic<std::uint64_t> midi_router_epoch_{1};
+    bool routed_monitor_seen_{}; // callback-owned since the last discontinuity
     std::array<std::atomic<std::uint64_t>,max_mixer_tracks> live_note_activity_{};
     std::uint64_t live_note_serial_{}; // single MIDI bridge producer
     std::atomic<bool> midi_panic_{},midi_record_fault_{};

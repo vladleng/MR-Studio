@@ -1,6 +1,7 @@
 #include <mrs/audio.hpp>
 #include <mrs/library_preview.hpp>
 #include <mrs/midi_recording.hpp>
+#include <mrs/smart_voicing.hpp>
 #include <mrs/read_ahead.hpp>
 #include <mrs/recording.hpp>
 #include <mrs/processing.hpp>
@@ -1056,6 +1057,7 @@ void AudioEngine::prepare(RenderConfig config, RenderGraph graph, RealtimeState 
     profile_=std::make_shared<ProfileStorage>();profile_->enabled=profiling;
     count_started_=false;record_start_ns_=0;loop_capture_frames_=0;midi_record_fault_=false;midi_monitor_release_={};++midi_generation_;
     audition_tails_={};audition_live_busy_={};audition_live_notes_={};audition_live_sustain_={};external_gate_.fill(true);
+    routed_monitor_seen_=false;
     domain_owned_.fill(true);domain_input_=nullptr;domain_output_=nullptr;domain_meters_={};channel_cost_ns_.fill(0);
     processing_fault_=false;parallel_batches_=0;worker_timeouts_=0;mixed_fault_reason_=0;
     MixerUpdate mix; mix.count = graph_.mixer.size(); mix.master_gain = graph_.master_gain;
@@ -1077,11 +1079,13 @@ void AudioEngine::prepare(RenderConfig config, RenderGraph graph, RealtimeState 
     for (auto& bin : load_histogram_) bin = 0;
     publish();
 }
-AudioEngine::TimingPlan AudioEngine::prepare_timing(const Project& p,std::span<const Id> tracks,bool capture_voices) const {
+AudioEngine::TimingPlan AudioEngine::prepare_timing(const Project& p,std::span<const Id> tracks,bool capture_voices,
+                                                const SmartVoicingRoute* smart_voicing) const {
     if(p.sample_rate!=config_.sample_rate||tracks.size()!=control_graph().mixer.size())throw std::invalid_argument("timing plan requires the current rate and routing");
     p.validate();TimingPlan plan;plan.rate=p.sample_rate;plan.time=p.time;const Timeline time(p.time,p.sample_rate);
     if(capture_voices)plan.voices=control_graph().voices;
     plan.notes=compile_midi_clips(p,tracks);plan.events=compile_midi_events(p,tracks);plan.metronome.prepare(p.time,p.sample_rate);
+    if(smart_voicing)append_smart_voicing(p,tracks,*smart_voicing,plan.notes);
     for(const auto& point:p.time.tempos){const auto sample=time.to_samples(point.tick);if(!plan.tempos.empty()&&sample<=plan.tempos.back().sample)throw std::invalid_argument("tempo points must occupy distinct audio samples");plan.tempos.push_back({sample,point.bpm,static_cast<double>(point.tick)/ppq});}
     plan.meters=prepare_meters(p.time,p.sample_rate);
     plan.playback.resize(tracks.size());plan.external.resize(tracks.size());
@@ -1325,6 +1329,8 @@ void AudioEngine::apply_control(const Control& control) noexcept {
             if (rt_.playback == PlaybackState::playing) rt_.playback = PlaybackState::paused;
             break;
         case ControlKind::stop:
+            ++midi_router_epoch_;
+            routed_monitor_seen_=false;
             if(graph_.external_midi)graph_.external_midi->panic();
             rt_.count_remaining=0;count_started_=false;metronome_.reset();
             audition_tails_={};audition_live_busy_={};audition_live_notes_={};audition_live_sustain_={};
@@ -1351,6 +1357,9 @@ void AudioEngine::apply_control(const Control& control) noexcept {
             pending_seek_.reset();
             if (!graph_.recordings.empty()) { for (const auto& recorder : graph_.recordings) recorder->discontinuity(); break; }
             if (control.a >= 0 && control.a <= max_sample) {
+                ++midi_router_epoch_;
+                if(routed_monitor_seen_){audition_live_notes_={};audition_live_sustain_={};audition_live_busy_={};}
+                routed_monitor_seen_=false;
                 rt_.sample = graph_.performance?std::clamp(control.a,graph_.performance->start,graph_.performance->end):control.a;
                 if (graph_.processors) graph_.processors->panic();
                 for(std::size_t t=0;t<graph_.inserts.size();++t)if(domain_owned_[t]&&graph_.inserts[t])graph_.inserts[t]->panic();
@@ -1441,7 +1450,7 @@ bool AudioEngine::adopt_transition(bool play) noexcept {
     swap_state(*next->next,true);rt_={};rt_.sample=graph_.performance?graph_.performance->start:0;rt_.play_start=rt_.sample;rt_.playback=play?PlaybackState::playing:PlaybackState::stopped;
     performance_arrived_=false;performance_action_=PerformanceAction::none;performance_stalled_=false;
     pending_seek_.reset();pending_play_anchor_=false;count_started_=false;record_start_ns_=0;
-    audition_tails_={};audition_live_busy_={};audition_live_notes_={};audition_live_sustain_={};external_gate_.fill(true);midi_monitor_release_={};++midi_generation_;
+    audition_tails_={};audition_live_busy_={};audition_live_notes_={};audition_live_sustain_={};external_gate_.fill(true);midi_monitor_release_={};++midi_generation_;routed_monitor_seen_=false;
     domain_owned_.fill(true);domain_input_=nullptr;domain_output_=nullptr;domain_meters_={};channel_cost_ns_.fill(0);
     MixerUpdate mix;mix.count=graph_.mixer.size();mix.master_gain=graph_.master_gain;
     std::copy(graph_.mixer.begin(),graph_.mixer.end(),mix.tracks.begin());
@@ -1861,15 +1870,18 @@ void AudioEngine::process_block(const float* input, float* output, std::uint32_t
     const auto capture_head = counting ? rt_.sample-rt_.count_remaining
         : loop_capture ? rt_.loop->start+loop_capture_frames_ : rt_.sample;
     LiveMidi midi;
+    std::bitset<max_mixer_tracks> routed_monitor;
     for(int n=0;n<1023&&live_midi_queue_.pop(midi);++n){
         if(midi.generation!=midi_generation_.load(std::memory_order_relaxed))continue;
+        if(midi.router_epoch&&midi.router_epoch!=midi_router_epoch())continue;
         if(midi.track>=graph_.live_midi.size()||!graph_.live_midi[midi.track]||midi.event.channel>15||midi.event.data1>127||midi.event.data2>127||static_cast<int>(midi.event.kind)<0||midi.event.kind>processing::MidiKind::poly_pressure){++midi_dropped_;continue;}
-        for(const auto& capture:graph_.midi_recordings)if(capture.track==midi.track&&capture_head>=capture.recorder->start()&&(rt_.playback==PlaybackState::playing||counting)){
+        for(const auto& capture:graph_.midi_recordings)if(!midi.router_epoch&&capture.track==midi.track&&capture_head>=capture.recorder->start()&&(rt_.playback==PlaybackState::playing||counting)){
             const auto prefix_ns=static_cast<std::uint64_t>(1e9*(rt_.play_start-capture.recorder->start())/config_.sample_rate);
             const auto earliest=record_start_ns_>prefix_ns?record_start_ns_-prefix_ns:0;
             if(!earliest||!midi.timestamp_ns||midi.timestamp_ns>=earliest)capture.recorder->capture(midi_record_sample(capture_head,capture.recorder->start(),midi_now,midi.timestamp_ns,config_.sample_rate),midi.event);
         }
-        if(!graph_.midi_monitor[midi.track])continue;
+        if(midi.suppress_monitor||(!midi.router_epoch&&!graph_.midi_monitor[midi.track]))continue;
+        if(midi.router_epoch){routed_monitor.set(midi.track);routed_monitor_seen_=true;}
         auto& tail=audition_tails_[midi.track];if(tail.pending){tail.off.offset=0;if(!live_midi_buffers_[midi.track].push(tail.off)){++midi_dropped_;midi_panic_=true;}}tail={};
         audition_live_busy_[midi.track]=config_.sample_rate/5;
         auto& held=audition_live_notes_[midi.track];auto& pedal=audition_live_sustain_[midi.track];const auto key=static_cast<std::size_t>(midi.event.channel)*128+midi.event.data1;
@@ -1888,7 +1900,7 @@ void AudioEngine::process_block(const float* input, float* output, std::uint32_t
     }
     if(rt_.playback==PlaybackState::playing)for(std::size_t t=0;t<graph_.mixer.size();++t){auto& tail=audition_tails_[t];if(tail.pending){tail.off.offset=0;if(!live_midi_buffers_[t].push(tail.off)){++midi_dropped_;midi_panic_=true;}}tail={};}
     if(midi_record_fault_.exchange(false))for(const auto& capture:graph_.midi_recordings)capture.recorder->fail();
-    if(midi_panic_.exchange(false)){if(graph_.external_midi)graph_.external_midi->panic();audition_tails_={};audition_live_busy_={};audition_live_notes_={};audition_live_sustain_={};if(rt_.playback==PlaybackState::playing)for(const auto& capture:graph_.midi_recordings)capture.recorder->cut(capture_head);for(auto& buffer:live_midi_buffers_)buffer.clear();for(std::size_t t=0;t<graph_.inserts.size();++t)if(domain_owned_[t]&&graph_.live_midi[t]&&graph_.inserts[t])graph_.inserts[t]->panic();}
+    if(midi_panic_.exchange(false)){++midi_router_epoch_;routed_monitor_seen_=false;if(graph_.external_midi)graph_.external_midi->panic();audition_tails_={};audition_live_busy_={};audition_live_notes_={};audition_live_sustain_={};if(rt_.playback==PlaybackState::playing)for(const auto& capture:graph_.midi_recordings)capture.recorder->cut(capture_head);for(auto& buffer:live_midi_buffers_)buffer.clear();for(std::size_t t=0;t<graph_.inserts.size();++t)if(domain_owned_[t]&&graph_.live_midi[t]&&graph_.inserts[t])graph_.inserts[t]->panic();}
     // A later control prime can replace an earlier queued seek's warm target.
     // Pin/verify the candidate before changing RT position. If unavailable, keep
     // rendering the current head and retry next block; callback never waits.
@@ -1900,6 +1912,14 @@ void AudioEngine::process_block(const float* input, float* output, std::uint32_t
             if (!voice.stream->try_begin(source,frames)) ready = false;
         }
         if (ready) {
+            ++midi_router_epoch_;
+            // These packets were accepted before the prepared seek took effect.
+            for(std::size_t t=0;t<live_midi_buffers_.size();++t)if(routed_monitor.test(t))live_midi_buffers_[t].clear();
+            if(routed_monitor_seen_){
+                if(graph_.external_midi)graph_.external_midi->panic();
+                audition_live_notes_={};audition_live_sustain_={};audition_live_busy_={};
+            }
+            routed_monitor_seen_=false;
             reset_compensation();rt_.sample = *pending_seek_; pending_seek_.reset(); seek_pinned = true;
             if(mixed_owner_)++control_revision_;
             if (pending_play_anchor_) { rt_.play_start=rt_.sample; pending_play_anchor_=false; }

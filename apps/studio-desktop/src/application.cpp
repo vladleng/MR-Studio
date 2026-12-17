@@ -273,7 +273,12 @@ Application::~Application() {
     for (auto& [key,value] : assets_) { (void)key; *value.cancel = true; }
     assets_.clear();temporary_clip_renders_.clear();temporary_freezes_.clear();
 }
-void Application::workspace(Workspace w) { require(!export_active(),"Audio export in progress");(void)workspace_name(w); workspace_ = w; }
+void Application::workspace(Workspace w) {
+    require(!export_active(),"Audio export in progress");(void)workspace_name(w);
+    if(w==Workspace::live&&smart_voicing_route())set_smart_voicing_preview(std::nullopt);
+    if(w==Workspace::live&&live_arranger_preview_)set_live_arranger_preview(std::nullopt);
+    workspace_=w;
+}
 void Application::replace(persistence::ProjectDocument next) {
     cancel_wav_import();
     cancel_transcription();
@@ -293,6 +298,9 @@ void Application::replace(persistence::ProjectDocument next) {
     const auto ai_session = new_id();
     if(ai_worker_)ai_worker_->cancel_all();
     disconnect();performance_plan_.reset();performance_token_=0;staged_playback_.reset();
+    live_arranger_preview_.reset();live_arranger_store_.reset();
+    live_arranger_harmony_source_.reset();live_arranger_harmony_.reset();
+    smart_voicing_preview_.reset();smart_voicing_store_.reset();
     stop_stretch();
     engine_->prepare({next.project.sample_rate,0,2,8192},{});
     auto transport = std::make_shared<audio::EngineTransport>(engine_,Timeline(next.project.time,next.project.sample_rate));
@@ -1745,7 +1753,7 @@ bool Application::edit_midi_velocities(const Project& before,const Project& afte
     if(!changed||normalized!=after)return false;
     require_not_playing();require_not_recording();
     std::optional<audio::AudioEngine::TimingPlan> plan;
-    if(device_)plan=engine_->prepare_timing(after,mixer_tracks_);
+    if(device_)plan=engine_->prepare_timing(after,mixer_tracks_,false,smart_voicing_route());
     auto transaction=services_.projects->prepare_transaction(command,history);
     require(transaction!=nullptr,"Project store cannot stage velocity edits");
     transaction->commit();
@@ -2110,10 +2118,64 @@ void Application::publish_midi_routes(){
     for(const auto& track:snapshot.project->tracks)if(track.kind!=TrackKind::midi){if(track.kind==TrackKind::instrument&&!snapshot.project->freeze_for(track.id)&&!track.midi_input.empty())routes.push_back({track.midi_input,index,track.midi_channel});if(!track.midi_output.empty())outputs.push_back({track.midi_output,index,track.midi_output_channel});++index;}
     if(!device_config_){routes.clear();outputs.clear();}
     if(!routes.empty()&&!midi_inputs_)midi_inputs_=std::make_unique<MidiInputs>(engine_);
-    if(midi_inputs_)midi_inputs_->routes(std::move(routes),generation);
+    std::optional<ArrangerMidiInputRoute> direct;
+    if(live_arranger_preview_&&live_arranger_store_.lock()==services_.projects&&workspace_!=Workspace::live&&!performance_plan_){
+        const auto mixer_index=[&](const Id& id)->std::optional<std::size_t>{
+            const auto track=std::find_if(snapshot.project->tracks.begin(),snapshot.project->tracks.end(),
+                                          [&](const Track& t){return t.id==id;});
+            const auto index=std::find(mixer_tracks_.begin(),mixer_tracks_.end(),id);
+            if(track==snapshot.project->tracks.end()||track->kind!=TrackKind::instrument||
+               index==mixer_tracks_.end()||snapshot.project->freeze_for(id))return {};
+            return static_cast<std::size_t>(index-mixer_tracks_.begin());
+        };
+        if(const auto source=mixer_index(live_arranger_preview_->source_track);
+           source&&std::any_of(routes.begin(),routes.end(),[&](const auto& route){return route.track==*source;})){
+            ArrangerMidiInputRoute candidate{*source,{},live_arranger_preview_->distribution,live_arranger_preview_->melody};
+            for(std::size_t voice=0;voice<candidate.destinations.size();++voice)
+                if(const auto& id=live_arranger_preview_->destinations[voice])candidate.destinations[voice]=mixer_index(*id);
+            if(std::any_of(candidate.destinations.begin(),candidate.destinations.end(),[](auto index){return index.has_value();}))
+                direct=std::move(candidate);
+        }
+    }
+    if(direct&&direct->melody){
+        const auto& previous=live_arranger_harmony_source_;
+        if(!previous||previous->sample_rate!=snapshot.project->sample_rate||
+           previous->time!=snapshot.project->time||previous->chords!=snapshot.project->chords)
+            live_arranger_harmony_=std::make_shared<audio::LiveVoicingTimeline>(*snapshot.project);
+        live_arranger_harmony_source_=snapshot.project;
+    }else{
+        live_arranger_harmony_.reset();live_arranger_harmony_source_.reset();
+    }
+    if(midi_inputs_)midi_inputs_->routes(std::move(routes),generation,direct,live_arranger_harmony_);
     if(!outputs.empty()&&!midi_outputs_)midi_outputs_=std::make_unique<MidiOutputs>(external_midi_);
     if(midi_outputs_)midi_outputs_->routes(std::move(outputs),generation);
     midi_route_revision_=snapshot.revision;midi_route_generation_=generation;
+}
+void Application::set_live_arranger_preview(std::optional<LiveArrangerPreview> preview){
+    if(!preview&&!live_arranger_preview_)return;
+    require(!preview||(workspace_!=Workspace::live&&!performance_plan_),"Live Smart Arranger preview is Studio-only");
+    require_not_playing();require_not_recording();
+    const auto project=services_.projects->state().project;
+    const auto instrument=[&](const Id& id)->const Track*{
+        const auto track=std::find_if(project->tracks.begin(),project->tracks.end(),
+                                      [&](const Track& t){return t.id==id;});
+        return track!=project->tracks.end()&&track->kind==TrackKind::instrument&&!project->freeze_for(id)?&*track:nullptr;
+    };
+    if(preview){
+        const auto* source=instrument(preview->source_track);
+        require(source&&!source->midi_input.empty(),"Choose an instrument track with a MIDI input");
+        require(preview->distribution>=audio::DirectMidiDistribution::top_down&&
+                preview->distribution<=audio::DirectMidiDistribution::fill_four,"Invalid Direct Router mode");
+        if(preview->melody)(void)audio::LiveMelodyVoicing(*preview->melody);
+        std::set<std::string> selected;
+        for(const auto& id:preview->destinations)if(id)
+            require(instrument(*id)&&selected.insert(id->value).second,"Choose distinct unfrozen instrument destinations");
+        require(!selected.empty(),"Choose at least one Smart Arranger destination");
+    }
+    live_arranger_store_=services_.projects;
+    live_arranger_preview_=std::move(preview);
+    midi_route_revision_=~std::uint64_t{};
+    publish_midi_routes();
 }
 Id Application::add_bus(std::string name) {
     require(!name.empty() && name.size() <= 4096,"enter a bus name");
@@ -2220,6 +2282,10 @@ bool Application::history(bool redo) {
     if(same_metadata(currentSnapshot,*target)){
         if(section_ranges_changed(currentSnapshot,*target)){require_not_playing();require(!engine_->state().count_remaining,"End count-in before section history");require(!engine_->state().loop,"Turn off loop before section history");
             auto document=snapshot();document.project=*target;document.validate();}
+        if(smart_voicing_route()&&currentSnapshot.chords!=target->chords){
+            if(edit_clip_state(*target,nullptr,redo))return true;
+            return edit_timing(*target,nullptr,redo,true,true,true);
+        }
         return redo?services_.projects->redo():services_.projects->undo();
     }
     auto before = *services_.projects->state().project, after = *target;
@@ -2681,12 +2747,14 @@ void Application::set_meters(const TimeMap& expected,std::vector<MeterPoint> val
 void Application::set_tempos(const TimeMap& expected,std::vector<TempoPoint> values){
     const UpdateTempoMap command{expected,std::move(values)};auto candidate=*services_.projects->state().project;command.apply(candidate);edit_timing(std::move(candidate),&command);
 }
-bool Application::edit_timing(Project candidate,const ICommand* command,std::optional<bool> history,bool midi,bool allow_loop){
+bool Application::edit_timing(Project candidate,const ICommand* command,std::optional<bool> history,bool midi,bool allow_loop,
+                              bool harmony_metadata){
     require_not_playing();require_not_recording();const auto head=engine_->state();
     require(allow_loop||!head.loop,"Turn off loop before editing tempo/meter");require(!head.count_remaining,"End count-in before editing tempo/meter");
     const auto before=services_.projects->state().project;candidate.validate();if(candidate==*before)return false;
     auto only_time=candidate;only_time.time=before->time;
-    if(midi){auto prior=*before;std::erase_if(only_time.clips,[](const auto& c){return c.midi.has_value();});std::erase_if(prior.clips,[](const auto& c){return c.midi.has_value();});only_time.markers=prior.markers;require(only_time==prior&&candidate.time==before->time,"MIDI command must only change MIDI clips and markers");audio::validate_voice_capacity(candidate.clips);}
+    if(harmony_metadata)require(midi&&same_metadata(*before,candidate),"Harmony publication must only edit metadata");
+    else if(midi){auto prior=*before;std::erase_if(only_time.clips,[](const auto& c){return c.midi.has_value();});std::erase_if(prior.clips,[](const auto& c){return c.midi.has_value();});only_time.markers=prior.markers;require(only_time==prior&&candidate.time==before->time,"MIDI command must only change MIDI clips and markers");audio::validate_voice_capacity(candidate.clips);}
     else require(only_time==*before,"Timing command must only change the time map");
     auto document=snapshot();document.project=candidate;document.validate();
     const Timeline prepared_time(candidate.time,candidate.sample_rate);(void)prepared_time.musical_position(prepared_time.to_ticks(head.sample));Sample prior=-1;for(const auto& point:candidate.time.tempos){const auto sample=prepared_time.to_samples(point.tick);require(sample>prior,"Tempo points must occupy distinct samples");prior=sample;}
@@ -2696,8 +2764,8 @@ bool Application::edit_timing(Project candidate,const ICommand* command,std::opt
 #ifdef MRS_HAS_ARA
     ara_timing=ara_&&!midi&&audio_name_!="Offline clock (no sound)";
 #endif
-    if(device_)plan=engine_->prepare_timing(candidate,mixer_tracks_,ara_timing);
-    else{std::vector<Id> tracks;for(const auto& t:candidate.tracks)if(t.kind!=TrackKind::midi)tracks.push_back(t.id);(void)audio::compile_midi_clips(candidate,tracks);(void)audio::compile_midi_events(candidate,tracks);}
+    if(device_)plan=engine_->prepare_timing(candidate,mixer_tracks_,ara_timing,smart_voicing_route());
+    else{std::vector<Id> tracks;for(const auto& t:candidate.tracks)if(t.kind!=TrackKind::midi)tracks.push_back(t.id);auto notes=audio::compile_midi_clips(candidate,tracks);if(const auto* route=smart_voicing_route())audio::append_smart_voicing(candidate,tracks,*route,notes);(void)audio::compile_midi_events(candidate,tracks);}
     auto transaction=services_.projects->prepare_transaction(command,history);require(transaction!=nullptr,"Project store cannot stage timing edits");
     bool swapped=false,stopped=false;
     try{
@@ -2765,6 +2833,10 @@ void Application::edit_metadata(const ICommand& command,bool staged) {
     require(unchanged == *before, "Metadata command must only edit musical lanes");
     if(section_ranges_changed(*before,candidate)){require_not_playing();require(!engine_->state().count_remaining,"End count-in before editing section bounds");require(!engine_->state().loop,"Turn off loop before editing section bounds");}
     auto document=snapshot();document.project=candidate;document.validate();
+    if(smart_voicing_route()&&candidate.chords!=before->chords){
+        if(!edit_clip_state(candidate,&command))edit_timing(std::move(candidate),&command,{},true,true,true);
+        return;
+    }
     // Control-thread ProjectStore publication refreshes the shared musical service.
     // No plugin capture, graph preparation, device restart or audio mailbox update.
     if(staged){auto transaction=services_.projects->prepare_transaction(&command);require(transaction!=nullptr,"Project store cannot stage AI edits");transaction->commit();try{transaction->finish();}catch(...){transaction->rollback();throw;}}
@@ -2882,6 +2954,57 @@ void Application::prepare_mixer(audio::RenderGraph& result) {
 void Application::prepare_midi_clips(audio::RenderGraph& result) {
     const auto project=preparing_project_?preparing_project_:services_.projects->state().project.get();
     project_midi(project,result,mixer_tracks_,click_settings_);
+    if(const auto* route=smart_voicing_route())audio::append_smart_voicing(*project,mixer_tracks_,*route,result.midi_notes);
+}
+
+const audio::SmartVoicingRoute* Application::smart_voicing_route() const {
+    return workspace_!=Workspace::live && !performance_plan_ && smart_voicing_preview_ &&
+        smart_voicing_store_.lock()==services_.projects ? &*smart_voicing_preview_ : nullptr;
+}
+
+void Application::set_smart_voicing_preview(std::optional<audio::SmartVoicingRoute> route) {
+    if(!route&&!smart_voicing_preview_)return;
+    require(workspace_!=Workspace::live&&!performance_plan_,"Smart Voicing preview is Studio-only");
+    require_not_playing();require_not_recording();
+    poll_clip_updates();
+    require(clip_updates_.empty(),"Wait for the pending clip edit before changing Smart Voicing");
+    const auto project=services_.projects->state().project;
+    if(route){
+        const auto source=std::find_if(project->clips.begin(),project->clips.end(),
+                                      [&](const Clip& clip){return clip.id==route->source;});
+        require(source!=project->clips.end()&&source->midi,"Select a MIDI clip for Smart Voicing");
+        require(!project->freeze_for(source->track),"Unfreeze the Smart Voicing source track");
+        bool assigned=false;
+        for(const auto& id:route->harmony_tracks)if(id){
+            assigned=true;
+            const auto track=std::find_if(project->tracks.begin(),project->tracks.end(),
+                                          [&](const Track& t){return t.id==*id;});
+            require(track!=project->tracks.end()&&track->kind==TrackKind::instrument&&!project->freeze_for(*id),
+                    "Choose an unfrozen instrument track for each harmony voice");
+        }
+        require(assigned,"Choose at least one Smart Voicing destination");
+    }
+    if(device_){
+        auto plan=engine_->prepare_timing(*project,mixer_tracks_,false,route?&*route:nullptr);
+        bool swapped=false;
+        try {
+            device_->stop();engine_->quiesce();
+            engine_->swap_timing(plan,true);swapped=true;
+            device_->start();
+        } catch(...) {
+            const auto failure=std::current_exception();
+            try{device_->stop();engine_->quiesce();if(swapped)engine_->swap_timing(plan,true);device_->start();}
+            catch(...){disconnect();throw std::runtime_error("Smart Voicing preview could not restore audio");}
+            std::rethrow_exception(failure);
+        }
+    }else if(route){
+        std::vector<Id> tracks;
+        for(const auto& track:project->tracks)if(track.kind!=TrackKind::midi)tracks.push_back(track.id);
+        auto notes=audio::compile_midi_clips(*project,tracks);
+        audio::append_smart_voicing(*project,tracks,*route,notes);
+    }
+    smart_voicing_store_=services_.projects;
+    smart_voicing_preview_=std::move(route);
 }
 audio::WavExportResult Application::export_wav(const std::filesystem::path& destination,Sample begin,Sample end,
                                                const audio::WavExportCallbacks& callbacks,OfflineRenderSpeed speed) {

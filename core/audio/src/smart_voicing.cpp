@@ -1,0 +1,285 @@
+#include <mrs/smart_voicing.hpp>
+#include <mrs/musical.hpp>
+
+#include "HarmonicFunction.h"
+#include "VoicingStrategy.h"
+#include "VoiceLeading.h"
+#include "LiveReharmonizer.h"
+
+#include <algorithm>
+#include <stdexcept>
+
+namespace mrs::audio {
+namespace {
+namespace hw = smartvoicing::harmony;
+static_assert(static_cast<int>(SmartVoicingType::cluster) == static_cast<int>(hw::VoicingType::cluster));
+static_assert(static_cast<int>(SmartVoicingTension::rich) == static_cast<int>(hw::TensionLevel::rich));
+
+int fifths(int pitch) { return (pitch * 7) % 12; }
+
+hw::NormalizedChord normalize(const std::optional<ChordHarmony>& chord) {
+    hw::ChordContext source;
+    if (!chord) return hw::normalizeChord(source);
+    source.available = source.defined = true;
+    source.root = fifths(chord->root);
+    source.bass = fifths(chord->bass.value_or(chord->root));
+    constexpr std::array<std::uint8_t,24> degrees{
+        1,0,2,3,3,4,5,5,5,6,7,7,0,9,9,9,0,11,11,0,13,13,0,0
+    };
+    for (std::size_t i = 0; i < degrees.size(); ++i) {
+        if (!(chord->intervals & (1u << i))) continue;
+        auto& value = source.intervals.values[i % 12];
+        // ARA has one degree per pitch class. Retain the structural third
+        // when an enharmonic extension shares the same pitch class.
+        if (!value) value = degrees[i] ? degrees[i] : std::uint8_t{0xff};
+    }
+    if (source.intervals.values[6] == 5 && source.intervals.values[3] == 3 &&
+        source.intervals.values[9] == 6 && !source.intervals.values[7] &&
+        !source.intervals.values[10] && !source.intervals.values[11])
+        source.intervals.values[9] = 7; // diminished seventh
+    auto result = hw::normalizeChord(source);
+    if (chord->intervals & (1u << 15)) {
+        result.extensions |= hw::flag(hw::ChordExtension::ninth);
+        result.alterations |= hw::flag(hw::ChordAlteration::sharpNinth);
+    }
+    return result;
+}
+
+hw::NormalizedKey normalize_key(const std::optional<SmartVoicingKey>& key) {
+    hw::KeyContext source;
+    if (!key) return hw::normalizeKey(source);
+    if (key->root < 0 || key->root >= 12 || !(key->intervals & 1u) || key->intervals >= 4096)
+        throw std::invalid_argument("Invalid Smart Voicing key");
+    source.available = source.defined = true;
+    source.root = fifths(key->root);
+    for (std::size_t i = 0; i < source.intervals.values.size(); ++i)
+        if (key->intervals & (1u << i)) source.intervals.values[i] = 0xffu;
+    return hw::normalizeKey(source);
+}
+
+void validate_settings(const SmartVoicingSettings& settings) {
+    if (settings.type < SmartVoicingType::closed || settings.type > SmartVoicingType::cluster ||
+        settings.tension < SmartVoicingTension::clean || settings.tension > SmartVoicingTension::rich)
+        throw std::invalid_argument("Invalid Smart Voicing settings");
+}
+
+hw::VoiceOutput voice(int melody, const LiveVoicingTimeline::Harmony& harmony,
+                      const SmartVoicingSettings& settings, const hw::NormalizedKey& key,
+                      hw::VoiceLeadingState& history) {
+    hw::VoicingContext context;
+    context.chord = normalize(harmony.chord);
+    context.key = key;
+    const auto future = normalize(harmony.next);
+    context.harmonic = future.valid ? hw::analyzeHarmonicFunction(context.chord,key,future)
+                                   : hw::analyzeHarmonicFunction(context.chord,key);
+    context.tensionLevel = static_cast<hw::TensionLevel>(settings.tension);
+    context.tension = hw::buildTensionPolicy(context.chord,key,context.harmonic,melody);
+    context.voiceLeading = &history;
+    auto output = hw::buildVoicing(melody,static_cast<hw::VoicingType>(settings.type),context);
+    history.commit(output);
+    return output;
+}
+}
+
+LiveVoicingTimeline::LiveVoicingTimeline(const Project& project) {
+    const Timeline timeline(project.time,project.sample_rate);
+    const auto add=[&](Tick tick,Harmony harmony){
+        const auto sample=timeline.to_samples(tick);
+        if(!points_.empty()&&points_.back().sample==sample)points_.back().harmony=std::move(harmony);
+        else points_.push_back({sample,std::move(harmony)});
+    };
+    for(std::size_t i=0;i<project.chords.size();++i){
+        const auto& chord=project.chords[i];
+        const auto current=chord_harmony(chord);
+        if(i==0&&chord.start>0)add(0,{{},current});
+        const auto next=i+1<project.chords.size()?chord_harmony(project.chords[i+1]):std::nullopt;
+        add(chord.start,{current,next});
+        if(i+1==project.chords.size()||chord.end<project.chords[i+1].start)add(chord.end,{{},next});
+    }
+}
+
+LiveVoicingTimeline::Harmony LiveVoicingTimeline::at(Sample position) const {
+    const auto next=std::upper_bound(points_.begin(),points_.end(),position,
+        [](Sample sample,const Point& point){return sample<point.sample;});
+    return next==points_.begin()?Harmony{}:std::prev(next)->harmony;
+}
+
+struct LiveMelodyVoicing::Impl {
+    SmartVoicingSettings settings;
+    hw::NormalizedKey key;
+    hw::VoiceLeadingState history;
+    hw::MelodyGateState gate;
+    hw::VoiceOutput sounding;
+    LiveVoicingTimeline::Harmony current;
+    std::uint8_t velocity{};
+
+    void send(hw::ReharmonizationPlan plan, std::vector<DirectMidiEvent>& out) const {
+        using Kind=processing::MidiKind;
+        for(std::size_t i=0;i<plan.voices.size();++i)if(plan.voices[i].noteOff)
+            out.push_back({i,{0,Kind::note_off,static_cast<std::uint8_t>(i),
+                static_cast<std::uint8_t>(plan.voices[i].oldNote),0}});
+        for(std::size_t i=0;i<plan.voices.size();++i)if(plan.voices[i].noteOn)
+            out.push_back({i,{0,Kind::note_on,static_cast<std::uint8_t>(i),
+                static_cast<std::uint8_t>(plan.voices[i].newNote),velocity}});
+    }
+    void release(std::vector<DirectMidiEvent>& out) {
+        send(hw::planVoicingTransition(sounding,{},false),out);
+        sounding.clear();gate.releaseMelody();
+    }
+};
+
+LiveMelodyVoicing::LiveMelodyVoicing(const SmartVoicingSettings& settings):impl_(std::make_unique<Impl>()) {
+    validate_settings(settings);
+    impl_->settings=settings;
+    impl_->key=normalize_key(settings.key);
+}
+LiveMelodyVoicing::~LiveMelodyVoicing() = default;
+void LiveMelodyVoicing::reset() noexcept {
+    impl_->gate.reset();impl_->history.reset();impl_->sounding.clear();impl_->current={};
+}
+void LiveMelodyVoicing::refresh(const LiveVoicingTimeline::Harmony& harmony,std::vector<DirectMidiEvent>& out) {
+    auto& state=*impl_;
+    if(!state.gate.ownsVoicing()||state.current==harmony)return;
+    auto desired=voice(state.gate.activeNote(),harmony,state.settings,state.key,state.history);
+    state.send(hw::planLowerVoiceReharmonization(state.sounding,desired),out);
+    state.sounding=desired;
+    state.current=harmony;
+}
+void LiveMelodyVoicing::input(processing::MidiEvent event,const LiveVoicingTimeline::Harmony& harmony,
+                              std::vector<DirectMidiEvent>& out) {
+    using Kind=processing::MidiKind;
+    if(event.data1>=128||event.data2>=128||event.channel>=16)return;
+    auto& state=*impl_;
+    if(event.kind==Kind::note_on&&event.data2){
+        state.gate.beginNote(event.data1);
+        state.velocity=event.data2;
+        auto desired=voice(event.data1,harmony,state.settings,state.key,state.history);
+        const auto type=state.settings.type;
+        const bool retrigger_all=type==SmartVoicingType::unison||type==SmartVoicingType::octaves||type==SmartVoicingType::doubling;
+        state.send(hw::planVoicingTransition(state.sounding,desired,true,retrigger_all),out);
+        state.sounding=desired;state.current=harmony;
+        return;
+    }
+    if(event.kind==Kind::note_off||event.kind==Kind::note_on){
+        if(state.gate.endNote(event.data1).releaseVoicing)state.release(out);
+        return;
+    }
+    if(event.kind==Kind::cc&&event.data1==64){
+        if(state.gate.setSustain(event.data2>=64).releaseVoicing)state.release(out);
+        // The gate owns sustain. Passing the pedal to the instruments would
+        // keep old lower notes sounding after a chord change.
+        return;
+    }
+    const bool clear=event.kind==Kind::cc&&(event.data1==120||event.data1==123);
+    if(clear)state.release(out);
+    for(std::size_t i=0;i<4;++i){
+        event.channel=static_cast<std::uint8_t>(i);
+        out.push_back({i,event});
+    }
+    if(clear)reset();
+}
+void LiveMelodyVoicing::notes(std::span<const processing::MidiEvent> group,const LiveVoicingTimeline::Harmony& harmony,
+                              std::vector<DirectMidiEvent>& out) {
+    using Kind=processing::MidiKind;
+    for(auto at=group.rbegin();at!=group.rend();++at)
+        if(at->kind==Kind::note_on&&at->data2){input(*at,harmony,out);return;}
+    for(const auto& item:group)if(item.data1==impl_->gate.activeNote()){
+        input(item,harmony,out);
+        return;
+    }
+}
+
+SmartVoicingParts compile_smart_voicing(const Project& project, const Id& source,
+                                        const SmartVoicingSettings& settings) {
+    const auto found = std::find_if(project.clips.begin(),project.clips.end(),
+                                    [&](const Clip& clip) { return clip.id == source; });
+    if (found == project.clips.end() || !found->midi)
+        throw std::invalid_argument("Select a MIDI clip for Smart Voicing");
+    validate_settings(settings);
+    SmartVoicingParts parts;
+    if (found->muted) return parts;
+    const auto key = normalize_key(settings.key);
+    const auto& clip = *found->midi;
+    const Timeline timeline(project.time,project.sample_rate);
+    const auto by_start = [](Tick tick, const Chord& chord) { return tick < chord.start; };
+
+    std::vector<const MidiNote*> notes;
+    notes.reserve(clip.notes.size());
+    for (const auto& note : clip.notes)
+        if (note.start < clip.source_offset + clip.length && note.start + note.length > clip.source_offset)
+            notes.push_back(&note);
+    std::stable_sort(notes.begin(),notes.end(),[](auto a,auto b) { return a->start < b->start; });
+
+    hw::VoiceLeadingState history;
+    Tick previous_end = -1;
+    for (const auto* note : notes) {
+        const auto start = clip.start + (std::max(note->start,clip.source_offset) - clip.source_offset);
+        const auto end = clip.start + (std::min(note->start + note->length,clip.source_offset + clip.length) - clip.source_offset);
+        if (start < previous_end)
+            throw std::invalid_argument("Smart Voicing needs a monophonic melody");
+        if (start > previous_end) history.reset();
+        previous_end = end;
+        for (auto tick = start; tick < end;) {
+            const auto next = std::upper_bound(project.chords.begin(),project.chords.end(),tick,by_start);
+            auto boundary = next == project.chords.end() ? end : std::min(end,next->start);
+            if (next != project.chords.begin() && std::prev(next)->end > tick)
+                boundary = std::min(boundary,std::prev(next)->end);
+            const auto begin_sample = timeline.to_samples(tick);
+            const auto end_sample = timeline.to_samples(boundary);
+            const bool continuation = tick != start;
+            const auto chord_tick = tick;
+            tick = boundary;
+            if (begin_sample >= end_sample) continue;
+
+            const auto voices = voice(note->pitch,{harmony_at(project,chord_tick),
+                next==project.chords.end()?std::nullopt:chord_harmony(*next)},settings,key,history);
+            for (std::size_t i = 0; i < parts.size(); ++i) {
+                if (!voices.voices[i].active) continue;
+                auto& part = parts[i];
+                const auto pitch = static_cast<std::uint8_t>(voices.voices[i].midiNote);
+                if (continuation && !part.empty() && part.back().end == begin_sample && part.back().pitch == pitch) {
+                    part.back().end = end_sample;
+                    continue;
+                }
+                if (part.size() >= max_project_midi_notes)
+                    throw std::invalid_argument("Smart Voicing output exceeds the MIDI playback note limit");
+                part.push_back({begin_sample,end_sample,pitch,static_cast<std::uint8_t>(note->velocity),
+                                static_cast<std::uint8_t>(note->channel)});
+            }
+        }
+    }
+    return parts;
+}
+
+void append_smart_voicing(const Project& project, std::span<const Id> mixer_tracks,
+                          const SmartVoicingRoute& route, std::vector<std::vector<PlaybackMidiNote>>& schedule) {
+    if (schedule.size() != mixer_tracks.size())
+        throw std::invalid_argument("Smart Voicing mixer schedule size mismatch");
+    const auto source = std::find_if(project.clips.begin(),project.clips.end(),
+                                    [&](const Clip& clip) { return clip.id == route.source; });
+    if (source == project.clips.end() || !source->midi || project.freeze_for(source->track)) return;
+    std::array<std::optional<std::size_t>,3> destinations{};
+    for (std::size_t i = 0; i < destinations.size(); ++i) {
+        const auto& id = route.harmony_tracks[i];
+        if (!id) continue;
+        const auto track = std::find_if(project.tracks.begin(),project.tracks.end(),
+                                        [&](const Track& value) { return value.id == *id; });
+        const auto mixer = std::find(mixer_tracks.begin(),mixer_tracks.end(),*id);
+        if (track == project.tracks.end() || track->kind != TrackKind::instrument ||
+            mixer == mixer_tracks.end() || project.freeze_for(*id)) continue;
+        const auto index = static_cast<std::size_t>(mixer-mixer_tracks.begin());
+        if (*id == source->track || std::find(destinations.begin(),destinations.end(),index) != destinations.end())
+            throw std::invalid_argument("Smart Voicing requires distinct harmony destinations");
+        destinations[i] = index;
+    }
+    if (std::none_of(destinations.begin(),destinations.end(),[](auto index){return index.has_value();})) return;
+    const auto parts = compile_smart_voicing(project,route.source,route.settings);
+    for (std::size_t i = 0; i < destinations.size(); ++i) {
+        if (!destinations[i]) continue;
+        auto& notes = schedule[*destinations[i]];
+        notes.insert(notes.end(),parts[i+1].begin(),parts[i+1].end());
+        MidiPlayback validated;
+        validated.prepare(notes);
+    }
+}
+}
