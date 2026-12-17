@@ -139,6 +139,23 @@ LiveMelodyVoicing::~LiveMelodyVoicing() = default;
 void LiveMelodyVoicing::reset() noexcept {
     impl_->gate.reset();impl_->history.reset();impl_->sounding.clear();impl_->current={};
 }
+void LiveMelodyVoicing::release(std::vector<DirectMidiEvent>& out) {
+    impl_->release(out);
+    reset();
+}
+void LiveMelodyVoicing::set_settings(const SmartVoicingSettings& settings,std::vector<DirectMidiEvent>& out) {
+    validate_settings(settings);
+    auto key=normalize_key(settings.key);
+    auto& state=*impl_;
+    if(state.settings==settings)return;
+    state.settings=settings;
+    state.key=std::move(key);
+    state.history.reset();
+    if(!state.gate.ownsVoicing())return;
+    auto desired=voice(state.gate.activeNote(),state.current,state.settings,state.key,state.history);
+    state.send(hw::planVoicingTransition(state.sounding,desired,false,false),out);
+    state.sounding=desired;
+}
 void LiveMelodyVoicing::refresh(const LiveVoicingTimeline::Harmony& harmony,std::vector<DirectMidiEvent>& out) {
     auto& state=*impl_;
     if(!state.gate.ownsVoicing()||state.current==harmony)return;
@@ -193,7 +210,7 @@ void LiveMelodyVoicing::notes(std::span<const processing::MidiEvent> group,const
 
 namespace {
 SmartVoicingParts compile_melody(const Project& project, const SmartVoicingSettings& settings,
-                                  const Id& source, bool whole_track) {
+                                  const Id& source, bool whole_track, bool natural_gestures=false) {
     validate_settings(settings);
     SmartVoicingParts parts;
     const auto key = normalize_key(settings.key);
@@ -205,9 +222,32 @@ SmartVoicingParts compile_melody(const Project& project, const SmartVoicingSetti
     const auto collect = [&](const Clip& source_clip) {
         if (!source_clip.midi || source_clip.muted || (whole_track ? source_clip.track : source_clip.id) != source) return;
         const auto& clip = *source_clip.midi;
+        std::array<std::vector<std::pair<Tick,bool>>,16> pedal_changes;
+        std::array<std::vector<Tick>,16> pedal_releases;
+        if(natural_gestures){
+            for(const auto& event:clip.events)
+                if(event.kind==static_cast<int>(processing::MidiKind::cc)&&event.data1==64){
+                    const auto channel=static_cast<std::size_t>(event.channel);
+                    pedal_changes[channel].emplace_back(event.start,event.data2>=64);
+                    if(event.data2<64)pedal_releases[channel].push_back(event.start);
+                }
+            for(auto& changes:pedal_changes)std::ranges::stable_sort(changes,{},&std::pair<Tick,bool>::first);
+            for(auto& releases:pedal_releases)std::ranges::sort(releases);
+        }
         for (const auto& note : clip.notes) {
             const auto begin = std::max(note.start,clip.source_offset);
-            const auto end = std::min(note.start + note.length,clip.source_offset + clip.length);
+            auto end = std::min(note.start + note.length,clip.source_offset + clip.length);
+            if(natural_gestures&&begin<end&&end<clip.source_offset+clip.length){
+                const auto channel=static_cast<std::size_t>(note.channel);
+                const auto& changes=pedal_changes[channel];
+                const auto next=std::ranges::upper_bound(changes,end,{},&std::pair<Tick,bool>::first);
+                if(next!=changes.begin()&&std::prev(next)->second){
+                    const auto& releases=pedal_releases[channel];
+                    const auto release=std::ranges::upper_bound(releases,end);
+                    end=release==releases.end()?clip.source_offset+clip.length:
+                        std::min(*release,clip.source_offset+clip.length);
+                }
+            }
             if (begin < end)
                 notes.push_back({clip.start + (begin - clip.source_offset),
                                  clip.start + (end - clip.source_offset),&note});
@@ -218,10 +258,14 @@ SmartVoicingParts compile_melody(const Project& project, const SmartVoicingSetti
         if (const auto* freeze = project.freeze_for(source))
             for (const auto& clip : freeze->originals) collect(clip);
     std::stable_sort(notes.begin(),notes.end(),[](const auto& a,const auto& b) { return a.start < b.start; });
+    if(natural_gestures)
+        for(std::size_t i=0;i+1<notes.size();++i)
+            notes[i].end=std::min(notes[i].end,notes[i+1].start);
 
     hw::VoiceLeadingState history;
     Tick previous_end = -1;
     for (const auto& [start,end,note] : notes) {
+        if(start>=end)continue;
         if (start < previous_end)
             throw std::invalid_argument("Smart Voicing needs a monophonic melody");
         if (start > previous_end) history.reset();
@@ -251,7 +295,7 @@ SmartVoicingParts compile_melody(const Project& project, const SmartVoicingSetti
                 if (part.size() >= max_project_midi_notes)
                     throw std::invalid_argument("Smart Voicing output exceeds the MIDI playback note limit");
                 part.push_back({begin_sample,end_sample,pitch,static_cast<std::uint8_t>(note->velocity),
-                                static_cast<std::uint8_t>(note->channel)});
+                                static_cast<std::uint8_t>(natural_gestures?static_cast<int>(i):note->channel)});
             }
         }
     }
@@ -296,20 +340,25 @@ SmartVoicingPreset decode_smart_voicing_preset(std::string_view bytes) {
     (void)encode_smart_voicing_preset(preset);
     return preset;
 }
+namespace {
+constexpr std::array voicing_keys{SmartVoicingType::ust,SmartVoicingType::cluster,SmartVoicingType::quartal,
+    SmartVoicingType::spread,SmartVoicingType::closed,SmartVoicingType::drop2,SmartVoicingType::drop3,
+    SmartVoicingType::drop24,SmartVoicingType::unison,SmartVoicingType::octaves,SmartVoicingType::doubling};
+}
+int arranger_voicing_key(SmartVoicingType type) noexcept {
+    const auto at=std::ranges::find(voicing_keys,type);
+    return at==voicing_keys.end()?-1:32+static_cast<int>(at-voicing_keys.begin());
+}
 bool is_arranger_keyswitch(SmartArrangerInput input,int pitch) noexcept {
-    return (input==SmartArrangerInput::live_melody&&pitch>=32&&pitch<=47)||
+    return (input==SmartArrangerInput::track&&pitch>=32&&pitch<=45)||
+           (input==SmartArrangerInput::live_melody&&pitch>=32&&pitch<=47)||
            (input==SmartArrangerInput::live_direct&&pitch>=46&&pitch<=47);
 }
 bool apply_arranger_keyswitch(SmartArranger& arranger,int pitch) {
     if(!is_arranger_keyswitch(arranger.input,pitch))return false;
     if(pitch>=46)arranger.input=pitch==46?SmartArrangerInput::live_direct:SmartArrangerInput::live_melody;
     else if(pitch>=43)arranger.settings.tension=static_cast<SmartVoicingTension>(pitch-42);
-    else {
-        constexpr std::array voicing{SmartVoicingType::ust,SmartVoicingType::cluster,SmartVoicingType::quartal,
-            SmartVoicingType::spread,SmartVoicingType::closed,SmartVoicingType::drop2,SmartVoicingType::drop3,
-            SmartVoicingType::drop24,SmartVoicingType::unison,SmartVoicingType::octaves,SmartVoicingType::doubling};
-        arranger.settings.type=voicing[static_cast<std::size_t>(pitch-32)];
-    }
+    else arranger.settings.type=voicing_keys[static_cast<std::size_t>(pitch-32)];
     return true;
 }
 
@@ -364,7 +413,7 @@ void apply_project_arrangers(const Project& project, std::span<const Id> mixer_t
         if (arranger.input != SmartArrangerInput::track) continue;
         const auto destinations = arranger_destinations(project, mixer_tracks, arranger);
         if (std::ranges::all_of(destinations, [](const auto& tracks) { return tracks.empty(); })) continue;
-        const auto parts = compile_melody(project, arranger.settings, *arranger.lead, true);
+        const auto parts = compile_melody(project, arranger.settings, *arranger.lead, true, true);
         for (std::size_t voice = 0; voice < destinations.size(); ++voice)
             for (const auto track : destinations[voice])
                 notes[track] = parts[voice];

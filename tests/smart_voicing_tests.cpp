@@ -329,6 +329,9 @@ void preset_and_keyswitch() {
     try{(void)decode_smart_voicing_preset("MR_SMART_VOICING 2\n");}
     catch(const std::invalid_argument&){rejected=true;}
     check(rejected,"unknown preset version rejected");
+    arranger.input=SmartArrangerInput::track;
+    check(arranger_voicing_key(SmartVoicingType::drop2)==37&&apply_arranger_keyswitch(arranger,37),"Main uses the original voicing keyswitch");
+    check(!apply_arranger_keyswitch(arranger,46)&&arranger.input==SmartArrangerInput::track,"Main never switches its source mode by keyswitch");
 }
 }
 

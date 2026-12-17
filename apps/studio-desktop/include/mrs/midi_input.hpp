@@ -16,6 +16,9 @@ struct ArrangerMidiInputRoute {
     std::optional<audio::SmartVoicingSettings> melody{};
     bool preview{};
     std::optional<Id> instance;
+    bool clip_playback{};
+    bool recording{};
+    bool monitor{true};
     bool operator==(const ArrangerMidiInputRoute&) const = default;
 };
 // Owned by the non-RT MIDI bridge. Each route keeps its own held notes and sustain.
@@ -24,7 +27,9 @@ public:
     explicit ArrangerMidiRouter(audio::AudioEngine&);
     ~ArrangerMidiRouter();
     void configure(std::span<const ArrangerMidiInputRoute>);
+    bool update_melody_settings(std::span<const ArrangerMidiInputRoute>);
     void reset(std::uint64_t generation, std::uint64_t epoch);
+    void set_playing(bool);
     void input(std::size_t source, processing::MidiEvent, std::uint64_t timestamp,
                const audio::LiveVoicingTimeline::Harmony&);
     void flush(const audio::LiveVoicingTimeline::Harmony&);
@@ -33,6 +38,7 @@ private:
     audio::AudioEngine& engine_;
     std::vector<State> arrangers_;
     std::uint64_t generation_{}, epoch_{};
+    bool playing_{};
 };
 // Windows driver callbacks -> bounded port queues -> one non-RT bridge producer
 // -> engine SPSC -> device-owned instrument processor. No graph pointers cross here.

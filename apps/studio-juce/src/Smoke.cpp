@@ -1951,23 +1951,32 @@ void chordTrackSmoke(){
     };
     const auto control=[&](const char* id){return findControl(findControl,d,id);};
     auto* arranger=dynamic_cast<juce::TextButton*>(control("inspector-smart-arranger"));
-    auto* mode=dynamic_cast<juce::ComboBox*>(control("inspector-arranger-mode"));
+    auto* mode=dynamic_cast<juce::Label*>(control("inspector-arranger-mode"));
     auto* role=dynamic_cast<juce::ComboBox*>(control("inspector-arranger-role"));
     check(arranger!=nullptr,"Smart Arranger registered in instrument inspector");
     arranger->onClick();
-    check(mode&&mode->isVisible()&&mode->getNumItems()==3&&juce::Component::getCurrentlyModalComponent()==nullptr,
-          "Smart Arranger expands inline with the track source and both live modes");
+    juce::PopupMenu::dismissAllActiveMenus();pump();
+    d.run([&]{d.app.select_smart_voicing_main(track,track);});
+    check(mode&&mode->isVisible()&&mode->getText().contains("Brass")&&!role->isVisible(),
+          "Main exposes the musical profile and hides the part picker");
+    auto* voicing=dynamic_cast<juce::ComboBox*>(control("inspector-arranger-voicing"));
+    auto* tension=dynamic_cast<juce::ComboBox*>(control("inspector-arranger-tension"));
+    check(voicing&&voicing->getItemText(1).contains("37")&&tension&&
+          tension->findColour(juce::ComboBox::textColourId)==juce::Colour(0xff94c8d5),
+          "Main exposes original key labels and Clean colour");
+    tension->setSelectedId(2,juce::sendNotificationSync);
+    check(tension->findColour(juce::ComboBox::textColourId)==juce::Colour(0xffe2a161),"Color keeps the original amber");
     d.selectedTrack=harmonyTrack;d.refresh(true);
+    const auto first=d.project()->smart_arrangers.front().id;
+    d.run([&]{d.app.set_track_arranger_part(harmonyTrack,mrs::ArrangerPartSource{first,"v2"});});
     check(role&&role->isVisible()&&role->getNumItems()==5&&!mode->isVisible()&&arranger->isVisible(),
-          "harmony track offers a source and can own another arranger");
-    role->setSelectedId(3,juce::sendNotificationSync);
-    check(role->getSelectedId()==3&&d.message.isEmpty(),"assign Voice 2 from the harmony track");
-    arranger->onClick();
-    check(d.project()->smart_arrangers.size()==2&&role->getSelectedId()==3,"separate arranger and part source");
+          "Part exposes the voice selector without Main settings");
+    check(role->getSelectedId()==3&&d.message.isEmpty(),"assign Voice 2 to the harmony track");
+    d.run([&]{d.app.select_smart_voicing_main(harmonyTrack,harmonyTrack);});
+    check(d.project()->smart_arrangers.size()==2&&d.project()->smart_arrangers.back().name=="Smart Voicing 2",
+          "a second Main creates a separately named instance");
     d.selectedTrack=track;d.refresh(true);
-    check(mode->isVisible()&&role->isVisible()&&arranger->getToggleState(),"lead keeps its inline settings");
-    arranger->onClick();
-    check(mode->isVisible()&&!arranger->getToggleState()&&juce::Component::getCurrentlyModalComponent()==nullptr,"bypass retains the arranger");
+    check(mode->isVisible()&&!role->isVisible()&&arranger->getToggleState(),"Main keeps its inline settings");
     auto field=[&](const char* id){return form()->getCustomComponent(0)->findChildWithID(id);};
     auto input=[&](const char* id){auto* editor=dynamic_cast<juce::TextEditor*>(field(id));check(editor!=nullptr,"chord input");return editor;};
     const auto formatPosition=[&](mrs::Tick tick){

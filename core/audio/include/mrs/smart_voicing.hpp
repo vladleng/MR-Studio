@@ -19,6 +19,7 @@ struct SmartVoicingPreset {
 std::string encode_smart_voicing_preset(const SmartVoicingPreset&);
 SmartVoicingPreset decode_smart_voicing_preset(std::string_view);
 bool is_arranger_keyswitch(SmartArrangerInput, int pitch) noexcept;
+int arranger_voicing_key(SmartVoicingType) noexcept;
 bool apply_arranger_keyswitch(SmartArranger&, int pitch);
 
 // Immutable sample-domain view, prepared from the Studio project on the control thread.
@@ -41,6 +42,8 @@ public:
     explicit LiveMelodyVoicing(const SmartVoicingSettings&);
     ~LiveMelodyVoicing();
     void reset() noexcept;
+    void release(std::vector<DirectMidiEvent>&);
+    void set_settings(const SmartVoicingSettings&, std::vector<DirectMidiEvent>&);
     void input(processing::MidiEvent, const LiveVoicingTimeline::Harmony&, std::vector<DirectMidiEvent>&);
     // Consecutive note messages with one input timestamp. Note-on wins over
     // note-off at the same timestamp, as in Harma Waves.

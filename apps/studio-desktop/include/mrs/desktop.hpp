@@ -332,6 +332,8 @@ public:
     };
     void set_live_arranger_preview(std::optional<LiveArrangerPreview>);
     void set_smart_arranger(SmartArranger);
+    void select_smart_voicing_main(const Id& owner, std::optional<Id> lead);
+    bool set_smart_voicing_settings(const Id&, SmartVoicingSettings);
     void remove_smart_arranger(const Id&);
     void set_track_arranger_part(const Id&, std::optional<ArrangerPartSource>);
     Id duplicate_arranger_tracks(const Id& track_or_folder);

@@ -2149,11 +2149,14 @@ void Application::publish_midi_routes(){
         for(const auto& arranger:snapshot.project->smart_arrangers){
             auto destinations=audio::arranger_destinations(*snapshot.project,mixer_tracks_,arranger);
             if(!has_destination(destinations))continue;
-            if(arranger.input==SmartArrangerInput::track)continue;
             const auto source=mixer_index(*arranger.lead);
             if(!source||!has_input(*source))continue;
+            const auto recording=std::ranges::any_of(midi_captures_,[&](const auto& take){return take.track==*arranger.lead;});
+            const auto lead=std::ranges::find(snapshot.project->tracks,*arranger.lead,&Track::id);
+            const bool automatic=arranger.input==SmartArrangerInput::track;
             arrangers.push_back({*source,std::move(destinations),arranger.distribution,
-                arranger.input==SmartArrangerInput::live_melody ? std::optional{arranger.settings} : std::nullopt,false,arranger.id});
+                arranger.input==SmartArrangerInput::live_direct ? std::nullopt : std::optional{arranger.settings},
+                false,arranger.id,automatic,recording,!automatic||recording||lead->midi_monitor||track_armed(lead->id)});
         }
         if(snapshot.project->smart_arrangers.empty()&&live_arranger_preview_&&live_arranger_store_.lock()==services_.projects){
             const auto& preview=*live_arranger_preview_;
@@ -2213,6 +2216,37 @@ void Application::set_smart_arranger(SmartArranger arranger){
     smart_voicing_preview_.reset();
     live_arranger_preview_.reset();
 }
+void Application::select_smart_voicing_main(const Id& owner,std::optional<Id> lead){
+    require(workspace_!=Workspace::live&&!performance_plan_,"Smart Voicing is Studio-only");
+    require_not_recording();
+    const auto project=services_.projects->state().project;
+    const auto found=std::ranges::find(project->smart_arrangers,owner,&SmartArranger::owner);
+    struct SelectMain final:ICommand {
+        SmartArranger value;
+        std::string_view name() const override{return "Select Smart Voicing Main";}
+        void apply(Project& p) const override{
+            SetSmartArranger{value}.apply(p);
+            if(value.lead){
+                const auto track=std::ranges::find(p.tracks,*value.lead,&Track::id);
+                if(track!=p.tracks.end()&&track->kind==TrackKind::instrument)
+                    SetArrangerPart{track->id,ArrangerPartSource{value.id,"v1"}}.apply(p);
+            }
+        }
+    } command;
+    if(found!=project->smart_arrangers.end())command.value=*found;
+    else {
+        std::string name="Smart Voicing";
+        for(int number=2;std::ranges::find(project->smart_arrangers,name,&SmartArranger::name)!=project->smart_arrangers.end();++number)
+            name="Smart Voicing "+std::to_string(number);
+        command.value={new_id(),std::move(name),owner,lead};
+    }
+    command.value.enabled=true;
+    command.value.input=SmartArrangerInput::track;
+    if(lead)command.value.lead=std::move(lead);
+    edit(command,{},true);
+    smart_voicing_preview_.reset();
+    live_arranger_preview_.reset();
+}
 void Application::remove_smart_arranger(const Id& id){
     require(workspace_!=Workspace::live&&!performance_plan_,"Smart Arranger is Studio-only");
     require_not_recording();
@@ -2222,6 +2256,27 @@ void Application::set_track_arranger_part(const Id& track,std::optional<Arranger
     require(workspace_!=Workspace::live&&!performance_plan_,"Smart Arranger is Studio-only");
     require_not_recording();
     edit(SetArrangerPart{track,std::move(part)}, {}, true);
+}
+bool Application::set_smart_voicing_settings(const Id& id,SmartVoicingSettings settings){
+    require(workspace_!=Workspace::live&&!performance_plan_,"Smart Voicing is Studio-only");
+    const auto project=services_.projects->state().project;
+    const auto instance=std::ranges::find(project->smart_arrangers,id,&SmartArranger::id);
+    require(instance!=project->smart_arrangers.end()&&instance->input==SmartArrangerInput::track,
+            "Select Smart Voicing Main before editing settings");
+    if(instance->settings==settings)return true;
+    auto next=*instance;
+    next.settings=std::move(settings);
+    SetSmartArranger command{next};
+    if(recording()){
+        services_.projects->execute(command);
+        return true;
+    }
+    auto candidate=*project;
+    command.apply(candidate);
+    if(edit_clip_state(candidate,&command))return true;
+    if(engine_->state().playback==PlaybackState::playing)return false;
+    edit(command,{},true);
+    return true;
 }
 Id Application::duplicate_arranger_tracks(const Id& root){
     require(workspace_!=Workspace::live&&!performance_plan_,"Track duplication is Studio-only");
@@ -3080,6 +3135,17 @@ void Application::prepare_mixer(audio::RenderGraph& result) {
 void Application::prepare_midi_clips(audio::RenderGraph& result) {
     const auto project=preparing_project_?preparing_project_:services_.projects->state().project.get();
     project_midi(project,result,mixer_tracks_,click_settings_,workspace_!=Workspace::live&&!performance_plan_);
+    // Targets of a recording Main listen to the keyboard. Existing clips stay
+    // in the project and return to the schedule when the take ends.
+    for(const auto& instance:project->smart_arrangers){
+        if(instance.input!=SmartArrangerInput::track||!instance.lead||
+           std::ranges::none_of(midi_captures_,[&](const auto& capture){return capture.track==*instance.lead;}))continue;
+        for(const auto& part:audio::arranger_destinations(*project,mixer_tracks_,instance))
+            for(const auto destination:part){
+                result.midi_notes[destination].clear();
+                result.midi_events[destination].clear();
+            }
+    }
     if(project->smart_arrangers.empty())
         if(const auto* route=smart_voicing_route())audio::append_smart_voicing(*project,mixer_tracks_,*route,result.midi_notes);
 }
@@ -4305,8 +4371,9 @@ void Application::poll() {
             const auto current=std::ranges::find(project->smart_arrangers,change.instance,&SmartArranger::id);
             if(current==project->smart_arrangers.end()||!current->enabled)continue;
             auto next=*current;
-            if(audio::apply_arranger_keyswitch(next,change.pitch)&&next!=*current)
-                services_.projects->execute(SetSmartArranger{std::move(next)});
+            if(!audio::apply_arranger_keyswitch(next,change.pitch)||next==*current)continue;
+            if(next.input==SmartArrangerInput::track)(void)set_smart_voicing_settings(next.id,next.settings);
+            else services_.projects->execute(SetSmartArranger{std::move(next)});
         }
     }
     publish_midi_routes();
@@ -4404,6 +4471,10 @@ void Application::play() { require(!export_active(),"Audio export in progress");
 #ifdef MRS_HAS_ARA
     if (ara_ && engine_->state().playback!=PlaybackState::playing && ara_->poll()) {unsaved_=true;refresh_ara(false);}
 #endif
+    if(workspace_!=Workspace::live&&!performance_plan_&&!recording()&&engine_->state().playback!=PlaybackState::playing&&
+       std::ranges::any_of(services_.projects->state().project->smart_arrangers,[](const auto& value){
+           return value.enabled&&value.lead&&value.input==SmartArrangerInput::track;
+       }))engine_->reset_live_router();
     transport_->play(); }
 void Application::set_click_settings(audio::ClickSettings settings){settings.validate();require_not_recording();if(settings==click_settings_)return;const auto mapped = mapped_click(settings, active_outputs());require(engine_->enqueue({audio::ControlKind::click,mapped.control_flags(),settings.level}),"transport control queue full");click_settings_=settings;}
 void Application::pause() { require(!export_active(),"Audio export in progress");if (recording()) (void)stop_recording(); else transport_->pause(); }
