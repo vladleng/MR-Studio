@@ -487,7 +487,7 @@ private:
         });
     }
     void arrangerMenu(){
-        auto arranger=currentArranger();if(!arranger)return;
+        const auto instance=currentArranger();if(!instance)return;
         const auto project=owner.project();
         juce::PopupMenu menu;menu.setLookAndFeel(&owner.theme);
         std::vector<std::function<void(ChannelInspector&)>> actions;
@@ -497,14 +497,14 @@ private:
         };
         juce::PopupMenu leads;leads.setLookAndFeel(&owner.theme);
         for(const auto& track:project->tracks)if(track.kind==mrs::TrackKind::instrument||track.kind==mrs::TrackKind::midi){
-            add(leads,label(track.name),arranger->lead==track.id,[value=*arranger,id=track.id](auto& self) mutable{
+            add(leads,label(track.name),instance->lead==track.id,[value=*instance,id=track.id](auto& self) mutable{
                 value.lead=id;self.applyArranger(std::move(value));
             });
         }
         menu.addSubMenu("Lead track",leads,leads.getNumItems()>0);
         for(int voice=1;voice<=4;++voice){
             juce::PopupMenu destinations;destinations.setLookAndFeel(&owner.theme);
-            const mrs::ArrangerPartSource source{arranger->id,"v"+std::to_string(voice)};
+            const mrs::ArrangerPartSource source{instance->id,"v"+std::to_string(voice)};
             for(const auto& track:project->tracks)if(track.kind==mrs::TrackKind::instrument&&!project->freeze_for(track.id)){
                 const bool assigned=track.arranger_part==source;
                 add(destinations,label(track.name),assigned,[id=track.id,source,assigned](auto& self){
@@ -515,7 +515,7 @@ private:
             menu.addSubMenu("V"+juce::String(voice),destinations,destinations.getNumItems()>0);
         }
         menu.addSeparator();
-        add(menu,"Save Smart Voicing preset...",false,[value=*arranger](auto& self){
+        add(menu,"Save Smart Voicing preset...",false,[value=*instance](auto& self){
             const auto bytes=mrs::audio::encode_smart_voicing_preset({value.input,value.settings,value.distribution});
             self.owner.choose(juce::FileBrowserComponent::saveMode|juce::FileBrowserComponent::canSelectFiles|
                 juce::FileBrowserComponent::warnAboutOverwriting,[bytes](const juce::File& file){
@@ -523,7 +523,7 @@ private:
                         throw std::runtime_error("Could not save Smart Voicing preset");
                 },"*.mrsvoicing");
         });
-        add(menu,"Load Smart Voicing preset...",false,[id=arranger->id](auto& self){
+        add(menu,"Load Smart Voicing preset...",false,[id=instance->id](auto& self){
             const auto store=self.owner.app.services().projects;
             juce::Component::SafePointer<ChannelInspector> safe(&self);
             self.owner.choose(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles,
@@ -538,7 +538,7 @@ private:
                     safe->applyArranger(std::move(*current));
                 },"*.mrsvoicing");
         });
-        add(menu,"Rename Smart Arranger...",false,[value=*arranger](auto& self){
+        add(menu,"Rename Smart Arranger...",false,[value=*instance](auto& self){
             const auto store=self.owner.app.services().projects;
             juce::Component::SafePointer<ChannelInspector> safe(&self);
             self.owner.textDialog("Rename Smart Arranger",label(value.name),[safe,store,value](auto text) mutable{
@@ -548,7 +548,7 @@ private:
                 current->name=text.trim().toStdString();safe->applyArranger(std::move(*current));
             });
         });
-        add(menu,"Remove Smart Arranger",false,[id=arranger->id](auto& self){
+        add(menu,"Remove Smart Arranger",false,[id=instance->id](auto& self){
             self.owner.run([&]{self.owner.app.remove_smart_arranger(id);});self.sync();
         });
         const auto store=owner.app.services().projects;const auto revision=store->state().revision;
