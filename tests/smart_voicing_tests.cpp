@@ -72,6 +72,51 @@ void reference(const char* fixture) {
     check(!std::getline(stream,expected) && stream.eof(),"all reference rows consumed");
 }
 
+void expression_curve(){
+    auto project=project_with_melody(MidiClip{0,2*ppq,0});
+    auto& clip=*project.clips.back().midi;
+    clip.events={{new_id(),0,2,0,11,10},{new_id(),ppq,2,0,11,110},
+                 {new_id(),0,2,0,64,0},{new_id(),ppq,2,0,64,127}};
+    project.time.tempos={{0,120}};
+    const auto at=[&](Tick tick){
+        MidiPlayback scheduler;
+        auto lanes=compile_midi_events(project,std::array{project.clips.back().track});
+        scheduler.prepare({},lanes[0]);
+        processing::MidiBuffer buffer;
+        check(scheduler.render(Timeline(project.time,project.sample_rate).to_samples(tick),1,true,buffer),"CC chase");
+        int expression=-1,pedal=-1;
+        for(auto event:buffer.view()){
+            if(event.data1==11)expression=event.data2;
+            if(event.data1==64)pedal=event.data2;
+        }
+        check(pedal==0,"pedal stays discrete");
+        return expression;
+    };
+    check(std::abs(at(ppq/2)-60)<=1,"CC11 follows the drawn line between nodes");
+    check(serialize(project).find("MRS_CORE_SNAPSHOT 58")==std::string::npos,"linear CC keeps prior wire");
+    clip.events[0].bend=25;
+    check(at(ppq/2)==85,"curved CC11 midpoint");
+    project.time.tempos.push_back({ppq/4,60});
+    check(at(ppq/2)==85,"tempo changes preserve musical curve");
+    check(deserialize(serialize(project))==project,"CC curve snapshot roundtrip");
+    clip.source_offset=ppq/2;
+    check(at(0)==85,"trim starts inside CC curve");
+    clip.source_offset=0;
+    auto lanes=compile_midi_events(project,std::array{project.clips.back().track});
+    MidiPlayback player;player.prepare({},lanes[0]);
+    int last=-1,changes=0;
+    const auto finish=Timeline(project.time,project.sample_rate).to_samples(ppq);
+    for(Sample pos=0;pos<=finish;pos+=128){
+        processing::MidiBuffer buffer;
+        check(player.render(pos,128,true,buffer),"continuous CC playback");
+        for(const auto& e:buffer.view())if(e.data1==11&&e.kind==processing::MidiKind::cc){
+            if(pos>0)check(e.data2>=last&&e.data2<=last+2,"continuous CC no jumps");
+            last=e.data2;++changes;
+        }
+    }
+    check(changes>75&&last==110,"intermediate CC values reach playback");
+
+}
 void audition_schedule() {
     auto project = project_with_melody(MidiClip{0,3*ppq,ppq,{{{"held"},0,5*ppq,71,91,2}}});
     project.time.tempos = {{0,120},{ppq,60}};
@@ -339,6 +384,7 @@ int main(int argc, char** argv) {
     try {
         check(argc == 2,"expected the Harma Waves reference CSV path");
         reference(argv[1]);
+        expression_curve();
         audition_schedule();
         direct_router();
         direct_live_ingress();

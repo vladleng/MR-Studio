@@ -59,6 +59,7 @@ public:
 private:
     friend void stateBusySmoke();
     friend void controllerScrollSmoke();
+    friend void controllerCurveSmoke();
     friend void noteEditorLayoutSmoke();
     // Reparenting the form must retain its controller shortcuts and ownership.
     struct Form final : juce::Component {
@@ -72,6 +73,8 @@ private:
         PlayheadLine playhead;
         void resized() override{playhead.update();}
         void paint(juce::Graphics& g) override{owner.paintLane(g);}
+        void mouseMove(const juce::MouseEvent& e) override{owner.hover(e.position);}
+        void mouseExit(const juce::MouseEvent&) override{if(!owner.dragging)owner.hover({-100,-100});}
         void mouseDown(const juce::MouseEvent& e) override{grabKeyboardFocus();owner.laneDown(e);}
         void mouseDrag(const juce::MouseEvent& e) override{owner.laneDrag(e);}
         void mouseUp(const juce::MouseEvent&) override{owner.laneUp();}
@@ -85,9 +88,9 @@ private:
     const mrs::MidiClip& current(const mrs::Project& p) const{const auto at=std::find_if(p.clips.begin(),p.clips.end(),[&](const auto& c){return c.id==id;});if(at==p.clips.end()||!at->midi)throw std::runtime_error("MIDI clip no longer exists");return *at->midi;}
     static double numberValue(const juce::TextEditor& field){std::istringstream in(field.getText().toStdString());in.imbue(std::locale::classic());double v{};if(!(in>>v)||!std::isfinite(v))throw std::invalid_argument("Enter a finite number");in>>std::ws;if(!in.eof())throw std::invalid_argument("Unexpected characters in field");return v;}
     bool matches(const mrs::MidiChannelEvent& e) const{const int n=number.getText().getIntValue();return e.kind==kind.getSelectedId()&&e.channel==channel.getSelectedId()-1&&((e.kind!=2&&e.kind!=6)||e.data1==n);}
-    void reload(){try{const auto p=owner.project();clip=current(*p);events=clip.events;selector.clear(juce::dontSendNotification);int chosen=0;for(std::size_t i=0;i<events.size();++i){const auto& e=events[i];selector.addItem("Beat "+juce::String(static_cast<double>(e.start)/mrs::ppq,3)+" | "+kind.getItemText(e.kind-2)+" | ch "+juce::String(e.channel+1)+" | # "+juce::String(e.data1)+" | value "+juce::String(mrs::midi_event_value(e)),static_cast<int>(i)+1);if(selected&&*selected==e.id)chosen=static_cast<int>(i)+1;}selector.setTextWhenNothingSelected(embedded?"Select event...":"All events - choose one, or add to the displayed lane");selector.setSelectedId(chosen,juce::dontSendNotification);if(!chosen)selected.reset();else loadSelected();std::erase_if(selection,[&](const auto& value){return std::none_of(events.begin(),events.end(),[&](const auto& e){return e.id.value==value;});});apply.setEnabled(selected.has_value());remove.setEnabled(selected.has_value()||!selection.empty());graph.repaint();hint.setText("Double click: add. Left drag empty space: select. Drag selected points: one Undo. Delete: selected points.\nChoose an event above to show its lane. CC64: 0-63 off, 64-127 on. Program is MIDI 0-127.\nSource beats include trim offset. Ctrl+Z/Y in lane: Undo/Redo.",juce::dontSendNotification);}catch(const std::exception& e){hint.setText(juce::String::fromUTF8(e.what()),juce::dontSendNotification);setEnabled(false);}}
+    void reload(){handle.reset();try{const auto p=owner.project();clip=current(*p);events=clip.events;selector.clear(juce::dontSendNotification);int chosen=0;for(std::size_t i=0;i<events.size();++i){const auto& e=events[i];selector.addItem("Beat "+juce::String(static_cast<double>(e.start)/mrs::ppq,3)+" | "+kind.getItemText(e.kind-2)+" | ch "+juce::String(e.channel+1)+" | # "+juce::String(e.data1)+" | value "+juce::String(mrs::midi_event_value(e)),static_cast<int>(i)+1);if(selected&&*selected==e.id)chosen=static_cast<int>(i)+1;}selector.setTextWhenNothingSelected(embedded?"Select event...":"All events - choose one, or add to the displayed lane");selector.setSelectedId(chosen,juce::dontSendNotification);if(!chosen)selected.reset();else loadSelected();std::erase_if(selection,[&](const auto& value){return std::none_of(events.begin(),events.end(),[&](const auto& e){return e.id.value==value;});});apply.setEnabled(selected.has_value());remove.setEnabled(selected.has_value()||!selection.empty());graph.repaint();hint.setText("Shift+drag: line. Drag hollow point: bend. Alt+click: straighten. Double click: add. Drag empty space: select.\nChoose an event above to show its lane. CC64: 0-63 off, 64-127 on. Program is MIDI 0-127.\nSource beats include trim offset. Ctrl+Z/Y in lane: Undo/Redo.",juce::dontSendNotification);}catch(const std::exception& e){hint.setText(juce::String::fromUTF8(e.what()),juce::dontSendNotification);setEnabled(false);}}
     void loadSelected(){const int at=selector.getSelectedId()-1;if(at<0||at>=static_cast<int>(events.size()))return;const auto& e=events[static_cast<std::size_t>(at)];selected=e.id;kind.setSelectedId(e.kind,juce::dontSendNotification);channel.setSelectedId(e.channel+1,juce::dontSendNotification);number.setText(juce::String(e.kind==2||e.kind==6?e.data1:0));position.setText(juce::String(static_cast<double>(e.start)/mrs::ppq,6));value.setText(juce::String(mrs::midi_event_value(e)));number.setEnabled(e.kind==2||e.kind==6);apply.setEnabled(true);remove.setEnabled(true);graph.repaint();}
-    void edit(int operation){try{cancel();const auto p=owner.project();auto next=current(*p).events;auto at=std::find_if(next.begin(),next.end(),[&](const auto& e){return selected&&e.id==*selected;});if(operation!=0&&at==next.end()&&(operation!=2||selection.empty()))throw std::invalid_argument("Select an event");if(operation==2){std::erase_if(next,[&](const auto& e){return selection.contains(e.id.value)||(selected&&e.id==*selected);});selected.reset();selection.clear();}else{mrs::MidiChannelEvent e;e.id=operation==0?mrs::new_id():at->id;e.kind=kind.getSelectedId();e.channel=channel.getSelectedId()-1;const auto beat=numberValue(position),v=numberValue(value);if(beat<0||beat>static_cast<double>(mrs::max_tick)/mrs::ppq||v<-8192||v>8191||std::floor(v)!=v)throw std::invalid_argument("Position/value outside range");e.start=static_cast<mrs::Tick>(std::llround(beat*mrs::ppq));if(e.kind==2||e.kind==6){const auto n=numberValue(number);if(n<0||n>127||std::floor(n)!=n)throw std::invalid_argument("CC/note must be 0..127");e.data1=static_cast<int>(n);}mrs::set_midi_event_value(e,static_cast<int>(v));if(operation==0)next.push_back(e);else *at=e;selected=e.id;selection={e.id.value};}owner.app.set_midi_events(id,std::move(next));owner.refresh();reload();}catch(const std::exception& e){hint.setText(juce::String::fromUTF8(e.what()),juce::dontSendNotification);}}
+    void edit(int operation){try{cancel();const auto p=owner.project();auto next=current(*p).events;auto at=std::find_if(next.begin(),next.end(),[&](const auto& e){return selected&&e.id==*selected;});if(operation!=0&&at==next.end()&&(operation!=2||selection.empty()))throw std::invalid_argument("Select an event");if(operation==2){std::erase_if(next,[&](const auto& e){return selection.contains(e.id.value)||(selected&&e.id==*selected);});selected.reset();selection.clear();}else{mrs::MidiChannelEvent e;e.id=operation==0?mrs::new_id():at->id;e.kind=kind.getSelectedId();e.channel=channel.getSelectedId()-1;const auto beat=numberValue(position),v=numberValue(value);if(beat<0||beat>static_cast<double>(mrs::max_tick)/mrs::ppq||v<-8192||v>8191||std::floor(v)!=v)throw std::invalid_argument("Position/value outside range");e.start=static_cast<mrs::Tick>(std::llround(beat*mrs::ppq));if(e.kind==2||e.kind==6){const auto n=numberValue(number);if(n<0||n>127||std::floor(n)!=n)throw std::invalid_argument("CC/note must be 0..127");e.data1=static_cast<int>(n);}mrs::set_midi_event_value(e,static_cast<int>(v));if(operation==0)next.push_back(e);else{if(e.kind==at->kind&&e.data1==at->data1&&e.channel==at->channel)e.bend=at->bend;*at=e;}selected=e.id;selection={e.id.value};}owner.app.set_midi_events(id,std::move(next));owner.refresh();reload();}catch(const std::exception& e){hint.setText(juce::String::fromUTF8(e.what()),juce::dontSendNotification);}}
     juce::Rectangle<float> plot() const{
         const int left=viewLength>0?timeViewKeyboardWidth:45,right=viewLength>0?timeViewRightInset:45;
         return {static_cast<float>(left),26.f,static_cast<float>(graph.getWidth()-left-right),static_cast<float>(graph.getHeight())-52.f};
@@ -95,11 +98,108 @@ private:
     juce::Point<float> point(const mrs::MidiChannelEvent& e) const{auto r=plot();const double low=e.kind==5?-8192.:0.,range=e.kind==5?16383.:127.;return {r.getX()+static_cast<float>(static_cast<double>(e.start-(viewLength>0?viewFirst:clip.source_offset))/(viewLength>0?viewLength:clip.length))*r.getWidth(),r.getBottom()-static_cast<float>((mrs::midi_event_value(e)-low)/range)*r.getHeight()};}
     mrs::Tick tickAt(float x) const{auto r=plot();const std::array<mrs::Tick,5> grids{0,mrs::ppq,mrs::ppq/2,mrs::ppq/4,mrs::ppq/8};const auto grid=grids[static_cast<std::size_t>(snap.getSelectedId()-1)];auto tick=static_cast<mrs::Tick>(std::llround((x-r.getX())/r.getWidth()*(viewLength>0?viewLength:clip.length)));if(grid)tick=static_cast<mrs::Tick>(std::llround(static_cast<double>(tick)/grid))*grid;return std::clamp(static_cast<mrs::Tick>(viewLength>0?viewFirst:clip.source_offset)+tick,clip.source_offset,clip.source_offset+clip.length);}
     int valueAt(float y) const{const auto r=plot();const double low=kind.getSelectedId()==5?-8192.:0.,range=kind.getSelectedId()==5?16383.:127.;return static_cast<int>(std::llround(low+juce::jlimit(0.,1.,static_cast<double>((r.getBottom()-y)/r.getHeight()))*range));}
-    void paintLane(juce::Graphics& g){g.fillAll(juce::Colour(surface));auto r=plot();g.setFont(owner.theme.font(11));g.setColour(juce::Colours::lightgrey);g.drawText(kind.getText()+" / ch "+juce::String(channel.getSelectedId())+" / # "+number.getText(),0,0,graph.getWidth(),20,juce::Justification::centred);for(int i=0;i<=4;++i){const float y=r.getY()+i*r.getHeight()/4;g.setColour(juce::Colours::lightgrey);const int v=kind.getSelectedId()==5?8191-static_cast<int>(std::lround(i*16383./4)):127-static_cast<int>(std::lround(i*127./4));g.drawText(juce::String(v),0,static_cast<int>(y)-8,40,16,juce::Justification::centredRight);const auto tick=static_cast<mrs::Tick>((viewLength>0?viewFirst:clip.source_offset)+(viewLength>0?viewLength:clip.length)*i/4);g.drawText(juce::String(static_cast<double>(tick+(viewLength>0?clip.start-clip.source_offset:0))/mrs::ppq,2),juce::jlimit(0,juce::jmax(0,graph.getWidth()-50),static_cast<int>(r.getX()+i*r.getWidth()/4)-18),graph.getHeight()-22,50,18,juce::Justification::centred);}g.saveState();g.reduceClipRegion(r.expanded(5).toNearestInt());std::vector<const mrs::MidiChannelEvent*> lane;for(const auto& e:events)if(matches(e)&&e.start>=clip.source_offset&&e.start<=clip.source_offset+clip.length)lane.push_back(&e);std::stable_sort(lane.begin(),lane.end(),[](auto a,auto b){return a->start<b->start;});juce::Point<float> last;bool have=false;for(const auto* e:lane){const auto p=point(*e);g.setColour(juce::Colours::skyblue);if(have){if(e->kind==3||(e->kind==2&&(e->data1==64||e->data1==65||e->data1==66))){g.drawLine(last.x,last.y,p.x,last.y,1);g.drawLine(p.x,last.y,p.x,p.y,1);}else g.drawLine(last.x,last.y,p.x,p.y,1);}g.setColour(selection.contains(e->id.value)||(selected&&*selected==e->id)?juce::Colours::white:juce::Colours::skyblue);g.fillEllipse(p.x-4,p.y-4,8,8);last=p;have=true;}g.restoreState();if(selecting){g.setColour(juce::Colours::skyblue.withAlpha(.12f));g.fillRect(selectionBox);g.setColour(juce::Colours::skyblue);g.drawRect(selectionBox,1.f);}if(graph.hasKeyboardFocus(true)){g.setColour(juce::Colours::skyblue);g.drawRect(graph.getLocalBounds(),1);}}
-    void laneDown(const juce::MouseEvent& e){cancel();if(!e.mods.isLeftButtonDown()||!plot().expanded(5).contains(e.position))return;try{if(owner.app.recording())throw std::runtime_error("End recording before editing controllers");if(owner.standaloneLive&&owner.app.engine()->state().playback==mrs::PlaybackState::playing)throw std::runtime_error("Pause or stop before editing controllers");const auto p=owner.project();clip=current(*p);events=clip.events;origin=e.position;for(auto it=events.rbegin();it!=events.rend();++it)if(matches(*it)&&point(*it).getDistanceFrom(e.position)<9){if(e.mods.isCtrlDown()||e.mods.isShiftDown()){if(selection.contains(it->id.value)){selection.erase(it->id.value);selected.reset();graph.repaint();return;}selection.insert(it->id.value);}else if(!selection.contains(it->id.value))selection={it->id.value};selected=it->id;dragAnchor=it->id;reload();baseline=clip;dragging=true;return;}initialSelection=(e.mods.isCtrlDown()||e.mods.isShiftDown())?selection:std::set<std::string>{};selection=initialSelection;selected.reset();selector.setSelectedId(0,juce::dontSendNotification);apply.setEnabled(false);remove.setEnabled(!selection.empty());selecting=true;selectionBox={origin,origin};graph.repaint();}catch(const std::exception& ex){hint.setText(juce::String::fromUTF8(ex.what()),juce::dontSendNotification);}}
-    void laneDrag(const juce::MouseEvent& e){if(selecting){selectionBox=juce::Rectangle<float>(origin,e.position).getIntersection(plot());selection=initialSelection;for(const auto& event:events)if(matches(event)&&selectionBox.expanded(.5f).contains(point(event)))selection.insert(event.id.value);remove.setEnabled(!selection.empty());graph.repaint();return;}if(!dragging)return;events=baseline.events;const auto anchor=std::find_if(events.begin(),events.end(),[&](const auto& event){return event.id==dragAnchor;});if(anchor==events.end())return;const auto destination=point(*anchor)+(e.position-origin);auto dt=tickAt(destination.x)-anchor->start;int dv=valueAt(destination.y)-mrs::midi_event_value(*anchor);mrs::Tick low=-mrs::max_tick,high=mrs::max_tick;int vlow=-16383,vhigh=16383;for(const auto& event:events)if(selection.contains(event.id.value)){low=std::max(low,clip.source_offset-event.start);high=std::min(high,clip.source_offset+clip.length-event.start);const int v=mrs::midi_event_value(event);vlow=std::max(vlow,(event.kind==5?-8192:0)-v);vhigh=std::min(vhigh,(event.kind==5?8191:127)-v);}dt=std::clamp(dt,low,std::max(low,high));dv=std::clamp(dv,vlow,std::max(vlow,vhigh));for(auto& event:events)if(selection.contains(event.id.value)){event.start+=dt;mrs::set_midi_event_value(event,mrs::midi_event_value(event)+dv);}graph.repaint();}
-    void laneUp(){if(selecting){selecting=false;graph.repaint();return;}if(!dragging)return;dragging=false;try{const auto p=owner.project();if(current(*p)!=baseline)throw std::runtime_error("Clip changed during gesture; cancelled");if(events!=baseline.events){owner.app.set_midi_events(id,events);owner.refresh();}reload();}catch(const std::exception& e){reload();hint.setText(juce::String::fromUTF8(e.what()),juce::dontSendNotification);}}
-    void cancel(){if(selecting){selecting=false;selection=initialSelection;}if(dragging){dragging=false;events=baseline.events;}graph.repaint();}
+    struct Handle {std::size_t a,b;float fraction;};
+    std::optional<Handle> handle;
+    bool drawingLine{};
+    bool curves() const{return mrs::continuous_cc(displayedCC());}
+    juce::Point<float> onCurve(const Handle& h) const{
+        const auto& a=events[h.a];const auto& b=events[h.b];
+        const float value01=static_cast<float>(mrs::cc_curve(a.data2,b.data2,a.bend,h.fraction)/127.);
+        const auto r=plot();
+        return {point(a).x+(point(b).x-point(a).x)*h.fraction,r.getBottom()-value01*r.getHeight()};
+    }
+    std::optional<Handle> hitCurve(juce::Point<float> pos) const{
+        if(!curves()||!plot().expanded(5).contains(pos))return {};
+        std::optional<std::size_t> left,right;
+        for(std::size_t i=0;i<events.size();++i){
+            const auto& item=events[i];
+            if(!matches(item))continue;
+            const auto p=point(item);
+            if(p.getDistanceFrom(pos)<9)return {};
+            if(p.x<=pos.x){if(!left||events[*left].start<=item.start)left=i;}
+            else if(!right||events[*right].start>item.start)right=i;
+        }
+        if(!left||!right)return {};
+        const float x=point(events[*left]).x;
+        const Handle h{*left,*right,(pos.x-x)/(point(events[*right]).x-x)};
+        if(onCurve(h).getDistanceFrom(pos)>6)return {};
+        return h;
+    }
+    void hover(juce::Point<float> pos){
+        if(dragging||selecting)return;
+        handle=hitCurve(pos);
+        graph.setMouseCursor(handle?juce::MouseCursor::UpDownResizeCursor:juce::MouseCursor::NormalCursor);
+        graph.repaint();
+    }
+    void drawPoints(juce::Graphics& g){
+        std::vector<std::size_t> lane;
+        for(std::size_t i=0;i<events.size();++i)if(matches(events[i]))lane.push_back(i);
+        std::stable_sort(lane.begin(),lane.end(),[&](auto a,auto b){return events[a].start<events[b].start;});
+        const auto r=plot();
+        const auto clipX=[&](mrs::Tick t){mrs::MidiChannelEvent item;item.start=t;return point(item).x;};
+        const auto x0=clipX(clip.source_offset),x1=clipX(clip.source_offset+clip.length);
+        g.reduceClipRegion(r.expanded(5).getIntersection({x0-5,r.getY()-5,x1-x0+10,r.getHeight()+10}).toNearestInt());
+        g.setColour(juce::Colours::skyblue);
+        for(std::size_t i=1;i<lane.size();++i){
+            const auto& a=events[lane[i-1]];const auto& b=events[lane[i]];
+            const auto start=point(a),end=point(b);
+            if(end.x<r.getX()||start.x>r.getRight())continue;
+            if(a.kind==3||(a.kind==2&&!curves())){
+                g.drawLine(start.x,start.y,end.x,start.y,1);g.drawLine(end.x,start.y,end.x,end.y,1);
+            }else if(a.bend&&end.x>start.x){
+                juce::Path path;
+                const auto first=juce::jmax(start.x,r.getX()-5),last=juce::jmin(end.x,r.getRight()+5);
+                const auto sample=[&](float x){return onCurve({lane[i-1],lane[i],(x-start.x)/(end.x-start.x)});};
+                path.startNewSubPath(sample(first));
+                for(float x=first+2;x<last;x+=2)path.lineTo(sample(x));
+                path.lineTo(sample(last));g.strokePath(path,juce::PathStrokeType(1.5f));
+            }else g.drawLine(juce::Line<float>(start,end),1.5f);
+        }
+        for(const auto i:lane){
+            const auto& item=events[i];
+            if(item.start<clip.source_offset||item.start>clip.source_offset+clip.length)continue;
+            const auto p=point(item);
+            g.setColour(selection.contains(item.id.value)||(selected&&*selected==item.id)?juce::Colours::white:juce::Colours::skyblue);
+            g.fillEllipse(p.x-4,p.y-4,8,8);
+        }
+        if(handle&&handle->a<events.size()&&handle->b<events.size()&&matches(events[handle->a])){
+            const auto p=onCurve(*handle);
+            g.setColour(juce::Colour(surface));g.fillEllipse(p.x-5,p.y-5,10,10);
+            g.setColour(juce::Colours::white);g.drawEllipse(p.x-5,p.y-5,10,10,1.6f);
+        }
+    }
+    void previewLine(juce::Point<float> pos){
+        const auto a=tickAt(origin.x),b=tickAt(pos.x);
+        if(a==b)return;
+        std::erase_if(events,[&](const auto& item){return matches(item)&&item.start>=std::min(a,b)&&item.start<=std::max(a,b);});
+        events.push_back({lineStart,a,2,channel.getSelectedId()-1,displayedCC(),valueAt(origin.y)});
+        events.push_back({lineEnd,b,2,channel.getSelectedId()-1,displayedCC(),valueAt(pos.y)});
+    }
+    mrs::Id lineStart,lineEnd;
+    void paintLane(juce::Graphics& g){g.fillAll(juce::Colour(surface));auto r=plot();g.setFont(owner.theme.font(11));g.setColour(juce::Colours::lightgrey);g.drawText(kind.getText()+" / ch "+juce::String(channel.getSelectedId())+" / # "+number.getText(),0,0,graph.getWidth(),20,juce::Justification::centred);for(int i=0;i<=4;++i){const float y=r.getY()+i*r.getHeight()/4;g.setColour(juce::Colours::lightgrey);const int v=kind.getSelectedId()==5?8191-static_cast<int>(std::lround(i*16383./4)):127-static_cast<int>(std::lround(i*127./4));g.drawText(juce::String(v),0,static_cast<int>(y)-8,40,16,juce::Justification::centredRight);const auto tick=static_cast<mrs::Tick>((viewLength>0?viewFirst:clip.source_offset)+(viewLength>0?viewLength:clip.length)*i/4);g.drawText(juce::String(static_cast<double>(tick+(viewLength>0?clip.start-clip.source_offset:0))/mrs::ppq,2),juce::jlimit(0,juce::jmax(0,graph.getWidth()-50),static_cast<int>(r.getX()+i*r.getWidth()/4)-18),graph.getHeight()-22,50,18,juce::Justification::centred);}g.saveState();g.reduceClipRegion(r.expanded(5).toNearestInt());drawPoints(g);g.restoreState();if(selecting){g.setColour(juce::Colours::skyblue.withAlpha(.12f));g.fillRect(selectionBox);g.setColour(juce::Colours::skyblue);g.drawRect(selectionBox,1.f);}if(graph.hasKeyboardFocus(true)){g.setColour(juce::Colours::skyblue);g.drawRect(graph.getLocalBounds(),1);}}
+    void laneDown(const juce::MouseEvent& e){cancel();if(!e.mods.isLeftButtonDown()||!plot().expanded(5).contains(e.position))return;try{if(owner.app.recording())throw std::runtime_error("End recording before editing controllers");if(owner.standaloneLive&&owner.app.engine()->state().playback==mrs::PlaybackState::playing)throw std::runtime_error("Pause or stop before editing controllers");const auto p=owner.project();clip=current(*p);events=clip.events;origin=e.position;
+        if(curves()&&e.mods.isShiftDown()&&!e.mods.isCtrlDown()&&
+           std::ranges::none_of(events,[&](const auto& item){return matches(item)&&point(item).getDistanceFrom(origin)<9;})){
+            baseline=clip;dragging=drawingLine=true;lineStart=mrs::new_id();lineEnd=mrs::new_id();return;
+        }
+        if(!e.mods.isCtrlDown()&&(handle=hitCurve(origin))){
+            baseline=clip;dragging=true;
+            if(e.mods.isAltDown()){events[handle->a].bend=0;laneUp();}
+            return;
+        }
+        for(auto it=events.rbegin();it!=events.rend();++it)if(matches(*it)&&point(*it).getDistanceFrom(e.position)<9){if(e.mods.isCtrlDown()||e.mods.isShiftDown()){if(selection.contains(it->id.value)){selection.erase(it->id.value);selected.reset();graph.repaint();return;}selection.insert(it->id.value);}else if(!selection.contains(it->id.value))selection={it->id.value};selected=it->id;dragAnchor=it->id;reload();baseline=clip;dragging=true;return;}initialSelection=(e.mods.isCtrlDown()||e.mods.isShiftDown())?selection:std::set<std::string>{};selection=initialSelection;selected.reset();selector.setSelectedId(0,juce::dontSendNotification);apply.setEnabled(false);remove.setEnabled(!selection.empty());selecting=true;selectionBox={origin,origin};graph.repaint();}catch(const std::exception& ex){hint.setText(juce::String::fromUTF8(ex.what()),juce::dontSendNotification);}}
+    void laneDrag(const juce::MouseEvent& e){if(selecting){selectionBox=juce::Rectangle<float>(origin,e.position).getIntersection(plot());selection=initialSelection;for(const auto& event:events)if(matches(event)&&selectionBox.expanded(.5f).contains(point(event)))selection.insert(event.id.value);remove.setEnabled(!selection.empty());graph.repaint();return;}if(!dragging)return;events=baseline.events;
+        if(drawingLine){previewLine(e.position);graph.repaint();return;}
+        if(handle){
+            auto& item=events[handle->a];
+            const double t=handle->fraction;
+            const auto delta=(origin.y-e.position.y)*127./plot().getHeight();
+            item.bend=static_cast<int>(std::round(std::clamp(item.bend+delta/(4.*t*(1.-t)),-127.,127.)));
+            graph.repaint();return;
+        }
+        const auto anchor=std::find_if(events.begin(),events.end(),[&](const auto& event){return event.id==dragAnchor;});if(anchor==events.end())return;const auto destination=point(*anchor)+(e.position-origin);auto dt=tickAt(destination.x)-anchor->start;int dv=valueAt(destination.y)-mrs::midi_event_value(*anchor);mrs::Tick low=-mrs::max_tick,high=mrs::max_tick;int vlow=-16383,vhigh=16383;for(const auto& event:events)if(selection.contains(event.id.value)){low=std::max(low,clip.source_offset-event.start);high=std::min(high,clip.source_offset+clip.length-event.start);const int v=mrs::midi_event_value(event);vlow=std::max(vlow,(event.kind==5?-8192:0)-v);vhigh=std::min(vhigh,(event.kind==5?8191:127)-v);}dt=std::clamp(dt,low,std::max(low,high));dv=std::clamp(dv,vlow,std::max(vlow,vhigh));for(auto& event:events)if(selection.contains(event.id.value)){event.start+=dt;mrs::set_midi_event_value(event,mrs::midi_event_value(event)+dv);}graph.repaint();}
+    void laneUp(){if(selecting){selecting=false;graph.repaint();return;}if(!dragging)return;dragging=false;drawingLine=false;handle.reset();try{const auto p=owner.project();if(current(*p)!=baseline)throw std::runtime_error("Clip changed during gesture; cancelled");if(events!=baseline.events){owner.app.set_midi_events(id,events);owner.refresh();}reload();}catch(const std::exception& e){reload();hint.setText(juce::String::fromUTF8(e.what()),juce::dontSendNotification);}}
+    void cancel(){handle.reset();drawingLine=false;graph.setMouseCursor(juce::MouseCursor::NormalCursor);if(selecting){selecting=false;selection=initialSelection;}if(dragging){dragging=false;events=baseline.events;}graph.repaint();}
     void timerCallback() override{graph.repaint();mrs::audio::RealtimeState state;if((dragging||selecting)&&(owner.app.recording()||!owner.app.engine()->try_state(state)||(owner.standaloneLive&&state.playback==mrs::PlaybackState::playing)))cancel();if(dragging||selecting)return;try{const auto p=owner.project();if(current(*p)!=clip)reload();}catch(...){cancel();setEnabled(false);}}
 };
 }

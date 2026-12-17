@@ -22,7 +22,7 @@ inline constexpr Tick ppq = 960;
 inline constexpr std::size_t max_project_midi_notes = 32768;
 inline constexpr Tick max_tick = 1'000'000'000'000;
 inline constexpr Sample max_sample = 4'503'599'627'370'496;
-inline constexpr std::uint32_t schema_version = 57;
+inline constexpr std::uint32_t schema_version = 58;
 struct Id {
     std::string value;
     bool operator==(const Id&) const = default;
@@ -275,8 +275,17 @@ struct MidiNote {
 };
 struct MidiChannelEvent {
     Id id; Tick start{}; int kind{2},channel{},data1{},data2{}; // MidiKind ordinals 2..6
+    int bend{}; // outgoing segment, signed deviation at its midpoint in MIDI units
     bool operator==(const MidiChannelEvent&) const = default;
 };
+// Switches, bank selection, data entry and channel mode are discrete.
+inline bool continuous_cc(int n) noexcept {
+    return n>0 && n<120 && n!=6 && n!=32 && n!=38 && (n<64||n>69) && (n<96||n>101);
+}
+inline double cc_curve(double a,double b,double bend,double t) noexcept {
+    const auto value=a+(b-a)*t+4.0*bend*t*(1.0-t);
+    return value<0?0:value>127?127:value;
+}
 struct MidiClip {
     Tick start{}, length{4*ppq}, source_offset{};
     std::vector<MidiNote> notes;

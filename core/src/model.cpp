@@ -378,7 +378,7 @@ void Project::validate() const {
             require(m.notes.size()<=max_project_midi_notes && midi_notes<=max_project_midi_notes,"project supports up to 32768 MIDI notes");
             for(const auto& n:m.notes){add_id(n.id);require(n.start>=0 && n.start<=max_tick && n.length>0 && n.length<=max_tick-n.start,"invalid MIDI note range");require(n.pitch>=0&&n.pitch<=127&&n.velocity>=1&&n.velocity<=127&&n.channel>=0&&n.channel<=15,"invalid MIDI note data");}
             midi_events+=m.events.size();require(m.events.size()<=8192&&midi_events<=65536,"too many MIDI channel events");
-            for(const auto& e:m.events){add_id(e.id);require(e.start>=0&&e.start<=max_tick&&e.kind>=2&&e.kind<=6&&e.channel>=0&&e.channel<16&&e.data1>=0&&e.data1<128&&e.data2>=0&&e.data2<128,"invalid MIDI channel event");}
+            for(const auto& e:m.events){add_id(e.id);require(e.start>=0&&e.start<=max_tick&&e.kind>=2&&e.kind<=6&&e.channel>=0&&e.channel<16&&e.data1>=0&&e.data1<128&&e.data2>=0&&e.data2<128&&e.bend>=-127&&e.bend<=127&&(!e.bend||(e.kind==2&&continuous_cc(e.data1))),"invalid MIDI channel event");}
             return;
         }
         require(clip.start >= 0 && clip.start <= max_sample, "invalid clip start");

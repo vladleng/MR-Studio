@@ -12,11 +12,55 @@ std::vector<std::vector<PlaybackMidiNote>> compile_midi_clips(const Project& p,s
     for(const auto& notes:result){MidiPlayback prepared;prepared.prepare(notes);} // reject budgets before model commit
     return result;
 }
+namespace {
+void compile_cc(const MidiClip& clip,const TimeMap& map,const Timeline& time,
+                std::vector<PlaybackMidiEvent>& lane){
+    std::map<std::pair<int,int>,std::vector<const MidiChannelEvent*>> groups;
+    for(const auto& e:clip.events)if(e.kind==2&&continuous_cc(e.data1))
+        groups[{e.channel,e.data1}].push_back(&e);
+    const auto left=clip.source_offset,right=left+clip.length;
+    const auto tick=[&](Tick t){return clip.start+(t-left);};
+    for(auto& entry:groups){
+        auto& points=entry.second;
+        std::stable_sort(points.begin(),points.end(),[](auto a,auto b){return a->start<b->start;});
+        for(std::size_t i=0;i<points.size();++i){
+            const auto& a=*points[i];
+            const auto* b=i+1<points.size()?points[i+1]:nullptr;
+            if(a.start>right||(b&&b->start<=left&&a.start<left))continue;
+            auto start=std::max(left,a.start);
+            const auto end=b?std::min(right,b->start):start;
+            const auto value=[&](double t){
+                const auto x=b&&b->start>a.start?(t-a.start)/(b->start-a.start):0.;
+                return a.data2+(b?b->data2-a.data2:0)*x+4.*a.bend*x*(1.-x);
+            };
+            auto tempo=std::upper_bound(map.tempos.begin(),map.tempos.end(),tick(start),
+                [](Tick t,const auto& change){return t<change.tick;});
+            for(;;){
+                Tick stop=end;
+                if(tempo!=map.tempos.end()&&tempo->tick<tick(end))stop=left+(tempo++->tick-clip.start);
+                const auto from=value(static_cast<double>(start)),to=value(static_cast<double>(stop));
+                const auto level=static_cast<std::uint8_t>(std::clamp(from,0.,127.)+.5);
+                PlaybackMidiEvent event{time.to_samples(tick(start)),{0,MidiKind::cc,
+                    static_cast<std::uint8_t>(a.channel),static_cast<std::uint8_t>(a.data1),level},start==left?3U:1U};
+                if(stop>start&&(a.data2!=b->data2||a.bend)){
+                    event.end=time.to_samples(tick(stop));
+                    event.from=from;event.to=to;event.bend=value(.5*(start+stop))-.5*(from+to);
+                }
+                lane.push_back(event);
+                if(lane.size()>8192)throw std::invalid_argument("MIDI playback supports 8192 channel events per track");
+                if(stop==end)break;
+                start=stop;
+            }
+        }
+    }
+}
+}
 std::vector<std::vector<PlaybackMidiEvent>> compile_midi_events(const Project& p,std::span<const Id> tracks){
     const Timeline time(p.time,p.sample_rate);std::vector<std::vector<PlaybackMidiEvent>> result(tracks.size());
     for(const auto& c:p.clips)if(c.midi&&!c.muted){const auto& m=*c.midi;const auto at=std::find(tracks.begin(),tracks.end(),c.track);if(at==tracks.end())throw std::invalid_argument("missing MIDI event track");auto& lane=result[static_cast<std::size_t>(at-tracks.begin())];const auto first=lane.size();
-        for(const auto& e:m.events)if(e.start>=m.source_offset&&e.start<=m.source_offset+m.length)lane.push_back({time.to_samples(m.start+e.start-m.source_offset),{0,static_cast<MidiKind>(e.kind),static_cast<std::uint8_t>(e.channel),static_cast<std::uint8_t>(e.data1),static_cast<std::uint8_t>(e.data2)},e.start==m.source_offset?3U:1U});
-        if(m.source_offset){std::vector<MidiChannelEvent> latest;for(const auto& event:m.events)if(event.start<m.source_offset){const auto value_at=std::find_if(latest.begin(),latest.end(),[&](const auto& value){return value.kind==event.kind&&value.channel==event.channel&&((event.kind!=2&&event.kind!=6)||value.data1==event.data1);});if(value_at==latest.end())latest.push_back(event);else if(event.start>=value_at->start)*value_at=event;}for(const auto& e:latest)lane.insert(lane.begin()+static_cast<std::ptrdiff_t>(first),{time.to_samples(m.start),{0,static_cast<MidiKind>(e.kind),static_cast<std::uint8_t>(e.channel),static_cast<std::uint8_t>(e.data1),static_cast<std::uint8_t>(e.data2)},3U});}
+        for(const auto& e:m.events)if(!(e.kind==2&&continuous_cc(e.data1))&&e.start>=m.source_offset&&e.start<=m.source_offset+m.length)lane.push_back({time.to_samples(m.start+e.start-m.source_offset),{0,static_cast<MidiKind>(e.kind),static_cast<std::uint8_t>(e.channel),static_cast<std::uint8_t>(e.data1),static_cast<std::uint8_t>(e.data2)},e.start==m.source_offset?3U:1U});
+        if(m.source_offset){std::vector<MidiChannelEvent> latest;for(const auto& event:m.events)if(event.start<m.source_offset&&!(event.kind==2&&continuous_cc(event.data1))){const auto value_at=std::find_if(latest.begin(),latest.end(),[&](const auto& value){return value.kind==event.kind&&value.channel==event.channel&&((event.kind!=2&&event.kind!=6)||value.data1==event.data1);});if(value_at==latest.end())latest.push_back(event);else if(event.start>=value_at->start)*value_at=event;}for(const auto& e:latest)lane.insert(lane.begin()+static_cast<std::ptrdiff_t>(first),{time.to_samples(m.start),{0,static_cast<MidiKind>(e.kind),static_cast<std::uint8_t>(e.channel),static_cast<std::uint8_t>(e.data1),static_cast<std::uint8_t>(e.data2)},3U});}
+        compile_cc(m,p.time,time,lane);
         // Release sustain at each clip boundary; a split therefore cannot hang a voice.
         std::array<bool,16> channels{},bend{};for(const auto& e:m.events){if(e.kind==2&&e.data1==64)channels[static_cast<std::size_t>(e.channel)]=true;if(e.kind==5)bend[static_cast<std::size_t>(e.channel)]=true;}
         for(std::size_t ch=0;ch<channels.size();++ch)if(channels[ch])lane.push_back({time.to_samples(m.start+m.length),{0,MidiKind::cc,static_cast<std::uint8_t>(ch),64,0},2U});
@@ -56,6 +100,14 @@ bool MidiPlayback::emit(processing::MidiEvent e,processing::MidiBuffer& buffer) 
     return true;
 }
 namespace {
+processing::MidiEvent control_at(const PlaybackMidiEvent& point,Sample position) noexcept {
+    auto result=point.event;
+    if(point.end>point.sample){
+        const auto x=static_cast<double>(std::min(position,point.end)-point.sample)/(point.end-point.sample);
+        result.data2=static_cast<std::uint8_t>(cc_curve(point.from,point.to,point.bend,x)+.5);
+    }
+    return result;
+}
 processing::MidiEvent chase_control(std::uint16_t key,std::span<const PlaybackMidiEvent> values,
                                    Sample position,bool playing) noexcept {
     const auto kind=static_cast<MidiKind>(key/128/16);
@@ -65,7 +117,7 @@ processing::MidiEvent chase_control(std::uint16_t key,std::span<const PlaybackMi
     else if(kind==MidiKind::cc){if(number==7)state.data2=100;else if(number==11)state.data2=127;else if(number==10)state.data2=64;}
     if(playing){
         const auto at=std::lower_bound(values.begin(),values.end(),position,[](const auto& e,Sample sample){return e.sample<sample;});
-        if(at!=values.begin()){state=(at-1)->event;state.offset=0;}
+        if(at!=values.begin()){state=control_at(*(at-1),position);state.offset=0;}
     }
     return state;
 }
@@ -155,6 +207,29 @@ bool MidiPlayback::render(Sample position,std::uint32_t frames,bool playing,proc
         }
     }
     if(playing&&ok){std::size_t budget=processing::event_capacity;while(control_cursor_<controls_.size()&&controls_[control_cursor_].sample<position+frames){if(!budget--){ok=false;break;}auto e=controls_[control_cursor_++];e.event.offset=static_cast<std::uint32_t>(e.sample-position);if(!buffer.push(e.event)){ok=false;break;}}}
+    // Sample active curves only. Authored events and note-offs have priority.
+    // Bound the extra messages per block and per VST3 parameter queue.
+    if(playing&&ok&&frames&&!control_lanes_.empty()){
+        const auto steps=std::min<std::size_t>({8,(frames+127u)/128u,
+            (processing::event_capacity-buffer.size)/control_lanes_.size()});
+        for(const auto& lane:control_lanes_){
+            if(lane.empty()||lane.front().event.kind!=MidiKind::cc)continue;
+            for(std::size_t i=0;i<steps;++i){
+                const auto offset=static_cast<std::uint32_t>((i+1)*frames/steps-1);
+                const Sample sample=position+offset;
+                const auto next=std::upper_bound(lane.begin(),lane.end(),sample,
+                    [](Sample t,const auto& e){return t<e.sample;});
+                if(next==lane.begin())continue;
+                const auto& point=*(next-1);
+                if(!point.end||sample==point.sample||point.end<position)continue;
+                const auto prior=i?position+static_cast<Sample>(i*frames/steps)-1:position-1;
+                auto event=control_at(point,sample);
+                if(event.data2==control_at(point,std::max(prior,point.sample)).data2)continue;
+                event.offset=offset;
+                buffer.push(event);
+            }
+        }
+    }
     // Stable offset order: chasing controllers were appended before chased notes.
     const auto priority=[](MidiKind kind){return kind==MidiKind::note_off?0:kind==MidiKind::note_on?2:1;};
     for(std::size_t i=ingress+1;i<buffer.size;++i){const auto item=buffer.events[i];auto j=i;while(j>ingress&&(buffer.events[j-1].offset>item.offset||(buffer.events[j-1].offset==item.offset&&priority(buffer.events[j-1].kind)>priority(item.kind)))){buffer.events[j]=buffer.events[j-1];--j;}buffer.events[j]=item;}

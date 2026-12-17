@@ -998,7 +998,46 @@ void projectHomeSmoke(){
     home.openFile(a);check(!home.liveDocument&&home.app.workspace()==mrs::desktop::Workspace::arrange,"ordinary project leaves Live document mode");
     home.home.reset();check(folder.deleteRecursively(),"home fixture cleanup");
 }
+void controllerCurveSmoke(){
+    const auto check=[](bool ok,const char* why){if(!ok)throw std::runtime_error(why);};
+    Desktop d(true);d.app.new_project(48000);
+    const auto track=d.app.add_instrument_track("Expression");
+    const auto clipId=d.app.create_midi_clip(track,0,4*mrs::ppq);
+    ControllerPanel lane(d,clipId);lane.selectCC(11);
+    auto& graph=lane.graph;
+    const auto mouse=[&](juce::Point<float> pt,int mods){
+        return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),pt,juce::ModifierKeys(mods),
+            1,0,0,0,0,&graph,&graph,juce::Time::getCurrentTime(),pt,juce::Time::getCurrentTime(),1,true);
+    };
+    const auto r=lane.plot();
+    const auto start=r.getRelativePoint(.25f,.75f),finish=r.getRelativePoint(.75f,.25f);
+    constexpr int left=juce::ModifierKeys::leftButtonModifier;
+    constexpr int shift=left|juce::ModifierKeys::shiftModifier;
+    graph.mouseDown(mouse(start,shift));graph.mouseDrag(mouse(finish,shift));
+    check(lane.events.size()==2&&lane.current(*d.project()).events.empty(),"line previews without commit");
+    graph.mouseUp(mouse(finish,0));
+    const auto straight=lane.current(*d.project()).events;
+    check(straight.size()==2&&straight.front().start==mrs::ppq&&straight.back().start==3*mrs::ppq,"one straight segment");
+    const auto mid=r.getCentre(),bent=mid.translated(0,-40);
+    graph.mouseMove(mouse(mid,0));check(lane.handle.has_value(),"hollow point on hover");
+    graph.mouseDown(mouse(mid,left));graph.mouseDrag(mouse(bent,left));
+    check(lane.events[0].bend>0&&lane.current(*d.project()).events==straight,"curve preview");
+    graph.keyPressed(juce::KeyPress(juce::KeyPress::escapeKey));
+    check(lane.events==straight,"escape restores line");
+    graph.mouseDown(mouse(mid,left));graph.mouseDrag(mouse(bent,left));graph.mouseUp(mouse(bent,0));
+    const auto curved=lane.current(*d.project()).events;
+    check(curved.size()==2&&curved.front().bend>0,"bend leaves two nodes");
+    graph.mouseMove(mouse(bent,0));check(lane.handle.has_value(),"hover follows curved segment");
+    referencePreview(graph,"expression-curve");
+    check(d.app.undo()&&lane.current(*d.project()).events==straight,"undo bend");
+    check(d.app.redo()&&lane.current(*d.project()).events==curved,"redo bend");
+    lane.reload();
+    graph.mouseDown(mouse(bent,left|juce::ModifierKeys::altModifier));
+    check(lane.current(*d.project()).events==straight,"Alt resets bend");
+    lane.selectCC(64);check(!lane.curves(),"pedal has no bend tool");
+}
 void pianoAuditionSmoke(const juce::File& fixture){
+    controllerCurveSmoke();
     auto check=[](bool ok,const char* why){if(!ok)throw std::runtime_error(why);};
     check(fixture.existsAsFile(),"Missing VST3 instrument fixture");
     const auto folder=juce::File::getSpecialLocation(juce::File::tempDirectory).getNonexistentChildFile("mrs-piano-audition","",false);
