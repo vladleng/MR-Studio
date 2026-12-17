@@ -305,18 +305,25 @@ void Project::validate() const {
     }
     // Each destination has one input. Follow its upstream lead until reaching
     // authored MIDI. V1 on its own lead is the supported monitor route.
+    std::unordered_map<const Track*,int> arranger_visit;
+    std::vector<const Track*> arranger_path;
     for (const auto& track : tracks) {
-        std::unordered_set<std::string> visited;
+        arranger_path.clear();
         const auto* destination=&track;
         while(destination->arranger_part) {
+            const auto state=arranger_visit[destination];
+            if(state==2)break;
+            require(state!=1,"Smart Arranger routing cycle");
+            arranger_visit[destination]=1;
+            arranger_path.push_back(destination);
             const auto& source=*destination->arranger_part;
             const auto instance=arranger_by_id.find(source.arranger.value);
             if(instance==arranger_by_id.end()||!instance->second->lead)break;
             const auto& lead=*instance->second->lead;
             if(lead==destination->id&&source.part=="v1")break;
-            require(visited.insert(destination->id.value).second,"Smart Arranger routing cycle");
             destination=channels.at(lead.value);
         }
+        for(const auto* visited:arranger_path)arranger_visit[visited]=2;
     }
     std::unordered_set<std::string> linked_buses;
     for(const auto& folder:folders)if(folder.bus){

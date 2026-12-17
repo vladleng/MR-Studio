@@ -199,6 +199,7 @@ public:
             const auto project=owner.project();
             const auto track=std::ranges::find(project->tracks,*arrangerOwner,&mrs::Track::id);
             const auto folder=std::ranges::find(project->folders,*arrangerOwner,&mrs::Folder::id);
+            if(track==project->tracks.end()&&folder==project->folders.end())return;
             const auto name=track!=project->tracks.end()?track->name:folder->name;
             applyArranger(mrs::SmartArranger{mrs::new_id(),name,*arrangerOwner,targetTrack});
         };
@@ -465,17 +466,24 @@ private:
     void instrumentMenu(const mrs::Id& track){
         juce::PopupMenu menu;menu.setLookAndFeel(&owner.theme);
         const auto chain=owner.chain(track);
+        const auto catalog=owner.catalog;
         if(!chain.empty())menu.addItem(1,"Open instrument");
-        for(std::size_t index=0;index<owner.catalog.size();++index)
-            if(owner.catalog[index].instrument.value_or(false))menu.addItem(static_cast<int>(index)+2,label(owner.catalog[index].name));
+        for(std::size_t index=0;index<catalog.size();++index)
+            if(catalog[index].instrument.value_or(false))menu.addItem(static_cast<int>(index)+2,label(catalog[index].name));
         if(menu.getNumItems()==0)menu.addItem(0x7000,"No instruments in the VST browser",false);
         const auto store=owner.app.services().projects;
         const auto revision=store->state().revision;
         juce::Component::SafePointer<ChannelInspector> safe(this);
-        menu.showMenuAsync(ui::studioPopupOptions(&instrument),[safe,track,store,revision,chain](int item){
+        menu.showMenuAsync(ui::studioPopupOptions(&instrument),[safe,track,store,revision,chain,catalog](int item){
             if(!safe||!item||safe->owner.app.services().projects!=store||store->state().revision!=revision)return;
             if(item==1){if(!chain.empty())safe->owner.openInsert(track,chain.front().id);}
-            else safe->owner.dropPlugin(track,static_cast<std::size_t>(item-2));
+            else {
+                const auto index=static_cast<std::size_t>(item-2);
+                if(index>=catalog.size())return;
+                const auto selected=std::ranges::find(safe->owner.catalog,catalog[index]);
+                if(selected!=safe->owner.catalog.end())
+                    safe->owner.dropPlugin(track,static_cast<std::size_t>(selected-safe->owner.catalog.begin()));
+            }
         });
     }
     void arrangerMenu(){
