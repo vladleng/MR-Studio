@@ -24,6 +24,14 @@
 namespace mrs::desktop {
 namespace {
 void require(bool ok, const char* message) { if (!ok) throw std::invalid_argument(message); }
+void validate_project_midi(const Project& project,const audio::SmartVoicingRoute* preview=nullptr){
+    std::vector<Id> tracks;
+    for(const auto& track:project.tracks)if(track.kind!=TrackKind::midi)tracks.push_back(track.id);
+    auto notes=audio::compile_midi_clips(project,tracks);
+    auto events=audio::compile_midi_events(project,tracks);
+    audio::apply_project_arrangers(project,tracks,notes,events);
+    if(preview&&project.smart_arrangers.empty())audio::append_smart_voicing(project,tracks,*preview,notes);
+}
 struct PitchSessionBinding {
     std::shared_ptr<pitch::Session> session;
     Connection observer;
@@ -53,7 +61,7 @@ struct PruneMissingSeparation final:ICommand {
     void apply(Project& project)const override{for(const auto& id:ids)RemoveSeparation{id}.apply(project);}
 };
 bool same_except_clips(const Project& a,const Project& b){
-    const auto fields=[](const Project& p){return std::tie(p.version,p.id,p.title,p.artist,p.sample_rate,p.time,p.folders,p.tracks,p.markers,p.chords,p.sections,p.master_gain,p.master_outputs,p.master_inserts,p.ara_bindings,p.separation_results);};
+    const auto fields=[](const Project& p){return std::tie(p.version,p.id,p.title,p.artist,p.sample_rate,p.time,p.folders,p.tracks,p.markers,p.chords,p.sections,p.master_gain,p.master_outputs,p.master_inserts,p.ara_bindings,p.separation_results,p.smart_arrangers);};
     return fields(a)==fields(b);
 }
 bool same_clip_kind(const Project& a,const Project& b,bool midi){
@@ -65,18 +73,18 @@ bool same_clip_kind(const Project& a,const Project& b,bool midi){
     }
 }
 bool same_metadata(const Project& a,const Project& b){
-    const auto base=[](const Project& p){return std::tie(p.version,p.id,p.title,p.artist,p.sample_rate,p.time,p.master_gain,p.master_outputs,p.master_inserts,p.ara_bindings);};
+    const auto base=[](const Project& p){return std::tie(p.version,p.id,p.title,p.artist,p.sample_rate,p.time,p.master_gain,p.master_outputs,p.master_inserts,p.ara_bindings,p.smart_arrangers);};
     if(base(a)!=base(b)||a.tracks.size()!=b.tracks.size()||a.clips.size()!=b.clips.size())return false;
-    const auto track=[](const Track& t){return std::tie(t.id,t.kind,t.mix,t.output,t.sends,t.input,t.input_stereo,t.input_monitor,t.hardware_outputs,t.inserts,t.midi_input,t.midi_channel,t.midi_monitor,t.midi_output,t.midi_output_channel,t.stretch_backend,t.fx_channel);};
+    const auto track=[](const Track& t){return std::tie(t.id,t.kind,t.mix,t.output,t.sends,t.input,t.input_stereo,t.input_monitor,t.hardware_outputs,t.inserts,t.midi_input,t.midi_channel,t.midi_monitor,t.midi_output,t.midi_output_channel,t.stretch_backend,t.fx_channel,t.arranger_part);};
     for(std::size_t i=0;i<a.tracks.size();++i)if(track(a.tracks[i])!=track(b.tracks[i]))return false;
     const auto clip=[](const Clip& c){return std::tie(c.id,c.track,c.start,c.length,c.source_offset,c.source,c.midi,c.fade_in,c.fade_out,c.stretch,c.muted,c.fade_curves,c.pitch);};
     for(std::size_t i=0;i<a.clips.size();++i)if(clip(a.clips[i])!=clip(b.clips[i]))return false;
     return true;
 }
 bool same_mix_only(const Project& a,const Project& b){
-    const auto base=[](const Project& p){return std::tie(p.version,p.id,p.title,p.artist,p.sample_rate,p.time,p.folders,p.clips,p.markers,p.chords,p.sections,p.master_outputs,p.master_inserts,p.ara_bindings,p.separation_results);};
+    const auto base=[](const Project& p){return std::tie(p.version,p.id,p.title,p.artist,p.sample_rate,p.time,p.folders,p.clips,p.markers,p.chords,p.sections,p.master_outputs,p.master_inserts,p.ara_bindings,p.separation_results,p.smart_arrangers);};
     if(base(a)!=base(b)||a.tracks.size()!=b.tracks.size())return false;
-    const auto track=[](const Track& t){return std::tie(t.id,t.name,t.kind,t.folder,t.output,t.sends,t.input,t.input_stereo,t.input_monitor,t.hardware_outputs,t.inserts,t.midi_input,t.midi_channel,t.midi_monitor,t.midi_output,t.midi_output_channel,t.stretch_backend,t.fx_channel,t.color,t.drum_map,t.midi_drum_mode,t.midi_note_color_mode);};
+    const auto track=[](const Track& t){return std::tie(t.id,t.name,t.kind,t.folder,t.output,t.sends,t.input,t.input_stereo,t.input_monitor,t.hardware_outputs,t.inserts,t.midi_input,t.midi_channel,t.midi_monitor,t.midi_output,t.midi_output_channel,t.stretch_backend,t.fx_channel,t.color,t.drum_map,t.midi_drum_mode,t.midi_note_color_mode,t.arranger_part);};
     for(std::size_t i=0;i<a.tracks.size();++i)if(track(a.tracks[i])!=track(b.tracks[i]))return false;
     return true;
 }
@@ -288,7 +296,7 @@ void Application::replace(persistence::ProjectDocument next) {
     for (const auto& m : next.mixer) for (auto& t : next.project.tracks) if (t.id == m.track)
         t.mix = {m.gain,m.pan,m.mute,m.solo};
     // Build application models before releasing the old session.
-    {std::vector<Id> tracks;for(const auto& t:next.project.tracks)if(t.kind!=TrackKind::midi)tracks.push_back(t.id);(void)audio::compile_midi_clips(next.project,tracks);(void)audio::compile_midi_events(next.project,tracks);}
+    validate_project_midi(next.project);
     auto projects = std::make_shared<ProjectStore>(next.project);
     auto pitchBinding = bind_pitch_session(projects);
     // Hydrate only validated, referenced analysis before retiring the old
@@ -566,7 +574,7 @@ ai::PreviewResult Application::build_ai_preview(const std::vector<std::shared_pt
             }
         }
     }catch(...){return {ai::Error::invalid_input,{}};}
-    if(std::any_of(plans.begin(),plans.end(),[](const auto& plan){return plan->call.tool==ai::ToolKind::midi_draft||plan->call.tool==ai::ToolKind::transpose_notes||plan->call.tool==ai::ToolKind::set_note_velocity;}))try{const auto& candidate=*edit->after();audio::validate_voice_capacity(candidate.clips);std::vector<Id> tracks;for(const auto& t:candidate.tracks)if(t.kind!=TrackKind::midi)tracks.push_back(t.id);(void)audio::compile_midi_clips(candidate,tracks);(void)audio::compile_midi_events(candidate,tracks);}catch(...){return {ai::Error::invalid_input,{}};}
+    if(std::any_of(plans.begin(),plans.end(),[](const auto& plan){return plan->call.tool==ai::ToolKind::midi_draft||plan->call.tool==ai::ToolKind::transpose_notes||plan->call.tool==ai::ToolKind::set_note_velocity;}))try{const auto& candidate=*edit->after();audio::validate_voice_capacity(candidate.clips);validate_project_midi(candidate,smart_voicing_route());}catch(...){return {ai::Error::invalid_input,{}};}
     auto result=std::shared_ptr<ai::Preview>(new ai::Preview(ai_key(),ai_permission_revision_->load(),std::move(diff),plans,std::move(edit)));ai_previews_.push_back(result);return {ai::Error::none,std::move(result)};
 }
 ai::PreviewResult Application::ai_preview(const std::vector<std::shared_ptr<const ai::ToolPlan>>& plans){
@@ -1769,7 +1777,7 @@ void Application::edit(const ICommand& command,std::optional<Id> authoritative,b
     if(!force_graph_rebuild&&edit_midi_velocities(*services_.projects->state().project,candidate,&command))return;
     if(!force_graph_rebuild&&same_except_clips(*services_.projects->state().project,candidate)&&same_clip_kind(*services_.projects->state().project,candidate,true)&&
        edit_clip_state(candidate,&command))return;
-    {std::vector<Id> tracks;for(const auto& t:candidate.tracks)if(t.kind!=TrackKind::midi)tracks.push_back(t.id);(void)audio::compile_midi_clips(candidate,tracks);(void)audio::compile_midi_events(candidate,tracks);}
+    validate_project_midi(candidate);
     const auto original=services_.projects->state().project;
     struct ClearRetained {std::set<std::string>& keys;~ClearRetained(){keys.clear();}} clearRetained{retained_insert_keys_};
     retained_insert_keys_.clear();
@@ -2118,8 +2126,9 @@ void Application::publish_midi_routes(){
     for(const auto& track:snapshot.project->tracks)if(track.kind!=TrackKind::midi){if(track.kind==TrackKind::instrument&&!snapshot.project->freeze_for(track.id)&&!track.midi_input.empty())routes.push_back({track.midi_input,index,track.midi_channel});if(!track.midi_output.empty())outputs.push_back({track.midi_output,index,track.midi_output_channel});++index;}
     if(!device_config_){routes.clear();outputs.clear();}
     if(!routes.empty()&&!midi_inputs_)midi_inputs_=std::make_unique<MidiInputs>(engine_);
-    std::optional<ArrangerMidiInputRoute> direct;
-    if(live_arranger_preview_&&live_arranger_store_.lock()==services_.projects&&workspace_!=Workspace::live&&!performance_plan_){
+    std::vector<ArrangerMidiInputRoute> arrangers;
+    std::bitset<audio::max_mixer_tracks> arranged_tracks;
+    if(workspace_!=Workspace::live&&!performance_plan_){
         const auto mixer_index=[&](const Id& id)->std::optional<std::size_t>{
             const auto track=std::find_if(snapshot.project->tracks.begin(),snapshot.project->tracks.end(),
                                           [&](const Track& t){return t.id==id;});
@@ -2128,16 +2137,36 @@ void Application::publish_midi_routes(){
                index==mixer_tracks_.end()||snapshot.project->freeze_for(id))return {};
             return static_cast<std::size_t>(index-mixer_tracks_.begin());
         };
-        if(const auto source=mixer_index(live_arranger_preview_->source_track);
-           source&&std::any_of(routes.begin(),routes.end(),[&](const auto& route){return route.track==*source;})){
-            ArrangerMidiInputRoute candidate{*source,{},live_arranger_preview_->distribution,live_arranger_preview_->melody};
-            for(std::size_t voice=0;voice<candidate.destinations.size();++voice)
-                if(const auto& id=live_arranger_preview_->destinations[voice])candidate.destinations[voice]=mixer_index(*id);
-            if(std::any_of(candidate.destinations.begin(),candidate.destinations.end(),[](auto index){return index.has_value();}))
-                direct=std::move(candidate);
+        const auto has_input=[&](std::size_t mixer){
+            return std::ranges::any_of(routes,[&](const MidiInputRoute& route){return route.track==mixer;});
+        };
+        const auto has_destination=[](const auto& destinations){
+            return std::ranges::any_of(destinations,[](const auto& tracks){return !tracks.empty();});
+        };
+        for(const auto& track:snapshot.project->tracks)
+            if(audio::arranger_replaces_track_midi(*snapshot.project,track))
+                if(const auto destination=mixer_index(track.id))arranged_tracks.set(*destination);
+        for(const auto& arranger:snapshot.project->smart_arrangers){
+            auto destinations=audio::arranger_destinations(*snapshot.project,mixer_tracks_,arranger);
+            if(!has_destination(destinations))continue;
+            if(arranger.input==SmartArrangerInput::track)continue;
+            const auto source=mixer_index(*arranger.lead);
+            if(!source||!has_input(*source))continue;
+            arrangers.push_back({*source,std::move(destinations),arranger.distribution,
+                arranger.input==SmartArrangerInput::live_melody ? std::optional{arranger.settings} : std::nullopt});
+        }
+        if(snapshot.project->smart_arrangers.empty()&&live_arranger_preview_&&live_arranger_store_.lock()==services_.projects){
+            const auto& preview=*live_arranger_preview_;
+            if(const auto source=mixer_index(preview.source_track);source&&has_input(*source)){
+                ArrangerMidiInputRoute candidate{*source,{},preview.distribution,preview.melody,true};
+                for(std::size_t voice=0;voice<candidate.destinations.size();++voice)
+                    if(const auto& id=preview.destinations[voice])
+                        if(const auto destination=mixer_index(*id))candidate.destinations[voice].push_back(*destination);
+                if(has_destination(candidate.destinations))arrangers.push_back(std::move(candidate));
+            }
         }
     }
-    if(direct&&direct->melody){
+    if(std::ranges::any_of(arrangers,[](const auto& route){return route.melody.has_value();})){
         const auto& previous=live_arranger_harmony_source_;
         if(!previous||previous->sample_rate!=snapshot.project->sample_rate||
            previous->time!=snapshot.project->time||previous->chords!=snapshot.project->chords)
@@ -2146,7 +2175,7 @@ void Application::publish_midi_routes(){
     }else{
         live_arranger_harmony_.reset();live_arranger_harmony_source_.reset();
     }
-    if(midi_inputs_)midi_inputs_->routes(std::move(routes),generation,direct,live_arranger_harmony_);
+    if(midi_inputs_)midi_inputs_->routes(std::move(routes),generation,std::move(arrangers),arranged_tracks,live_arranger_harmony_);
     if(!outputs.empty()&&!midi_outputs_)midi_outputs_=std::make_unique<MidiOutputs>(external_midi_);
     if(midi_outputs_)midi_outputs_->routes(std::move(outputs),generation);
     midi_route_revision_=snapshot.revision;midi_route_generation_=generation;
@@ -2176,6 +2205,23 @@ void Application::set_live_arranger_preview(std::optional<LiveArrangerPreview> p
     live_arranger_preview_=std::move(preview);
     midi_route_revision_=~std::uint64_t{};
     publish_midi_routes();
+}
+void Application::set_smart_arranger(SmartArranger arranger){
+    require(workspace_!=Workspace::live&&!performance_plan_,"Smart Arranger is Studio-only");
+    require_not_recording();
+    edit(SetSmartArranger{std::move(arranger)}, {}, true);
+    smart_voicing_preview_.reset();
+    live_arranger_preview_.reset();
+}
+void Application::remove_smart_arranger(const Id& id){
+    require(workspace_!=Workspace::live&&!performance_plan_,"Smart Arranger is Studio-only");
+    require_not_recording();
+    edit(RemoveSmartArranger{id}, {}, true);
+}
+void Application::set_track_arranger_part(const Id& track,std::optional<ArrangerPartSource> part){
+    require(workspace_!=Workspace::live&&!performance_plan_,"Smart Arranger is Studio-only");
+    require_not_recording();
+    edit(SetArrangerPart{track,std::move(part)}, {}, true);
 }
 Id Application::add_bus(std::string name) {
     require(!name.empty() && name.size() <= 4096,"enter a bus name");
@@ -2282,7 +2328,7 @@ bool Application::history(bool redo) {
     if(same_metadata(currentSnapshot,*target)){
         if(section_ranges_changed(currentSnapshot,*target)){require_not_playing();require(!engine_->state().count_remaining,"End count-in before section history");require(!engine_->state().loop,"Turn off loop before section history");
             auto document=snapshot();document.project=*target;document.validate();}
-        if(smart_voicing_route()&&currentSnapshot.chords!=target->chords){
+        if(has_arranged_clip_playback(currentSnapshot)&&currentSnapshot.chords!=target->chords){
             if(edit_clip_state(*target,nullptr,redo))return true;
             return edit_timing(*target,nullptr,redo,true,true,true);
         }
@@ -2765,7 +2811,7 @@ bool Application::edit_timing(Project candidate,const ICommand* command,std::opt
     ara_timing=ara_&&!midi&&audio_name_!="Offline clock (no sound)";
 #endif
     if(device_)plan=engine_->prepare_timing(candidate,mixer_tracks_,ara_timing,smart_voicing_route());
-    else{std::vector<Id> tracks;for(const auto& t:candidate.tracks)if(t.kind!=TrackKind::midi)tracks.push_back(t.id);auto notes=audio::compile_midi_clips(candidate,tracks);if(const auto* route=smart_voicing_route())audio::append_smart_voicing(candidate,tracks,*route,notes);(void)audio::compile_midi_events(candidate,tracks);}
+    else validate_project_midi(candidate,smart_voicing_route());
     auto transaction=services_.projects->prepare_transaction(command,history);require(transaction!=nullptr,"Project store cannot stage timing edits");
     bool swapped=false,stopped=false;
     try{
@@ -2833,7 +2879,7 @@ void Application::edit_metadata(const ICommand& command,bool staged) {
     require(unchanged == *before, "Metadata command must only edit musical lanes");
     if(section_ranges_changed(*before,candidate)){require_not_playing();require(!engine_->state().count_remaining,"End count-in before editing section bounds");require(!engine_->state().loop,"Turn off loop before editing section bounds");}
     auto document=snapshot();document.project=candidate;document.validate();
-    if(smart_voicing_route()&&candidate.chords!=before->chords){
+    if(has_arranged_clip_playback(*before)&&candidate.chords!=before->chords){
         if(!edit_clip_state(candidate,&command))edit_timing(std::move(candidate),&command,{},true,true,true);
         return;
     }
@@ -2903,7 +2949,7 @@ void Application::commit_midi_project(Project candidate,std::string operation){
     class Import final:public ICommand {Project p_;std::string operation_;public:Import(Project p,std::string name):p_(std::move(p)),operation_(std::move(name)){}std::string_view name()const override{return operation_;}void apply(Project& p)const override{p=p_;}};
     audio::validate_voice_capacity(candidate.clips);
     std::vector<Id> tracks;for(const auto& t:candidate.tracks)if(t.kind!=TrackKind::midi)tracks.push_back(t.id);
-    require(tracks.size()<=audio::max_mixer_tracks,"Too many mixer tracks");(void)audio::compile_midi_clips(candidate,tracks);(void)audio::compile_midi_events(candidate,tracks);
+    require(tracks.size()<=audio::max_mixer_tracks,"Too many mixer tracks");validate_project_midi(candidate,smart_voicing_route());
     if(device_){
         // Bootstrap a document opened without processors, then retain every existing chain.
         if(!insert_runtime_.contains(std::string{}))rebuild_audio();
@@ -2941,8 +2987,10 @@ void project_mixer(const Project* project,audio::RenderGraph& result,std::vector
     }
     result.master_gain = project->master_gain;
 }
-void project_midi(const Project* p,audio::RenderGraph& graph,const std::vector<Id>& mixer_tracks,const audio::ClickSettings& click){
+void project_midi(const Project* p,audio::RenderGraph& graph,const std::vector<Id>& mixer_tracks,
+                  const audio::ClickSettings& click,bool arrangers=true){
     const Timeline time(p->time,p->sample_rate);graph.click_time=p->time;graph.click=click;graph.midi_events=audio::compile_midi_events(*p,mixer_tracks);graph.midi_notes=audio::compile_midi_clips(*p,mixer_tracks);
+    if(arrangers)audio::apply_project_arrangers(*p,mixer_tracks,graph.midi_notes,graph.midi_events);
     for(const auto& tempo:p->time.tempos)graph.tempos.push_back({time.to_samples(tempo.tick),tempo.bpm,static_cast<double>(tempo.tick)/ppq});
 }
 }
@@ -2953,13 +3001,21 @@ void Application::prepare_mixer(audio::RenderGraph& result) {
 }
 void Application::prepare_midi_clips(audio::RenderGraph& result) {
     const auto project=preparing_project_?preparing_project_:services_.projects->state().project.get();
-    project_midi(project,result,mixer_tracks_,click_settings_);
-    if(const auto* route=smart_voicing_route())audio::append_smart_voicing(*project,mixer_tracks_,*route,result.midi_notes);
+    project_midi(project,result,mixer_tracks_,click_settings_,workspace_!=Workspace::live&&!performance_plan_);
+    if(project->smart_arrangers.empty())
+        if(const auto* route=smart_voicing_route())audio::append_smart_voicing(*project,mixer_tracks_,*route,result.midi_notes);
 }
 
 const audio::SmartVoicingRoute* Application::smart_voicing_route() const {
     return workspace_!=Workspace::live && !performance_plan_ && smart_voicing_preview_ &&
-        smart_voicing_store_.lock()==services_.projects ? &*smart_voicing_preview_ : nullptr;
+        smart_voicing_store_.lock()==services_.projects &&
+        services_.projects->state().project->smart_arrangers.empty() ? &*smart_voicing_preview_ : nullptr;
+}
+bool Application::has_arranged_clip_playback(const Project& project) const {
+    return workspace_!=Workspace::live && !performance_plan_ &&
+        (smart_voicing_route() || std::ranges::any_of(project.smart_arrangers,[](const SmartArranger& arranger){
+            return arranger.enabled && arranger.lead && arranger.input==SmartArrangerInput::track;
+        }));
 }
 
 void Application::set_smart_voicing_preview(std::optional<audio::SmartVoicingRoute> route) {
@@ -3172,6 +3228,8 @@ std::shared_ptr<Application::PreparedInstrumentFreeze> Application::make_instrum
     const auto at=std::find_if(original->tracks.begin(),original->tracks.end(),[&](const auto& t){return t.id==id;});
     require(at!=original->tracks.end()&&!original->freeze_for(id)&&
             (at->kind==TrackKind::instrument||at->kind==TrackKind::audio),"Choose an unfrozen audio or instrument track");
+    require(!audio::arranger_replaces_track_midi(*original,*at),
+            "Choose ordinary MIDI or bypass Smart Arranger before Freeze");
     const bool instrument=at->kind==TrackKind::instrument;
     // A group Freeze can mix tracks with and without insert chains: a track
     // without a chain is baked without inserts instead of failing the batch.
@@ -3854,7 +3912,18 @@ std::shared_ptr<Application::PreparedMasterExport> Application::prepare_audio_ex
         if(!stem_tracks.empty()){
             project.master_inserts.clear();
             for(auto& t:project.tracks)if(!keep(t.id.value)){t.inserts.clear();t.midi_output.clear();}
-            std::erase_if(project.clips,[&](const auto& clip){return !keep(clip.track.value);});
+            std::vector<Id> melody_sources;
+            for(const auto& arranger:project.smart_arrangers){
+                if(arranger.input!=SmartArrangerInput::track)continue;
+                const auto destinations=audio::arranger_destinations(project,routing_ids,arranger);
+                if(std::ranges::any_of(destinations,[&](const auto& part){
+                    return std::ranges::any_of(part,[&](std::size_t track){return needed[track];});
+                }))melody_sources.push_back(*arranger.lead);
+            }
+            std::erase_if(project.clips,[&](const auto& clip){
+                return !keep(clip.track.value) &&
+                    !(clip.midi&&std::ranges::find(melody_sources,clip.track)!=melody_sources.end());
+            });
             std::erase_if(project.ara_bindings,[&](const auto& binding){
                 return std::none_of(project.clips.begin(),project.clips.end(),[&](const auto& clip){return !clip.midi&&clip.source==binding.source;});
             });

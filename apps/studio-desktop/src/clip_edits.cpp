@@ -47,7 +47,7 @@ bool Application::edit_clip_state(const Project& candidate,const ICommand* comma
                                                   candidate.clips|std::views::filter(wave));
     const bool midi_changed=!std::ranges::equal(before.clips|std::views::filter(midi),
                                                  candidate.clips|std::views::filter(midi)) ||
-        (smart_voicing_route() && before.chords != candidate.chords);
+        (has_arranged_clip_playback(before) && before.chords != candidate.chords);
     if(workspace_==Workspace::live&&midi_changed)return false;
     if(audio_changed&&(!before.ara_bindings.empty()||!candidate.ara_bindings.empty()))return false;
     candidate.validate();
@@ -90,8 +90,10 @@ bool Application::edit_clip_state(const Project& candidate,const ICommand* comma
         std::vector<Id> tracks;
         for(const auto& track:candidate.tracks)if(track.kind!=TrackKind::midi)tracks.push_back(track.id);
         auto notes=audio::compile_midi_clips(candidate,tracks);
-        if(const auto* route=smart_voicing_route())audio::append_smart_voicing(candidate,tracks,*route,notes);
-        (void)audio::compile_midi_events(candidate,tracks);
+        auto events=audio::compile_midi_events(candidate,tracks);
+        audio::apply_project_arrangers(candidate,tracks,notes,events);
+        if(candidate.smart_arrangers.empty())
+            if(const auto* route=smart_voicing_route())audio::append_smart_voicing(candidate,tracks,*route,notes);
     }
     auto transaction=services_.projects->prepare_transaction(command,history);
     if(!transaction)return false;

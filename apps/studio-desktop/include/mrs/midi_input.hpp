@@ -11,10 +11,27 @@ struct MidiInputPort {std::string id,name;unsigned index{};bool operator==(const
 struct MidiInputRoute {std::string port;std::size_t track{};int channel{-1};bool operator==(const MidiInputRoute&)const=default;};
 struct ArrangerMidiInputRoute {
     std::size_t source{};
-    std::array<std::optional<std::size_t>,4> destinations;
+    audio::ArrangerDestinations destinations;
     audio::DirectMidiDistribution mode{};
     std::optional<audio::SmartVoicingSettings> melody{};
+    bool preview{};
     bool operator==(const ArrangerMidiInputRoute&) const = default;
+};
+// Owned by the non-RT MIDI bridge. Each route keeps its own held notes and sustain.
+class ArrangerMidiRouter {
+public:
+    explicit ArrangerMidiRouter(audio::AudioEngine&);
+    ~ArrangerMidiRouter();
+    void configure(std::span<const ArrangerMidiInputRoute>);
+    void reset(std::uint64_t generation, std::uint64_t epoch);
+    void input(std::size_t source, processing::MidiEvent, std::uint64_t timestamp,
+               const audio::LiveVoicingTimeline::Harmony&);
+    void flush(const audio::LiveVoicingTimeline::Harmony&);
+private:
+    struct State;
+    audio::AudioEngine& engine_;
+    std::vector<State> arrangers_;
+    std::uint64_t generation_{}, epoch_{};
 };
 // Windows driver callbacks -> bounded port queues -> one non-RT bridge producer
 // -> engine SPSC -> device-owned instrument processor. No graph pointers cross here.
@@ -23,7 +40,8 @@ public:
     explicit MidiInputs(std::shared_ptr<audio::AudioEngine>);
     ~MidiInputs();
     static std::vector<MidiInputPort> ports();
-    void routes(std::vector<MidiInputRoute>,std::uint64_t generation,std::optional<ArrangerMidiInputRoute> arranger={},
+    void routes(std::vector<MidiInputRoute>,std::uint64_t generation,std::vector<ArrangerMidiInputRoute> arrangers={},
+                std::bitset<audio::max_mixer_tracks> arranged_tracks={},
                 std::shared_ptr<const audio::LiveVoicingTimeline> harmony={});
     std::string status(const std::string&) const;
     std::bitset<128> held_notes(const std::string& port, int channel) const;

@@ -331,6 +331,9 @@ public:
         std::optional<audio::SmartVoicingSettings> melody{};
     };
     void set_live_arranger_preview(std::optional<LiveArrangerPreview>);
+    void set_smart_arranger(SmartArranger);
+    void remove_smart_arranger(const Id&);
+    void set_track_arranger_part(const Id&, std::optional<ArrangerPartSource>);
     MidiQuantizePreferences midi_quantize_preferences() const;
     void set_midi_quantize_preferences(MidiQuantizePreferences);
     Id duplicate_clip(const Id&);
@@ -682,6 +685,7 @@ private:
     std::weak_ptr<IProjectStore> smart_voicing_store_;
     std::optional<audio::SmartVoicingRoute> smart_voicing_preview_;
     const audio::SmartVoicingRoute* smart_voicing_route() const;
+    bool has_arranged_clip_playback(const Project&) const;
     void sync_arm();
     void require_not_recording() const;
     std::filesystem::path path_, asset_root_;

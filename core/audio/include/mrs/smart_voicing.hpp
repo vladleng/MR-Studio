@@ -41,6 +41,12 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 using SmartVoicingParts = std::array<std::vector<PlaybackMidiNote>, 4>;
+using ArrangerDestinations = std::array<std::vector<std::size_t>, 4>;
+bool arranger_replaces_track_midi(const Project&, const Track&);
+ArrangerDestinations arranger_destinations(const Project&, std::span<const Id>, const SmartArranger&);
+void apply_project_arrangers(const Project&, std::span<const Id>,
+                            std::vector<std::vector<PlaybackMidiNote>>&,
+                            std::vector<std::vector<PlaybackMidiEvent>>&);
 struct SmartVoicingRoute {
     Id source;
     std::array<std::optional<Id>, 3> harmony_tracks;

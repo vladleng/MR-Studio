@@ -200,8 +200,8 @@ SmartVoicingParts compile_melody(const Project& project, const SmartVoicingSetti
 
     struct Input {Tick start,end;const MidiNote* note;};
     std::vector<Input> notes;
-    for (const auto& source_clip : project.clips) {
-        if (!source_clip.midi || source_clip.muted || (whole_track ? source_clip.track : source_clip.id) != source) continue;
+    const auto collect = [&](const Clip& source_clip) {
+        if (!source_clip.midi || source_clip.muted || (whole_track ? source_clip.track : source_clip.id) != source) return;
         const auto& clip = *source_clip.midi;
         for (const auto& note : clip.notes) {
             const auto begin = std::max(note.start,clip.source_offset);
@@ -210,7 +210,11 @@ SmartVoicingParts compile_melody(const Project& project, const SmartVoicingSetti
                 notes.push_back({clip.start + (begin - clip.source_offset),
                                  clip.start + (end - clip.source_offset),&note});
         }
-    }
+    };
+    for (const auto& clip : project.clips) collect(clip);
+    if (whole_track)
+        if (const auto* freeze = project.freeze_for(source))
+            for (const auto& clip : freeze->originals) collect(clip);
     std::stable_sort(notes.begin(),notes.end(),[](const auto& a,const auto& b) { return a.start < b.start; });
 
     hw::VoiceLeadingState history;
@@ -259,6 +263,56 @@ SmartVoicingParts compile_smart_voicing(const Project& project, const Id& source
         return clip.id==source&&clip.midi.has_value();
     }))throw std::invalid_argument("Select a MIDI clip for Smart Voicing");
     return compile_melody(project,settings,source,false);
+}
+
+bool arranger_replaces_track_midi(const Project& project, const Track& track) {
+    if (!track.arranger_part || project.freeze_for(track.id)) return false;
+    const auto instance = std::ranges::find(project.smart_arrangers, track.arranger_part->arranger, &SmartArranger::id);
+    // An unresolved assignment stays silent until the user chooses another source.
+    return instance == project.smart_arrangers.end() || instance->enabled;
+}
+
+ArrangerDestinations arranger_destinations(const Project& project, std::span<const Id> mixer_tracks,
+                                         const SmartArranger& arranger) {
+    ArrangerDestinations destinations;
+    if (!arranger.enabled || !arranger.lead ||
+        (arranger.input != SmartArrangerInput::track && project.freeze_for(*arranger.lead))) return destinations;
+    constexpr std::array<std::string_view, 4> names{"v1", "v2", "v3", "v4"};
+    for (const auto& track : project.tracks) {
+        const auto& source = track.arranger_part;
+        if (track.kind != TrackKind::instrument || !source || source->arranger != arranger.id ||
+            project.freeze_for(track.id)) continue;
+        const auto part = std::find(names.begin(), names.end(), source->part);
+        const auto mixer = std::find(mixer_tracks.begin(), mixer_tracks.end(), track.id);
+        if (part != names.end() && mixer != mixer_tracks.end())
+            destinations[part - names.begin()].push_back(static_cast<std::size_t>(mixer - mixer_tracks.begin()));
+    }
+    return destinations;
+}
+
+void apply_project_arrangers(const Project& project, std::span<const Id> mixer_tracks,
+                            std::vector<std::vector<PlaybackMidiNote>>& notes,
+                            std::vector<std::vector<PlaybackMidiEvent>>& events) {
+    if (notes.size() != mixer_tracks.size() || events.size() != mixer_tracks.size())
+        throw std::invalid_argument("Smart Arranger schedule size mismatch");
+    for (const auto& track : project.tracks) {
+        if (!arranger_replaces_track_midi(project,track)) continue;
+        const auto mixer = std::find(mixer_tracks.begin(),mixer_tracks.end(),track.id);
+        if (mixer != mixer_tracks.end()) {
+            const auto index = static_cast<std::size_t>(mixer-mixer_tracks.begin());
+            notes[index].clear();
+            events[index].clear();
+        }
+    }
+    for (const auto& arranger : project.smart_arrangers) {
+        if (arranger.input != SmartArrangerInput::track) continue;
+        const auto destinations = arranger_destinations(project, mixer_tracks, arranger);
+        if (std::ranges::all_of(destinations, [](const auto& tracks) { return tracks.empty(); })) continue;
+        const auto parts = compile_melody(project, arranger.settings, *arranger.lead, true);
+        for (std::size_t voice = 0; voice < destinations.size(); ++voice)
+            for (const auto track : destinations[voice])
+                notes[track] = parts[voice];
+    }
 }
 
 void append_smart_voicing(const Project& project, std::span<const Id> mixer_tracks,

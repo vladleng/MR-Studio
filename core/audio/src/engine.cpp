@@ -1085,7 +1085,8 @@ AudioEngine::TimingPlan AudioEngine::prepare_timing(const Project& p,std::span<c
     p.validate();TimingPlan plan;plan.rate=p.sample_rate;plan.time=p.time;const Timeline time(p.time,p.sample_rate);
     if(capture_voices)plan.voices=control_graph().voices;
     plan.notes=compile_midi_clips(p,tracks);plan.events=compile_midi_events(p,tracks);plan.metronome.prepare(p.time,p.sample_rate);
-    if(smart_voicing)append_smart_voicing(p,tracks,*smart_voicing,plan.notes);
+    if(!control_graph().performance)apply_project_arrangers(p,tracks,plan.notes,plan.events);
+    if(smart_voicing&&p.smart_arrangers.empty())append_smart_voicing(p,tracks,*smart_voicing,plan.notes);
     for(const auto& point:p.time.tempos){const auto sample=time.to_samples(point.tick);if(!plan.tempos.empty()&&sample<=plan.tempos.back().sample)throw std::invalid_argument("tempo points must occupy distinct audio samples");plan.tempos.push_back({sample,point.bpm,static_cast<double>(point.tick)/ppq});}
     plan.meters=prepare_meters(p.time,p.sample_rate);
     plan.playback.resize(tracks.size());plan.external.resize(tracks.size());

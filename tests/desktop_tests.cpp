@@ -639,6 +639,130 @@ void smart_voicing_preview() {
     app.set_live_arranger_preview(std::nullopt);
     CHECK(app.services().projects->state().revision==revision&&app.insert_generation()==generation);
 }
+void project_arranger_routes() {
+    Application app;
+    app.new_project(44100);
+    const auto a=app.add_instrument_track("Brass lead"),b=app.add_instrument_track("Backing lead");
+    const auto brass=app.add_instrument_track("Trombone"),doubled=app.add_instrument_track("Double");
+    const auto backing=app.add_instrument_track("Backing V2");
+    const auto add_note=[&](const Id& track,int pitch,int velocity){
+        const auto clip=app.create_midi_clip(track,0,ppq);
+        app.set_midi_notes(clip,{{new_id(),0,ppq,pitch,velocity,0}});
+        return clip;
+    };
+    add_note(a,71,90);
+    add_note(b,64,76);
+    const auto authored=add_note(brass,36,101);
+    app.set_midi_events(authored,{{new_id(),0,2,0,64,127}});
+    app.add_chord("Cmaj7",0,ppq);
+    auto device=std::make_unique<ManualDevice>();
+    auto* driver=device.get();
+    app.connect(std::move(device),{0,44100,128,{}, {0,1}});
+    const auto notes=[&]{return app.engine()->stopped_graph().midi_notes;};
+    const auto dry=notes();
+    SmartArranger first{new_id(),"Brass",a,a},second{new_id(),"Backing",b,b};
+    app.set_smart_arranger(first);
+    app.set_smart_arranger(second);
+    app.set_track_arranger_part(brass,ArrangerPartSource{first.id,"v2"});
+    app.set_track_arranger_part(doubled,ArrangerPartSource{first.id,"v2"});
+    app.set_track_arranger_part(backing,ArrangerPartSource{second.id,"v2"});
+    const auto wet=notes();
+    CHECK(wet[0]==dry[0]&&wet[1]==dry[1]);
+    CHECK(wet[2]==wet[3]&&wet[2].size()==1&&wet[2].front().velocity==90);
+    CHECK(wet[4].size()==1&&wet[4].front().velocity==76);
+    CHECK(app.engine()->stopped_graph().midi_events[2].empty());
+    app.set_track_arranger_part(brass,ArrangerPartSource{second.id,"v2"});
+    CHECK(notes()[2]==wet[4]&&notes()[3]==wet[3]);
+    CHECK(app.undo()&&notes()==wet);
+    first.enabled=false;
+    app.set_smart_arranger(first);
+    CHECK(notes()[2]==dry[2]&&notes()[3].empty()&&notes()[4]==wet[4]);
+    CHECK(app.undo()&&notes()==wet);
+    first.enabled=true;
+    first.input=SmartArrangerInput::live_direct;
+    app.set_smart_arranger(first);
+    CHECK(notes()[2].empty()&&notes()[3].empty()&&notes()[4]==wet[4]);
+    CHECK(app.undo()&&notes()==wet);
+    app.remove_smart_arranger(first.id);
+    CHECK(notes()[2].empty()&&notes()[3].empty()&&notes()[4]==wet[4]);
+    app.set_track_arranger_part(brass,std::nullopt);
+    CHECK(notes()[2]==dry[2]);
+    CHECK(app.undo()&&notes()[2].empty());
+    CHECK(app.undo()&&notes()==wet);
+    app.play();
+    std::array<float,256> out{};
+    const auto pump=[&]{app.engine()->process(nullptr,out.data(),128);app.poll();};
+    pump();
+    auto chord=app.services().projects->state().project->chords.front();
+    auto changed=chord;changed.symbol="G7(b9)";
+    const auto opens=driver->opens;
+    app.update_chord(chord,changed);pump();
+    CHECK(notes()!=wet&&driver->opens==opens);
+    CHECK(app.undo());pump();
+    CHECK(notes()==wet);
+    app.stop();pump();
+}
+void multiple_live_arranger_routes() {
+    using Kind=processing::MidiKind;
+    auto engine=std::make_unique<audio::AudioEngine>();
+    auto external=std::make_shared<audio::ExternalMidiQueue>();
+    audio::RenderGraph graph;
+    graph.mixer.resize(5);
+    graph.live_midi.assign(5,true);
+    graph.midi_monitor.assign(5,false);
+    graph.external_midi=external;
+    graph.external_midi_tracks.assign(5,true);
+    engine->prepare({48000,0,2,128},std::move(graph));
+    std::array<float,256> out{};
+    const auto pump=[&]{engine->process(nullptr,out.data(),128);};
+    const auto count=[&](Kind kind){
+        std::array<int,5> totals{};
+        audio::ExternalMidiQueue::Packet packet;
+        while(external->pop(packet))if(packet.event.kind==kind)++totals.at(packet.track);
+        return totals;
+    };
+    auto project=demo_project();
+    project.chords={{{"chord"},"Cmaj7",0,ppq}};
+    const auto harmony=audio::LiveVoicingTimeline(project).at(0);
+    ArrangerMidiInputRoute brass{0,{},DirectMidiDistribution::fill_four};
+    brass.destinations[1]={2,3};
+    ArrangerMidiInputRoute backing{1,{},DirectMidiDistribution::top_down,SmartVoicingSettings{}};
+    backing.destinations[1]={4};
+    ArrangerMidiRouter router(*engine);
+    router.configure(std::array{brass,backing});
+    const auto generation=engine->midi_generation();
+    const auto epoch=engine->midi_router_epoch();
+    router.reset(generation,epoch);
+    CHECK(engine->enqueue({audio::ControlKind::play}));
+    router.input(0,{0,Kind::note_on,0,60,90},0,harmony);
+    router.input(1,{0,Kind::note_on,0,71,76},0,harmony);
+    router.flush(harmony);pump();
+    const std::array both{0,0,1,1,1}, brass_only{0,0,1,1,0}, backing_only{0,0,0,0,1}, none{0,0,0,0,0};
+    CHECK(count(Kind::note_on)==both);
+    router.input(1,{0,Kind::cc,0,64,127},0,harmony);
+    router.input(1,{0,Kind::note_off,0,71,0},0,harmony);
+    router.input(0,{0,Kind::note_off,0,60,0},0,harmony);
+    router.flush(harmony);pump();
+    CHECK(count(Kind::note_off)==brass_only);
+    router.input(1,{0,Kind::cc,0,64,0},0,harmony);
+    router.flush(harmony);pump();
+    CHECK(count(Kind::note_off)==backing_only);
+
+    router.input(0,{0,Kind::note_on,0,62,90},0,harmony);
+    router.flush(harmony);pump();
+    CHECK(count(Kind::note_on)==brass_only);
+    engine->reset_live_router();
+    router.input(0,{0,Kind::note_on,0,64,90},0,harmony);
+    router.flush(harmony);pump();
+    CHECK(count(Kind::note_on)==none);
+    router.reset(generation,engine->midi_router_epoch());
+    brass.destinations[1]={3};
+    router.configure(std::array{brass,backing});
+    router.input(0,{0,Kind::note_on,0,65,90},0,harmony);
+    router.flush(harmony);pump();
+    const std::array reassigned{0,0,0,1,0};
+    CHECK(count(Kind::note_on)==reassigned);
+}
 void chords() {
     lane_group_regressions();
     smart_voicing_preview();
@@ -2490,6 +2614,7 @@ int main(int argc, char** argv) {
         if(name=="tempo"){tempo();std::cout<<"PASS desktop tempo\n";return 0;}
         if(name=="sections"){sections();std::cout<<"PASS desktop sections\n";return 0;}
         if(name=="chords"){chords();std::cout<<"PASS desktop chords\n";return 0;}
+        if(name=="arranger_routes"){project_arranger_routes();multiple_live_arranger_routes();std::cout<<"PASS desktop arranger_routes\n";return 0;}
         if(name=="markers"){markers();std::cout<<"PASS desktop markers\n";return 0;}
         if(name=="cab_combo")cab_combo();else if(name=="cab_collection")cab_collection();else if(name=="reverb")reverb();else if(name=="cab_ir")cab_ir();else if (name == "inserts") inserts(); else if (name == "multi_input") multi_input(); else if (name == "hardware") hardware(); else if (name == "offline_export") {offline_export();offline_external_ir();offline_wav_file();offline_worker_export();offline_stem_plan();offline_stem_wavs();} else if (name == "profiles") profiles(); else if (name == "sends") sends(); else if (name == "buses") buses(); else if (name == "mixer") mixer(); else if (name == "workspaces") workspaces(); else if (name == "transport") transport();
         else if (name == "files") files(); else if (name == "freeze_recovery") freeze_recovery(); else if(name=="audio_freeze") audio_freeze(); else if(name=="freeze_batch") freeze_batch(); else if (name == "assets") assets();
