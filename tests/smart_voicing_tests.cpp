@@ -115,6 +115,22 @@ void expression_curve(){
         }
     }
     check(changes>75&&last==110,"intermediate CC values reach playback");
+    processing::MidiBuffer buffer;
+    player.invalidate();
+    check(player.render(0,128,false,buffer),"stop");
+    bool released=false;
+    for(const auto& e:buffer.view()){
+        check(e.data1!=11,"stop must not reset expression");
+        if(e.data1==64&&e.data2==0)released=true;
+    }
+    check(released,"stop releases sustain");
+    const auto middle=Timeline(project.time,project.sample_rate).to_samples(ppq/2);
+    for(const bool playing:{false,true}){
+        buffer.clear();
+        check(player.render(middle,1,playing,buffer),"seek and resume");
+        check(std::ranges::any_of(buffer.view(),[](const auto& e){return e.data1==11&&e.data2==85;}),
+              "seek and resume follow expression curve");
+    }
 
 }
 void audition_schedule() {

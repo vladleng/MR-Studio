@@ -183,7 +183,24 @@ bool MidiPlayback::render(Sample position,std::uint32_t frames,bool playing,proc
         }
         for(std::size_t lane=0;lane<control_keys_.size()&&ok;++lane){
             const auto key=control_keys_[lane];
-            const auto state=chase_control(key,control_lanes_[lane],position,playing);
+            const auto& points=control_lanes_[lane];
+            const auto& first=points.front();
+            if(first.event.kind==MidiKind::cc&&continuous_cc(first.event.data1)){
+                // Keep the last value on stop/pause. A manual stopped seek
+                // includes nodes exactly under the cursor, unlike playing
+                // where the event loop below delivers those nodes itself.
+                if(!playing){
+                    if(was_playing_||position<first.sample)continue;
+                    const auto next=std::upper_bound(points.begin(),points.end(),position,
+                        [](Sample t,const auto& point){return t<point.sample;});
+                    ok=buffer.push(control_at(*(next-1),position));
+                    continue;
+                }
+                const auto next=std::lower_bound(points.begin(),points.end(),position,
+                    [](const auto& point,Sample t){return point.sample<t;});
+                if(next!=points.end()&&next->sample==position)continue;
+            }
+            const auto state=chase_control(key,points,position,playing);
             if(discontinuity){ok=buffer.push(state);continue;}
             const auto old=std::find_if(previous.begin(),previous.end(),[key](const auto& value){return value.first==key;});
             if(state!=(old!=previous.end()?old->second:chase_control(key,{},0,false)))ok=buffer.push(state);

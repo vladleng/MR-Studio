@@ -1314,7 +1314,11 @@ void AudioEngine::apply_control(const Control& control) noexcept {
     if(control.kind!=ControlKind::monitor && control.kind!=ControlKind::click){manual_revision_=control.serial;performance_arrived_=false;performance_action_=PerformanceAction::none;performance_stalled_=false;}
 
     if(control.kind==ControlKind::seek||control.kind==ControlKind::prepared_seek)metronome_.reset();
-    if(control.kind==ControlKind::stop||control.kind==ControlKind::seek){for(auto& lane:midi_playback_)lane.forget();}
+    // Stop rewinds to play_start. Preserve the playing edge so the scheduler
+    // releases keys and pedals without chasing continuous CC at the rewind.
+    if(control.kind==ControlKind::stop&&rt_.playback==PlaybackState::playing)
+        for(auto& lane:midi_playback_)lane.invalidate();
+    if(control.kind==ControlKind::seek)for(auto& lane:midi_playback_)lane.forget();
     const bool capturing_loop=rt_.loop && (!graph_.recordings.empty() || !graph_.midi_recordings.empty());
     switch (control.kind) {
         case ControlKind::click: click_.playback=(control.a&1)!=0;click_.recording=(control.a&2)!=0;click_.accent=(control.a&4)!=0;click_.level=static_cast<int>(std::clamp(control.b,Sample{0},Sample{100}));
