@@ -1974,11 +1974,11 @@ void chordTrackSmoke(){
     choice(37)->onClick();choice(44)->onClick();
     check(choice(37)->getToggleState()&&!choice(36)->getToggleState()&&choice(44)->getToggleState()&&
           !choice(43)->getToggleState(),"Drop 2 and Color are independent");
-    auto* panel=choice(44)->getParentComponent();
-    const auto oldBounds=panel->getBounds();
-    panel->setSize(220,244);
-    referencePreview(*panel,"smart-arranger");
-    panel->setBounds(oldBounds);
+    auto* choicesPreview=choice(44)->getParentComponent();
+    const auto oldBounds=choicesPreview->getBounds();
+    choicesPreview->setSize(220,244);
+    referencePreview(*choicesPreview,"smart-arranger");
+    choicesPreview->setBounds(oldBounds);
     choice(45)->onClick();
     check(choice(45)->getToggleState()&&!choice(44)->getToggleState(),"Rich selected");
     d.selectedTrack=harmonyTrack;d.refresh(true);

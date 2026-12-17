@@ -378,11 +378,11 @@ private:
             g.setColour(active?indicator:juce::Colour(0xff687377));
             g.drawEllipse(4.5f,cy-4.5f,9.f,9.f,1.2f);
             if(active)g.fillEllipse(7.f,cy-2.f,4.f,4.f);
-            auto text=bounds.withTrimmedLeft(18).withTrimmedRight(3);
-            auto keyArea=text.removeFromRight(40);
+            auto choiceArea=bounds.withTrimmedLeft(18).withTrimmedRight(3);
+            auto keyArea=choiceArea.removeFromRight(40);
             g.setColour(active?juce::Colour(0xfff1f4f4):juce::Colour(0xffb9c2c5));
             g.setFont(ui::Theme::detailFont().withHeight(12.f).withStyle(active?juce::Font::bold:juce::Font::plain));
-            g.drawFittedText(getButtonText(),text,juce::Justification::centredLeft,1);
+            g.drawFittedText(getButtonText(),choiceArea,juce::Justification::centredLeft,1);
             g.setColour(active?indicator:juce::Colour(0xff95a0a4));
             g.setFont(10.5f);
             g.drawFittedText(key,keyArea,juce::Justification::centredRight,1);
