@@ -385,6 +385,10 @@ void bass_degrees() {
     check(bass_degree(parse_chord_harmony("Dm7"),69,c_major()).pitch==59,"key supplies natural sixth");
     check(bass_degree(parse_chord_harmony("B7"),127).pitch==126,"B below C in top octave");
     check(bass_degree(parse_chord_harmony("B7"),0).pitch==-1,"never emit negative MIDI");
+    check(bass_degree(parse_chord_harmony("B7"),0,{},28).pitch==35,"four-string E1 wraps below-range root");
+    check(bass_degree(parse_chord_harmony("B7"),0,{},23).pitch==23,"five-string B0 wraps below-range root");
+    check(bass_degree(parse_chord_harmony("Cmaj7"),24,{},28).pitch==36,"four-string minimum E1");
+    check(bass_degree(parse_chord_harmony("Cmaj7"),24,{},23).pitch==24,"five-string minimum B0");
     for(int root=0;root<12;++root)
         check(bass_degree(ChordHarmony{root},60).pitch==(root?48+root:60),"transpose root down from C");
     SmartArranger bass;
