@@ -1144,7 +1144,7 @@ void serialization() {
         CHECK(deserialize(serialize(project)) == project);
         CHECK(project.clips.front().smart_arranger_enabled); // Legacy clips default to ON.
         project.clips.front().smart_arranger_enabled=false;
-        CHECK(serialize(project).starts_with("MRS_CORE_SNAPSHOT 59\\n"));
+        CHECK(serialize(project).starts_with("MRS_CORE_SNAPSHOT 59\n"));
         CHECK(deserialize(serialize(project)) == project); // Clip-level OFF survives Save/Open.
         project.clips.front().smart_arranger_enabled=true;
         ProjectStore store{project};
