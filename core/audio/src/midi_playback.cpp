@@ -65,6 +65,7 @@ std::vector<std::vector<PlaybackMidiEvent>> compile_midi_events(const Project& p
         std::array<bool,16> channels{},bend{};for(const auto& e:m.events){if(e.kind==2&&e.data1==64)channels[static_cast<std::size_t>(e.channel)]=true;if(e.kind==5)bend[static_cast<std::size_t>(e.channel)]=true;}
         for(std::size_t ch=0;ch<channels.size();++ch)if(channels[ch])lane.push_back({time.to_samples(m.start+m.length),{0,MidiKind::cc,static_cast<std::uint8_t>(ch),64,0},2U});
         for(std::size_t ch=0;ch<bend.size();++ch)if(bend[ch])lane.push_back({time.to_samples(m.start+m.length),{0,MidiKind::pitch_bend,static_cast<std::uint8_t>(ch),0,64},2U});
+        for(std::size_t i=first;i<lane.size();++i)lane[i].smart_arranger_enabled=c.smart_arranger_enabled;
     }
     for(const auto& lane:result){MidiPlayback check;check.prepare({},lane);}return result;
 }

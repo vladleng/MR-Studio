@@ -77,7 +77,7 @@ bool same_metadata(const Project& a,const Project& b){
     if(base(a)!=base(b)||a.tracks.size()!=b.tracks.size()||a.clips.size()!=b.clips.size())return false;
     const auto track=[](const Track& t){return std::tie(t.id,t.kind,t.mix,t.output,t.sends,t.input,t.input_stereo,t.input_monitor,t.hardware_outputs,t.inserts,t.midi_input,t.midi_channel,t.midi_monitor,t.midi_output,t.midi_output_channel,t.stretch_backend,t.fx_channel,t.arranger_part);};
     for(std::size_t i=0;i<a.tracks.size();++i)if(track(a.tracks[i])!=track(b.tracks[i]))return false;
-    const auto clip=[](const Clip& c){return std::tie(c.id,c.track,c.start,c.length,c.source_offset,c.source,c.midi,c.fade_in,c.fade_out,c.stretch,c.muted,c.fade_curves,c.pitch);};
+    const auto clip=[](const Clip& c){return std::tie(c.id,c.track,c.start,c.length,c.source_offset,c.source,c.midi,c.fade_in,c.fade_out,c.stretch,c.muted,c.smart_arranger_enabled,c.fade_curves,c.pitch);};
     for(std::size_t i=0;i<a.clips.size();++i)if(clip(a.clips[i])!=clip(b.clips[i]))return false;
     return true;
 }
@@ -2157,7 +2157,17 @@ void Application::publish_midi_routes(){
             arrangers.push_back({*source,std::move(destinations),arranger.distribution,
                 arranger.input==SmartArrangerInput::live_direct ? std::nullopt : std::optional{arranger.settings},
                 false,arranger.id,automatic,recording,!automatic||recording||lead->midi_monitor||track_armed(lead->id),
-                arranger.type==SmartArrangerType::bass});
+                arranger.type==SmartArrangerType::bass,arranger.bass_minimum_pitch()});
+            if(automatic){
+                auto& route=arrangers.back();
+                const Timeline time(snapshot.project->time,snapshot.project->sample_rate);
+                for(const auto& clip:snapshot.project->clips)if(clip.track==*arranger.lead&&clip.midi&&!clip.muted){
+                    const auto& midi=*clip.midi;
+                    (clip.smart_arranger_enabled?route.arranger_on:route.arranger_off).emplace_back(
+                        time.to_samples(midi.start),time.to_samples(midi.start+midi.length));
+                }
+                if(route.arranger_off.empty())route.arranger_on.clear();
+            }
         }
         if(snapshot.project->smart_arrangers.empty()&&live_arranger_preview_&&live_arranger_store_.lock()==services_.projects){
             const auto& preview=*live_arranger_preview_;
@@ -2823,6 +2833,22 @@ void Application::remove_clips(std::vector<Id> ids){
     } command;
     require(!ids.empty(),"Select clips to delete");
     command.ids=std::move(ids);
+    edit_clip_command(command);
+}
+void Application::set_clip_smart_arranger_enabled(const Id& id,bool enabled){
+    require(workspace_!=Workspace::live&&!performance_plan_,"Smart Arranger is Studio-only");
+    struct SetClipArranger final : ICommand {
+        Id clip;
+        bool enabled{};
+        std::string_view name() const override {return "Set clip Smart Arranger";}
+        void apply(Project& p) const override {
+            const auto at=std::ranges::find(p.clips,clip,&Clip::id);
+            require(at!=p.clips.end()&&at->midi,"Smart Arranger requires a MIDI clip");
+            at->smart_arranger_enabled=enabled;
+        }
+    } command;
+    command.clip=id;
+    command.enabled=enabled;
     edit_clip_command(command);
 }
 Id Application::create_midi_clip(const Id& track,Tick start,Tick length){Clip c;c.id=new_id();c.track=track;c.name="MIDI clip";c.midi=MidiClip{start,length,0,{}};edit(AddMidiClip{c});return c.id;}

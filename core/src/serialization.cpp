@@ -276,7 +276,8 @@ std::string serialize(const Project& p) {
         std::any_of(p.instrument_freezes.begin(),p.instrument_freezes.end(),[&](const auto& freeze){
             return std::any_of(freeze.originals.begin(),freeze.originals.end(),curved);
         });
-    const bool arranger_clip_wire = std::any_of(p.clips.begin(),p.clips.end(),[](const Clip& clip){return !clip.smart_arranger_enabled;}) ||
+    const bool bass_range_wire = std::ranges::any_of(p.smart_arrangers, [](const SmartArranger& a){return a.bass_strings!=0;});
+    const bool arranger_clip_wire = bass_range_wire || std::any_of(p.clips.begin(),p.clips.end(),[](const Clip& clip){return !clip.smart_arranger_enabled;}) ||
         std::any_of(p.instrument_freezes.begin(),p.instrument_freezes.end(),[](const auto& freeze){return std::any_of(freeze.originals.begin(),freeze.originals.end(),[](const Clip& clip){return !clip.smart_arranger_enabled;});});
     const bool arranger_wire = arranger_clip_wire || curve_wire || !p.smart_arrangers.empty() || arranger_parts != 0;
     const bool transition_wire=arranger_wire||std::any_of(p.clips.begin(),p.clips.end(),has_transition)||
@@ -313,7 +314,7 @@ std::string serialize(const Project& p) {
     const bool pitch_wire=full_wire||std::any_of(p.clips.begin(),p.clips.end(),has_pitch)||
         std::any_of(p.instrument_freezes.begin(),p.instrument_freezes.end(),[&](const auto& f){return std::any_of(f.originals.begin(),f.originals.end(),has_pitch);});
     const bool wire40=fade_curves||has_freeze||pitch_wire;
-    out << "MRS_CORE_SNAPSHOT " << (arranger_clip_wire ? 59 : curve_wire ? 58 : arranger_wire ? 57 : transition_wire ? 56 : timing_wire ? 55 : override_wire ? 54 : shift_wire ? 53 : segment_wire ? 52 : drawn_wire ? 51 : contour_wire ? 50 : strength_wire ? 49 : guided_wire ? 48 : drift_wire ? 47 : harmony_wire ? 46 : full_wire ? 45 : pitch_wire ? 44 : has_freeze ? (audio_freeze ? 43 : freeze_chain ? 42 : 41) : fade_curves ? 40 : clip_mute ? 39 : note_color_views ? 38 : drum_views ? 37 : drum_maps ? 36 : !p.transcription_results.empty()?35:p.separation_results.empty()?32:std::all_of(p.separation_results.begin(),p.separation_results.end(),legacy_separation)?33:34) << '\n';
+    out << "MRS_CORE_SNAPSHOT " << (bass_range_wire ? 60 : arranger_clip_wire ? 59 : curve_wire ? 58 : arranger_wire ? 57 : transition_wire ? 56 : timing_wire ? 55 : override_wire ? 54 : shift_wire ? 53 : segment_wire ? 52 : drawn_wire ? 51 : contour_wire ? 50 : strength_wire ? 49 : guided_wire ? 48 : drift_wire ? 47 : harmony_wire ? 46 : full_wire ? 45 : pitch_wire ? 44 : has_freeze ? (audio_freeze ? 43 : freeze_chain ? 42 : 41) : fade_curves ? 40 : clip_mute ? 39 : note_color_views ? 38 : drum_views ? 37 : drum_maps ? 36 : !p.transcription_results.empty()?35:p.separation_results.empty()?32:std::all_of(p.separation_results.begin(),p.separation_results.end(),legacy_separation)?33:34) << '\n';
     out << "PROJECT " << std::quoted(p.id.value) << ' ' << std::quoted(p.title) << ' '
         << std::quoted(p.artist) << ' ' << p.sample_rate << '\n';
     section(out, "TEMPOS", p.time.tempos);
@@ -431,6 +432,7 @@ std::string serialize(const Project& p) {
                 << ' ' << static_cast<int>(arranger.settings.tension) << ' ' << static_cast<int>(arranger.distribution)
                 << ' ' << arranger.settings.key.has_value();
             if (const auto& key = arranger.settings.key) out << ' ' << key->root << ' ' << key->intervals;
+            if (bass_range_wire) out << ' ' << arranger.bass_strings;
             out << '\n';
         }
         out << "ARRANGER_PARTS " << arranger_parts << '\n';
@@ -723,6 +725,7 @@ Project deserialize(std::string_view bytes) {
                 in >> key.root >> key.intervals;
                 arranger.settings.key = key;
             }
+            if (input_version>=60) in >> arranger.bass_strings;
             check_stream(in);
             arranger.type = static_cast<SmartArrangerType>(type);
             arranger.input = static_cast<SmartArrangerInput>(input);

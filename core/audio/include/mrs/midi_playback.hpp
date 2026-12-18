@@ -12,6 +12,7 @@ struct PlaybackMidiEvent {
     // A subsegment within one clip and tempo. No interpolation across clips.
     Sample end{};
     double from{},to{},bend{};
+    bool smart_arranger_enabled{true}; // Routing metadata, not emitted MIDI.
     bool operator==(const PlaybackMidiEvent&) const = default;
 };
 std::vector<std::vector<PlaybackMidiEvent>> compile_midi_events(const Project&,std::span<const Id>);

@@ -34,7 +34,7 @@ Project project_with_melody(MidiClip melody) {
 }
 
 void reference(const char* fixture) {
-    auto project = project_with_melody(MidiClip{0,8*ppq,0});
+    auto project = project_with_melody(MidiClip{0,8*ppq,0,{}});
     auto& clip = project.clips.back();
     int step = 0;
     for (const int pitch : {67,69,71,72,74,71,69,67}) {
@@ -74,7 +74,7 @@ void reference(const char* fixture) {
 }
 
 void expression_curve(){
-    auto project=project_with_melody(MidiClip{0,2*ppq,0});
+    auto project=project_with_melody(MidiClip{0,2*ppq,0,{}});
     auto& clip=*project.clips.back().midi;
     clip.events={{new_id(),0,2,0,11,10},{new_id(),ppq,2,0,11,110},
                  {new_id(),0,2,0,64,0},{new_id(),ppq,2,0,64,127}};

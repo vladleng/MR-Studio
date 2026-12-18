@@ -915,6 +915,134 @@ void bass_project() {
 
 }
 
+void bass_range_and_clip_bypass() {
+    using Kind=processing::MidiKind;
+    Application app;
+    app.new_project(48000);
+    const auto bass=app.add_instrument_track("Bass");
+    app.select_smart_voicing_main(bass,bass);
+    auto mode=app.snapshot().project.smart_arrangers.front();
+    mode.type=SmartArrangerType::bass;
+    mode.bass_strings=4;
+    app.set_smart_arranger(mode);
+    app.add_chord("Cmaj7",0,3*ppq);
+    const auto dry=app.create_midi_clip(bass,0,ppq);
+    const auto wet=app.create_midi_clip(bass,ppq,ppq);
+    for(const auto& clip:{dry,wet})
+        app.set_midi_notes(clip,{{new_id(),0,ppq,26,93,2}});
+    const auto before=app.snapshot().project;
+    app.connect(std::make_unique<ManualDevice>(),{0,48000,128,{}, {0,1}});
+    CHECK(app.engine()->stopped_graph().midi_notes.front()[0].pitch==38);
+    app.set_clip_smart_arranger_enabled(dry,false);
+    const auto pitches=[&]{
+        std::array<float,256> buffer{};
+        app.engine()->process(nullptr,buffer.data(),128);
+        app.poll(); // Adopt staged MIDI edits on a device block before reading the graph.
+        const auto lane=app.engine()->stopped_graph().midi_notes.front();
+        CHECK(lane.size()==2);
+        return (std::array{int(lane[0].pitch),int(lane[1].pitch)});
+    };
+    CHECK((pitches()==std::array{26,38}));
+    CHECK(app.undo()&&(pitches()==std::array{38,38}));
+    CHECK(app.redo()&&(pitches()==std::array{26,38}));
+    mode.bass_strings=5;
+    app.set_smart_arranger(mode);
+    CHECK((pitches()==std::array{26,26}));
+    CHECK(app.snapshot().project.clips[0].midi==before.clips[0].midi);
+    CHECK(app.snapshot().project.clips[1].midi==before.clips[1].midi);
+    const auto copy=app.duplicate_clip(dry);
+    const auto copied=app.snapshot().project;
+    CHECK(!std::ranges::find(copied.clips,copy,&Clip::id)->smart_arranger_enabled);
+    CHECK(serialize(copied).starts_with("MRS_CORE_SNAPSHOT 60\n"));
+    CHECK(deserialize(serialize(copied))==copied);
+    Directory dir;
+    const auto file=dir.path/"Bass clip bypass.mrsproject";
+    app.save_project(file);
+    app.open_project(file);
+    CHECK(app.snapshot().project==copied);
+
+    auto engine=std::make_unique<audio::AudioEngine>();
+    auto external=std::make_shared<audio::ExternalMidiQueue>();
+    audio::RenderGraph graph;
+    graph.mixer.resize(1);
+    graph.live_midi={true};
+    graph.midi_monitor={false};
+    graph.external_midi=external;
+    graph.external_midi_tracks={true};
+    engine->prepare({48000,0,2,128},std::move(graph));
+    ArrangerMidiRouter router(*engine);
+    ArrangerMidiInputRoute route{0,{},DirectMidiDistribution::top_down,mode.settings};
+    route.bass=true;
+    route.destinations[0]={0};
+    route.bass_minimum_pitch=28;
+    route.arranger_off={{0,100}};
+    route.arranger_on={{100,200}};
+    router.configure(std::array{route});
+    router.reset(engine->midi_generation(),engine->midi_router_epoch());
+    const auto harmony=audio::LiveVoicingTimeline(copied).at(0);
+    std::array<float,256> out{};
+    const auto match=[&](Kind kind,int pitch,int channel=-1){
+        engine->process(nullptr,out.data(),128);
+        audio::ExternalMidiQueue::Packet packet;
+        while(external->pop(packet))if(packet.event.kind==kind&&packet.event.data1==pitch&&(channel<0||packet.event.channel==channel))return true;
+        return false;
+    };
+    router.input(0,{0,Kind::note_on,2,26,93},0,harmony,99);
+    CHECK(match(Kind::note_on,26));
+    router.input(0,{0,Kind::note_off,2,26,0},0,harmony,100);
+    CHECK(match(Kind::note_off,26));
+    router.input(0,{0,Kind::note_on,2,26,93},0,harmony,100);
+    CHECK(match(Kind::note_on,38));
+    router.input(0,{0,Kind::note_off,2,26,0},0,harmony,99);
+    CHECK(match(Kind::note_off,38));
+
+    route.bass=false;
+    route.clip_playback=true;
+    route.instance=Id{"voicing"};
+    router.configure(std::array{route});
+    router.reset(engine->midi_generation(),engine->midi_router_epoch());
+    router.input(0,{0,Kind::note_on,2,37,93},0,harmony,99);
+    CHECK(match(Kind::note_on,37,2)); // Normally a voicing keyswitch.
+    router.input(0,{0,Kind::note_off,2,37,0},0,harmony,100);
+    CHECK(match(Kind::note_off,37,2)); // Raw release across the clip boundary.
+    router.input(0,{0,Kind::cc,2,11,101},0,harmony,99);
+    CHECK(match(Kind::cc,11,2));
+}
+
+void arranger_clip_controller_bypass() {
+    using Kind=processing::MidiKind;
+    Application app;
+    app.new_project(48000);
+    const auto lead=app.add_instrument_track("Lead"),voice=app.add_instrument_track("Voice");
+    app.select_smart_voicing_main(lead,lead);
+    app.set_track_arranger_part(voice,ArrangerPartSource{app.snapshot().project.smart_arrangers.front().id,"v2"});
+    app.add_chord("Cmaj7",0,2*ppq);
+    const auto off=app.create_midi_clip(lead,0,ppq);
+    const auto on=app.create_midi_clip(lead,ppq,ppq);
+    app.set_midi_notes(on,{{new_id(),0,ppq,64,100,0}});
+    app.set_midi_events(off,{{new_id(),0,2,3,11,101},{new_id(),100,5,3,17,99}});
+    app.set_midi_events(on,{{new_id(),0,2,3,11,41}});
+    app.set_clip_smart_arranger_enabled(off,false);
+    const auto destination=app.create_midi_clip(voice,0,ppq);
+    app.set_midi_events(destination,{{new_id(),30,2,5,64,127}});
+    app.set_clip_smart_arranger_enabled(destination,false);
+    const auto project=app.snapshot().project;
+    const std::array tracks{lead,voice};
+    auto notes=audio::compile_midi_clips(project,tracks);
+    auto events=audio::compile_midi_events(project,tracks);
+    audio::apply_project_arrangers(project,tracks,notes,events);
+    const auto has=[&](int track,Kind kind,int channel,int data1,int data2){
+        return std::ranges::any_of(events[track],[&](const auto& point){
+            const auto& e=point.event;
+            return e.kind==kind&&e.channel==channel&&e.data1==data1&&e.data2==data2;
+        });
+    };
+    CHECK(has(0,Kind::cc,3,11,101)&&has(0,Kind::pitch_bend,3,17,99));
+    CHECK(!has(1,Kind::cc,1,11,101)&&!has(1,Kind::pitch_bend,1,17,99));
+    CHECK(has(1,Kind::cc,5,64,127)&&has(1,Kind::cc,5,64,0));
+    CHECK(has(1,Kind::cc,1,11,41));
+}
+
 void arranger_project_roundtrip() {
     Application app;
     app.new_project(48000);
@@ -2915,7 +3043,7 @@ int main(int argc, char** argv) {
         if(name=="sections"){sections();std::cout<<"PASS desktop sections\n";return 0;}
         if(name=="chords"){chords();std::cout<<"PASS desktop chords\n";return 0;}
         if(name=="arranger_routes"){arranger_expression();project_arranger_routes();multiple_live_arranger_routes();automatic_smart_voicing_take();std::cout<<"PASS desktop arranger_routes\n";return 0;}
-        if(name=="arranger_project"){arranger_project_roundtrip();bass_bypass_shared_input();bass_project();std::cout<<"PASS desktop arranger_project\n";return 0;}
+        if(name=="arranger_project"){arranger_project_roundtrip();bass_bypass_shared_input();bass_project();bass_range_and_clip_bypass();arranger_clip_controller_bypass();std::cout<<"PASS desktop arranger_project\n";return 0;}
         if(name=="markers"){markers();std::cout<<"PASS desktop markers\n";return 0;}
         if(name=="cab_combo")cab_combo();else if(name=="cab_collection")cab_collection();else if(name=="reverb")reverb();else if(name=="cab_ir")cab_ir();else if (name == "inserts") inserts(); else if (name == "multi_input") multi_input(); else if (name == "hardware") hardware(); else if (name == "offline_export") {offline_export();offline_external_ir();offline_wav_file();offline_worker_export();offline_stem_plan();offline_stem_wavs();} else if (name == "profiles") profiles(); else if (name == "sends") sends(); else if (name == "buses") buses(); else if (name == "mixer") mixer(); else if (name == "workspaces") workspaces(); else if (name == "transport") transport();
         else if (name == "files") files(); else if (name == "freeze_recovery") freeze_recovery(); else if(name=="audio_freeze") audio_freeze(); else if(name=="freeze_batch") freeze_batch(); else if (name == "assets") assets();

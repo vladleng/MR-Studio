@@ -22,7 +22,7 @@ inline constexpr Tick ppq = 960;
 inline constexpr std::size_t max_project_midi_notes = 32768;
 inline constexpr Tick max_tick = 1'000'000'000'000;
 inline constexpr Sample max_sample = 4'503'599'627'370'496;
-inline constexpr std::uint32_t schema_version = 59;
+inline constexpr std::uint32_t schema_version = 60;
 struct Id {
     std::string value;
     bool operator==(const Id&) const = default;
@@ -542,6 +542,10 @@ struct SmartArranger {
     SmartArrangerInput input{SmartArrangerInput::track};
     SmartVoicingSettings settings{};
     DirectMidiDistribution distribution{DirectMidiDistribution::top_down};
+    int bass_strings{}; // 0 preserves the range of projects saved before string selection.
+    [[nodiscard]] int bass_minimum_pitch() const noexcept {
+        return bass_strings==4 ? 28 : bass_strings==5 ? 23 : -1;
+    }
     bool operator==(const SmartArranger&) const = default;
 };
 struct Project {

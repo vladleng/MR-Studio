@@ -120,7 +120,7 @@ BassDegree bass_degree(const std::optional<ChordHarmony>& chord,int pitch,
         }
     }
     // Anchor each input C to the closest chord root at or below it.
-    // Never wrap a note below MIDI 0 back into a higher octave.
+    // Only the explicit instrument range folds low notes into playable octaves.
     const int shift=root==0?0:root-12;
     int output=pitch-pc+shift+interval;
     if(minimum_pitch>127)return {};
@@ -470,6 +470,7 @@ std::vector<PlaybackMidiEvent> voice_controls(const std::vector<PlaybackMidiEven
     std::array<bool,130> overridden{};
     std::vector<PlaybackMidiEvent> result;
     for(auto point:local){
+        if(!point.smart_arranger_enabled){result.push_back(point);continue;}
         const int key=lane(point.event);
         if(key<0)continue;
         overridden[static_cast<std::size_t>(key)]=true;
@@ -477,6 +478,7 @@ std::vector<PlaybackMidiEvent> voice_controls(const std::vector<PlaybackMidiEven
         result.push_back(point);
     }
     if(&lead!=&local)for(auto point:lead){
+        if(!point.smart_arranger_enabled)continue;
         const int key=lane(point.event);
         if(key<0||overridden[static_cast<std::size_t>(key)])continue;
         point.event.channel=channel;
@@ -508,7 +510,7 @@ void apply_project_arrangers(const Project& project, std::span<const Id> mixer_t
                 auto out=lane.begin();
                 for(auto note:lane){
                     if(!note.smart_arranger_enabled){*out++=note;continue;}
-                    const auto mapped=bass_degree(timeline->at(note.start).chord,note.pitch,bass->settings.key);
+                    const auto mapped=bass_degree(timeline->at(note.start).chord,note.pitch,bass->settings.key,bass->bass_minimum_pitch());
                     if(mapped.pitch<0)continue;
                     note.pitch=static_cast<std::uint8_t>(mapped.pitch);
                     *out++=note;
@@ -520,6 +522,7 @@ void apply_project_arrangers(const Project& project, std::span<const Id> mixer_t
             auto& lane=notes[index];
             lane.erase(std::remove_if(lane.begin(),lane.end(),[](const PlaybackMidiNote& note){return note.smart_arranger_enabled;}),lane.end());
             routed[index].emplace();
+            for(const auto& point:events[index])if(!point.smart_arranger_enabled)routed[index]->push_back(point);
         }
     }
     for (const auto& arranger : project.smart_arrangers) {

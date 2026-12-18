@@ -1991,6 +1991,8 @@ void chordTrackSmoke(){
     const auto control=[&](const char* id){return findControl(findControl,d,id);};
     auto* arranger=dynamic_cast<juce::TextButton*>(control("inspector-smart-arranger"));
     auto* mode=dynamic_cast<juce::ComboBox*>(control("inspector-arranger-mode"));
+    auto* bassRange=dynamic_cast<juce::ComboBox*>(control("inspector-bass-range"));
+    auto* clipArranger=dynamic_cast<juce::TextButton*>(control("inspector-clip-smart-arranger"));
     auto* role=dynamic_cast<juce::ComboBox*>(control("inspector-arranger-role"));
     auto* advanced=dynamic_cast<juce::TextButton*>(control("inspector-arranger-advanced"));
     auto* presets=control("inspector-arranger-routing");
@@ -2041,6 +2043,11 @@ void chordTrackSmoke(){
     check(mode->getText()=="Bass"&&!advanced->isVisible()&&!presets->isVisible()&&
           d.project()->smart_arrangers.back().type==mrs::SmartArrangerType::bass&&
           d.project()->smart_arrangers.front().type==mrs::SmartArrangerType::smart_voicing,"independent Bass selector");
+    check(bassRange&&bassRange->isVisible()&&bassRange->getSelectedId()==4&&
+          d.project()->smart_arrangers.back().bass_minimum_pitch()==28,"New Bass has four-string range");
+    bassRange->setSelectedId(5,juce::sendNotificationSync);
+    check(d.message.isEmpty()&&d.project()->smart_arrangers.back().bass_minimum_pitch()==23&&
+          d.project()->smart_arrangers.front().bass_strings==0,"Five-string range changes only the selected Bass");
     const bool showInspector=d.inspectorVisible;
     d.inspectorVisible=true;d.resized();d.refresh();
     check(d.inspectorPanelVisible()&&mode->isShowing()&&mode->getWidth()>80&&mode->getHeight()>0,"Bass mode layout");
@@ -2204,7 +2211,29 @@ void chordTrackSmoke(){
     d.refresh(true);
     PianoRoll bassRoll(d,bassClip);
     check(bassRoll.previewPitch(37)==32&&bassRoll.previewPitch(43,&fifth)==41,"Bass keyboard and clip preview positions");
+    check(PianoRoll::bassWhiteDegree(24)==1&&PianoRoll::bassWhiteDegree(35)==7&&
+          PianoRoll::bassWhiteDegree(36)==8&&PianoRoll::bassWhiteDegree(47)==14&&
+          PianoRoll::bassWhiteDegree(37)==0,"Bass degrees 1–7 and 8–14 on white keys only");
     referencePreview(bassRoll,"bass-roll");
+    d.selectedTrack=bassTrack;d.selectedClip=bassClip;d.refresh(true);
+    check(bassRange->isVisible()&&bassRange->getSelectedId()==0,"Legacy Bass retains the unrestricted range");
+    bassRange->setSelectedId(4,juce::sendNotificationSync);
+    check(bassRoll.previewPitch(24,&fifth)==35,"Bass preview folds B0 into the four-string range");
+    bassRange->setSelectedId(5,juce::sendNotificationSync);
+    check(bassRoll.previewPitch(24,&fifth)==23,"Bass preview can play B0 with five strings");
+    const auto midiBefore=d.project()->clips.front().midi;
+    check(clipArranger&&clipArranger->isVisible()&&clipArranger->getToggleState(),"Arranger ON for the selected MIDI clip");
+    clipArranger->onClick();
+    check(d.message.isEmpty()&&!clipArranger->getToggleState()&&bassRoll.previewPitch(24,&fifth)==24&&
+          d.project()->clips.front().midi==midiBefore,"Clip OFF switches preview to source pitch without editing MIDI");
+    check(d.app.undo()&&bassRoll.previewPitch(24,&fifth)==23,"One Undo restores clip arranger preview");
+    const auto neighbour=d.app.create_midi_clip(bassTrack,2*mrs::ppq,mrs::ppq);
+    const mrs::MidiNote raw{mrs::new_id(),0,mrs::ppq,24,91,0};
+    d.app.set_midi_notes(neighbour,{raw});
+    d.app.set_clip_smart_arranger_enabled(neighbour,false);
+    bassRoll.sync();
+    check(bassRoll.previewPitch(raw.pitch,&raw)==raw.pitch&&bassRoll.previewPitch(24,&fifth)==23,
+          "Neighbour clip OFF does not change the active ON clip preview");
     d.app.disconnect();d.removeFromDesktop();check(folder.getParentDirectory()==juce::File::getSpecialLocation(juce::File::tempDirectory)&&folder.getFileName().startsWith("mrs-chords-"),"chord fixture cleanup scope");folder.deleteRecursively();
 }
 void markerTrackSmoke(){
