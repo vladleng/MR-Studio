@@ -505,6 +505,7 @@ void apply_project_arrangers(const Project& project, std::span<const Id> mixer_t
                 auto& lane=notes[index];
                 auto out=lane.begin();
                 for(auto note:lane){
+                    if(!note.smart_arranger_enabled){*out++=note;continue;}
                     const auto mapped=bass_degree(timeline->at(note.start).chord,note.pitch,bass->settings.key);
                     if(mapped.pitch<0)continue;
                     note.pitch=static_cast<std::uint8_t>(mapped.pitch);
