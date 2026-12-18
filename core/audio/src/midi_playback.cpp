@@ -7,7 +7,7 @@ using processing::MidiKind;
 std::vector<std::vector<PlaybackMidiNote>> compile_midi_clips(const Project& p,std::span<const Id> tracks){
     const Timeline time(p.time,p.sample_rate);std::vector<std::vector<PlaybackMidiNote>> result(tracks.size());
     for(const auto& clip:p.clips)if(clip.midi&&!clip.muted){const auto& m=*clip.midi;(void)time.to_samples(m.start);(void)time.to_samples(m.start+m.length);const auto at=std::find(tracks.begin(),tracks.end(),clip.track);if(at==tracks.end())throw std::invalid_argument("missing MIDI mixer track");auto& notes=result[static_cast<std::size_t>(at-tracks.begin())];
-        for(const auto& n:m.notes){const auto begin=std::max(n.start,m.source_offset),end=std::min(n.start+n.length,m.source_offset+m.length);if(begin>=end)continue;const auto a=time.to_samples(m.start+begin-m.source_offset),b=time.to_samples(m.start+end-m.source_offset);if(b<=a)continue;notes.push_back({a,b,static_cast<std::uint8_t>(n.pitch),static_cast<std::uint8_t>(n.velocity),static_cast<std::uint8_t>(n.channel)});}
+        for(const auto& n:m.notes){const auto begin=std::max(n.start,m.source_offset),end=std::min(n.start+n.length,m.source_offset+m.length);if(begin>=end)continue;const auto a=time.to_samples(m.start+begin-m.source_offset),b=time.to_samples(m.start+end-m.source_offset);if(b<=a)continue;notes.push_back({a,b,static_cast<std::uint8_t>(n.pitch),static_cast<std::uint8_t>(n.velocity),static_cast<std::uint8_t>(n.channel),clip.smart_arranger_enabled});}
     }
     for(const auto& notes:result){MidiPlayback prepared;prepared.prepare(notes);} // reject budgets before model commit
     return result;
