@@ -163,9 +163,9 @@ public:
                     if(y+rowHeight<bounds.getY()||y>bounds.getBottom())continue;
                     using Role=mrs::audio::BassRole;
                     switch(mrs::audio::bass_degree(harmony,127-row).role){
-                        case Role::core:g.setColour(juce::Colour(0x405bc6ff));break;
-                        case Role::extension:g.setColour(juce::Colour(0x404cde91));break;
-                        case Role::alteration:g.setColour(juce::Colour(0x48ff7777));break;
+                        case Role::core:g.setColour(juce::Colour(0x205bc6ff));break;
+                        case Role::extension:g.setColour(juce::Colour(0x204cde91));break;
+                        case Role::alteration:g.setColour(juce::Colour(0x24ff7777));break;
                         default:continue;
                     }
                     g.fillRect(left,static_cast<float>(y),width,rowHeight);

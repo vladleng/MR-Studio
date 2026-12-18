@@ -1,4 +1,4 @@
-#include <mrs/midi_input.hpp>
+#include "arranger_control.hpp"
 #include <deque>
 #include <mrs/midi_recording.hpp>
 #include <algorithm>
@@ -13,14 +13,6 @@
 #include <mmsystem.h>
 #endif
 namespace mrs::desktop {
-namespace {
-bool arranger_control_note(const ArrangerMidiInputRoute& route,processing::MidiEvent event){
-    using Kind=processing::MidiKind;
-    return !route.bass&&route.instance&&(event.kind==Kind::note_on||event.kind==Kind::note_off)&&
-        audio::is_arranger_keyswitch(route.clip_playback?SmartArrangerInput::track:
-            route.melody?SmartArrangerInput::live_melody:SmartArrangerInput::live_direct,event.data1);
-}
-}
 bool decode_midi_short(std::uint32_t raw,processing::MidiEvent& e) noexcept {
     using K=processing::MidiKind;
     const auto status=raw&255U;const auto type=status>>4;

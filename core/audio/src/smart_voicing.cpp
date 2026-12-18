@@ -119,8 +119,11 @@ BassDegree bass_degree(const std::optional<ChordHarmony>& chord,int pitch,
             }else if(!altered&&minor&&(pc==9||pc==11))interval=pc-1;
         }
     }
-    const int output=pitch-pc+root+interval;
-    return {output<=127?output:-1,role,labels[pc]};
+    // Anchor each input C to the closest chord root at or below it.
+    // Never wrap a note below MIDI 0 back into a higher octave.
+    const int shift=root==0?0:root-12;
+    const int output=pitch-pc+shift+interval;
+    return {output>=0&&output<=127?output:-1,role,labels[pc]};
 }
 
 LiveVoicingTimeline::LiveVoicingTimeline(const Project& project) {

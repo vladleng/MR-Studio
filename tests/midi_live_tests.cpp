@@ -46,14 +46,14 @@ void engine(const std::filesystem::path& fixture){
             CHECK(allocations==0);
         };
         router.input(0,{0,MidiKind::note_on,0,37,127},0,altered);pump();
-        CHECK(synth->take_output_note(fx.id)==44&&output.back()>0.49f);
+        CHECK(synth->take_output_note(fx.id)==32&&output.back()>0.49f);
         router.input(0,{0,MidiKind::note_off,0,37,0},0,plain);pump();
         CHECK(output.back()==0);
         router.input(0,{0,MidiKind::note_on,0,42,127},0,plain);pump();
         CHECK(output.back()==0&&synth->take_output_note(fx.id)==-1);
         router.input(0,{0,MidiKind::note_off,0,42,0},0,plain);
         router.input(0,{0,MidiKind::note_on,0,42,127},0,altered);pump();
-        CHECK(synth->take_output_note(fx.id)==49&&output.back()>0.49f);
+        CHECK(synth->take_output_note(fx.id)==37&&output.back()>0.49f);
         CHECK(engine.enqueue({ControlKind::stop}));pump();pump();
         CHECK(output.back()==0);
     }

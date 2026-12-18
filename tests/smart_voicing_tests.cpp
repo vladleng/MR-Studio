@@ -379,11 +379,14 @@ void bass_degrees() {
     auto project=demo_project();
     project.chords={{{"unrelated-caption"},"C",0,ppq,{},parse_chord_harmony("G7(b9,#11)")}};
     const LiveVoicingTimeline timeline(project);
-    check(bass_degree(timeline.at(0).chord,37).pitch==44,"structured notes override caption");
+    check(bass_degree(timeline.at(0).chord,37).pitch==32,"G below C: structured notes override caption");
     check(bass_degree(timeline.at(Timeline(project.time,project.sample_rate).to_samples(ppq)).chord,37).pitch<0,
           "gap clears alterations");
-    check(bass_degree(parse_chord_harmony("Dm7"),69,c_major()).pitch==71,"key supplies natural sixth");
-    check(bass_degree(parse_chord_harmony("B7"),127).pitch<0,"never emit out-of-range MIDI");
+    check(bass_degree(parse_chord_harmony("Dm7"),69,c_major()).pitch==59,"key supplies natural sixth");
+    check(bass_degree(parse_chord_harmony("B7"),127).pitch==126,"B below C in top octave");
+    check(bass_degree(parse_chord_harmony("B7"),0).pitch==-1,"never emit negative MIDI");
+    for(int root=0;root<12;++root)
+        check(bass_degree(ChordHarmony{root},60).pitch==(root?48+root:60),"transpose root down from C");
     SmartArranger bass;
     bass.type=SmartArrangerType::bass;
     check(!apply_arranger_keyswitch(bass,37),"low Bass keys do not change voicing");
@@ -393,16 +396,16 @@ void bass_degrees() {
         };
         for(int key : {0,7,4,7}) {
             check(play("Cmaj7",key).pitch==base+key,"C major pattern");
-            check(play("Dm7",key).pitch==base+2+(key==4?3:key),"D minor pattern");
-            check(play("E7",key).pitch==base+4+key,"E dominant pattern");
+            check(play("Dm7",key).pitch==base-10+(key==4?3:key),"D minor pattern");
+            check(play("E7",key).pitch==base-8+key,"E dominant pattern");
         }
-        check(play("G7(b9,#11)",2).pitch==base+9 && play("G7(b9,#11)",5).pitch==base+12,"natural degrees");
-        check(play("G7(b9,#11)",1).pitch==base+8 && play("G7(b9,#11)",6).pitch==base+13,"alterations");
+        check(play("G7(b9,#11)",2).pitch==base-3 && play("G7(b9,#11)",5).pitch==base,"natural degrees");
+        check(play("G7(b9,#11)",1).pitch==base-4 && play("G7(b9,#11)",6).pitch==base+1,"alterations");
         check(play("G7",1).pitch<0 && play("G7",6).pitch<0 && play("",1).pitch<0,"inactive black keys");
-        check(play("Bm7b5",7).pitch==base+17 && play("Bm7b5",7).role==BassRole::core &&
+        check(play("Bm7b5",7).pitch==base+5 && play("Bm7b5",7).role==BassRole::core &&
               play("Bm7b5",6).pitch<0,"structural flat fifth");
         check(play("G13(b9)",9).role==BassRole::extension && play("G13(b9)",1).role==BassRole::alteration &&
-              play("G13(b9)",2).pitch==base+9 && play("C",11).role==BassRole::plain,"degree colours");
+              play("G13(b9)",2).pitch==base-3 && play("C",11).role==BassRole::plain,"degree colours");
         check(play("C7(#9,b13)",3).pitch==base+3 && play("C7(#9,b13)",8).pitch==base+8 &&
               play("C7",11).pitch==base+10,"dominant seventh and altered extensions");
     }

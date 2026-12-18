@@ -2203,7 +2203,7 @@ void chordTrackSmoke(){
     d.app.set_midi_notes(bassClip,{{mrs::new_id(),0,mrs::ppq,37,86,0},fifth});
     d.refresh(true);
     PianoRoll bassRoll(d,bassClip);
-    check(bassRoll.previewPitch(37)==44&&bassRoll.previewPitch(43,&fifth)==53,"Bass keyboard and clip preview positions");
+    check(bassRoll.previewPitch(37)==32&&bassRoll.previewPitch(43,&fifth)==41,"Bass keyboard and clip preview positions");
     referencePreview(bassRoll,"bass-roll");
     d.app.disconnect();d.removeFromDesktop();check(folder.getParentDirectory()==juce::File::getSpecialLocation(juce::File::tempDirectory)&&folder.getFileName().startsWith("mrs-chords-"),"chord fixture cleanup scope");folder.deleteRecursively();
 }

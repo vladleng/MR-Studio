@@ -1,4 +1,5 @@
 #include <mrs/desktop.hpp>
+#include "../apps/studio-desktop/src/arranger_control.hpp"
 #include <mrs/musical.hpp>
 #include <mrs/clip_render_plan.hpp>
 #include <mrs/offline_device.hpp>
@@ -815,6 +816,42 @@ void automatic_smart_voicing_take() {
     app.stop();
     app.engine()->process(nullptr,out.data(),128);
 }
+void bass_bypass_shared_input(){
+    Application app;
+    app.new_project(48000);
+    const auto lead=app.add_instrument_track("Lead"),bass=app.add_instrument_track("Bass");
+    app.select_smart_voicing_main(lead,lead);
+    app.select_smart_voicing_main(bass,bass);
+    auto bypass=app.snapshot().project.smart_arrangers.back();
+    bypass.type=SmartArrangerType::bass;
+    bypass.enabled=false;
+    app.set_smart_arranger(bypass);
+    app.set_midi_input(lead,"fixture:shared",-1,false);
+    app.set_midi_input(bass,"fixture:shared",-1,true);
+    auto device=std::make_unique<ManualDevice>();
+    auto* driver=device.get();
+    app.connect(std::move(device),{0,48000,256,{}, {0,1},8,512});
+    const auto before=app.snapshot().project;
+    CHECK(!audio::arranger_replaces_track_midi(before,before.tracks.back()));
+    const auto& brass=before.smart_arrangers.front();
+    ArrangerMidiInputRoute route{0,{},brass.distribution,brass.settings,false,brass.id,true,false,
+                                 before.tracks.front().midi_monitor};
+    const auto stops=driver->stops;
+    using Kind=processing::MidiKind;
+    for(std::uint8_t pitch=35;pitch>=31;--pitch){
+        if(!arranger_control_note(route,{0,Kind::note_on,0,pitch,96}))continue;
+        auto next=brass;
+        if(audio::apply_arranger_keyswitch(next,pitch))CHECK(app.set_smart_voicing_settings(brass.id,next.settings));
+    }
+    std::cout<<"Shared MIDI below C2: device stops="<<driver->stops-stops<<"\n";
+    CHECK(driver->stops==stops);
+    CHECK(app.snapshot().project.smart_arrangers==before.smart_arrangers);
+    route.monitor=true;
+    CHECK(arranger_control_note(route,{0,Kind::note_on,0,35,96}));
+    route.bass=true;
+    CHECK(!arranger_control_note(route,{0,Kind::note_on,0,35,96}));
+}
+
 void bass_project() {
     Application app;
     app.new_project(48000);
@@ -838,7 +875,7 @@ void bass_project() {
     app.set_smart_arranger(mode);
     const auto wet=app.engine()->stopped_graph().midi_notes;
     CHECK(wet[0]==dry[0]&&!wet[0].empty()&&wet[1].size()==3);
-    CHECK(wet[1][0].pitch==44&&wet[1][1].pitch==49&&wet[1][2].pitch==45);
+    CHECK(wet[1][0].pitch==32&&wet[1][1].pitch==37&&wet[1][2].pitch==33);
     CHECK(wet[1][0].velocity==97&&wet[1][0].channel==2&&wet[1][0].start==0&&
           wet[1][0].end==Timeline(original.time,48000).to_samples(ppq+120));
     CHECK(app.undo()&&app.engine()->stopped_graph().midi_notes==dry);
@@ -1015,11 +1052,11 @@ void multiple_live_arranger_routes() {
         }
         CHECK(seen==(pitch<0?0:1));
     };
-    router.input(0,{0,Kind::note_on,2,37,93},0,altered);pump();expect(Kind::note_on,44);
-    router.input(0,{0,Kind::note_off,2,37,0},0,harmony);pump();expect(Kind::note_off,44);
+    router.input(0,{0,Kind::note_on,2,37,93},0,altered);pump();expect(Kind::note_on,32);
+    router.input(0,{0,Kind::note_off,2,37,0},0,harmony);pump();expect(Kind::note_off,32);
     router.input(0,{0,Kind::note_on,2,42,93},0,{});pump();expect(Kind::note_on,-1);
     router.input(0,{0,Kind::note_off,2,42,0},0,altered);pump();expect(Kind::note_off,-1);
-    router.input(0,{0,Kind::note_on,2,42,93},0,altered);pump();expect(Kind::note_on,49);
+    router.input(0,{0,Kind::note_on,2,42,93},0,altered);pump();expect(Kind::note_on,37);
     const auto before_stop=external->epoch(),old_epoch=engine->midi_router_epoch();
     CHECK(engine->enqueue({audio::ControlKind::stop}));pump();
     CHECK(external->epoch()!=before_stop&&engine->midi_router_epoch()!=old_epoch);
@@ -2878,7 +2915,7 @@ int main(int argc, char** argv) {
         if(name=="sections"){sections();std::cout<<"PASS desktop sections\n";return 0;}
         if(name=="chords"){chords();std::cout<<"PASS desktop chords\n";return 0;}
         if(name=="arranger_routes"){arranger_expression();project_arranger_routes();multiple_live_arranger_routes();automatic_smart_voicing_take();std::cout<<"PASS desktop arranger_routes\n";return 0;}
-        if(name=="arranger_project"){arranger_project_roundtrip();bass_project();std::cout<<"PASS desktop arranger_project\n";return 0;}
+        if(name=="arranger_project"){arranger_project_roundtrip();bass_bypass_shared_input();bass_project();std::cout<<"PASS desktop arranger_project\n";return 0;}
         if(name=="markers"){markers();std::cout<<"PASS desktop markers\n";return 0;}
         if(name=="cab_combo")cab_combo();else if(name=="cab_collection")cab_collection();else if(name=="reverb")reverb();else if(name=="cab_ir")cab_ir();else if (name == "inserts") inserts(); else if (name == "multi_input") multi_input(); else if (name == "hardware") hardware(); else if (name == "offline_export") {offline_export();offline_external_ir();offline_wav_file();offline_worker_export();offline_stem_plan();offline_stem_wavs();} else if (name == "profiles") profiles(); else if (name == "sends") sends(); else if (name == "buses") buses(); else if (name == "mixer") mixer(); else if (name == "workspaces") workspaces(); else if (name == "transport") transport();
         else if (name == "files") files(); else if (name == "freeze_recovery") freeze_recovery(); else if(name=="audio_freeze") audio_freeze(); else if(name=="freeze_batch") freeze_batch(); else if (name == "assets") assets();
