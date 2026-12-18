@@ -1142,6 +1142,11 @@ void serialization() {
         for (const auto* name : {"lead", "trombone", "double", "sax"})
             project.tracks.push_back({{name}, name, TrackKind::instrument});
         CHECK(deserialize(serialize(project)) == project);
+        CHECK(project.clips.front().smart_arranger_enabled); // Legacy clips default to ON.
+        project.clips.front().smart_arranger_enabled=false;
+        CHECK(serialize(project).starts_with("MRS_CORE_SNAPSHOT 59\\n"));
+        CHECK(deserialize(serialize(project)) == project); // Clip-level OFF survives Save/Open.
+        project.clips.front().smart_arranger_enabled=true;
         ProjectStore store{project};
         SmartArranger brass{{"brass-arranger"}, "Brass", {"brass-folder"}, Id{"lead"}};
         brass.settings = {SmartVoicingType::drop2, SmartVoicingTension::color, SmartVoicingKey{2, 0x555}};
