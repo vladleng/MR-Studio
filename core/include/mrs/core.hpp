@@ -539,7 +539,7 @@ struct SmartArranger {
     bool enabled{true};
     SmartArrangerType type{SmartArrangerType::smart_voicing};
     SmartArrangerInput input{SmartArrangerInput::track};
-    SmartVoicingSettings settings;
+    SmartVoicingSettings settings{};
     DirectMidiDistribution distribution{DirectMidiDistribution::top_down};
     bool operator==(const SmartArranger&) const = default;
 };
