@@ -952,6 +952,31 @@ void bass_bake_chord_progression(){
     CHECK(app.undo()&&app.snapshot().project==before);
     CHECK(app.redo()&&app.snapshot().project==baked);
     CHECK(deserialize(serialize(baked))==baked);
+    // Explicit toggle is not Undo: it must restore the source after unrelated
+    // edits and use the newer harmony the next time it bakes.
+    app.set_clip_smart_arranger_enabled(clip,true);
+    CHECK(app.snapshot().project==before);
+    CHECK(app.undo()&&app.snapshot().project==baked);
+    CHECK(app.redo()&&app.snapshot().project==before);
+    app.set_clip_smart_arranger_enabled(clip,false);
+    Directory dir;
+    const auto file=dir.path/"Bass ordinary.mrsproject";
+    app.save_project(file);
+    app.open_project(file);
+    CHECK(app.snapshot().project==baked);
+    const auto copy=app.duplicate_clip(clip);
+    app.set_clip_smart_arranger_enabled(copy,true);
+    const auto copied=app.snapshot().project;
+    const auto& copyNotes=std::ranges::find(copied.clips,copy,&Clip::id)->midi->notes;
+    CHECK(copyNotes.size()==degrees.size());
+    for(std::size_t i=0;i<degrees.size();++i){
+        auto expectedNote=degrees[i];
+        CHECK(copyNotes[i].id!=expectedNote.id);
+        expectedNote.id=copyNotes[i].id;
+        CHECK(copyNotes[i]==expectedNote);
+    }
+    app.set_clip_smart_arranger_enabled(clip,true);
+    CHECK(app.snapshot().project.clips[0].midi->notes==degrees);
 }
 
 void bass_range_and_clip_bypass() {

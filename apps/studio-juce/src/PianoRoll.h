@@ -167,7 +167,7 @@ public:
                 const auto degree=mrs::audio::bass_degree(mrs::harmony_at(*project,tick),pitch,
                     bass->settings.key,bass->bass_minimum_pitch(),bass->bass_chromatic,bass->bass_tessitura);
                 if(degree.pitch>=0)tip=bassDegreeLabel(pitch,degree)+"  →  "+noteName(degree.pitch);
-            }else if(!bass&&ordinaryHarmonyGuide()&&pitch>=0&&pitch<128){
+            }else if(!bass&&harmonyGuideEnabled()&&pitch>=0&&pitch<128){
                 if(const auto chord=mrs::harmony_at(*project,tick)){
                     using Role=mrs::audio::BassRole;
                     const auto role=harmonicGuideRole(*chord,pitch);
@@ -186,7 +186,7 @@ public:
         for(int row=0;row<rowCount();++row){const int y=ruler+row*static_cast<int>(rowHeight);if(y+rowHeight<bounds.getY()||y>bounds.getBottom())continue;const bool black=drums?drumRows.rows[static_cast<std::size_t>(row)].header||row%2!=0:isBlackKey(127-row);
             for(const auto& c:contextClips){const bool active=c.id==id;const float x=xAt(c.midi->start),right=xAt(c.midi->start+c.midi->length);g.setColour(juce::Colour(active?(black?0xff25292e:0xff30363c):(black?0xff202429:0xff292e33)));g.fillRect(x,static_cast<float>(y),right-x,rowHeight);g.setColour(juce::Colour(active?0xff41474d:0xff343a40));g.drawHorizontalLine(y,x,right);}}
         const auto project=owner.project();
-        if(const auto* bass=!drums?activeBass(*project):nullptr;!drums&&(bass||ordinaryHarmonyGuide())){
+        if(const auto* bass=!drums?activeBass(*project):nullptr;!drums&&harmonyGuideEnabled()){
             const auto from=bass?clip.start:mrs::Tick{0};
             const auto to=bass?clip.start+clip.length:timelineEnd;
             const auto first=std::ranges::lower_bound(project->chords,std::max(static_cast<float>(bounds.getX()),xAt(from)),{},[&](const auto& c){return xAt(c.end);});
@@ -697,7 +697,7 @@ private:
         const auto at=std::ranges::find(project.clips,id,&mrs::Clip::id);
         return at!=project.clips.end()&&at->smart_arranger_enabled;
     }
-    bool ordinaryHarmonyGuide() const{
+    bool harmonyGuideEnabled() const{
         return !owner.standaloneLive&&owner.app.workspace()!=mrs::desktop::Workspace::live&&owner.view.midiShowHarmonyGuide;
     }
     const mrs::SmartArranger* activeBass(const mrs::Project& project) const{

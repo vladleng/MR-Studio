@@ -22,7 +22,7 @@ inline constexpr Tick ppq = 960;
 inline constexpr std::size_t max_project_midi_notes = 32768;
 inline constexpr Tick max_tick = 1'000'000'000'000;
 inline constexpr Sample max_sample = 4'503'599'627'370'496;
-inline constexpr std::uint32_t schema_version = 61;
+inline constexpr std::uint32_t schema_version = 62;
 struct Id {
     std::string value;
     bool operator==(const Id&) const = default;
@@ -290,6 +290,9 @@ struct MidiClip {
     Tick start{}, length{4*ppq}, source_offset{};
     std::vector<MidiNote> notes;
     std::vector<MidiChannelEvent> events{};
+    // Dormant degree notes while a Bass clip is in ordinary (baked) MIDI mode.
+    // Not read by playback. Empty is distinct from a legacy bake with no source.
+    std::optional<std::vector<MidiNote>> bass_degree_source{};
     bool operator==(const MidiClip&) const = default;
 };
 // A view into a non-destructive processed source span. Shared source-domain

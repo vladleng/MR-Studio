@@ -2372,6 +2372,8 @@ Id Application::duplicate_arranger_tracks(const Id& root){
         clip.track=tracks.at(clip.track);
         if(clip.midi){
             for(auto& note:clip.midi->notes)note.id=new_id();
+            if(clip.midi->bass_degree_source)
+                for(auto& note:*clip.midi->bass_degree_source)note.id=new_id();
             for(auto& event:clip.midi->events)event.id=new_id();
         }
         command.value.clips.push_back(std::move(clip));
@@ -2859,10 +2861,15 @@ void Application::set_clip_smart_arranger_enabled(const Id& id,bool enabled){
             const auto at=std::ranges::find(p.clips,clip,&Clip::id);
             require(at!=p.clips.end()&&at->midi,"Smart Arranger requires a MIDI clip");
             if(at->smart_arranger_enabled==enabled)return;
+            if(enabled&&at->midi->bass_degree_source){
+                at->midi->notes=std::move(*at->midi->bass_degree_source);
+                at->midi->bass_degree_source.reset();
+            }
             if(!enabled)if(const auto* bass=audio::bass_arranger(p,at->track)){
                 const audio::LiveVoicingTimeline harmony(p);
                 const Timeline time(p.time,p.sample_rate);
                 auto& midi=*at->midi;
+                midi.bass_degree_source=midi.notes;
                 const auto left=midi.source_offset,right=left+midi.length;
                 auto out=midi.notes.begin();
                 for(auto note:midi.notes){
