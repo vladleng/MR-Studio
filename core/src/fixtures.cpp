@@ -10,10 +10,10 @@ Project demo_project() {
     project.time.meters = {{1, 4, 4}, {49, 3, 4}};
     project.folders = {{{"folder-rhythm"}, "Rhythm", std::nullopt}};
     project.tracks = {
-        {{"track-drums"}, "Drums", TrackKind::audio, Id{"folder-rhythm"}, {}},
-        {{"track-bass"}, "Upright bass", TrackKind::audio, Id{"folder-rhythm"}, {}},
-        {{"track-keys"}, "Keys", TrackKind::midi, std::nullopt, {}},
-        {{"track-guitar"}, "Guitar", TrackKind::audio, std::nullopt, {}}};
+        {{"track-drums"}, "Drums", TrackKind::audio, Id{"folder-rhythm"}},
+        {{"track-bass"}, "Upright bass", TrackKind::audio, Id{"folder-rhythm"}},
+        {{"track-keys"}, "Keys", TrackKind::midi, std::nullopt},
+        {{"track-guitar"}, "Guitar", TrackKind::audio, std::nullopt}};
     project.clips = {
         {{"clip-drums"}, {"track-drums"}, "Playback", 0, 48000 * 30, 0, "audio/drums.wav"},
         {{"clip-bass"}, {"track-bass"}, "Playback", 0, 48000 * 30, 0, "audio/bass.wav"}};
