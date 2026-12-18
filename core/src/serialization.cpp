@@ -86,7 +86,7 @@ std::vector<NativeInsert> read_inserts(std::istream& in, std::uint32_t version) 
     }
     return result;
 }
-void write_clip(std::ostream& out,const Clip& clip,bool clip_mute,bool fade_curves,bool pitch_wire,bool drift_wire,bool strength_wire,bool contour_wire,bool drawn_wire,bool segment_wire,bool shift_wire,bool override_wire,bool timing_wire,bool curve_wire){
+void write_clip(std::ostream& out,const Clip& clip,bool clip_mute,bool fade_curves,bool pitch_wire,bool drift_wire,bool strength_wire,bool contour_wire,bool drawn_wire,bool segment_wire,bool shift_wire,bool override_wire,bool timing_wire,bool curve_wire,bool arranger_clip_wire){
     out << std::quoted(clip.id.value) << ' ' << std::quoted(clip.track.value) << ' '
         << std::quoted(clip.name) << ' ' << clip.start << ' ' << clip.length << ' '
         << clip.source_offset << ' ' << std::quoted(clip.source) << '\n';
@@ -136,6 +136,7 @@ void write_clip(std::ostream& out,const Clip& clip,bool clip_mute,bool fade_curv
             }
         }
     }
+    if(arranger_clip_wire)out<<"CLIP_ARRANGER "<<static_cast<int>(clip.smart_arranger_enabled)<<'\n';
 }
 Clip read_clip(std::istream& in,unsigned input_version){
     Clip clip;
@@ -223,6 +224,7 @@ Clip read_clip(std::istream& in,unsigned input_version){
             clip.pitch=std::move(p);
         }
     }
+    if(input_version>=59){tag(in,"CLIP_ARRANGER");int value{};in>>value;check_stream(in);if(value!=0&&value!=1)throw std::invalid_argument("invalid clip arranger flag");clip.smart_arranger_enabled=value!=0;}
     return clip;
 }
 }
@@ -274,7 +276,9 @@ std::string serialize(const Project& p) {
         std::any_of(p.instrument_freezes.begin(),p.instrument_freezes.end(),[&](const auto& freeze){
             return std::any_of(freeze.originals.begin(),freeze.originals.end(),curved);
         });
-    const bool arranger_wire = curve_wire || !p.smart_arrangers.empty() || arranger_parts != 0;
+    const bool arranger_clip_wire = std::any_of(p.clips.begin(),p.clips.end(),[](const Clip& clip){return !clip.smart_arranger_enabled;}) ||
+        std::any_of(p.instrument_freezes.begin(),p.instrument_freezes.end(),[](const auto& freeze){return std::any_of(freeze.originals.begin(),freeze.originals.end(),[](const Clip& clip){return !clip.smart_arranger_enabled;});});
+    const bool arranger_wire = arranger_clip_wire || curve_wire || !p.smart_arrangers.empty() || arranger_parts != 0;
     const bool transition_wire=arranger_wire||std::any_of(p.clips.begin(),p.clips.end(),has_transition)||
         std::any_of(p.instrument_freezes.begin(),p.instrument_freezes.end(),[&](const auto& f){
             return std::any_of(f.originals.begin(),f.originals.end(),has_transition);
@@ -309,7 +313,7 @@ std::string serialize(const Project& p) {
     const bool pitch_wire=full_wire||std::any_of(p.clips.begin(),p.clips.end(),has_pitch)||
         std::any_of(p.instrument_freezes.begin(),p.instrument_freezes.end(),[&](const auto& f){return std::any_of(f.originals.begin(),f.originals.end(),has_pitch);});
     const bool wire40=fade_curves||has_freeze||pitch_wire;
-    out << "MRS_CORE_SNAPSHOT " << (curve_wire ? 58 : arranger_wire ? 57 : transition_wire ? 56 : timing_wire ? 55 : override_wire ? 54 : shift_wire ? 53 : segment_wire ? 52 : drawn_wire ? 51 : contour_wire ? 50 : strength_wire ? 49 : guided_wire ? 48 : drift_wire ? 47 : harmony_wire ? 46 : full_wire ? 45 : pitch_wire ? 44 : has_freeze ? (audio_freeze ? 43 : freeze_chain ? 42 : 41) : fade_curves ? 40 : clip_mute ? 39 : note_color_views ? 38 : drum_views ? 37 : drum_maps ? 36 : !p.transcription_results.empty()?35:p.separation_results.empty()?32:std::all_of(p.separation_results.begin(),p.separation_results.end(),legacy_separation)?33:34) << '\n';
+    out << "MRS_CORE_SNAPSHOT " << (arranger_clip_wire ? 59 : curve_wire ? 58 : arranger_wire ? 57 : transition_wire ? 56 : timing_wire ? 55 : override_wire ? 54 : shift_wire ? 53 : segment_wire ? 52 : drawn_wire ? 51 : contour_wire ? 50 : strength_wire ? 49 : guided_wire ? 48 : drift_wire ? 47 : harmony_wire ? 46 : full_wire ? 45 : pitch_wire ? 44 : has_freeze ? (audio_freeze ? 43 : freeze_chain ? 42 : 41) : fade_curves ? 40 : clip_mute ? 39 : note_color_views ? 38 : drum_views ? 37 : drum_maps ? 36 : !p.transcription_results.empty()?35:p.separation_results.empty()?32:std::all_of(p.separation_results.begin(),p.separation_results.end(),legacy_separation)?33:34) << '\n';
     out << "PROJECT " << std::quoted(p.id.value) << ' ' << std::quoted(p.title) << ' '
         << std::quoted(p.artist) << ' ' << p.sample_rate << '\n';
     section(out, "TEMPOS", p.time.tempos);
@@ -339,7 +343,7 @@ std::string serialize(const Project& p) {
         out << "TRACKCOLOR " << (track.color?1:0) << ' ' << track.color.value_or(0) << '\n';
     }
     section(out, "CLIPS", p.clips);
-    for(const auto& clip:p.clips)write_clip(out,clip,clip_mute||wire40,wire40,pitch_wire,drift_wire,strength_wire,contour_wire,drawn_wire,segment_wire,shift_wire,override_wire,timing_wire,curve_wire);
+    for(const auto& clip:p.clips)write_clip(out,clip,clip_mute||wire40,wire40,pitch_wire,drift_wire,strength_wire,contour_wire,drawn_wire,segment_wire,shift_wire,override_wire,timing_wire,curve_wire,arranger_clip_wire);
     section(out, "MARKERS", p.markers);
     for (const auto& marker : p.markers)
         out << std::quoted(marker.id.value) << ' ' << std::quoted(marker.name) << ' '
@@ -414,7 +418,7 @@ std::string serialize(const Project& p) {
             out<<'\n';
             write_inserts(out,f.inserts);
             section(out,f.originals.front().midi?"ORIGINAL_MIDI":"ORIGINAL_AUDIO",f.originals);
-            for(const auto& clip:f.originals)write_clip(out,clip,true,true,pitch_wire,drift_wire,strength_wire,contour_wire,drawn_wire,segment_wire,shift_wire,override_wire,timing_wire,curve_wire);
+            for(const auto& clip:f.originals)write_clip(out,clip,true,true,pitch_wire,drift_wire,strength_wire,contour_wire,drawn_wire,segment_wire,shift_wire,override_wire,timing_wire,curve_wire,arranger_clip_wire);
         }
     }
     if (arranger_wire) {
