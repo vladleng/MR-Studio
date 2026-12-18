@@ -263,7 +263,7 @@ SmartVoicingParts compile_melody(const Project& project, const SmartVoicingSetti
     struct Input {Tick start,end;const MidiNote* note;};
     std::vector<Input> notes;
     const auto collect = [&](const Clip& source_clip) {
-        if (!source_clip.midi || source_clip.muted || (whole_track ? source_clip.track : source_clip.id) != source) return;
+        if (!source_clip.midi || source_clip.muted || !source_clip.smart_arranger_enabled || (whole_track ? source_clip.track : source_clip.id) != source) return;
         const auto& clip = *source_clip.midi;
         std::array<std::vector<std::pair<Tick,bool>>,16> pedal_changes;
         std::array<std::vector<Tick>,16> pedal_releases;
