@@ -4,6 +4,7 @@ namespace mrs::audio {
 struct PlaybackMidiNote {
     Sample start{},end{};
     std::uint8_t pitch{},velocity{100},channel{};
+    bool smart_arranger_enabled{true}; // Originating clip; not part of emitted MIDI.
     bool operator==(const PlaybackMidiNote&) const = default;
 };
 struct PlaybackMidiEvent {
