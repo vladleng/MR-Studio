@@ -57,7 +57,7 @@ enum class MarkerKind { generic, cue, warning, lyric, action, navigation };
 struct Folder {
     Id id;
     std::string name;
-    std::optional<Id> parent;
+    std::optional<Id> parent{};
     std::optional<Id> bus{};
     bool collapsed{};
     bool operator==(const Folder&) const = default;
@@ -228,7 +228,7 @@ struct Track {
     Id id;
     std::string name;
     TrackKind kind{TrackKind::audio};
-    std::optional<Id> folder;
+    std::optional<Id> folder{};
     struct Mix {
         static constexpr float minimum_gain=0,maximum_gain=16,initial_gain=1;
         static constexpr float minimum_pan=-1,maximum_pan=1,initial_pan=0;
