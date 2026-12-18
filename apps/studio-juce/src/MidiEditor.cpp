@@ -776,14 +776,14 @@ private:
 
 void bassPianoRollToolsSmoke(Desktop& d,const mrs::Id& id){
     const auto check=[](bool ok,const char* text){if(!ok)throw std::runtime_error(text);};
-    MidiClipPanel panel(d,id);
+    MidiClipPanel bassClipPanel(d,id);
     const auto find=[](auto&& visit,juce::Component& parent,const char* componentId)->juce::TextButton*{
         if(parent.getComponentID()==componentId)return dynamic_cast<juce::TextButton*>(&parent);
         for(auto* child:parent.getChildren())if(auto* control=visit(visit,*child,componentId))return control;
         return nullptr;
     };
-    auto* clipMode=find(find,panel,"piano-clip-smart-arranger");
-    auto* guide=find(find,panel,"piano-harmony-guide");
+    auto* clipMode=find(find,bassClipPanel,"piano-clip-smart-arranger");
+    auto* guide=find(find,bassClipPanel,"piano-harmony-guide");
     const auto project=d.project();
     const auto& original=*std::ranges::find(project->clips,id,&mrs::Clip::id);
     check(clipMode&&clipMode->isVisible()&&clipMode->getToggleState()&&clipMode->getButtonText().contains("Bake"),
