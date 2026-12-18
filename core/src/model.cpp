@@ -295,6 +295,7 @@ void Project::validate() const {
         require(!arranger.lead || midi_track(*arranger.lead), "missing Smart Arranger lead");
         require((arranger.type == SmartArrangerType::smart_voicing || (arranger.type == SmartArrangerType::bass && arranger.input == SmartArrangerInput::track)) &&
                 (arranger.bass_strings==0 || arranger.bass_strings==4 || arranger.bass_strings==5) &&
+                arranger.bass_tessitura>=-1 && arranger.bass_tessitura<=127 &&
                 arranger.input >= SmartArrangerInput::track && arranger.input <= SmartArrangerInput::live_direct &&
                 arranger.settings.type >= SmartVoicingType::closed && arranger.settings.type <= SmartVoicingType::cluster &&
                 arranger.settings.tension >= SmartVoicingTension::clean && arranger.settings.tension <= SmartVoicingTension::rich &&

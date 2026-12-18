@@ -1155,6 +1155,22 @@ void serialization() {
         sax.distribution = DirectMidiDistribution::bottom_up;
         store.execute(SetSmartArranger{brass});
         store.execute(SetSmartArranger{sax});
+        {
+            auto ranged = *store.state().project;
+            auto& bass = ranged.smart_arrangers.front();
+            bass.type = SmartArrangerType::bass;
+            bass.bass_strings = 4;
+            CHECK(serialize(ranged).starts_with("MRS_CORE_SNAPSHOT 60\n"));
+            const auto prior = deserialize(serialize(ranged));
+            CHECK(prior == ranged && prior.smart_arrangers.front().bass_chromatic &&
+                  prior.smart_arrangers.front().bass_tessitura == -1);
+            bass.bass_chromatic = false;
+            bass.bass_tessitura = 37;
+            CHECK(serialize(ranged).starts_with("MRS_CORE_SNAPSHOT 61\n"));
+            CHECK(deserialize(serialize(ranged)) == ranged);
+            bass.bass_tessitura = 128;
+            rejects([&] { store.execute(SetSmartArranger{bass}); });
+        }
         const ArrangerPartSource brass_v2{brass.id, "v2"}, sax_v2{sax.id, "v2"};
         store.execute(SetArrangerPart{{"trombone"}, brass_v2});
         store.execute(SetArrangerPart{{"double"}, brass_v2});

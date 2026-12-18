@@ -391,6 +391,20 @@ void bass_degrees() {
     check(bass_degree(parse_chord_harmony("Cmaj7"),24,{},23).pitch==24,"five-string minimum B0");
     for(int root=0;root<12;++root)
         check(bass_degree(ChordHarmony{root},60).pitch==(root?48+root:60),"transpose root down from C");
+    const auto altered = parse_chord_harmony("G7(b9,#11)");
+    check(bass_degree(altered,25,{},23,false,31).pitch==-1,"chromatic off blocks accidental");
+    check(bass_degree(altered,25,{},23,true,31).pitch==32,"chromatic on plays supported accidental");
+    check(bass_degree(altered,31,{},23,false,31).pitch==38,"chromatic off keeps diatonic degree");
+    check(bass_degree(parse_chord_harmony("C"),24,{},23,true,30).pitch==24,"tessitura midpoint prefers lower root");
+    check(bass_degree(parse_chord_harmony("C"),24,{},23,true,31).pitch==36,"tessitura changes at nearest octave");
+    check(bass_degree(altered,24,{},23,true,31).pitch==31,"tessitura selects a different octave by chord");
+    check(bass_degree(altered,36,{},23,true,31).pitch==43,"tessitura retains input octave");
+    check(bass_degree(parse_chord_harmony("C"),24,{},23,true,40).pitch==36 &&
+          bass_degree(parse_chord_harmony("E7"),24,{},23,true,40).pitch==40 &&
+          bass_degree(parse_chord_harmony("Am"),24,{},23,true,40).pitch==45,
+          "one anchor selects playable chord roots rather than transposing fixed output");
+    check(bass_degree(parse_chord_harmony("C"),24,{},28,true,25).pitch==36,"tessitura honors instrument minimum");
+    check(bass_degree(parse_chord_harmony("C"),127,{},23,true,127).pitch==-1,"tessitura never exceeds MIDI bounds");
     SmartArranger bass;
     bass.type=SmartArrangerType::bass;
     check(!apply_arranger_keyswitch(bass,37),"low Bass keys do not change voicing");

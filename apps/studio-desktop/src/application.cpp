@@ -2157,7 +2157,8 @@ void Application::publish_midi_routes(){
             arrangers.push_back({*source,std::move(destinations),arranger.distribution,
                 arranger.input==SmartArrangerInput::live_direct ? std::nullopt : std::optional{arranger.settings},
                 false,arranger.id,automatic,recording,!automatic||recording||lead->midi_monitor||track_armed(lead->id),
-                arranger.type==SmartArrangerType::bass,arranger.bass_minimum_pitch()});
+                arranger.type==SmartArrangerType::bass,arranger.bass_minimum_pitch(),
+                arranger.bass_chromatic,arranger.bass_tessitura});
             if(automatic){
                 auto& route=arrangers.back();
                 const Timeline time(snapshot.project->time,snapshot.project->sample_rate);
@@ -2226,6 +2227,17 @@ void Application::set_smart_arranger(SmartArranger arranger){
     edit(SetSmartArranger{std::move(arranger)}, {}, true);
     smart_voicing_preview_.reset();
     live_arranger_preview_.reset();
+}
+void Application::set_smart_arranger_bass_options(const Id& id,bool chromatic,int tessitura){
+    const auto project=services_.projects->state().project;
+    const auto found=std::ranges::find(project->smart_arrangers,id,&SmartArranger::id);
+    require(found!=project->smart_arrangers.end()&&found->type==SmartArrangerType::bass,"Choose a Bass arranger");
+    require(tessitura>=-1&&tessitura<=127,"Invalid Bass tessitura");
+    if(found->bass_chromatic==chromatic&&found->bass_tessitura==tessitura)return;
+    auto arranger=*found;
+    arranger.bass_chromatic=chromatic;
+    arranger.bass_tessitura=tessitura;
+    set_smart_arranger(std::move(arranger));
 }
 void Application::select_smart_voicing_main(const Id& owner,std::optional<Id> lead){
     require(workspace_!=Workspace::live&&!performance_plan_,"Smart Voicing is Studio-only");
@@ -2840,10 +2852,33 @@ void Application::set_clip_smart_arranger_enabled(const Id& id,bool enabled){
     struct SetClipArranger final : ICommand {
         Id clip;
         bool enabled{};
-        std::string_view name() const override {return "Set clip Smart Arranger";}
+        std::string_view name() const override {
+            return enabled?"Enable clip Smart Arranger":"Convert Smart Arranger clip to MIDI";
+        }
         void apply(Project& p) const override {
             const auto at=std::ranges::find(p.clips,clip,&Clip::id);
             require(at!=p.clips.end()&&at->midi,"Smart Arranger requires a MIDI clip");
+            if(at->smart_arranger_enabled==enabled)return;
+            if(!enabled)if(const auto* bass=audio::bass_arranger(p,at->track)){
+                const audio::LiveVoicingTimeline harmony(p);
+                const Timeline time(p.time,p.sample_rate);
+                auto& midi=*at->midi;
+                const auto left=midi.source_offset,right=left+midi.length;
+                auto out=midi.notes.begin();
+                for(auto note:midi.notes){
+                    const auto begin=std::max(note.start,left),end=std::min(note.start+note.length,right);
+                    if(begin<end){
+                        // Use the same onset and harmony as compiled Bass playback, including trims.
+                        const auto on=time.to_samples(midi.start+begin-left);
+                        const auto degree=audio::bass_degree(harmony.at(on).chord,note.pitch,
+                            bass->settings.key,bass->bass_minimum_pitch(),bass->bass_chromatic,bass->bass_tessitura);
+                        if(degree.pitch<0)continue; // An unsounded input must not become an audible raw note.
+                        note.pitch=degree.pitch;
+                    }
+                    *out++=std::move(note);
+                }
+                midi.notes.erase(out,midi.notes.end());
+            }
             at->smart_arranger_enabled=enabled;
         }
     } command;

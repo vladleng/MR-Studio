@@ -333,6 +333,7 @@ public:
     };
     void set_live_arranger_preview(std::optional<LiveArrangerPreview>);
     void set_smart_arranger(SmartArranger);
+    void set_smart_arranger_bass_options(const Id&,bool chromatic,int tessitura);
     void select_smart_voicing_main(const Id& owner, std::optional<Id> lead);
     bool set_smart_voicing_settings(const Id&, SmartVoicingSettings);
     void remove_smart_arranger(const Id&);

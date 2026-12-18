@@ -93,6 +93,16 @@ public:
         const auto octave=((pitch-firstBassOctave)%24+24)%24/12;
         return degree?degree+(octave%2)*7:0;
     }
+    static mrs::audio::BassRole harmonicGuideRole(const mrs::ChordHarmony& chord,int pitch) noexcept {
+        using Role=mrs::audio::BassRole;
+        if(pitch<0||pitch>127)return Role::plain;
+        const auto relative=(pitch%12+12-chord.root)%12;
+        const auto compound=relative+12;
+        if((chord.intervals&(1u<<relative))||chord.bass==pitch%12)
+            return Role::core;
+        if(!(chord.intervals&(1u<<compound)))return Role::plain;
+        return compound==13||compound==15||compound==18||compound==20?Role::alteration:Role::extension;
+    }
     int previewPitch(int pitch,const mrs::MidiNote* note=nullptr) const{
         const auto project=owner.project();
         const auto* bass=owner.standaloneLive?nullptr:mrs::audio::bass_arranger(*project,track);
@@ -111,7 +121,7 @@ public:
             }
         }
         if(!clipUsesArranger(*project,sourceId))return pitch;
-        return mrs::audio::bass_degree(mrs::harmony_at(*project,tick),pitch,bass->settings.key,bass->bass_minimum_pitch()).pitch;
+        return mrs::audio::bass_degree(mrs::harmony_at(*project,tick),pitch,bass->settings.key,bass->bass_minimum_pitch(),bass->bass_chromatic,bass->bass_tessitura).pitch;
     }
     int auditionPitch() const{return sounding;}
     mrs::Tick playheadTick() const{const auto p=owner.project();return mrs::Timeline(p->time,p->sample_rate).to_ticks(owner.displayState().sample);}
@@ -150,13 +160,21 @@ public:
     void mouseMove(const juce::MouseEvent& e)override{
         juce::String tip;
         const auto project=owner.project();
-        if(!drums&&insideActive(e.position.x)&&e.x>=scrollX()+railWidth()&&e.y>=scrollY()+ruler){
-            if(const auto* bass=activeBass(*project)){
-                const auto tick=static_cast<mrs::Tick>((e.x-railWidth())/beatWidth*mrs::ppq);
-                const auto pitch=127-static_cast<int>((e.y-ruler)/rowHeight);
+        if(!drums&&e.x>=scrollX()+railWidth()&&e.y>=scrollY()+ruler){
+            const auto tick=static_cast<mrs::Tick>((e.x-railWidth())/beatWidth*mrs::ppq);
+            const auto pitch=127-static_cast<int>((e.y-ruler)/rowHeight);
+            if(const auto* bass=activeBass(*project);bass&&insideActive(e.position.x)){
                 const auto degree=mrs::audio::bass_degree(mrs::harmony_at(*project,tick),pitch,
-                    bass->settings.key,bass->bass_minimum_pitch());
+                    bass->settings.key,bass->bass_minimum_pitch(),bass->bass_chromatic,bass->bass_tessitura);
                 if(degree.pitch>=0)tip=bassDegreeLabel(pitch,degree)+"  →  "+noteName(degree.pitch);
+            }else if(!bass&&ordinaryHarmonyGuide()&&pitch>=0&&pitch<128){
+                if(const auto chord=mrs::harmony_at(*project,tick)){
+                    using Role=mrs::audio::BassRole;
+                    const auto role=harmonicGuideRole(*chord,pitch);
+                    if(role!=Role::plain)
+                        tip=noteName(pitch)+(chord->bass==pitch%12?" · Bass of chord":
+                            role==Role::core?" · Chord tone":role==Role::extension?" · Extension":" · Altered extension");
+                }
             }
         }
         setTooltip(tip);
@@ -168,19 +186,23 @@ public:
         for(int row=0;row<rowCount();++row){const int y=ruler+row*static_cast<int>(rowHeight);if(y+rowHeight<bounds.getY()||y>bounds.getBottom())continue;const bool black=drums?drumRows.rows[static_cast<std::size_t>(row)].header||row%2!=0:isBlackKey(127-row);
             for(const auto& c:contextClips){const bool active=c.id==id;const float x=xAt(c.midi->start),right=xAt(c.midi->start+c.midi->length);g.setColour(juce::Colour(active?(black?0xff25292e:0xff30363c):(black?0xff202429:0xff292e33)));g.fillRect(x,static_cast<float>(y),right-x,rowHeight);g.setColour(juce::Colour(active?0xff41474d:0xff343a40));g.drawHorizontalLine(y,x,right);}}
         const auto project=owner.project();
-        if(const auto* bass=!drums?activeBass(*project):nullptr){
-            const auto clipEnd=clip.start+clip.length;
-            const auto first=std::ranges::lower_bound(project->chords,std::max(static_cast<float>(bounds.getX()),xAt(clip.start)),{},[&](const auto& c){return xAt(c.end);});
-            for(auto at=first;at!=project->chords.end()&&at->start<clipEnd&&xAt(at->start)<bounds.getRight();++at){
+        if(const auto* bass=!drums?activeBass(*project):nullptr;!drums&&(bass||ordinaryHarmonyGuide())){
+            const auto from=bass?clip.start:mrs::Tick{0};
+            const auto to=bass?clip.start+clip.length:timelineEnd;
+            const auto first=std::ranges::lower_bound(project->chords,std::max(static_cast<float>(bounds.getX()),xAt(from)),{},[&](const auto& c){return xAt(c.end);});
+            for(auto at=first;at!=project->chords.end()&&at->start<to&&xAt(at->start)<bounds.getRight();++at){
                 const auto harmony=mrs::chord_harmony(*at);
                 if(!harmony)continue;
-                const auto left=xAt(std::max(at->start,clip.start)),width=xAt(std::min(at->end,clipEnd))-left;
+                const auto left=xAt(std::max(at->start,from)),width=xAt(std::min(at->end,to))-left;
                 if(width<=0)continue;
                 for(int row=0;row<128;++row){
                     const auto y=ruler+row*rowHeight;
                     if(y+rowHeight<bounds.getY()||y>bounds.getBottom())continue;
                     using Role=mrs::audio::BassRole;
-                    switch(mrs::audio::bass_degree(harmony,127-row,bass->settings.key).role){
+                    const auto role=bass?mrs::audio::bass_degree(harmony,127-row,bass->settings.key,
+                        bass->bass_minimum_pitch(),bass->bass_chromatic,bass->bass_tessitura).role:
+                        harmonicGuideRole(*harmony,127-row);
+                    switch(role){
                         case Role::core:g.setColour(juce::Colour(0x205bc6ff));break;
                         case Role::extension:g.setColour(juce::Colour(0x204cde91));break;
                         case Role::alteration:g.setColour(juce::Colour(0x24ff7777));break;
@@ -675,8 +697,11 @@ private:
         const auto at=std::ranges::find(project.clips,id,&mrs::Clip::id);
         return at!=project.clips.end()&&at->smart_arranger_enabled;
     }
+    bool ordinaryHarmonyGuide() const{
+        return !owner.standaloneLive&&owner.app.workspace()!=mrs::desktop::Workspace::live&&owner.view.midiShowHarmonyGuide;
+    }
     const mrs::SmartArranger* activeBass(const mrs::Project& project) const{
-        if(owner.standaloneLive)return nullptr;
+        if(owner.standaloneLive||owner.app.workspace()==mrs::desktop::Workspace::live)return nullptr;
         const auto* bass=mrs::audio::bass_arranger(project,track);
         return bass&&clipUsesArranger(project,id)?bass:nullptr;
     }
@@ -688,7 +713,8 @@ private:
         const auto* bass=activeBass(*project);
         const auto chord=bass?mrs::harmony_at(*project,playheadTick()):std::nullopt;
         const auto degreeLabel=[&](int pitch){
-            return bassDegreeLabel(pitch,mrs::audio::bass_degree(chord,pitch,bass->settings.key));
+            return bassDegreeLabel(pitch,mrs::audio::bass_degree(chord,pitch,bass->settings.key,
+                bass->bass_minimum_pitch(),bass->bass_chromatic,bass->bass_tessitura));
         };
         const auto pale=juce::Colour(0xffedf0f1);
         g.setGradientFill({juce::Colour(0xff949a9f),static_cast<float>(x),0.f,pale,static_cast<float>(x+14),0.f,false});

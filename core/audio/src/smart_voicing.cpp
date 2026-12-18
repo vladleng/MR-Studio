@@ -84,7 +84,8 @@ hw::VoiceOutput voice(int melody, const LiveVoicingTimeline::Harmony& harmony,
 }
 
 BassDegree bass_degree(const std::optional<ChordHarmony>& chord,int pitch,
-                       const std::optional<SmartVoicingKey>& key, int minimum_pitch) noexcept {
+                       const std::optional<SmartVoicingKey>& key, int minimum_pitch,
+                       bool chromatic, int tessitura) noexcept {
     if(pitch<0||pitch>127)return {};
     constexpr const char* labels[]{"1","♭9","2","♯9","3","4","♯11","5","♭13","6","","7"};
     constexpr int extensions[]{0,13,14,15,0,17,18,0,20,21,0,0};
@@ -96,7 +97,7 @@ BassDegree bass_degree(const std::optional<ChordHarmony>& chord,int pitch,
     BassRole role=BassRole::plain;
     switch(pc){
         case 1:case 3:case 6:case 8:case 10:
-            if(!extensions[pc]||!has(extensions[pc]))return {};
+            if(!chromatic||!extensions[pc]||!has(extensions[pc]))return {};
             role=BassRole::alteration;
             break;
         case 4:if(minor)interval=3;break;
@@ -123,7 +124,15 @@ BassDegree bass_degree(const std::optional<ChordHarmony>& chord,int pitch,
     // Only the explicit instrument range folds low notes into playable octaves.
     const int shift=root==0?0:root-12;
     int output=pitch-pc+shift+interval;
-    if(minimum_pitch>127)return {};
+    if(minimum_pitch>127||tessitura<-1||tessitura>127)return {};
+    if(tessitura>=0){
+        // Explicit tessitura anchors the input C1 row to the nearest chord root.
+        // Midpoints prefer the lower root; other input octaves keep their offset.
+        const int below=(tessitura-root+12)%12;
+        const int anchored_root=tessitura-below+(below>6?12:0);
+        constexpr int reference_c1=24;
+        output=anchored_root+(pitch-pc-reference_c1)+interval;
+    }
     if(minimum_pitch>=0)while(output<minimum_pitch)output+=12;
     return {output>=0&&output<=127?output:-1,role,labels[pc]};
 }
@@ -510,7 +519,8 @@ void apply_project_arrangers(const Project& project, std::span<const Id> mixer_t
                 auto out=lane.begin();
                 for(auto note:lane){
                     if(!note.smart_arranger_enabled){*out++=note;continue;}
-                    const auto mapped=bass_degree(timeline->at(note.start).chord,note.pitch,bass->settings.key,bass->bass_minimum_pitch());
+                    const auto mapped=bass_degree(timeline->at(note.start).chord,note.pitch,bass->settings.key,bass->bass_minimum_pitch(),
+                                                  bass->bass_chromatic,bass->bass_tessitura);
                     if(mapped.pitch<0)continue;
                     note.pitch=static_cast<std::uint8_t>(mapped.pitch);
                     *out++=note;

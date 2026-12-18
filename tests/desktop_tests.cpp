@@ -915,6 +915,45 @@ void bass_project() {
 
 }
 
+void bass_bake_chord_progression(){
+    Application app;
+    app.new_project(48000);
+    const auto bass=app.add_instrument_track("Bass");
+    app.select_smart_voicing_main(bass,bass);
+    auto mode=app.snapshot().project.smart_arrangers.front();
+    mode.type=SmartArrangerType::bass;
+    mode.bass_strings=4;
+    app.set_smart_arranger(mode);
+    app.set_smart_arranger_bass_options(mode.id,false,40);
+    app.add_chord("C",0,ppq);
+    app.add_chord("E7(b9)",ppq,2*ppq);
+    app.add_chord("Am",2*ppq,3*ppq);
+    const auto clip=app.create_midi_clip(bass,0,3*ppq);
+    const auto sibling=app.create_midi_clip(bass,3*ppq,ppq);
+    const std::vector<MidiNote> degrees{
+        {new_id(),0,ppq+20,24,91,2}, // stays on its attack chord when held over a change
+        {new_id(),ppq,ppq/2,24,83,2},
+        {new_id(),ppq+ppq/2,ppq/4,25,79,2}, // suppressed black key is not baked
+        {new_id(),2*ppq,ppq/2,24,101,2}
+    };
+    app.set_midi_notes(clip,degrees);
+    app.set_midi_notes(sibling,{{new_id(),0,ppq,24,91,2}});
+    app.set_midi_events(clip,{{new_id(),ppq,2,2,11,101}});
+    const auto before=app.snapshot().project;
+    app.set_clip_smart_arranger_enabled(clip,false);
+    const auto baked=app.snapshot().project;
+    CHECK(!baked.clips[0].smart_arranger_enabled);
+    CHECK(baked.clips[1]==before.clips[1]);
+    CHECK(baked.clips[0].midi->events==before.clips[0].midi->events);
+    auto expected=std::vector{degrees[0],degrees[1],degrees[3]};
+    expected[0].pitch=36; expected[1].pitch=40; expected[2].pitch=45;
+    CHECK(baked.clips[0].midi->notes==expected);
+    app.set_clip_smart_arranger_enabled(clip,false);
+    CHECK(app.undo()&&app.snapshot().project==before);
+    CHECK(app.redo()&&app.snapshot().project==baked);
+    CHECK(deserialize(serialize(baked))==baked);
+}
+
 void bass_range_and_clip_bypass() {
     using Kind=processing::MidiKind;
     Application app;
@@ -942,13 +981,15 @@ void bass_range_and_clip_bypass() {
         CHECK(lane.size()==2);
         return (std::array{int(lane[0].pitch),int(lane[1].pitch)});
     };
-    CHECK((pitches()==std::array{26,38}));
+    CHECK((pitches()==std::array{38,38}));
     CHECK(app.undo()&&(pitches()==std::array{38,38}));
-    CHECK(app.redo()&&(pitches()==std::array{26,38}));
+    CHECK(app.redo()&&(pitches()==std::array{38,38}));
     mode.bass_strings=5;
     app.set_smart_arranger(mode);
-    CHECK((pitches()==std::array{26,26}));
-    CHECK(app.snapshot().project.clips[0].midi==before.clips[0].midi);
+    CHECK((pitches()==std::array{38,26}));
+    auto expected_dry=before.clips[0].midi;
+    expected_dry->notes[0].pitch=38;
+    CHECK(app.snapshot().project.clips[0].midi==expected_dry);
     CHECK(app.snapshot().project.clips[1].midi==before.clips[1].midi);
     const auto copy=app.duplicate_clip(dry);
     const auto copied=app.snapshot().project;
@@ -3043,7 +3084,7 @@ int main(int argc, char** argv) {
         if(name=="sections"){sections();std::cout<<"PASS desktop sections\n";return 0;}
         if(name=="chords"){chords();std::cout<<"PASS desktop chords\n";return 0;}
         if(name=="arranger_routes"){arranger_expression();project_arranger_routes();multiple_live_arranger_routes();automatic_smart_voicing_take();std::cout<<"PASS desktop arranger_routes\n";return 0;}
-        if(name=="arranger_project"){arranger_project_roundtrip();bass_bypass_shared_input();bass_project();bass_range_and_clip_bypass();arranger_clip_controller_bypass();std::cout<<"PASS desktop arranger_project\n";return 0;}
+        if(name=="arranger_project"){arranger_project_roundtrip();bass_bypass_shared_input();bass_project();bass_range_and_clip_bypass();bass_bake_chord_progression();arranger_clip_controller_bypass();std::cout<<"PASS desktop arranger_project\n";return 0;}
         if(name=="markers"){markers();std::cout<<"PASS desktop markers\n";return 0;}
         if(name=="cab_combo")cab_combo();else if(name=="cab_collection")cab_collection();else if(name=="reverb")reverb();else if(name=="cab_ir")cab_ir();else if (name == "inserts") inserts(); else if (name == "multi_input") multi_input(); else if (name == "hardware") hardware(); else if (name == "offline_export") {offline_export();offline_external_ir();offline_wav_file();offline_worker_export();offline_stem_plan();offline_stem_wavs();} else if (name == "profiles") profiles(); else if (name == "sends") sends(); else if (name == "buses") buses(); else if (name == "mixer") mixer(); else if (name == "workspaces") workspaces(); else if (name == "transport") transport();
         else if (name == "files") files(); else if (name == "freeze_recovery") freeze_recovery(); else if(name=="audio_freeze") audio_freeze(); else if(name=="freeze_batch") freeze_batch(); else if (name == "assets") assets();

@@ -62,7 +62,7 @@ struct ArrangerMidiRouter::State {
         using Kind=processing::MidiKind;
         const int index=128*event.channel+event.data1;
         if(event.kind==Kind::note_on&&event.data2){
-            const int pitch=bypass ? event.data1 : audio::bass_degree(harmony.chord,event.data1,route.melody?route.melody->key:std::nullopt,route.bass_minimum_pitch).pitch;
+            const int pitch=bypass ? event.data1 : audio::bass_degree(harmony.chord,event.data1,route.melody?route.melody->key:std::nullopt,route.bass_minimum_pitch,route.bass_chromatic,route.bass_tessitura).pitch;
             bass_notes[index].push_back(pitch);
             if(pitch<0)return;
             event.data1=static_cast<std::uint8_t>(pitch);
@@ -123,6 +123,7 @@ bool ArrangerMidiRouter::update_melody_settings(std::span<const ArrangerMidiInpu
            before.destinations!=after.destinations||before.mode!=after.mode||before.preview!=after.preview||
            before.instance!=after.instance||before.clip_playback!=after.clip_playback||
            before.recording!=after.recording||before.monitor!=after.monitor||before.bass_minimum_pitch!=after.bass_minimum_pitch||
+           before.bass_chromatic!=after.bass_chromatic||before.bass_tessitura!=after.bass_tessitura||
            before.arranger_off!=after.arranger_off||before.arranger_on!=after.arranger_on)return false;
     }
     for(std::size_t i=0;i<routes.size();++i){

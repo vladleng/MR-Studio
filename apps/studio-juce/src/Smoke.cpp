@@ -1967,6 +1967,7 @@ void mixerSendsSmoke(){
     d.app.save_project(std::filesystem::path(file.getFullPathName().toWideCharPointer()));const auto saved=*d.project();d.app.open_project(d.app.path());d.refresh(true);check(*d.project()==saved&&row(second).gain==previewGain,"send UI gain/routing Save/Open");
     d.app.disconnect();d.removeFromDesktop();check(folder.getParentDirectory()==juce::File::getSpecialLocation(juce::File::tempDirectory)&&folder.getFileName().startsWith("mrs-send-ui"),"send cleanup scope");folder.deleteRecursively();
 }
+void bassPianoRollToolsSmoke(Desktop&,const mrs::Id&);
 void chordTrackSmoke(){
     const auto check=[](bool ok,const char* text){if(!ok)throw std::runtime_error(text);};
     struct Clock final:mrs::audio::IAudioDevice{
@@ -1992,7 +1993,8 @@ void chordTrackSmoke(){
     auto* arranger=dynamic_cast<juce::TextButton*>(control("inspector-smart-arranger"));
     auto* mode=dynamic_cast<juce::ComboBox*>(control("inspector-arranger-mode"));
     auto* bassRange=dynamic_cast<juce::ComboBox*>(control("inspector-bass-range"));
-    auto* clipArranger=dynamic_cast<juce::TextButton*>(control("inspector-clip-smart-arranger"));
+    auto* bassChromatic=dynamic_cast<juce::TextButton*>(control("inspector-bass-chromatic"));
+    auto* bassTessitura=dynamic_cast<juce::Slider*>(control("inspector-bass-tessitura"));
     auto* role=dynamic_cast<juce::ComboBox*>(control("inspector-arranger-role"));
     auto* advanced=dynamic_cast<juce::TextButton*>(control("inspector-arranger-advanced"));
     auto* presets=control("inspector-arranger-routing");
@@ -2221,16 +2223,29 @@ void chordTrackSmoke(){
     check(bassRoll.previewPitch(24,&fifth)==35,"Bass preview folds B0 into the four-string range");
     bassRange->setSelectedId(5,juce::sendNotificationSync);
     check(bassRoll.previewPitch(24,&fifth)==23,"Bass preview can play B0 with five strings");
-    const auto midiBefore=d.project()->clips.front().midi;
-    check(clipArranger&&clipArranger->isVisible()&&clipArranger->getToggleState(),"Arranger ON for the selected MIDI clip");
-    clipArranger->onClick();
-    check(d.message.isEmpty()&&!clipArranger->getToggleState()&&bassRoll.previewPitch(24,&fifth)==24&&
-          d.project()->clips.front().midi==midiBefore,"Clip OFF switches preview to source pitch without editing MIDI");
-    check(d.app.undo()&&bassRoll.previewPitch(24,&fifth)==23,"One Undo restores clip arranger preview");
+    check(bassChromatic&&bassChromatic->isVisible()&&bassChromatic->getToggleState(),"Bass chromatic control");
+    bassChromatic->onClick();
+    check(!bassChromatic->getToggleState()&&bassRoll.previewPitch(37)<0&&
+          bassRoll.previewPitch(43,&fifth)==41,"Chromatic OFF suppresses only altered key preview");
+    bassChromatic->onClick();
+    check(bassTessitura&&bassTessitura->isVisible()&&bassTessitura->getInterval()==1,"Bass tessitura uses semitone steps");
+    bassTessitura->setValue(48,juce::sendNotificationSync);
+    check(bassTessitura->getTextFromValue(48)=="C3"&&bassRoll.previewPitch(24,&fifth)==47,
+          "Tessitura anchor is displayed as a MIDI note and applies to preview");
+    bassTessitura->setValue(-1,juce::sendNotificationSync);
+    using Role=mrs::audio::BassRole;
+    const auto guideChord=mrs::parse_chord_harmony("G13(b9)/Db");
+    const auto halfDim=mrs::parse_chord_harmony("Bm7b5");
+    check(guideChord&&halfDim&&PianoRoll::harmonicGuideRole(*guideChord,61)==Role::core&&
+          PianoRoll::harmonicGuideRole(*guideChord,64)==Role::extension&&
+          PianoRoll::harmonicGuideRole(*guideChord,68)==Role::alteration&&
+          PianoRoll::harmonicGuideRole(*halfDim,65)==Role::core,"Ordinary guide marks slash bass, extensions, alterations and structural flat fifth");
+    bassPianoRollToolsSmoke(d,bassClip);
+    check(bassRoll.previewPitch(24,&fifth)==23,"One Undo restores original Bass clip preview");
     const auto neighbour=d.app.create_midi_clip(bassTrack,2*mrs::ppq,mrs::ppq);
     const mrs::MidiNote raw{mrs::new_id(),0,mrs::ppq,24,91,0};
-    d.app.set_midi_notes(neighbour,{raw});
     d.app.set_clip_smart_arranger_enabled(neighbour,false);
+    d.app.set_midi_notes(neighbour,{raw});
     bassRoll.sync();
     check(bassRoll.previewPitch(raw.pitch,&raw)==raw.pitch&&bassRoll.previewPitch(24,&fifth)==23,
           "Neighbour clip OFF does not change the active ON clip preview");
