@@ -343,7 +343,7 @@ std::string serialize(const Project& p) {
         out << "TRACKCOLOR " << (track.color?1:0) << ' ' << track.color.value_or(0) << '\n';
     }
     section(out, "CLIPS", p.clips);
-    for(const auto& clip:p.clips)write_clip(out,clip,clip_mute||wire40,wire40,pitch_wire,drift_wire,strength_wire,contour_wire,drawn_wire,segment_wire,shift_wire,override_wire,timing_wire,curve_wire,arranger_clip_wire);
+    for(const auto& clip:p.clips)write_clip(out,clip,clip_mute||wire40,wire40,pitch_wire,drift_wire,strength_wire,contour_wire,drawn_wire,segment_wire,shift_wire,override_wire,timing_wire,curve_wire||arranger_clip_wire,arranger_clip_wire);
     section(out, "MARKERS", p.markers);
     for (const auto& marker : p.markers)
         out << std::quoted(marker.id.value) << ' ' << std::quoted(marker.name) << ' '
@@ -418,7 +418,7 @@ std::string serialize(const Project& p) {
             out<<'\n';
             write_inserts(out,f.inserts);
             section(out,f.originals.front().midi?"ORIGINAL_MIDI":"ORIGINAL_AUDIO",f.originals);
-            for(const auto& clip:f.originals)write_clip(out,clip,true,true,pitch_wire,drift_wire,strength_wire,contour_wire,drawn_wire,segment_wire,shift_wire,override_wire,timing_wire,curve_wire,arranger_clip_wire);
+            for(const auto& clip:f.originals)write_clip(out,clip,true,true,pitch_wire,drift_wire,strength_wire,contour_wire,drawn_wire,segment_wire,shift_wire,override_wire,timing_wire,curve_wire||arranger_clip_wire,arranger_clip_wire);
         }
     }
     if (arranger_wire) {
