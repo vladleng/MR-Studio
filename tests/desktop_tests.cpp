@@ -1013,13 +1013,14 @@ void bass_range_and_clip_bypass() {
     app.set_smart_arranger(mode);
     CHECK((pitches()==std::array{38,26}));
     auto expected_dry=before.clips[0].midi;
+    expected_dry->bass_degree_source=expected_dry->notes;
     expected_dry->notes[0].pitch=38;
     CHECK(app.snapshot().project.clips[0].midi==expected_dry);
     CHECK(app.snapshot().project.clips[1].midi==before.clips[1].midi);
     const auto copy=app.duplicate_clip(dry);
     const auto copied=app.snapshot().project;
     CHECK(!std::ranges::find(copied.clips,copy,&Clip::id)->smart_arranger_enabled);
-    CHECK(serialize(copied).starts_with("MRS_CORE_SNAPSHOT 60\n"));
+    CHECK(serialize(copied).starts_with("MRS_CORE_SNAPSHOT 62\n"));
     CHECK(deserialize(serialize(copied))==copied);
     Directory dir;
     const auto file=dir.path/"Bass clip bypass.mrsproject";
