@@ -293,7 +293,7 @@ void Project::validate() const {
         require(folder_by_id.contains(arranger.owner.value) || midi_track(arranger.owner),
                 "missing Smart Arranger owner");
         require(!arranger.lead || midi_track(*arranger.lead), "missing Smart Arranger lead");
-        require(arranger.type == SmartArrangerType::smart_voicing &&
+        require((arranger.type == SmartArrangerType::smart_voicing || (arranger.type == SmartArrangerType::bass && arranger.input == SmartArrangerInput::track)) &&
                 arranger.input >= SmartArrangerInput::track && arranger.input <= SmartArrangerInput::live_direct &&
                 arranger.settings.type >= SmartVoicingType::closed && arranger.settings.type <= SmartVoicingType::cluster &&
                 arranger.settings.tension >= SmartVoicingTension::clean && arranger.settings.tension <= SmartVoicingTension::rich &&

@@ -2156,7 +2156,8 @@ void Application::publish_midi_routes(){
             const bool automatic=arranger.input==SmartArrangerInput::track;
             arrangers.push_back({*source,std::move(destinations),arranger.distribution,
                 arranger.input==SmartArrangerInput::live_direct ? std::nullopt : std::optional{arranger.settings},
-                false,arranger.id,automatic,recording,!automatic||recording||lead->midi_monitor||track_armed(lead->id)});
+                false,arranger.id,automatic,recording,!automatic||recording||lead->midi_monitor||track_armed(lead->id),
+                arranger.type==SmartArrangerType::bass});
         }
         if(snapshot.project->smart_arrangers.empty()&&live_arranger_preview_&&live_arranger_store_.lock()==services_.projects){
             const auto& preview=*live_arranger_preview_;

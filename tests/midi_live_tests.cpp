@@ -34,6 +34,29 @@ void engine(const std::filesystem::path& fixture){
     CHECK(!synth->anticipation_safe());RenderGraph graph;graph.mixer.resize(1);graph.live_midi={true};graph.inserts={synth};AudioEngine engine;engine.prepare({48000,0,2,128,128,1},graph);
     CHECK(!engine.anticipation_safe());CHECK(engine.processing_domains().channels[0].owner==ProcessingDomains::Owner::device);
     std::array<float,256> output{};const auto generation=engine.midi_generation();
+    {
+        ArrangerMidiInputRoute bass{0,{},DirectMidiDistribution::top_down,SmartVoicingSettings{}};
+        bass.bass=true;bass.destinations[0]={0};bass.instance=new_id();bass.clip_playback=true;
+        ArrangerMidiRouter router(engine);
+        router.configure(std::array{bass});router.reset(generation,engine.midi_router_epoch());
+        const LiveVoicingTimeline::Harmony altered{parse_chord_harmony("G7(b9,#11)"),{}};
+        const LiveVoicingTimeline::Harmony plain{parse_chord_harmony("G7"),{}};
+        const auto pump=[&]{
+            allocations=0;probe=true;engine.process(nullptr,output.data(),128);probe=false;
+            CHECK(allocations==0);
+        };
+        router.input(0,{0,MidiKind::note_on,0,37,127},0,altered);pump();
+        CHECK(synth->take_output_note(fx.id)==44&&output.back()>0.49f);
+        router.input(0,{0,MidiKind::note_off,0,37,0},0,plain);pump();
+        CHECK(output.back()==0);
+        router.input(0,{0,MidiKind::note_on,0,42,127},0,plain);pump();
+        CHECK(output.back()==0&&synth->take_output_note(fx.id)==-1);
+        router.input(0,{0,MidiKind::note_off,0,42,0},0,plain);
+        router.input(0,{0,MidiKind::note_on,0,42,127},0,altered);pump();
+        CHECK(synth->take_output_note(fx.id)==49&&output.back()>0.49f);
+        CHECK(engine.enqueue({ControlKind::stop}));pump();pump();
+        CHECK(output.back()==0);
+    }
     CHECK(engine.enqueue_live_midi({generation,0,{0,MidiKind::note_on,0,60,127}}));allocations=0;probe=true;engine.process(nullptr,output.data(),128);probe=false;CHECK(allocations==0&&output.back()>0.49f); // fixed PDC 7 frames, also plays while stopped
     CHECK(synth->take_output_note(fx.id)==60 && synth->take_output_note(fx.id)==-1);
     const auto activity=engine.live_note_activity(0);

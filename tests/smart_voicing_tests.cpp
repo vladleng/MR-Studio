@@ -1,5 +1,6 @@
 #include <mrs/smart_voicing.hpp>
 #include <mrs/audio.hpp>
+#include <mrs/musical.hpp>
 #include <mrs/direct_midi_router.hpp>
 #include <mrs/midi_recording.hpp>
 
@@ -374,6 +375,39 @@ void melody_live() {
     check(out.empty(),"transport reset forgets the old voice");
 }
 
+void bass_degrees() {
+    auto project=demo_project();
+    project.chords={{{"unrelated-caption"},"C",0,ppq,{},parse_chord_harmony("G7(b9,#11)")}};
+    const LiveVoicingTimeline timeline(project);
+    check(bass_degree(timeline.at(0).chord,37).pitch==44,"structured notes override caption");
+    check(bass_degree(timeline.at(Timeline(project.time,project.sample_rate).to_samples(ppq)).chord,37).pitch<0,
+          "gap clears alterations");
+    check(bass_degree(parse_chord_harmony("Dm7"),69,c_major()).pitch==71,"key supplies natural sixth");
+    check(bass_degree(parse_chord_harmony("B7"),127).pitch<0,"never emit out-of-range MIDI");
+    SmartArranger bass;
+    bass.type=SmartArrangerType::bass;
+    check(!apply_arranger_keyswitch(bass,37),"low Bass keys do not change voicing");
+    for(int base : {24,36,60,84}) {
+        const auto play=[&](const char* name,int key){
+            return bass_degree(parse_chord_harmony(name),base+key);
+        };
+        for(int key : {0,7,4,7}) {
+            check(play("Cmaj7",key).pitch==base+key,"C major pattern");
+            check(play("Dm7",key).pitch==base+2+(key==4?3:key),"D minor pattern");
+            check(play("E7",key).pitch==base+4+key,"E dominant pattern");
+        }
+        check(play("G7(b9,#11)",2).pitch==base+9 && play("G7(b9,#11)",5).pitch==base+12,"natural degrees");
+        check(play("G7(b9,#11)",1).pitch==base+8 && play("G7(b9,#11)",6).pitch==base+13,"alterations");
+        check(play("G7",1).pitch<0 && play("G7",6).pitch<0 && play("",1).pitch<0,"inactive black keys");
+        check(play("Bm7b5",7).pitch==base+17 && play("Bm7b5",7).role==BassRole::core &&
+              play("Bm7b5",6).pitch<0,"structural flat fifth");
+        check(play("G13(b9)",9).role==BassRole::extension && play("G13(b9)",1).role==BassRole::alteration &&
+              play("G13(b9)",2).pitch==base+9 && play("C",11).role==BassRole::plain,"degree colours");
+        check(play("C7(#9,b13)",3).pitch==base+3 && play("C7(#9,b13)",8).pitch==base+8 &&
+              play("C7",11).pitch==base+10,"dominant seventh and altered extensions");
+    }
+}
+
 void preset_and_keyswitch() {
     SmartArranger arranger{{"a"},"Brass",{"folder"},Id{"lead"}};
     arranger.input=SmartArrangerInput::live_melody;
@@ -399,6 +433,7 @@ void preset_and_keyswitch() {
 int main(int argc, char** argv) {
     try {
         check(argc == 2,"expected the Harma Waves reference CSV path");
+        bass_degrees();
         reference(argv[1]);
         expression_curve();
         audition_schedule();
@@ -406,7 +441,7 @@ int main(int argc, char** argv) {
         direct_live_ingress();
         melody_live();
         preset_and_keyswitch();
-        std::cout << "PASS 264 Harma Waves reference rows, MIDI playback, Direct Router and live Melody Harmonize\n";
+        std::cout << "PASS Bass degrees, 264 Harma Waves reference rows, MIDI playback, Direct Router and live Melody Harmonize\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

@@ -1990,7 +1990,7 @@ void chordTrackSmoke(){
     };
     const auto control=[&](const char* id){return findControl(findControl,d,id);};
     auto* arranger=dynamic_cast<juce::TextButton*>(control("inspector-smart-arranger"));
-    auto* mode=dynamic_cast<juce::Label*>(control("inspector-arranger-mode"));
+    auto* mode=dynamic_cast<juce::ComboBox*>(control("inspector-arranger-mode"));
     auto* role=dynamic_cast<juce::ComboBox*>(control("inspector-arranger-role"));
     auto* advanced=dynamic_cast<juce::TextButton*>(control("inspector-arranger-advanced"));
     auto* presets=control("inspector-arranger-routing");
@@ -2037,6 +2037,15 @@ void chordTrackSmoke(){
           "returning to the first instance preserves its open panel and choices");
     d.selectedTrack=harmonyTrack;d.refresh(true);
     check(!presets->isVisible()&&choice(36)->getToggleState(),"second instance stays collapsed");
+    mode->setSelectedId(2,juce::sendNotificationSync);
+    check(mode->getText()=="Bass"&&!advanced->isVisible()&&!presets->isVisible()&&
+          d.project()->smart_arrangers.back().type==mrs::SmartArrangerType::bass&&
+          d.project()->smart_arrangers.front().type==mrs::SmartArrangerType::smart_voicing,"independent Bass selector");
+    const bool showInspector=d.inspectorVisible;
+    d.inspectorVisible=true;d.resized();d.refresh();
+    check(d.inspectorPanelVisible()&&mode->isShowing()&&mode->getWidth()>80&&mode->getHeight()>0,"Bass mode layout");
+    referencePreview(*mode->getParentComponent(),"bass-inspector");
+    d.inspectorVisible=showInspector;d.resized();
     d.selectedTrack=track;d.refresh(true);
     advanced->onClick();
     d.selectedTrack=harmonyTrack;d.refresh(true);d.selectedTrack=track;d.refresh(true);
@@ -2183,6 +2192,19 @@ void chordTrackSmoke(){
     check(d.project()->chords==all&&!lane.selected,"save/open preserves chords and clears transient selection");
     lane.edit(d.project()->chords.front(),0);d.app.new_project();d.refresh(true);save("Other project",0,mrs::ppq);
     check(d.project()->chords.empty()&&!d.message.isEmpty(),"old project form cannot write to replacement");
+    const auto bassTrack=d.app.add_instrument_track("Bass");
+    d.app.select_smart_voicing_main(bassTrack,bassTrack);
+    auto bassMode=d.project()->smart_arrangers.front();bassMode.type=mrs::SmartArrangerType::bass;
+    d.app.set_smart_arranger(bassMode);
+    d.app.add_chord("G13(b9)",0,2*mrs::ppq);
+    d.app.add_chord("Bm7b5",2*mrs::ppq,4*mrs::ppq);
+    const auto bassClip=d.app.create_midi_clip(bassTrack,0,4*mrs::ppq);
+    const mrs::MidiNote fifth{mrs::new_id(),2*mrs::ppq,mrs::ppq,43,86,0};
+    d.app.set_midi_notes(bassClip,{{mrs::new_id(),0,mrs::ppq,37,86,0},fifth});
+    d.refresh(true);
+    PianoRoll bassRoll(d,bassClip);
+    check(bassRoll.previewPitch(37)==44&&bassRoll.previewPitch(43,&fifth)==53,"Bass keyboard and clip preview positions");
+    referencePreview(bassRoll,"bass-roll");
     d.app.disconnect();d.removeFromDesktop();check(folder.getParentDirectory()==juce::File::getSpecialLocation(juce::File::tempDirectory)&&folder.getFileName().startsWith("mrs-chords-"),"chord fixture cleanup scope");folder.deleteRecursively();
 }
 void markerTrackSmoke(){

@@ -491,8 +491,9 @@ private:
             const auto now=juce::Time::getMillisecondCounterHiRes();
             if(next!=preview && now-lastAudition>=125. && store==panel.owner.app.services().projects && clipId==panel.id){
                 const auto track=panel.roll.trackId();
-                if(panel.owner.app.audition_note(track,grabbed->pitch,next,grabbed->channel))
-                    panel.owner.app.audition_note(track,grabbed->pitch,next,grabbed->channel,false,PianoRoll::velocityPreviewTailMs);
+                const int mapped=panel.roll.previewPitch(grabbed->pitch,&*grabbed);
+                if(mapped>=0&&panel.owner.app.audition_note(track,mapped,next,grabbed->channel))
+                    panel.owner.app.audition_note(track,mapped,next,grabbed->channel,false,PianoRoll::velocityPreviewTailMs);
                 lastAudition=now;
             }
             preview=next;repaint();

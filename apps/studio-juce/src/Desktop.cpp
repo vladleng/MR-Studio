@@ -232,14 +232,14 @@ public:
     void setTargets(std::optional<mrs::Id> track,std::optional<mrs::Id> folderId,bool projectChanged){
         if(track==targetTrack&&folderId==targetFolder){if(projectChanged)sync();return;}
         stretchMode.hidePopup();
-        arrangerRole.hidePopup();
+        arrangerRole.hidePopup();arrangerMode.hidePopup();
         targetTrack=track;targetFolder=folderId;sync();
     }
     void syncStretchAvailability(){
         const bool stopped=!owner.app.recording()&&owner.displayState().playback!=mrs::PlaybackState::playing;
         stretchMode.setEnabled(stopped);
         arranger.setEnabled(stopped);arrangerRouting.setEnabled(stopped);
-        arrangerRole.setEnabled(stopped);
+        arrangerRole.setEnabled(stopped);arrangerMode.setEnabled(stopped);
         const auto instance=currentArranger();
         const bool editable=stopped||(instance&&instance->input==mrs::SmartArrangerInput::track);
         choices.setEnabled(editable);
@@ -286,8 +286,13 @@ public:
             arrangerRole.setBounds(area.removeFromTop(24));
         }
         if(arrangerMode.isVisible()){
-            area.removeFromTop(4);arrangerMode.setBounds(area.removeFromTop(20));
-            area.removeFromTop(4);advanced.setBounds(area.removeFromTop(24));
+            area.removeFromTop(4);
+            auto modeRow=area.removeFromTop(24);
+            modeHeading.setBounds(modeRow.removeFromLeft(50));
+            arrangerMode.setBounds(modeRow);
+            area.removeFromTop(4);
+            const auto detailRow=area.removeFromTop(24);
+            advanced.setBounds(detailRow);bassHeading.setBounds(detailRow);
         }
         if(choices.isVisible()){
             area.removeFromTop(4);
@@ -450,8 +455,20 @@ private:
             box.addItemList(items,1);box.setSelectedId(1,juce::dontSendNotification);
             addChildComponent(box);
         };
-        arrangerMode.setComponentID("inspector-arranger-mode");
-        arrangerMode.setFont(ui::Theme::detailFont());
+        configure(arrangerMode,"inspector-arranger-mode","Режим",{"Smart Voicing","Bass"});
+        modeHeading.setText(label("Режим"),juce::dontSendNotification);
+        bassHeading.setText(label("Ступени аккорда"),juce::dontSendNotification);
+        for(auto* caption:{&modeHeading,&bassHeading}){
+            caption->setFont(ui::Theme::detailFont());
+            addChildComponent(caption);
+        }
+        arrangerMode.onChange=[this]{
+            auto next=currentArranger();
+            if(!next||!arrangerMode.getSelectedId())return;
+            next->type=static_cast<mrs::SmartArrangerType>(arrangerMode.getSelectedId());
+            next->input=mrs::SmartArrangerInput::track;
+            applyArranger(std::move(*next));
+        };
         midiHeading.setText(label("MIDI-инструменты"),juce::dontSendNotification);
         partHeading.setText(label("Партия"),juce::dontSendNotification);
         for(auto* sectionLabel:{&midiHeading,&partHeading}){
@@ -467,7 +484,6 @@ private:
             if(std::erase(openArrangers,instance->id)==0)openArrangers.push_back(instance->id);
             sync();
         };
-        addChildComponent(arrangerMode);
         addChildComponent(choices);
         configure(arrangerRole,"inspector-arranger-role","Партия",{});
         arrangerRouting.setComponentID("inspector-arranger-routing");
@@ -543,17 +559,22 @@ private:
         midiHeading.setVisible(arranger.isVisible());
         const auto store=owner.app.services().projects;
         if(openProject.lock()!=store){openArrangers.clear();openProject=store;}
-        const bool expanded=current&&std::ranges::find(openArrangers,current->id)!=openArrangers.end();
+        const bool bass=current&&current->type==mrs::SmartArrangerType::bass;
+        const bool expanded=current&&!bass&&std::ranges::find(openArrangers,current->id)!=openArrangers.end();
         arranger.setButtonText(current?label(current->name)+(current->enabled?"":" (Bypass)"):label("+ Добавить"));
         arranger.setToggleState(current&&current->enabled,juce::dontSendNotification);
         arrangerMode.setVisible(current.has_value());
-        advanced.setVisible(current.has_value());
+        modeHeading.setVisible(current.has_value());
+        bassHeading.setVisible(bass);
+        advanced.setVisible(current&&!bass);
         advanced.setButtonText(label(expanded?"− Дополнительно":"+ Дополнительно"));
         arrangerRouting.setVisible(expanded);
         choices.setVisible(expanded);
         if(current){
-            arrangerMode.setText(current->input==mrs::SmartArrangerInput::track?
-                label("Smart Voicing  ·  4 голоса"):"Smart Voicing (Legacy)",juce::dontSendNotification);
+            arrangerMode.setSelectedId(static_cast<int>(current->type),juce::dontSendNotification);
+            arrangerMode.setItemEnabled(2,current->lead&&std::ranges::any_of(project.tracks,[&](const auto& t){
+                return t.id==current->lead&&t.kind==mrs::TrackKind::instrument;
+            }));
             choices.select(current->settings);
             arrangerRouting.setButtonText(label("Пресеты"));
         }
@@ -565,7 +586,7 @@ private:
         arrangerRole.addItem(label("Свои MIDI-клипы"),1);
         int selected=1;
         if(instrumentTrack){
-            for(const auto& instance:project.smart_arrangers)for(int voice=1;voice<=4;++voice){
+            for(const auto& instance:project.smart_arrangers)if(instance.type==mrs::SmartArrangerType::smart_voicing)for(int voice=1;voice<=4;++voice){
                 arrangerSources.push_back(mrs::ArrangerPartSource{instance.id,"v"+std::to_string(voice)});
                 const auto item=static_cast<int>(arrangerSources.size());
                 arrangerRole.addItem(label(instance.name)+label(" → Голос ")+juce::String(voice)+(instance.enabled?"":" (Bypass)"),item);
@@ -669,7 +690,7 @@ private:
                     },"*.mrsvoicing");
             });
         }else{
-            add(menu,"Smart Voicing",instance->input==mrs::SmartArrangerInput::track,[value=*instance](auto& self){
+            if(instance->type==mrs::SmartArrangerType::smart_voicing)add(menu,"Smart Voicing",instance->input==mrs::SmartArrangerInput::track,[value=*instance](auto& self){
                 self.owner.run([&]{self.owner.app.select_smart_voicing_main(value.owner,value.lead);});self.sync();
             });
             if(targetFolder){
@@ -777,12 +798,12 @@ private:
     juce::ComboBox stretchMode;
     std::optional<mrs::Id> arrangerOwner;
     std::vector<std::optional<mrs::ArrangerPartSource>> arrangerSources;
-    juce::Label arrangerMode,midiHeading,partHeading;
+    juce::Label modeHeading,bassHeading,midiHeading,partHeading;
     juce::TextButton advanced;
     std::weak_ptr<mrs::IProjectStore> openProject;
     std::vector<mrs::Id> openArrangers;
     Choices choices;
-    juce::ComboBox arrangerRole;
+    juce::ComboBox arrangerRole,arrangerMode;
     juce::TextButton arrangerRouting{"Parts / Setup"};
     Handle gain{false},pan{false};
     juce::TextButton mute{"M"},solo{"S"},output{"Out: Master"},instrument{"Instrument"},arranger{"Smart Arranger"},

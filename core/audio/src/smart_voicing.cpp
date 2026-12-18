@@ -83,6 +83,46 @@ hw::VoiceOutput voice(int melody, const LiveVoicingTimeline::Harmony& harmony,
 }
 }
 
+BassDegree bass_degree(const std::optional<ChordHarmony>& chord,int pitch,
+                       const std::optional<SmartVoicingKey>& key) noexcept {
+    if(pitch<0||pitch>127)return {};
+    constexpr const char* labels[]{"1","♭9","2","♯9","3","4","♯11","5","♭13","6","","7"};
+    constexpr int extensions[]{0,13,14,15,0,17,18,0,20,21,0,0};
+    const int pc=pitch%12,root=chord?chord->root:0;
+    const auto has=[&](int n){return chord && (chord->intervals&(1u<<n));};
+    const bool minor=has(3)&&!has(4);
+    const bool dim7=minor&&has(6)&&has(9)&&!has(10)&&!has(11);
+    int interval=pc;
+    BassRole role=BassRole::plain;
+    switch(pc){
+        case 1:case 3:case 6:case 8:case 10:
+            if(!extensions[pc]||!has(extensions[pc]))return {};
+            role=BassRole::alteration;
+            break;
+        case 4:if(minor)interval=3;break;
+        case 7:if(!has(7))interval=has(6)?6:has(8)?8:7;break;
+        case 11:interval=dim7?9:has(10)?10:11;break;
+        default:break;
+    }
+    if(role==BassRole::plain){
+        if(has(interval)&&!(pc==9&&dim7))role=BassRole::core;
+        else if(extensions[pc]&&has(extensions[pc]))role=BassRole::extension;
+        else if(chord){
+            // Preserve a natural extension alongside its altered counterpart.
+            const bool altered=(pc==2&&(has(13)||has(15)))||(pc==5&&has(18))||(pc==9&&has(20));
+            if(!altered&&key){
+                const auto in_key=[&](int n){return key->intervals&(1u<<((root+n+12-key->root)%12));};
+                if(!in_key(pc)){
+                    if(pc==5&&in_key(6))interval=6;
+                    else if(pc>0&&in_key(pc-1))interval=pc-1;
+                }
+            }else if(!altered&&minor&&(pc==9||pc==11))interval=pc-1;
+        }
+    }
+    const int output=pitch-pc+root+interval;
+    return {output<=127?output:-1,role,labels[pc]};
+}
+
 LiveVoicingTimeline::LiveVoicingTimeline(const Project& project) {
     const Timeline timeline(project.time,project.sample_rate);
     const auto add=[&](Tick tick,Harmony harmony){
@@ -355,7 +395,7 @@ bool is_arranger_keyswitch(SmartArrangerInput input,int pitch) noexcept {
            (input==SmartArrangerInput::live_direct&&pitch>=46&&pitch<=47);
 }
 bool apply_arranger_keyswitch(SmartArranger& arranger,int pitch) {
-    if(!is_arranger_keyswitch(arranger.input,pitch))return false;
+    if(arranger.type==SmartArrangerType::bass||!is_arranger_keyswitch(arranger.input,pitch))return false;
     if(pitch>=46)arranger.input=pitch==46?SmartArrangerInput::live_direct:SmartArrangerInput::live_melody;
     else if(pitch>=43)arranger.settings.tension=static_cast<SmartVoicingTension>(pitch-42);
     else arranger.settings.type=voicing_keys[static_cast<std::size_t>(pitch-32)];
@@ -370,11 +410,19 @@ SmartVoicingParts compile_smart_voicing(const Project& project, const Id& source
     return compile_melody(project,settings,source,false);
 }
 
+const SmartArranger* bass_arranger(const Project& project,const Id& track) {
+    const auto at=std::ranges::find_if(project.smart_arrangers,[&](const auto& value){
+        return value.enabled&&value.type==SmartArrangerType::bass&&value.lead==track;
+    });
+    return at==project.smart_arrangers.end()||project.freeze_for(track)?nullptr:&*at;
+}
+
 bool arranger_replaces_track_midi(const Project& project, const Track& track) {
+    if (bass_arranger(project,track.id))return true;
     if (!track.arranger_part || project.freeze_for(track.id)) return false;
     const auto instance = std::ranges::find(project.smart_arrangers, track.arranger_part->arranger, &SmartArranger::id);
     // An unresolved assignment stays silent until the user chooses another source.
-    return instance == project.smart_arrangers.end() || instance->enabled;
+    return instance == project.smart_arrangers.end() || (instance->enabled&&instance->type!=SmartArrangerType::bass);
 }
 
 ArrangerDestinations arranger_destinations(const Project& project, std::span<const Id> mixer_tracks,
@@ -382,11 +430,17 @@ ArrangerDestinations arranger_destinations(const Project& project, std::span<con
     ArrangerDestinations destinations;
     if (!arranger.enabled || !arranger.lead ||
         (arranger.input != SmartArrangerInput::track && project.freeze_for(*arranger.lead))) return destinations;
+    if(arranger.type==SmartArrangerType::bass){
+        const auto mixer=std::ranges::find(mixer_tracks,*arranger.lead);
+        if(mixer!=mixer_tracks.end()&&bass_arranger(project,*arranger.lead)==&arranger)
+            destinations[0].push_back(static_cast<std::size_t>(mixer-mixer_tracks.begin()));
+        return destinations;
+    }
     constexpr std::array<std::string_view, 4> names{"v1", "v2", "v3", "v4"};
     for (const auto& track : project.tracks) {
         const auto& source = track.arranger_part;
         if (track.kind != TrackKind::instrument || !source || source->arranger != arranger.id ||
-            project.freeze_for(track.id)) continue;
+            project.freeze_for(track.id)||bass_arranger(project,track.id)) continue;
         const auto part = std::find(names.begin(), names.end(), source->part);
         const auto mixer = std::find(mixer_tracks.begin(), mixer_tracks.end(), track.id);
         if (part != names.end() && mixer != mixer_tracks.end())
@@ -437,17 +491,31 @@ void apply_project_arrangers(const Project& project, std::span<const Id> mixer_t
     if(project.smart_arrangers.empty()&&std::ranges::none_of(project.tracks,[](const Track& t){return t.arranger_part.has_value();}))return;
     // Keep source lanes independent of destination iteration order, including V1.
     std::vector<std::optional<std::vector<PlaybackMidiEvent>>> routed(events.size());
+    std::optional<LiveVoicingTimeline> timeline;
     for (const auto& track : project.tracks) {
         if (!arranger_replaces_track_midi(project,track)) continue;
         const auto mixer = std::find(mixer_tracks.begin(),mixer_tracks.end(),track.id);
         if (mixer != mixer_tracks.end()) {
             const auto index = static_cast<std::size_t>(mixer-mixer_tracks.begin());
+            if(const auto* bass=bass_arranger(project,track.id)){
+                if(!timeline)timeline.emplace(project);
+                auto& lane=notes[index];
+                auto out=lane.begin();
+                for(auto note:lane){
+                    const auto mapped=bass_degree(timeline->at(note.start).chord,note.pitch,bass->settings.key);
+                    if(mapped.pitch<0)continue;
+                    note.pitch=static_cast<std::uint8_t>(mapped.pitch);
+                    *out++=note;
+                }
+                lane.erase(out,lane.end());
+                continue;
+            }
             notes[index].clear();
             routed[index].emplace();
         }
     }
     for (const auto& arranger : project.smart_arrangers) {
-        if (arranger.input != SmartArrangerInput::track) continue;
+        if (arranger.type==SmartArrangerType::bass||arranger.input != SmartArrangerInput::track) continue;
         const auto destinations = arranger_destinations(project, mixer_tracks, arranger);
         if (std::ranges::all_of(destinations, [](const auto& tracks) { return tracks.empty(); })) continue;
         const auto parts = compile_melody(project, arranger.settings, *arranger.lead, true, true);

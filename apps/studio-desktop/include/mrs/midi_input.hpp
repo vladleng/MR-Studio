@@ -19,6 +19,7 @@ struct ArrangerMidiInputRoute {
     bool clip_playback{};
     bool recording{};
     bool monitor{true};
+    bool bass{};
     bool operator==(const ArrangerMidiInputRoute&) const = default;
 };
 // Owned by the non-RT MIDI bridge. Each route keeps its own held notes and sustain.

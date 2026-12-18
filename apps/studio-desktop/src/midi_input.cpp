@@ -1,4 +1,5 @@
 #include <mrs/midi_input.hpp>
+#include <deque>
 #include <mrs/midi_recording.hpp>
 #include <algorithm>
 #include <chrono>
@@ -15,7 +16,7 @@ namespace mrs::desktop {
 namespace {
 bool arranger_control_note(const ArrangerMidiInputRoute& route,processing::MidiEvent event){
     using Kind=processing::MidiKind;
-    return route.instance&&(event.kind==Kind::note_on||event.kind==Kind::note_off)&&
+    return !route.bass&&route.instance&&(event.kind==Kind::note_on||event.kind==Kind::note_off)&&
         audio::is_arranger_keyswitch(route.clip_playback?SmartArrangerInput::track:
             route.melody?SmartArrangerInput::live_melody:SmartArrangerInput::live_direct,event.data1);
 }
@@ -48,11 +49,37 @@ struct ArrangerMidiRouter::State {
     std::vector<audio::DirectMidiEvent> routed;
     std::uint64_t timestamp{};
 
+    // The bridge owns these queues. Pair by source key even for overlapping
+    // strikes and silent alterations, independently of later chord changes.
+    std::map<int,std::deque<int>> bass_notes;
+    void bass_input(processing::MidiEvent event,const audio::LiveVoicingTimeline::Harmony& harmony){
+        using Kind=processing::MidiKind;
+        const int index=128*event.channel+event.data1;
+        if(event.kind==Kind::note_on&&event.data2){
+            const auto pitch=audio::bass_degree(harmony.chord,event.data1,route.melody?route.melody->key:std::nullopt).pitch;
+            bass_notes[index].push_back(pitch);
+            if(pitch<0)return;
+            event.data1=static_cast<std::uint8_t>(pitch);
+        }else if(event.kind==Kind::note_off||event.kind==Kind::note_on){
+            const auto at=bass_notes.find(index);
+            if(at==bass_notes.end())return;
+            const auto pitch=at->second.front();
+            at->second.pop_front();
+            if(at->second.empty())bass_notes.erase(at);
+            if(pitch<0)return;
+            event.data1=static_cast<std::uint8_t>(pitch);
+        }
+        if(event.kind==Kind::cc&&(event.data1==120||event.data1==123))
+            std::erase_if(bass_notes,[&](const auto& entry){return entry.first/128==event.channel;});
+        routed.push_back({0,event});
+    }
+
     explicit State(const ArrangerMidiInputRoute& config)
         : route(config), router(config.mode),
-          melody(config.melody ? std::make_unique<audio::LiveMelodyVoicing>(*config.melody) : nullptr) {}
+          melody(!config.bass&&config.melody ? std::make_unique<audio::LiveMelodyVoicing>(*config.melody) : nullptr) {}
     void reset() {
         router.reset();
+        bass_notes.clear();
         if (melody) melody->reset();
         group.clear();
         routed.clear();
@@ -83,7 +110,8 @@ bool ArrangerMidiRouter::update_melody_settings(std::span<const ArrangerMidiInpu
     for(std::size_t i=0;i<routes.size();++i){
         const auto& before=arrangers_[i].route;
         const auto& after=routes[i];
-        if(before.melody.has_value()!=after.melody.has_value()||before.source!=after.source||
+        if(before.bass!=after.bass||(before.bass&&before.melody!=after.melody)||
+           before.melody.has_value()!=after.melody.has_value()||before.source!=after.source||
            before.destinations!=after.destinations||before.mode!=after.mode||before.preview!=after.preview||
            before.instance!=after.instance||before.clip_playback!=after.clip_playback||
            before.recording!=after.recording||before.monitor!=after.monitor)return false;
@@ -116,8 +144,11 @@ void ArrangerMidiRouter::input(std::size_t source, processing::MidiEvent event, 
     using Kind=processing::MidiKind;
     for (auto& arranger : arrangers_) {
         if (arranger.route.source != source||arranger_control_note(arranger.route,event)||
-            !arranger.route.monitor||(playing_&&arranger.route.clip_playback&&!arranger.route.recording)) continue;
-        if (arranger.melody) {
+            !arranger.route.monitor||(playing_&&!arranger.route.bass&&arranger.route.clip_playback&&!arranger.route.recording)) continue;
+        if(arranger.route.bass){
+            arranger.bass_input(event,harmony);
+            arranger.forward(engine_,generation_,epoch_,timestamp);
+        }else if (arranger.melody) {
             const bool note=event.kind==Kind::note_on||event.kind==Kind::note_off;
             if (timestamp!=arranger.timestamp||!note) {
                 arranger.flush_group(harmony);
@@ -137,6 +168,7 @@ void ArrangerMidiRouter::input(std::size_t source, processing::MidiEvent event, 
 }
 void ArrangerMidiRouter::flush(const audio::LiveVoicingTimeline::Harmony& harmony) {
     for (auto& arranger : arrangers_) {
+        if(arranger.route.bass)continue;
         if (arranger.melody) {
             arranger.flush_group(harmony);
             arranger.forward(engine_,generation_,epoch_,arranger.timestamp);

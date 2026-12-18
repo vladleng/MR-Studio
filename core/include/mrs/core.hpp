@@ -513,7 +513,7 @@ struct InstrumentFreeze {
     std::vector<Clip> originals;
     bool operator==(const InstrumentFreeze&) const = default;
 };
-enum class SmartArrangerType { smart_voicing = 1 };
+enum class SmartArrangerType { smart_voicing = 1, bass = 2 };
 enum class SmartArrangerInput { track = 1, live_melody, live_direct };
 enum class SmartVoicingType {
     closed, drop2, unison, octaves, doubling, drop3, drop24, spread, quartal, ust, cluster

@@ -10,6 +10,15 @@ using mrs::SmartVoicingSettings;
 using mrs::SmartVoicingTension;
 using mrs::SmartVoicingType;
 
+enum class BassRole { plain, core, extension, alteration };
+struct BassDegree {
+    int pitch{-1};
+    BassRole role{BassRole::plain};
+    const char* label{""};
+};
+BassDegree bass_degree(const std::optional<ChordHarmony>&, int pitch,
+                       const std::optional<SmartVoicingKey>& key = {}) noexcept;
+
 struct SmartVoicingPreset {
     SmartArrangerInput input{SmartArrangerInput::track};
     SmartVoicingSettings settings;
@@ -56,6 +65,7 @@ private:
 };
 using SmartVoicingParts = std::array<std::vector<PlaybackMidiNote>, 4>;
 using ArrangerDestinations = std::array<std::vector<std::size_t>, 4>;
+const SmartArranger* bass_arranger(const Project&,const Id& track);
 bool arranger_replaces_track_midi(const Project&, const Track&);
 ArrangerDestinations arranger_destinations(const Project&, std::span<const Id>, const SmartArranger&);
 void apply_project_arrangers(const Project&, std::span<const Id>,
