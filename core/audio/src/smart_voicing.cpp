@@ -84,7 +84,7 @@ hw::VoiceOutput voice(int melody, const LiveVoicingTimeline::Harmony& harmony,
 }
 
 BassDegree bass_degree(const std::optional<ChordHarmony>& chord,int pitch,
-                       const std::optional<SmartVoicingKey>& key) noexcept {
+                       const std::optional<SmartVoicingKey>& key, int minimum_pitch) noexcept {
     if(pitch<0||pitch>127)return {};
     constexpr const char* labels[]{"1","♭9","2","♯9","3","4","♯11","5","♭13","6","","7"};
     constexpr int extensions[]{0,13,14,15,0,17,18,0,20,21,0,0};
@@ -122,8 +122,10 @@ BassDegree bass_degree(const std::optional<ChordHarmony>& chord,int pitch,
     // Anchor each input C to the closest chord root at or below it.
     // Never wrap a note below MIDI 0 back into a higher octave.
     const int shift=root==0?0:root-12;
-    const int output=pitch-pc+shift+interval;
-    return {output>=0&&output<=127?output:-1,role,labels[pc]};
+    int output=pitch-pc+shift+interval;
+    if(minimum_pitch<0||minimum_pitch>127)return {};
+    while(output<minimum_pitch)output+=12;
+    return {output<=127?output:-1,role,labels[pc]};
 }
 
 LiveVoicingTimeline::LiveVoicingTimeline(const Project& project) {
