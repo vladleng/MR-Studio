@@ -15,7 +15,7 @@ struct ArrangerMidiInputRoute {
     audio::DirectMidiDistribution mode{};
     std::optional<audio::SmartVoicingSettings> melody{};
     bool preview{};
-    std::optional<Id> instance;
+    std::optional<Id> instance{};
     bool clip_playback{};
     bool recording{};
     bool monitor{true};
