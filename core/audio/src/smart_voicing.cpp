@@ -514,7 +514,9 @@ void apply_project_arrangers(const Project& project, std::span<const Id> mixer_t
                 lane.erase(out,lane.end());
                 continue;
             }
-            notes[index].clear();
+            // Keep untouched notes from clips with Smart Arranger disabled.
+            auto& lane=notes[index];
+            lane.erase(std::remove_if(lane.begin(),lane.end(),[](const PlaybackMidiNote& note){return note.smart_arranger_enabled;}),lane.end());
             routed[index].emplace();
         }
     }
@@ -529,7 +531,9 @@ void apply_project_arrangers(const Project& project, std::span<const Id> mixer_t
         const auto& lead=source==mixer_tracks.end()?empty:events[index];
         for (std::size_t voice = 0; voice < destinations.size(); ++voice)
             for (const auto track : destinations[voice]) {
-                notes[track] = parts[voice];
+                auto& destination=notes[track];
+                destination.erase(std::remove_if(destination.begin(),destination.end(),[](const PlaybackMidiNote& note){return note.smart_arranger_enabled;}),destination.end());
+                destination.insert(destination.end(),parts[voice].begin(),parts[voice].end());
                 routed[track]=voice_controls(lead,events[track],static_cast<std::uint8_t>(voice));
             }
     }
