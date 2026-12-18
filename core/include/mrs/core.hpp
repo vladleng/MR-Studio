@@ -263,7 +263,7 @@ struct Track {
     bool midi_drum_mode{}; // MIDI editor presentation only; instrument tracks
     MidiNoteColorMode midi_note_color_mode{MidiNoteColorMode::velocity}; // MIDI editor display only
     // Keep a missing source reference so the Inspector can show it as unassigned.
-    std::optional<ArrangerPartSource> arranger_part;
+    std::optional<ArrangerPartSource> arranger_part{};
     std::uint32_t default_clip_color() const noexcept { return color.value_or(default_channel_color); }
     bool operator==(const Track&) const = default;
 };
