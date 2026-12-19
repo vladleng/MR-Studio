@@ -2090,8 +2090,12 @@ void Application::set_track_drum_map(const Id& id, std::optional<DrumMapBinding>
 }
 void Application::set_track_midi_drum_mode(const Id& id, bool active) {
     require_not_recording();
-    // Project display metadata only: no graph rebuild or MIDI-route publication.
-    services_.projects->execute(SetTrackMidiDrumMode{id, active});
+    const SetTrackMidiDrumMode command{id,active};
+    const auto before=services_.projects->state().project;
+    auto candidate=*before;command.apply(candidate);
+    if(candidate==*before)return;
+    if(edit_clip_state(candidate,&command))return;
+    edit_timing(std::move(candidate),&command,{},true,true,true);
 }
 void Application::set_track_midi_note_color_mode(const Id& id, MidiNoteColorMode mode) {
     require_not_recording();
@@ -2486,7 +2490,8 @@ bool Application::history(bool redo) {
     if(same_metadata(currentSnapshot,*target)){
         if(section_ranges_changed(currentSnapshot,*target)){require_not_playing();require(!engine_->state().count_remaining,"End count-in before section history");require(!engine_->state().loop,"Turn off loop before section history");
             auto document=snapshot();document.project=*target;document.validate();}
-        if(has_arranged_clip_playback(currentSnapshot)&&currentSnapshot.chords!=target->chords){
+        if(drum_playback_changed(currentSnapshot,*target)||
+           (has_arranged_clip_playback(currentSnapshot)&&currentSnapshot.chords!=target->chords)){
             if(edit_clip_state(*target,nullptr,redo))return true;
             return edit_timing(*target,nullptr,redo,true,true,true);
         }
@@ -3001,7 +3006,7 @@ bool Application::edit_timing(Project candidate,const ICommand* command,std::opt
     require(allow_loop||!head.loop,"Turn off loop before editing tempo/meter");require(!head.count_remaining,"End count-in before editing tempo/meter");
     const auto before=services_.projects->state().project;candidate.validate();if(candidate==*before)return false;
     auto only_time=candidate;only_time.time=before->time;
-    if(harmony_metadata)require(midi&&same_metadata(*before,candidate),"Harmony publication must only edit metadata");
+    if(harmony_metadata)require(midi&&same_metadata(*before,candidate),"MIDI metadata publication must only edit metadata");
     else if(midi){auto prior=*before;std::erase_if(only_time.clips,[](const auto& c){return c.midi.has_value();});std::erase_if(prior.clips,[](const auto& c){return c.midi.has_value();});only_time.markers=prior.markers;require(only_time==prior&&candidate.time==before->time,"MIDI command must only change MIDI clips and markers");audio::validate_voice_capacity(candidate.clips);}
     else require(only_time==*before,"Timing command must only change the time map");
     auto document=snapshot();document.project=candidate;document.validate();

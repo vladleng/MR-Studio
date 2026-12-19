@@ -3292,6 +3292,7 @@ void drawClipMute(juce::Graphics& g,juce::Rectangle<float> bounds,juce::Colour i
 }
 void Arrangement::paint(juce::Graphics& g){g.fillAll(juce::Colour(arrangementCanvas));g.setColour(juce::Colour(surface));g.fillRect(0,0,left,getHeight());g.setFont(Theme::detailFont());g.setColour(juce::Colours::lightgrey);
     const auto p=owner.project();mrs::Timeline time(p->time,p->sample_rate);
+    if(!owner.standaloneLive&&midiPreviewProject.lock()!=p){midiPreviewProject=p;midiPreviewRows.clear();}
     g.drawText("Tracks",8,0,90,20,juce::Justification::left);
     if(!owner.standaloneLive){
         const auto active=owner.displayState().loop;
@@ -3382,7 +3383,57 @@ void Arrangement::paint(juce::Graphics& g){g.fillAll(juce::Colour(arrangementCan
             if(title.getWidth()>12){g.setColour(clipInk);g.drawText(label(c.name)+(ghost?" [Copy]":""),title,juce::Justification::centredLeft,true);}
         }else g.drawText(label(c.name)+(ghost?" [Copy]":""),r.toNearestInt().withHeight(20).reduced(5,0),juce::Justification::left);
         if(ghost){g.setColour(juce::Colours::white);g.drawRoundedRectangle(r.reduced(1.f),cornerRadius,1.5f);g.setColour(juce::Colour(0xff8ac3ff));}
-        if(midi){g.saveState();g.reduceClipRegion(r.toNearestInt().reduced(1));for(const auto& n:midi->notes){const auto begin=std::max(n.start,midi->source_offset),end=std::min(n.start+n.length,midi->source_offset+midi->length);if(begin>=end)continue;const double total=static_cast<double>(time.to_samples(midi->start+midi->length)-time.to_samples(midi->start));const float x=r.getX()+static_cast<float>((time.to_samples(midi->start+begin-midi->source_offset)-time.to_samples(midi->start))/juce::jmax(1.,total)*r.getWidth());const float w=static_cast<float>((time.to_samples(midi->start+end-midi->source_offset)-time.to_samples(midi->start+begin-midi->source_offset))/juce::jmax(1.,total)*r.getWidth());const float y=r.getY()+25+(127-n.pitch)/127.f*juce::jmax(1.f,r.getHeight()-32);g.setColour(c.muted?juce::Colour(secondaryText):ObjectPalette::midiVelocityColour(n.velocity));g.fillRect(x,y,juce::jmax(2.f,w),3.f);}g.restoreState();if(c.muted)drawClipMute(g,r,clipInk);return;}
+        if(midi&&owner.standaloneLive){g.saveState();g.reduceClipRegion(r.toNearestInt().reduced(1));for(const auto& n:midi->notes){const auto begin=std::max(n.start,midi->source_offset),end=std::min(n.start+n.length,midi->source_offset+midi->length);if(begin>=end)continue;const double total=static_cast<double>(time.to_samples(midi->start+midi->length)-time.to_samples(midi->start));const float x=r.getX()+static_cast<float>((time.to_samples(midi->start+begin-midi->source_offset)-time.to_samples(midi->start))/juce::jmax(1.,total)*r.getWidth());const float w=static_cast<float>((time.to_samples(midi->start+end-midi->source_offset)-time.to_samples(midi->start+begin-midi->source_offset))/juce::jmax(1.,total)*r.getWidth());const float y=r.getY()+25+(127-n.pitch)/127.f*juce::jmax(1.f,r.getHeight()-32);g.setColour(c.muted?juce::Colour(secondaryText):ObjectPalette::midiVelocityColour(n.velocity));g.fillRect(x,y,juce::jmax(2.f,w),3.f);}g.restoreState();if(c.muted)drawClipMute(g,r,clipInk);return;}
+        if(midi){
+            const auto track=std::ranges::find(p->tracks,c.track,&mrs::Track::id);
+            const bool drums=track!=p->tracks.end()&&track->midi_drum_mode;
+            const auto mode=track!=p->tracks.end()?track->midi_note_color_mode:mrs::MidiNoteColorMode::velocity;
+            const DrumGridRows* rows=nullptr;
+            if(track!=p->tracks.end()&&(drums||mode==mrs::MidiNoteColorMode::instrument)){
+                auto [at,inserted]=midiPreviewRows.try_emplace(c.track.value);
+                if(inserted){
+                    DrumGridRows::UsedAddresses used{};
+                    for(const auto& item:p->clips)if(item.track==c.track&&item.midi)DrumGridRows::collectUsed(used,*item.midi);
+                    at->second.rebuildUsed(track->drum_map?&*track->drum_map:nullptr,used);
+                }
+                rows=&at->second;
+            }
+            const auto top=r.getY()+22.f,bottom=r.getBottom()-2.f;
+            if(bottom>top){
+                juce::Graphics::ScopedSaveState previewScope(g);
+                g.reduceClipRegion(r.withTop(top).withBottom(bottom).toNearestInt().reduced(1,0));
+                const auto clipStart=time.to_samples(midi->start);
+                const auto total=juce::jmax(1.,static_cast<double>(time.to_samples(midi->start+midi->length)-clipStart));
+                const auto xAt=[&](mrs::Tick noteTick){
+                    return r.getX()+static_cast<float>((time.to_samples(midi->start+noteTick-midi->source_offset)-clipStart)/total*r.getWidth());
+                };
+                const auto previewEnd=midi->source_offset+midi->length;
+                for(const auto& n:midi->notes){
+                    const auto begin=std::max(n.start,midi->source_offset),end=std::min(n.start+n.length,previewEnd);
+                    if(drums?(n.start<midi->source_offset||n.start>=previewEnd):begin>=end)continue;
+                    const float x=xAt(begin);
+                    float lane=(127-n.pitch)/127.f;
+                    if(drums&&rows){
+                        const auto row=std::max(rows->index(n.pitch,n.channel),rows->summaryIndex(n.pitch,n.channel));
+                        if(row>=0)lane=(static_cast<float>(row)+.5f)/static_cast<float>(rows->rows.size());
+                    }
+                    const auto color=c.color.value_or(ObjectPalette::defaultClip);
+                    const auto rowColor=rows?rows->color(n.pitch,n.channel):std::nullopt;
+                    g.setColour(c.muted?juce::Colour(secondaryText):mode==mrs::MidiNoteColorMode::velocity?
+                        ObjectPalette::studioMidiVelocityColour(n.velocity):
+                        juce::Colour(0xff000000u|(mode==mrs::MidiNoteColorMode::instrument?rowColor.value_or(color):color)));
+                    const auto y=top+lane*juce::jmax(0.f,bottom-top-3.f);
+                    if(drums){
+                        constexpr float radius=2.5f;
+                        const float cy=y+1.5f;
+                        juce::Path hit;hit.startNewSubPath(x,cy-radius);hit.lineTo(x+radius,cy);
+                        hit.lineTo(x,cy+radius);hit.lineTo(x-radius,cy);hit.closeSubPath();g.fillPath(hit);
+                    }else g.fillRect(x,y,juce::jmax(2.f,xAt(end)-x),3.f);
+                }
+            }
+            if(c.muted)drawClipMute(g,r,clipInk);
+            return;
+        }
         const auto& waveClip=stretching?stretchDrag->original:c;
         const auto* rendered=owner.app.clip_waveform(waveClip);
         const bool pendingStretch=!rendered&&waveClip.stretch&&!mrs::stretch::neutral(waveClip.stretch->parameters);

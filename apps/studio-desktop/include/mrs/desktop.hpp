@@ -789,6 +789,7 @@ private:
         const std::vector<Id>&,const Clip&,const std::shared_ptr<const pitch::Analysis>&,const ICommand&);
 #endif
     void edit_clip_command(const ICommand&);
+    static bool drum_playback_changed(const Project&,const Project&);
     bool edit_clip_state(const Project&,const ICommand*,std::optional<bool> history={});
     bool edit_midi_velocities(const Project&,const Project&,const ICommand*,std::optional<bool> history={});
     bool refresh_clip_audio(const Project&);

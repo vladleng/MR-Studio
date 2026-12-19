@@ -260,7 +260,7 @@ struct Track {
     bool fx_channel{}; // FX return role; processing/routing remains TrackKind::bus.
     std::optional<std::uint32_t> color{}; // Channel RGB; independent of clip colors.
     std::optional<DrumMapBinding> drum_map{}; // display only, instrument tracks
-    bool midi_drum_mode{}; // MIDI editor presentation only; instrument tracks
+    bool midi_drum_mode{}; // Drum Grid presentation and repeat-hit playback; instrument tracks
     MidiNoteColorMode midi_note_color_mode{MidiNoteColorMode::velocity}; // MIDI editor display only
     // Keep a missing source reference so the Inspector can show it as unassigned.
     std::optional<ArrangerPartSource> arranger_part{};

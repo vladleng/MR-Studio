@@ -36,6 +36,9 @@ std::vector<audio::Voice> Application::prepare_clip_voices(const Project& projec
     }
     return voices;
 }
+bool Application::drum_playback_changed(const Project& before,const Project& after){
+    return !std::ranges::equal(before.tracks,after.tracks,{},&Track::midi_drum_mode,&Track::midi_drum_mode);
+}
 bool Application::edit_clip_state(const Project& candidate,const ICommand* command,std::optional<bool> history){
     require_not_recording();
     poll_clip_updates();
@@ -47,6 +50,7 @@ bool Application::edit_clip_state(const Project& candidate,const ICommand* comma
                                                   candidate.clips|std::views::filter(wave));
     const bool midi_changed=!std::ranges::equal(before.clips|std::views::filter(midi),
                                                  candidate.clips|std::views::filter(midi)) ||
+        drum_playback_changed(before,candidate) ||
         (has_arranged_clip_playback(before) &&
          (before.chords != candidate.chords || before.smart_arrangers != candidate.smart_arrangers));
     if(workspace_==Workspace::live&&midi_changed)return false;

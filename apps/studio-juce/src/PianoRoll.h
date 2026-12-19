@@ -215,12 +215,7 @@ public:
     }
     static juce::String noteName(int pitch){static const std::array<const char*,12> names{"C","C#","D","D#","E","F","F#","G","G#","A","A#","B"};return juce::String(names[static_cast<std::size_t>(pitch%12)])+juce::String(pitch/12-1);}
     static juce::Colour pianoVelocityColour(int velocity){
-        // Studio MIDI editors use one palette; standalone Live retains its own.
-        static constexpr std::array<unsigned,7> colours{0xffb76cf0u,0xff5578f5u,0xff36c5e9u,0xff52ce79u,0xffefd654u,0xfff49a45u,0xffef4545u};
-        const auto value=std::clamp(velocity,1,127)-1;
-        const auto index=std::min(5,value/21);
-        return juce::Colour(colours[static_cast<std::size_t>(index)]).interpolatedWith(
-            juce::Colour(colours[static_cast<std::size_t>(index+1)]),(value-index*21)/21.f);
+        return ObjectPalette::studioMidiVelocityColour(velocity);
     }
     juce::Colour noteColour(const mrs::MidiNote& n,const mrs::Clip& c,int velocity=-1)const{
         if(noteColorMode()==mrs::MidiNoteColorMode::instrument){const auto rgb=drumRows.color(n.pitch,n.channel);return juce::Colour(0xff000000u | rgb.value_or(c.color.value_or(ObjectPalette::defaultClip)));}
