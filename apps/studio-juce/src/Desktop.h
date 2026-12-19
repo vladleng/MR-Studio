@@ -4,6 +4,7 @@
 #include "MRControls.h"
 #include "SendLevel.h"
 #include "Settings.h"
+#include "DrumGridRows.h"
 #include "Playhead.h"
 #include "LiveDocument.h"
 #include "LiveShowLease.h"
@@ -903,6 +904,10 @@ private:
     std::vector<mrs::MidiPart> dropParts;
     std::optional<juce::Point<int>> dropPoint;
     std::optional<mrs::Id> araDropClip;
+    // Cache per track/snapshot: the miniatures need the same map rows as Drum Grid,
+    // but arrangement repaints must not rebuild map rows for every visible clip.
+    std::weak_ptr<const mrs::Project> midiPreviewProject;
+    std::map<std::string,DrumGridRows> midiPreviewRows;
     std::optional<mrs::Id> midiDropTarget(int y) const;
     mrs::Tick midiDropTick(int x) const;
     struct StretchDrag {

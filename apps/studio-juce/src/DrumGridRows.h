@@ -29,11 +29,18 @@ public:
     int index(int pitch, int channel) const { return lookup_[key(pitch,channel)]; }
     int summaryIndex(int pitch,int channel) const{return summaries_[key(pitch,channel)];}
     std::optional<std::uint32_t> color(int pitch,int channel) const{return colors_[key(pitch,channel)];}
+    using UsedAddresses = std::array<bool,128*16>;
+    static void collectUsed(UsedAddresses& used,const mrs::MidiClip& midi){
+        for(const auto& n:midi.notes)used[key(n.pitch,n.channel)]=true;
+    }
     void rebuild(const mrs::DrumMapBinding* binding, const std::vector<mrs::Clip>& clips) {
+        UsedAddresses used{};
+        for(const auto& clip:clips)if(clip.midi)collectUsed(used,*clip.midi);
+        rebuildUsed(binding,used);
+    }
+    void rebuildUsed(const mrs::DrumMapBinding* binding, const UsedAddresses& used) {
         rows.clear(); lookup_.fill(-1); summaries_.fill(-1); colors_.fill({});
         std::array<const mrs::DrumMapArticulation*,128*16> owners{};
-        std::array<bool,128*16> used{};
-        for(const auto& clip:clips) for(const auto& n:clip.midi->notes) used[key(n.pitch,n.channel)]=true;
         std::set<std::string> closed;
         if(binding) {
             for(const auto& id:binding->collapsed)closed.insert(id.value);

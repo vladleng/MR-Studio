@@ -49,6 +49,13 @@ void engine(const std::filesystem::path& fixture){
         CHECK(synth->take_output_note(fx.id)==32&&output.back()>0.49f);
         router.input(0,{0,MidiKind::note_off,0,37,0},0,plain);pump();
         CHECK(output.back()==0);
+        // Open chromatic mode sounds the same key even without a chord alteration.
+        router.input(0,{0,MidiKind::note_on,0,42,127},0,plain);pump();
+        CHECK(synth->take_output_note(fx.id)==37&&output.back()>0.49f);
+        router.input(0,{0,MidiKind::note_off,0,42,0},0,altered);pump();
+        CHECK(output.back()==0);
+        bass.bass_chromatic=false;
+        router.configure(std::array{bass});
         router.input(0,{0,MidiKind::note_on,0,42,127},0,plain);pump();
         CHECK(output.back()==0&&synth->take_output_note(fx.id)==-1);
         router.input(0,{0,MidiKind::note_off,0,42,0},0,plain);

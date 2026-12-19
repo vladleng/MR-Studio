@@ -4,10 +4,39 @@
 #include <stdexcept>
 namespace mrs::audio {
 using processing::MidiKind;
+namespace {
+void preserve_drum_attacks(std::vector<PlaybackMidiNote>& notes){
+    if(notes.size()<2)return;
+    std::vector<PlaybackMidiNote*> ordered;
+    ordered.reserve(notes.size());
+    for(auto& note:notes)ordered.push_back(&note);
+    std::sort(ordered.begin(),ordered.end(),[](const auto* a,const auto* b){
+        if(a->channel!=b->channel)return a->channel<b->channel;
+        if(a->pitch!=b->pitch)return a->pitch<b->pitch;
+        return a->start>b->start;
+    });
+    PlaybackMidiNote* previous=nullptr;
+    auto next_start=max_sample;
+    for(auto* note:ordered){
+        if(!previous||note->channel!=previous->channel||note->pitch!=previous->pitch)
+            next_start=max_sample;
+        else if(note->start<previous->start)
+            next_start=previous->start;
+        // Only playback is shortened. The regular scheduler emits Note Off
+        // before Note On at the same sample and still merges coincident hits.
+        note->end=std::min(note->end,next_start);
+        previous=note;
+    }
+}
+}
 std::vector<std::vector<PlaybackMidiNote>> compile_midi_clips(const Project& p,std::span<const Id> tracks){
     const Timeline time(p.time,p.sample_rate);std::vector<std::vector<PlaybackMidiNote>> result(tracks.size());
     for(const auto& clip:p.clips)if(clip.midi&&!clip.muted){const auto& m=*clip.midi;(void)time.to_samples(m.start);(void)time.to_samples(m.start+m.length);const auto at=std::find(tracks.begin(),tracks.end(),clip.track);if(at==tracks.end())throw std::invalid_argument("missing MIDI mixer track");auto& notes=result[static_cast<std::size_t>(at-tracks.begin())];
         for(const auto& n:m.notes){const auto begin=std::max(n.start,m.source_offset),end=std::min(n.start+n.length,m.source_offset+m.length);if(begin>=end)continue;const auto a=time.to_samples(m.start+begin-m.source_offset),b=time.to_samples(m.start+end-m.source_offset);if(b<=a)continue;notes.push_back({a,b,static_cast<std::uint8_t>(n.pitch),static_cast<std::uint8_t>(n.velocity),static_cast<std::uint8_t>(n.channel),clip.smart_arranger_enabled});}
+    }
+    for(const auto& track:p.tracks)if(track.midi_drum_mode){
+        const auto at=std::find(tracks.begin(),tracks.end(),track.id);
+        if(at!=tracks.end())preserve_drum_attacks(result[static_cast<std::size_t>(at-tracks.begin())]);
     }
     for(const auto& notes:result){MidiPlayback prepared;prepared.prepare(notes);} // reject budgets before model commit
     return result;

@@ -112,6 +112,59 @@ void schedule(){MidiPlayback p;p.prepare({{63,64,60,127,0},{64,128,60,100,0}});M
     crowded.clear();for(int i=0;i<128;++i){crowded.push_back({0,96,static_cast<std::uint8_t>(i),100,0});crowded.push_back({96,192,static_cast<std::uint8_t>(i),100,0});}p.prepare(crowded);b.clear();CHECK(p.render(0,96,true,b)&&b.size==128);b.clear();CHECK(p.render(96,32,true,b)&&b.size==256);b.clear();CHECK(p.render(96,32,true,b)&&b.size==256); // loop/seek head: no duplicate obsolete offs
     crowded.clear();for(int i=0;i<300;++i)crowded.push_back({i*2,i*2+1,60,100,0});p.prepare(crowded);b.clear();allocations=0;probe=true;CHECK(!p.render(0,1024,true,b));probe=false;CHECK(allocations==0);
 }
+void drum_grid_retrigger(){
+    auto p=project();
+    const auto track=p.tracks.front().id;
+    const auto tracks=std::array{track};
+    const auto time=Timeline(p.time,p.sample_rate);
+    p.clips.front().midi->notes={
+        {new_id(),0,3*ppq,36,110,9},
+        {new_id(),0,3*ppq,38,100,9}, // another drum remains held
+        {new_id(),0,3*ppq,36,100,8}, // same pitch on another MIDI channel
+        {new_id(),ppq,ppq,36,73,9},
+    };
+    auto next=p.clips.front();next.id=new_id();
+    next.midi=MidiClip{2*ppq,ppq,0,{{new_id(),0,ppq/2,36,88,9}}};
+    p.clips.push_back(next);p.validate();
+    const auto original=p.clips;
+    const auto render_at=[&](MidiPlayback& playback,MidiBuffer& b,Tick tick){
+        b.clear();allocations=0;probe=true;
+        const auto ok=playback.render(time.to_samples(tick),1,true,b);
+        probe=false;CHECK(ok&&allocations==0);
+    };
+    auto prepare=[&]{
+        MidiPlayback playback;playback.prepare(compile_midi_clips(p,tracks).front());return playback;
+    };
+    MidiBuffer b;
+    auto piano=prepare();
+    render_at(piano,b,ppq);
+    CHECK(std::count(b.view().begin(),b.view().end(),MidiEvent{0,MidiKind::note_on,9,36,110})==1);
+    CHECK(std::count(b.view().begin(),b.view().end(),MidiEvent{0,MidiKind::note_on,9,36,73})==0);
+
+    p.tracks.front().midi_drum_mode=true;
+    auto drums=prepare();
+    CHECK(p.clips==original);
+    // Each attack is preserved, including one in a different overlapping clip.
+    MidiBuffer block;
+    CHECK(drums.render(0,static_cast<std::uint32_t>(time.to_samples(3*ppq)+1),true,block));
+    CHECK(block.size==10);
+    const auto pair=[&](Tick tick,std::uint8_t velocity){
+        const auto offset=static_cast<std::uint32_t>(time.to_samples(tick));
+        const auto at=std::find(block.view().begin(),block.view().end(),MidiEvent{offset,MidiKind::note_off,9,36,0});
+        CHECK(at!=block.view().end()&&at+1!=block.view().end());
+        CHECK((*(at+1)==MidiEvent{offset,MidiKind::note_on,9,36,velocity}));
+    };
+    pair(ppq,73);pair(2*ppq,88);
+    CHECK(std::count(block.view().begin(),block.view().end(),MidiEvent{
+        static_cast<std::uint32_t>(time.to_samples(3*ppq)),MidiKind::note_off,9,38,0})==1);
+    CHECK(std::count(block.view().begin(),block.view().end(),MidiEvent{
+        static_cast<std::uint32_t>(time.to_samples(3*ppq)),MidiKind::note_off,8,36,0})==1);
+    // Seeking into the second hit chases its velocity, not the old first hit.
+    render_at(drums,b,ppq+1);
+    CHECK(std::count(b.view().begin(),b.view().end(),MidiEvent{0,MidiKind::note_on,9,36,73})==1);
+    b.clear();CHECK(drums.render(time.to_samples(ppq+1)+1,1,false,b));
+    CHECK(std::count(b.view().begin(),b.view().end(),MidiEvent{0,MidiKind::note_off,9,36,0})==1);
+}
 void engine(){for(auto workers:{1U,2U,4U}){auto e=std::make_shared<AudioEngine>();RenderGraph g;g.mixer.resize(2);g.inserts={synth(),{}};g.midi_notes={{{63,64,60,127,0},{64,128,60,127,0}}, {}};g.live_midi={true,false};e->prepare({48000,0,2,128,17,workers},g);std::array<float,256> out{};e->enqueue({ControlKind::play});allocations=0;probe=true;e->process(nullptr,out.data(),128);probe=false;CHECK(allocations==0);for(int f=0;f<128;++f)CHECK(out[f*2]==(f>=63?.25f:0.f));e->process(nullptr,out.data(),17);CHECK(out[0]==0);
         e->enqueue({ControlKind::seek,80});probe=true;e->process(nullptr,out.data(),17);probe=false;CHECK(allocations==0&&out[0]==.25f);e->enqueue({ControlKind::pause});e->process(nullptr,out.data(),17);CHECK(out[0]==0);e->enqueue({ControlKind::play});e->process(nullptr,out.data(),17);CHECK(out[0]==.25f);e->enqueue({ControlKind::stop});e->process(nullptr,out.data(),17);CHECK(out[0]==0);
         e->enqueue({ControlKind::seek,0});e->enqueue({ControlKind::loop,0,96});e->enqueue({ControlKind::play});e->process(nullptr,out.data(),128);for(int f=0;f<128;++f)CHECK(out[f*2]==(f>=63&&f<96?.25f:0.f));CHECK(!e->metrics().processing_fault);
@@ -373,6 +426,28 @@ void application(const std::filesystem::path& fixture,bool velocityOnly=false){D
         CHECK(history.history_preserves_plugins(false)&&history.insert_generation()==generation);CHECK(history.undo()&&history.services().projects->state().project->clips.front().midi->notes==original&&history.history_preserves_plugins(true));CHECK(history.redo()&&history.services().projects->state().project->clips.front().midi->notes==next&&history.insert_generation()==generation);
         const auto saved=history.snapshot();CHECK(deserialize(serialize(saved.project))==saved.project);
     }
+    {
+        Application drums;drums.new_project();const auto t=drums.add_instrument_track("Drum playback");
+        drums.set_inserts(t,{fx});const auto c=drums.create_midi_clip(t,0,4*ppq);
+        const std::vector<MidiNote> hits{{new_id(),0,3*ppq,36,110,0},{new_id(),ppq,ppq,36,73,0}};
+        drums.set_midi_notes(c,hits);
+        drums.connect(std::make_unique<ManualDevice>(),{0,48000,128,{}, {0,1},1});
+        const auto generation=drums.insert_generation();
+        const auto time=Timeline(drums.snapshot().project.time,48000);
+        const auto hear=[&](int velocity){
+            drums.seek(time.to_samples(ppq+ppq/4));drums.play();
+            std::array<float,256> monitor{};drums.engine()->process(nullptr,monitor.data(),128);
+            CHECK(std::abs(monitor.back()-static_cast<float>(velocity)/508.f)<.001f);
+            drums.pause();drums.engine()->process(nullptr,monitor.data(),128);drums.poll();
+        };
+        hear(110);
+        drums.set_track_midi_drum_mode(t,true);hear(73);
+        CHECK(drums.undo());hear(110);
+        CHECK(drums.redo());hear(73);
+        CHECK(drums.insert_generation()==generation);
+        const auto saved=deserialize(serialize(drums.snapshot().project));
+        CHECK(saved.tracks.front().midi_drum_mode&&saved.clips.front().midi->notes==hits);
+    }
     Application a;
     a.new_project();
     const auto track=a.add_instrument_track("Keys");
@@ -429,4 +504,4 @@ void application(const std::filesystem::path& fixture,bool velocityOnly=false){D
 }
 }
 void* operator new(std::size_t n){if(probe)++allocations;if(auto p=std::malloc(n?n:1))return p;throw std::bad_alloc{};}void operator delete(void* p)noexcept{std::free(p);}void operator delete(void* p,std::size_t)noexcept{std::free(p);}
-int main(int argc,char** argv){try{if(argc==3&&std::string_view(argv[2])=="--velocity-only"){application(argv[1],true);std::cout<<"PASS MIDI velocity\n";return 0;}CHECK(argc==2);model();merges();musical();controllers();controller_budget();schedule();engine();audition();audition_tail();audition_not_recorded();tempo_context(argv[1]);meter_context(argv[1]);render_loaded_instrument(argv[1]);application(argv[1]);std::cout<<"PASS MIDI clips\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(int argc,char** argv){try{if(argc==3&&std::string_view(argv[2])=="--velocity-only"){application(argv[1],true);std::cout<<"PASS MIDI velocity\n";return 0;}CHECK(argc==2);model();merges();musical();controllers();controller_budget();schedule();drum_grid_retrigger();engine();audition();audition_tail();audition_not_recorded();tempo_context(argv[1]);meter_context(argv[1]);render_loaded_instrument(argv[1]);application(argv[1]);std::cout<<"PASS MIDI clips\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

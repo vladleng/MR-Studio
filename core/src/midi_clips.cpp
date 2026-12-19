@@ -37,7 +37,14 @@ Sample free_copy_start(const Project& p,const Clip& source){
 }
 }
 void AddMidiClip::apply(Project& p) const{instrument(p,clip_.track);if(!clip_.midi)throw std::invalid_argument("missing MIDI clip data");auto clip=clip_;if(!clip.color){const auto t=std::find_if(p.tracks.begin(),p.tracks.end(),[&](const auto& t){return t.id==clip.track;});clip.color=t->default_clip_color();}p.clips.push_back(std::move(clip));}
-void SetMidiNotes::apply(Project& p) const{midi_clip(p,id_)->midi->notes=notes_;}
+void SetMidiNotes::apply(Project& p) const{
+    auto& clip=*midi_clip(p,id_)->midi;
+    if(clip.notes==notes_)return;
+    clip.notes=notes_;
+    // Literal edits supersede the degree snapshot from before the Bake.
+    // Re-enabling Bass must not resurrect old notes over the user's edits.
+    clip.bass_degree_source.reset();
+}
 int midi_event_value(const MidiChannelEvent& e){if(e.kind<2||e.kind>6)throw std::invalid_argument("unsupported MIDI event kind");return e.kind==5?(e.data2*128+e.data1)-8192:e.kind==3||e.kind==4?e.data1:e.data2;}
 void set_midi_event_value(MidiChannelEvent& e,int value){if(e.kind<2||e.kind>6||value<(e.kind==5?-8192:0)||value>(e.kind==5?8191:127))throw std::invalid_argument("MIDI event value outside range");if(e.kind==5){const int bend=value+8192;e.data1=bend%128;e.data2=bend/128;}else if(e.kind==3||e.kind==4){e.data1=value;e.data2=0;}else e.data2=value;}
 void SetMidiEvents::apply(Project& p) const{midi_clip(p,clip_)->midi->events=events_;}
@@ -63,7 +70,10 @@ std::vector<MidiNote> transform_midi_notes(const MidiClip& clip,std::span<const 
     }
     return notes;
 }
-void EditMidiNotes::apply(Project& p) const{auto& clip=*midi_clip(p,clip_)->midi;clip.notes=transform_midi_notes(clip,selected_,edit_);}
+void EditMidiNotes::apply(Project& p) const{
+    const auto& clip=*midi_clip(p,clip_)->midi;
+    SetMidiNotes{clip_,transform_midi_notes(clip,selected_,edit_)}.apply(p);
+}
 void MoveMidiClip::apply(Project& p) const{instrument(p,track_);auto i=midi_clip(p,id_);i->track=track_;i->midi->start=start_;}
 void trim_midi_source(MidiClip& m,Tick start,Tick end){
     if(start<0||end<=start||end>max_tick)throw std::invalid_argument("invalid MIDI trim bounds");
