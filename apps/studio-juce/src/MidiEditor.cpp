@@ -1253,7 +1253,7 @@ void noteGridChecks(MidiClipPanel& editor,Desktop& d){
 }
 void midiEditorWorkflowSmoke(){
     const auto check=[](bool ok,const char* text){if(!ok)throw std::runtime_error(text);};
-    Desktop d(true);d.app.new_project(48000);
+    Desktop d(true);d.app.new_project(48000);d.app.disconnect();
     const auto track=d.app.add_instrument_track("Main MIDI");
     const auto id=d.app.create_midi_clip(track,0,16*mrs::ppq);
     mrs::MidiNote n;n.id=mrs::new_id();n.start=2*mrs::ppq;n.length=mrs::ppq;n.pitch=60;n.velocity=90;
@@ -1327,7 +1327,7 @@ static void midiGrooveEditSmoke(){
     const auto check=[](bool ok,const char* text){if(!ok)throw std::runtime_error(text);};
     constexpr auto grid=mrs::ppq/4;
     constexpr auto bar=4*mrs::ppq;
-    Desktop d(true);d.app.new_project(48000);
+    Desktop d(true);d.app.new_project(48000);d.app.disconnect();
     const auto track=d.app.add_instrument_track("Groove fixture");
     const auto a=d.app.create_midi_clip(track,0,bar),b=d.app.create_midi_clip(track,bar,bar);
     const auto source=d.app.create_midi_clip(track,2*bar,bar);
@@ -1393,7 +1393,10 @@ void noteGridSmoke(){
     midiGrooveEditSmoke();
     midiGrooveUiSmoke();
     const auto check=[](bool ok,const char* text){if(!ok)throw std::runtime_error(text);};
-    Desktop d(true);d.app.new_project();
+    // These UI/model fixtures have no transport assertions before the
+    // manually pumped ruler clock below. Do not let the background Offline
+    // clock race their clip transactions' bounded transport snapshots.
+    Desktop d(true);d.app.new_project();d.app.disconnect();
     const auto pathFont=HomeDesign::projectPathFont();
     check(pathFont.getTypefaceName()=="Segoe UI"&&pathFont.getHeightInPoints()==11.f,
           "Home uses Segoe UI at the existing 11-point size");
@@ -2058,7 +2061,7 @@ void controllerScrollSmoke(){
 
 void midiGrooveUiSmoke(){
     const auto check=[](bool ok,const char* text){if(!ok)throw std::runtime_error(text);};
-    Desktop d(true);d.app.new_project(48000);
+    Desktop d(true);d.app.new_project(48000);d.app.disconnect();
     const auto track=d.app.add_instrument_track("Groove UI");
     const auto clip=d.app.create_midi_clip(track,0,4*mrs::ppq);
     MidiClipPanel editor(d,clip);editor.setSize(1000,800);
@@ -5472,7 +5475,7 @@ private:
 };
 void pitchEditorSmoke(){
     const auto check=[](bool ok,const char* text){if(!ok)throw std::runtime_error(text);};
-    Desktop d(true);d.app.demo();d.refresh(true);
+    Desktop d(true);d.app.demo();d.app.disconnect();d.refresh(true);
     const auto project=d.project();
     const auto clip=std::find_if(project->clips.begin(),project->clips.end(),
         [](const auto& value){return !value.midi&&!value.pitch;});
