@@ -94,9 +94,9 @@ public:
         body.removeFromBottom(6);
         if(mode==Mode::apply){
             templateBox.setBounds(body.removeFromTop(28));
-            auto flags=body.removeFromTop(32);
-            timing.setBounds(flags.removeFromLeft(flags.getWidth()/2));
-            velocity.setBounds(flags);
+            auto optionRow=body.removeFromTop(32);
+            timing.setBounds(optionRow.removeFromLeft(optionRow.getWidth()/2));
+            velocity.setBounds(optionRow);
             return;
         }
         name.setBounds(body.removeFromTop(28));body.removeFromTop(4);
@@ -184,7 +184,7 @@ private:
             if(title.empty()||title.size()>midi_groove::maxNameBytes)throw std::runtime_error("Enter a short, non-empty groove name.");
             const int shape=division.getSelectedId(),count=length.getSelectedId();
             if(shape<1||shape>7||count<1||count>128)throw std::runtime_error("Choose a grid and a groove length.");
-            const auto grid=static_cast<mrs::Tick>(4*mrs::ppq/(1<<(shape-1)));
+            const auto grid=static_cast<mrs::Tick>(4*mrs::ppq/(mrs::Tick{1}<<(shape-1)));
             if(mode==Mode::capture){
                 auto groove=captureTemplate(title,grid,static_cast<std::size_t>(count));
                 if(!groove)throw std::runtime_error("Select notes to capture.");

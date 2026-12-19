@@ -468,7 +468,7 @@ private:
                 [libraryPath](const auto& groove){saveMidiGroove(libraryPath,groove);});
             auto* parent=grooveButton.getTopLevelComponent();
             if(!parent)return;
-            auto* panel=content.get();
+            auto* groovePanel=content.get();
             auto& box=juce::CallOutBox::launchAsynchronously(std::move(content),
                 parent->getLocalArea(&grooveButton,grooveButton.getLocalBounds()),parent);
             // The component owns the shared Studio popup surface, as the Note Grid popup does.
@@ -480,7 +480,7 @@ private:
             box.setArrowSize(0.f);
             box.setDismissalMouseClicksAreAlwaysConsumed(true);
             const juce::Component::SafePointer<juce::CallOutBox> popup(&box);
-            panel->completed=[safe,popup]{
+            groovePanel->completed=[safe,popup]{
                 if(popup)popup->dismiss();
                 juce::MessageManager::callAsync([safe]{if(safe&&safe->roll.isShowing())safe->roll.grabKeyboardFocus();});
             };
