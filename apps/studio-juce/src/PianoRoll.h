@@ -5,6 +5,7 @@
 #include <mrs/musical.hpp>
 #include "DrumGridRows.h"
 #include "NoteGrid.h"
+#include "MidiGroove.h"
 #include <set>
 #include <map>
 namespace ui {
@@ -15,7 +16,7 @@ public:
     PianoRoll(Desktop& d,mrs::Id clip):owner(d),id(std::move(clip)),playhead([this]{const float timelineX=static_cast<float>(owner.visualTick()/mrs::ppq)*beatWidth;if(!gesture&&followPosition)followPosition(timelineX);const float x=railWidth()+timelineX;const int top=scrollY()+ruler;return x>=scrollX()+railWidth()&&x<getWidth()?juce::Rectangle<float>{x,static_cast<float>(top),1.f,static_cast<float>(juce::jmax(0,getHeight()-top))}:juce::Rectangle<float>{};}){setName("Piano roll");setComponentID("piano-roll");setWantsKeyboardFocus(true);addAndMakeVisible(playhead);sync();startTimer(120);}
     void resized() override{playhead.update();}
     ~PianoRoll() override{releaseNote();}
-    std::function<void()> changed,viewChanged,selectionChanged;
+    std::function<void()> changed,viewChanged,selectionChanged,applyRememberedGroove;
     bool contextualSelection() const{return !owner.standaloneLive;}
     void repaintSelection(){repaint();if(selectionChanged)selectionChanged();}
     bool noteDisplayedIn(const mrs::MidiNote& n,const mrs::MidiClip& midi) const{
@@ -66,7 +67,7 @@ public:
     // grid stays the nominal step in ticks for callers that only need a length.
     NoteGridSpec gridSpec{};
     bool snapGrid{true};
-    bool quantizeKeyHeld{};
+    bool quantizeKeyHeld{},grooveKeyHeld{};
     void releaseQuantizeKey(){if(!juce::KeyPress::isKeyCurrentlyDown('Q'))quantizeKeyHeld=false;}
     void quantize(){
         cancel();sync();if(selected.empty()||!editable())return;
@@ -76,6 +77,58 @@ public:
             std::vector<BatchEdit> edits;for(const auto& source:contextClips){auto next=quantizeSelectedNotes(*source.midi,selected,spec,{p.start,p.end,p.range});if(next!=source.midi->notes)edits.push_back({source,std::move(next)});}submitBatch(std::move(edits));return;
         }
         submit(quantizeSelectedNotes(clip,selected,spec,{p.start,p.end,p.range}));
+    }
+    bool hasGrooveSelection() const{
+        if(owner.standaloneLive||selected.empty())return false;
+        for(const auto& source:contextClips)if(source.midi)
+            for(const auto& note:source.midi->notes)if(grooveEligible(note,*source.midi))return true;
+        return false;
+    }
+    std::optional<midi_groove::Groove> captureGroove(std::string name,mrs::Tick straightGrid,std::size_t stepCount) const{
+        if(owner.standaloneLive||selected.empty())return std::nullopt;
+        std::vector<midi_groove::Event> events;
+        for(const auto& source:contextClips)if(source.midi)
+            for(const auto& note:source.midi->notes)if(grooveEligible(note,*source.midi))
+                events.push_back({source.midi->start+note.start-source.midi->source_offset,note.velocity,
+                    std::min(note.length,source.midi->source_offset+source.midi->length-note.start)});
+        if(events.empty())return std::nullopt;
+        const auto earliest=std::min_element(events.begin(),events.end(),[](auto a,auto b){return a.tick<b.tick;})->tick;
+        return midi_groove::capture(std::move(name),straightGrid,stepCount,earliest,events);
+    }
+    bool applyGroove(const midi_groove::Groove& groove,bool timing,bool velocity,bool duration=false){
+        if(owner.standaloneLive||(!timing&&!velocity&&!duration)||!midi_groove::valid(groove))return false;
+        cancel();sync();if(selected.empty()||!editable())return false;
+        auto earliest=mrs::max_tick;
+        for(const auto& source:contextClips)if(source.midi)
+            for(const auto& note:source.midi->notes)if(grooveEligible(note,*source.midi))
+                earliest=std::min(earliest,source.midi->start+note.start-source.midi->source_offset);
+        if(earliest==mrs::max_tick)return false;
+        const auto anchor=earliest; // Step 1 begins at the first selected onset, regardless of bar or clip.
+        std::vector<BatchEdit> edits;
+        for(const auto& source:contextClips)if(source.midi){
+            const auto& midi=*source.midi;
+            auto next=midi.notes;
+            for(auto& note:next){
+                if(!grooveEligible(note,midi))continue;
+                const auto tick=midi.start+note.start-midi.source_offset;
+                const auto end=midi.source_offset+midi.length;
+                const auto adjusted=midi_groove::apply(groove,anchor,{tick,note.velocity,note.length},timing,velocity,duration);
+                const auto newStart=adjusted.tick-midi.start+midi.source_offset;
+                // Preserve clip bounds. Retry an individually valid edit if two requested edits do not fit together.
+                const bool validStart=newStart>=midi.source_offset&&newStart<end;
+                if(validStart&&adjusted.duration<=end-newStart){
+                    note.start=newStart;
+                    note.length=adjusted.duration;
+                }else if(adjusted.duration!=note.length&&adjusted.duration<=end-note.start){
+                    note.length=adjusted.duration;
+                }else if(validStart&&note.length<=end-newStart){
+                    note.start=newStart;
+                }
+                note.velocity=static_cast<decltype(note.velocity)>(adjusted.velocity);
+            }
+            if(next!=midi.notes)edits.push_back({source,std::move(next)});
+        }
+        return !edits.empty()&&submitBatch(std::move(edits));
     }
     void setNoteGrid(const NoteGridSpec& spec,bool snapEnabled){
         cancel();gridSpec=spec;snapGrid=snapEnabled;
@@ -409,6 +462,7 @@ public:
     void focusLost(FocusChangeType) override{cancel();}
     bool keyStateChanged(bool) override{
         releaseQuantizeKey();
+        if(!juce::KeyPress::isKeyCurrentlyDown('G'))grooveKeyHeld=false;
         const bool down=juce::KeyPress::isKeyCurrentlyDown(juce::KeyPress::spaceKey);
         if(!down){owner.spaceKey(false);return false;}
         if(juce::Component::getCurrentlyModalComponent()||juce::ModifierKeys::getCurrentModifiersRealtime().isAnyModifierKeyDown())return false;
@@ -423,6 +477,13 @@ public:
         if(!owner.standaloneLive&&!mods.isAnyModifierKeyDown()&&(code=='Q'||code=='q')){
             if(juce::Component::getCurrentlyModalComponent())return false;
             releaseQuantizeKey();if(!quantizeKeyHeld){quantizeKeyHeld=juce::KeyPress::isKeyCurrentlyDown('Q');quantize();}return true;
+        }
+        if(applyRememberedGroove&&!mods.isAnyModifierKeyDown()&&(code=='G'||code=='g')){
+            if(juce::Component::getCurrentlyModalComponent())return false;
+            const bool down=juce::KeyPress::isKeyCurrentlyDown('G');
+            if(!down)grooveKeyHeld=false;
+            if(!grooveKeyHeld){grooveKeyHeld=down;applyRememberedGroove();}
+            return true;
         }
         if(code==juce::KeyPress::escapeKey){cancel();return true;}
         if(!mods.isAnyModifierKeyDown()&&(code=='1'||code=='3')){setSplitTool(code=='3');return true;}
@@ -550,6 +611,10 @@ public:
         auto next=notes;std::erase_if(next,[&](const auto& n){return (!drums||visible(n))&&selected.contains(n.id.value);});submit(std::move(next));selected.clear();repaintSelection();}
     void cancel(){releaseNote();if(gesture){if(gesture!=4)notes=before;selected=selectionBefore;}if(!beforeContext.empty()){contextClips=std::move(beforeContext);beforeContext.clear();}gesture=0;pendingNeighbour.reset();gestureStore.reset();copying=false;shiftRemove=false;copyIds.clear();repaintSelection();}
 private:
+    bool grooveEligible(const mrs::MidiNote& n,const mrs::MidiClip& midi)const{
+        return selected.contains(n.id.value)&&n.start>=midi.source_offset&&n.start<midi.source_offset+midi.length
+            &&noteTimeEditableIn(n,midi);
+    }
     friend void stateBusySmoke();
     friend void pianoRoll214Smoke();
     friend void drumGridSmoke();
