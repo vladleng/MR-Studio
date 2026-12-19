@@ -20,9 +20,46 @@
 #include <mrs/vst3.hpp>
 #include <mrs/pitch_net.hpp>
 namespace ui {
+namespace {
+class EditorDialLook final : public juce::LookAndFeel_V4 {
+    void drawRotarySlider(juce::Graphics& g,int x,int y,int width,int height,float position,
+                          float start,float end,juce::Slider& slider) override {
+        const auto area=juce::Rectangle<int>{x,y,width,height}.toFloat();
+        const auto center=area.getCentre();
+        const auto radius=area.getWidth()<area.getHeight()?area.getWidth()*0.5f-3.f:area.getHeight()*0.5f-3.f;
+        if(radius<=0.f)return;
+        const bool pressed=slider.isEnabled()&&(slider.isMouseButtonDown()||
+            static_cast<bool>(slider.getProperties()["mrPitchDialGesture"]));
+        const auto drawArc=[&](float from,float stop,juce::Colour colour,float thickness){
+            juce::Path arc;
+            arc.addCentredArc(center.x,center.y,radius,radius,0.f,from,stop,true);
+            g.setColour(colour);
+            g.strokePath(arc,juce::PathStrokeType(thickness,juce::PathStrokeType::curved,juce::PathStrokeType::rounded));
+        };
+        const auto blue=slider.findColour(juce::Slider::rotarySliderFillColourId);
+        if(static_cast<bool>(slider.getProperties()["mrPitchTransitionDial"])){
+            const auto face=juce::Rectangle<float>{radius*2.f,radius*2.f}.withCentre(center);
+            const auto angle=start+(end-start)*position;
+            const auto neutral=(start+end)*.5f;
+            g.setColour(kit::colour(slider,ColourRole::raised));
+            g.fillEllipse(face);
+            drawArc(start,end,slider.findColour(juce::Slider::rotarySliderOutlineColourId),1.8f);
+            if(std::abs(angle-neutral)>.002f)
+                drawArc(std::min(angle,neutral),std::max(angle,neutral),blue,2.4f);
+            const juce::Point<float> direction{std::sin(angle),-std::cos(angle)};
+            g.setColour(blue);
+            g.drawLine({center+direction*(radius*.35f),center+direction*(radius*.78f)},2.f);
+            return;
+        }
+        drawArc(start,end,pressed&&position<=0.f?blue.withAlpha(.38f):slider.findColour(juce::Slider::rotarySliderOutlineColourId),1.6f);
+        if(position>0.f)drawArc(start,start+(end-start)*position,
+            pressed?blue.brighter(.45f):blue.withMultipliedAlpha(slider.isEnabled()?1.f:.35f),pressed?2.4f:1.6f);
+    }
+};
+} // namespace
 class MidiClipPanel final : public juce::Component {
 public:
-    MidiClipPanel(Desktop& d,mrs::Id clip):owner(d),id(std::move(clip)),roll(d,id),controllerLane(d,id){
+    MidiClipPanel(Desktop& d,mrs::Id clip):owner(d),id(std::move(clip)),hostClip(id),roll(d,id),controllerLane(d,id){
         setLookAndFeel(&owner.theme);setName("Piano roll");
         getProperties().set("mrs-midi-editor",true);
         velocityHeight=owner.view.midiVelocityHeight;laneHeight=owner.view.midiControllerHeight;
@@ -162,7 +199,7 @@ public:
             if(dynamic_cast<juce::TextEditor*>(c)||dynamic_cast<juce::ComboBox*>(c))return false;
         return roll.keyStateChanged(isKeyDown);
     }
-    void activate(mrs::Id next){velocity.cancel();id=next;roll.activate(next);controllerLane.activate(next);showDetails=false;controllerLane.setVisible(owner.view.controllersOpen);restoreDrumMode();syncToolbarPreferences();reload();resized();}
+    void activate(mrs::Id next){velocity.cancel();id=next;hostClip=next;roll.activate(next);controllerLane.activate(next);showDetails=false;controllerLane.setVisible(owner.view.controllersOpen);restoreDrumMode();syncToolbarPreferences();reload();resized();}
     void focusClip(){
         if(roll.drums||!roll.contextualSelection())return;
         int y=viewport.getViewPositionY();
@@ -177,7 +214,7 @@ public:
         viewport.setViewPosition(std::max(0,x),std::max(0,y));
         if(roll.isShowing())roll.grabKeyboardFocus();
     }
-    ~MidiClipPanel() override{for(auto& knob:quantizeKnobs)knob.onEvent={};velocity.cancel();roll.selectionChanged=nullptr;controllerLane.laneChanged=nullptr;sideViewport.setViewedComponent(nullptr,false);viewport.setViewedComponent(nullptr,false);setLookAndFeel(nullptr);}
+    ~MidiClipPanel() override{for(auto& knob:quantizeKnobs){knob.onEvent={};knob.slider.setLookAndFeel(nullptr);}velocity.cancel();roll.selectionChanged=nullptr;controllerLane.laneChanged=nullptr;sideViewport.setViewedComponent(nullptr,false);viewport.setViewedComponent(nullptr,false);setLookAndFeel(nullptr);}
     void resized() override{
         const int sideWidth=juce::jlimit(156,196,getWidth()/4);
         const int footer=owner.standaloneLive?0:30;
@@ -241,10 +278,10 @@ private:
     friend void noteGridSmoke();
     friend void midiEditorWorkflowSmoke();
     friend class Desktop;
-    Desktop& owner;mrs::Id id;
+    Desktop& owner;mrs::Id id,hostClip;
     juce::TextButton trackPicker{"MIDI track"},trackMute{"M"},trackSolo{"S"},trackRecord{"Rec"},trackArm{"Arm"};
-    struct ClipPickerRow final:juce::PopupMenu::CustomComponent {
-        ClipPickerRow(juce::String label,bool active,bool ghost,std::function<void(bool)> change)
+    struct TrackPickerRow final:juce::PopupMenu::CustomComponent {
+        TrackPickerRow(juce::String label,bool active,bool ghost,std::function<void(bool)> change)
             :juce::PopupMenu::CustomComponent(false),name(std::move(label)),choose(name),showGhost(""){
             choose.setTitle("Edit "+name);showGhost.setTitle("Show ghost notes: "+name);
             choose.setToggleState(active,juce::dontSendNotification);
@@ -259,9 +296,10 @@ private:
         juce::String name;juce::TextButton choose;juce::ToggleButton showGhost;
     };
     static juce::String clipPickerLabel(const std::string& value){return juce::String::fromUTF8(value.c_str());}
+    static bool isEditorMidiTrack(const mrs::Track& t){return t.kind==mrs::TrackKind::instrument||t.kind==mrs::TrackKind::midi;}
     void setupEditorTrackControls(){
         for(auto* b:{&trackPicker,&trackMute,&trackSolo,&trackRecord,&trackArm}){addAndMakeVisible(*b);b->setWantsKeyboardFocus(false);b->getProperties().set("stripFont",true);b->getProperties().set("flatMixerButton",true);}
-        trackPicker.setComponentID("midi-track-picker");trackPicker.setTitle("Choose MIDI track and clip");trackPicker.onClick=[this]{openTrackPicker();};
+        trackPicker.setComponentID("midi-track-picker");trackPicker.setTitle("Choose MIDI track");trackPicker.onClick=[this]{openTrackPicker();};
         trackMute.setTitle("Mute track");trackSolo.setTitle("Solo track");trackArm.setTitle("Arm recording");trackRecord.setTitle("Record transport");
         trackMute.setComponentID("midi-track-mute");trackSolo.setComponentID("midi-track-solo");trackArm.setComponentID("midi-track-arm");trackRecord.setComponentID("midi-track-record");
         for(auto* b:{&trackMute,&trackArm,&trackRecord})b->setColour(juce::TextButton::buttonOnColourId,juce::Colour(0xffd94747));
@@ -281,27 +319,41 @@ private:
         const auto project=owner.project();const auto track=roll.trackId();
         const auto t=std::ranges::find(project->tracks,track,&mrs::Track::id);
         const auto clip=std::ranges::find(project->clips,id,&mrs::Clip::id);
-        const bool valid=t!=project->tracks.end()&&clip!=project->clips.end()&&clip->midi.has_value();
+        const bool valid=t!=project->tracks.end();
         for(auto* b:{&trackMute,&trackSolo,&trackArm,&trackRecord})b->setEnabled(valid);
         if(!valid)return;
         trackPicker.setButtonText(clipPickerLabel(t->name)+" ▾");
-        trackPicker.setTooltip(clipPickerLabel(t->name)+" / "+clipPickerLabel(clip->name));
+        trackPicker.setTooltip(clipPickerLabel(t->name)+(clip==project->clips.end()?juce::String(" / No clip at the playhead"):" / "+clipPickerLabel(clip->name)));
         trackMute.setToggleState(t->mix.mute,juce::dontSendNotification);trackSolo.setToggleState(t->mix.solo,juce::dontSendNotification);
-        trackArm.setToggleState(owner.app.track_armed(track),juce::dontSendNotification);
+        trackArm.setToggleState(owner.app.track_armed(track),juce::dontSendNotification);trackArm.setEnabled(t->kind==mrs::TrackKind::instrument&&!project->freeze_for(track));
         trackRecord.setToggleState(owner.app.recording(),juce::dontSendNotification);trackRecord.setEnabled(owner.record.isEnabled());
     }
-    void switchEditorClip(const mrs::Id& requested){
+    void switchEditorTrack(const mrs::Id& requested,mrs::Tick atTick){
         const auto project=owner.project();
-        const auto c=std::ranges::find(project->clips,requested,&mrs::Clip::id);
-        if(c==project->clips.end()||!c->midi||requested==id||owner.app.recording())return;
+        const auto t=std::ranges::find(project->tracks,requested,&mrs::Track::id);
+        if(t==project->tracks.end()||!isEditorMidiTrack(*t)||owner.app.recording())return;
+        const mrs::Clip* hit=nullptr;
+        for(const auto& c:project->clips)if(c.track==requested&&c.midi&&c.midi->start<=atTick&&atTick<c.midi->start+c.midi->length&&
+            (!hit||c.midi->start>=hit->midi->start))hit=&c;
         const auto position=viewport.getViewPosition();
-        const bool drums=roll.drums;
+        const auto rail=roll.railWidth();
         juce::Component::SafePointer<MidiClipPanel> safe(this);
-        owner.activateClip(requested);
-        if(!safe)return;
-        if(id!=requested){activate(requested);} // also supports an independently constructed editor
-        if(roll.drums!=drums)setDrumMode(drums,false);
-        viewport.setViewPosition(position);
+        if(hit){
+            const auto next=hit->id;
+            if(id!=next)owner.activateClip(next);
+            if(!safe)return;
+            if(id!=next)activate(next);
+        }else{
+            velocity.cancel();controllerLane.cancelGesture();
+            id={};roll.activateGap(requested);controllerLane.activate({});
+            controllerLane.setVisible(false);
+            showDetails=false;
+            owner.selectedTrack=requested;owner.selectedClip.reset();owner.selectedClips.clear();owner.selectedTracks={requested.value};
+            restoreDrumMode();reload();resized();owner.refresh();
+            if(!safe)return;
+        }
+        // Viewport X is shared timeline distance, independent of the pitch/drum rail.
+        viewport.setViewPosition(position.x,rail==roll.railWidth()?position.y:viewport.getViewPositionY());
         if(roll.isShowing())roll.grabKeyboardFocus();
     }
     void openTrackPicker(){
@@ -311,24 +363,18 @@ private:
         juce::PopupMenu menu;menu.setLookAndFeel(&owner.theme);
         std::vector<mrs::Id> available;
         for(const auto& track:p->tracks){
-            std::vector<const mrs::Clip*> clips;
-            for(const auto& c:p->clips)if(c.track==track.id&&c.midi)clips.push_back(&c);
-            if(clips.empty())continue;
-            std::stable_sort(clips.begin(),clips.end(),[](auto* a,auto* b){return a->midi->start<b->midi->start;});
-            menu.addSectionHeader(clipPickerLabel(track.name));
-            for(const auto* c:clips){
-                available.push_back(c->id);
-                const auto source=c->id;
-                auto row=std::make_unique<ClipPickerRow>(clipPickerLabel(c->name)+"  ·  "+juce::String(1.+static_cast<double>(c->midi->start)/mrs::ppq,2),source==id,roll.ghostClipEnabled(source),[safe,store,source](bool show){
-                    if(safe&&safe->owner.app.services().projects==store)safe->roll.setGhostClip(source,show);
-                });
-                menu.addCustomItem(static_cast<int>(available.size()),std::move(row),nullptr,clipPickerLabel(c->name));
-            }
+            if(!isEditorMidiTrack(track))continue;
+            available.push_back(track.id);
+            const auto source=track.id;
+            auto row=std::make_unique<TrackPickerRow>(clipPickerLabel(track.name),source==roll.trackId(),roll.ghostTrackEnabled(source),[safe,store,source](bool show){
+                if(safe&&safe->owner.app.services().projects==store)safe->roll.setGhostTrack(source,show);
+            });
+            menu.addCustomItem(static_cast<int>(available.size()),std::move(row),nullptr,clipPickerLabel(track.name));
         }
         if(available.empty())return;
         menu.showMenuAsync(studioPopupOptions(&trackPicker),[safe,store,available=std::move(available)](int result){
             if(safe&&result>0&&static_cast<std::size_t>(result)<=available.size()&&safe->owner.app.services().projects==store)
-                safe->switchEditorClip(available[static_cast<std::size_t>(result-1)]);
+                safe->switchEditorTrack(available[static_cast<std::size_t>(result-1)],safe->roll.playheadTick());
         });
     }
     juce::TextButton drumMode{"Piano Roll / Drums"},drumMap{"Display map..."},expand{"Expand all"},collapse{"Collapse all"};
@@ -357,9 +403,7 @@ private:
         syncNoteColors();syncArrangerTools();
         if(!drumMode.isVisible())return;
         const auto p=owner.project();
-        const auto clip=std::find_if(p->clips.begin(),p->clips.end(),[&](const auto& c){return c.id==id&&c.midi.has_value();});
-        if(clip==p->clips.end())return;
-        const auto track=std::find_if(p->tracks.begin(),p->tracks.end(),[&](const auto& t){return t.id==clip->track;});
+        const auto track=std::ranges::find(p->tracks,roll.trackId(),&mrs::Track::id);
         if(track!=p->tracks.end()&&track->midi_drum_mode!=roll.drums)setDrumMode(track->midi_drum_mode,false);
     }
     void setDrumMode(bool active,bool persist=true){
@@ -418,7 +462,15 @@ private:
             auto& knob=quantizeKnobs[i];
             quantizePanel.addAndMakeVisible(knob);
             knob.setComponentID(knob.spec().id);
+            knob.slider.setFocusOutlineVisible(false);
+            knob.slider.setLookAndFeel(&quantizeDialLook);
+            knob.slider.setColour(juce::Slider::rotarySliderFillColourId,juce::Colour(0xff32aaff));
+            knob.slider.setColour(juce::Slider::rotarySliderOutlineColourId,kit::colour(*this,ColourRole::border));
             knob.onEvent=[this,i](const kit::ControlEvent& e){
+                auto& dial=quantizeKnobs[i].slider;
+                if(e.phase!=kit::Phase::preview)
+                    dial.getProperties().set("mrPitchDialGesture",e.phase==kit::Phase::begin);
+                dial.repaint();
                 if(i==4||(e.phase!=kit::Phase::preview&&e.phase!=kit::Phase::cancel))return;
                 auto p=owner.app.midi_quantize_preferences();const auto value=static_cast<int>(e.value);
                 if(i==0){p.swing=value;p.shape=value?4:0;}else if(i==1)p.start=value;else if(i==2)p.end=value;else p.range=value;
@@ -683,6 +735,7 @@ private:
     juce::TextButton quantizeButton{"Q"};juce::Component quantizePanel;
     kit::MRDropdown quantizeDivision{"Grid division",{"1/1","1/2","1/4","1/8","1/16","1/32","1/64"}},
                     quantizeShape{"Grid shape",{"Straight","Triplet","Quintuplet","Septuplet"}};
+    EditorDialLook quantizeDialLook;
     std::array<kit::MRKnob,5> quantizeKnobs{{
         kit::MRKnob{{"midi-quantize-swing","Swing",kit::Unit::percent,0,100,0,1,kit::Mapping::linear,0},kit::KnobSize::mini},
         kit::MRKnob{{"midi-quantize-start","Start",kit::Unit::percent,0,100,100,1,kit::Mapping::linear,0},kit::KnobSize::mini},
@@ -708,7 +761,7 @@ private:
         void apply(int h) { if(total) owner.setBlockHeight(h); else owner.setLaneHeight(h); }
     } divider{*this},blockDivider{*this,true};
     void updateQuickCC(){for(std::size_t i=0;i<quickCC.size();++i)quickCC[i].setToggleState(controllerLane.displayedCC()==ccNumbers[i],juce::dontSendNotification);}
-    static constexpr int rollTop=36,dividerHeight=22,maxRowHeight=48,quantizePanelHeight=86,musicalLaneHeight=22;
+    static constexpr int rollTop=36,dividerHeight=22,maxRowHeight=48,quantizePanelHeight=96,musicalLaneHeight=22;
     juce::TextButton showSections{"Sections"},showChords{"Chords"},pianoVelocity{"Velocity"},harmonyGuide,clipArranger;
     bool trackHasArranger{};
     void syncClipArrangerAvailability(){
@@ -863,8 +916,8 @@ private:
         if(atBottom)viewport.setViewPosition(viewport.getViewPositionX(),roll.getHeight());
     }
     juce::TextButton fullScreen{"Full screen"},zoomIn{"Zoom +"},zoomOut{"Zoom -"},copy{"Copy"},paste{"Paste"},selectAll{"Select all"},musical{"Musical edit..."},controllers{"Controllers"},attach{"Attach"},details{"Note details"};
-    void deferFullScreen(){juce::Component::SafePointer<MidiClipPanel> safe(this);juce::MessageManager::callAsync([safe]{if(!safe)return;safe->roll.cancel();safe->controllerLane.cancelGesture();if(!safe->fullScreenActive){safe->returnAttached=static_cast<bool>(safe->getProperties()["mrs-attached"]);if(safe->returnAttached){safe->owner.attachClipEditor(safe,safe->id,false,false);safe->owner.view.editorAttached=true;}if(auto* w=safe->findParentComponentOfClass<EditorWindow>()){safe->fullScreenActive=true;w->onClose=[safe]{if(!safe)return;if(safe->fullScreenActive){if(auto* host=safe->findParentComponentOfClass<EditorWindow>())host->setFullScreen(false);safe->fullScreenActive=false;if(safe->returnAttached){safe->owner.attachClipEditor(safe,safe->id,true,false);safe->setVisible(false);}safe->resized();}safe->owner.setWorkspace(mrs::desktop::Workspace::arrange);};w->setFullScreen(true);safe->resized();}}else{if(auto* w=safe->findParentComponentOfClass<EditorWindow>())w->setFullScreen(false);safe->fullScreenActive=false;if(safe->returnAttached)safe->owner.attachClipEditor(safe,safe->id,true,false);safe->resized();}});}
-    void deferAttach(){juce::Component::SafePointer<MidiClipPanel> safe(this);juce::MessageManager::callAsync([safe]{if(safe){safe->roll.cancel();safe->controllerLane.cancelGesture();if(safe->fullScreenActive){if(auto* w=safe->findParentComponentOfClass<EditorWindow>())w->setFullScreen(false);safe->fullScreenActive=false;}safe->owner.attachClipEditor(safe,safe->id,!static_cast<bool>(safe->getProperties()["mrs-attached"]));}});}
+    void deferFullScreen(){juce::Component::SafePointer<MidiClipPanel> safe(this);juce::MessageManager::callAsync([safe]{if(!safe)return;safe->roll.cancel();safe->controllerLane.cancelGesture();if(!safe->fullScreenActive){safe->returnAttached=static_cast<bool>(safe->getProperties()["mrs-attached"]);if(safe->returnAttached){safe->owner.attachClipEditor(safe,safe->hostClip,false,false);safe->owner.view.editorAttached=true;}if(auto* w=safe->findParentComponentOfClass<EditorWindow>()){safe->fullScreenActive=true;w->onClose=[safe]{if(!safe)return;if(safe->fullScreenActive){if(auto* host=safe->findParentComponentOfClass<EditorWindow>())host->setFullScreen(false);safe->fullScreenActive=false;if(safe->returnAttached){safe->owner.attachClipEditor(safe,safe->hostClip,true,false);safe->setVisible(false);}safe->resized();}safe->owner.setWorkspace(mrs::desktop::Workspace::arrange);};w->setFullScreen(true);safe->resized();}}else{if(auto* w=safe->findParentComponentOfClass<EditorWindow>())w->setFullScreen(false);safe->fullScreenActive=false;if(safe->returnAttached)safe->owner.attachClipEditor(safe,safe->hostClip,true,false);safe->resized();}});}
+    void deferAttach(){juce::Component::SafePointer<MidiClipPanel> safe(this);juce::MessageManager::callAsync([safe]{if(safe){safe->roll.cancel();safe->controllerLane.cancelGesture();if(safe->fullScreenActive){if(auto* w=safe->findParentComponentOfClass<EditorWindow>())w->setFullScreen(false);safe->fullScreenActive=false;}safe->owner.attachClipEditor(safe,safe->hostClip,!static_cast<bool>(safe->getProperties()["mrs-attached"]));}});}
     void alignControllers(){if(musicalLanes.isVisible())musicalLanes.repaint();if(viewport.getWidth()<=0)return;controllerLane.setTimeView(roll.clip.source_offset-roll.clip.start+static_cast<double>(viewport.getViewPositionX())/roll.beatWidth*mrs::ppq,juce::jmax(1,viewport.getWidth()-roll.railWidth()-ControllerPanel::timeViewRightInset)/roll.beatWidth*mrs::ppq,roll.railWidth());}
     void wheel(float delta,juce::ModifierKeys mods,float x,float y){roll.cancel();const auto vx=viewport.getViewPositionX(),vy=viewport.getViewPositionY();if(mods.isCtrlDown()){if(mods.isShiftDown()){const float before=roll.beatWidth;roll.beatWidth=juce::jlimit(24.f,384.f,before*std::pow(1.25f,delta*4));roll.sync();viewport.setViewPosition(juce::jmax(0,static_cast<int>((x-roll.railWidth())*roll.beatWidth/before-(x-vx-roll.railWidth()))),vy);}else{const float before=roll.rowHeight;roll.rowHeight=juce::jlimit(8.f,static_cast<float>(maxRowHeight),before+std::round(delta*24));roll.sync();viewport.setViewPosition(vx,juce::jmax(0,static_cast<int>((y-PianoRoll::ruler)*roll.rowHeight/before-(y-vy-PianoRoll::ruler))));}}else if(mods.isShiftDown())viewport.setViewPosition(juce::jmax(0,vx-static_cast<int>(delta*160)),vy);else viewport.setViewPosition(vx,juce::jmax(0,vy-static_cast<int>(delta*128)));alignControllers();}
     void zoom(float factor){const auto x=viewport.getViewPositionX();roll.cancel();roll.beatWidth=juce::jlimit(24.f,384.f,roll.beatWidth*factor);roll.sync();viewport.setViewPosition(static_cast<int>(x*factor),viewport.getViewPositionY());alignControllers();}
@@ -876,7 +929,11 @@ private:
     double number(std::size_t i) const{std::istringstream in(fields[i].getText().toStdString());in.imbue(std::locale::classic());double value{};if(!(in>>value)||!std::isfinite(value))throw std::runtime_error("Enter a valid number in every field");in>>std::ws;if(!in.eof())throw std::runtime_error("Unexpected characters in note field");return value;}
     void loadNote(){const int index=selector.getSelectedId()-1;mrs::MidiNote n;if(index>=0&&index<static_cast<int>(notes.size()))n=notes[static_cast<std::size_t>(index)];else{const auto p=owner.project();n.start=current(*p).midi->source_offset;}
         fields[0].setText(juce::String(n.pitch));fields[1].setText(juce::String(static_cast<double>(n.start)/mrs::ppq,6));fields[2].setText(juce::String(static_cast<double>(n.length)/mrs::ppq,6));fields[3].setText(juce::String(n.velocity));fields[4].setText(juce::String(n.channel+1));apply.setEnabled(index>=0);remove.setEnabled(index>=0);}
-    void reload(int selected=1){const auto p=owner.project();const auto& c=current(*p);syncArrangerTools();notes=c.midi->notes;if(roll.drums)std::erase_if(notes,[&](const auto& n){return !roll.noteVisible(n);});velocity.repaint();selector.clear(juce::dontSendNotification);for(std::size_t i=0;i<notes.size();++i){const auto& n=notes[i];selector.addItem("Note "+juce::String(static_cast<int>(i)+1)+" | pitch "+juce::String(n.pitch)+" | beat "+juce::String(static_cast<double>(n.start)/mrs::ppq,3),static_cast<int>(i)+1);}selector.setTextWhenNothingSelected("Empty MIDI clip — add a note");selector.setSelectedId(juce::jlimit(0,static_cast<int>(notes.size()),selected),juce::dontSendNotification);loadNote();
+    void reload(int selected=1){const auto p=owner.project();syncArrangerTools();
+        const bool hasClip=!id.value.empty();
+        for(auto* b:{&controllers,&musical,&details,&add})b->setEnabled(hasClip);
+        if(!hasClip){notes.clear();selector.clear(juce::dontSendNotification);apply.setEnabled(false);remove.setEnabled(false);hint.setText("No MIDI clip at the playhead",juce::dontSendNotification);velocity.repaint();return;}
+        const auto& c=current(*p);notes=c.midi->notes;if(roll.drums)std::erase_if(notes,[&](const auto& n){return !roll.noteVisible(n);});velocity.repaint();selector.clear(juce::dontSendNotification);for(std::size_t i=0;i<notes.size();++i){const auto& n=notes[i];selector.addItem("Note "+juce::String(static_cast<int>(i)+1)+" | pitch "+juce::String(n.pitch)+" | beat "+juce::String(static_cast<double>(n.start)/mrs::ppq,3),static_cast<int>(i)+1);}selector.setTextWhenNothingSelected("Empty MIDI clip — add a note");selector.setSelectedId(juce::jlimit(0,static_cast<int>(notes.size()),selected),juce::dontSendNotification);loadNote();
         hint.setText("Start and length use quarter-note beats. Start is relative to the original clip source;\nDouble click: create/remove. Ctrl/Shift click or drag empty space: select. Drag: move; both edges: trim. Alt-drag: copy; Ctrl+Shift-drag: velocity.\nD: duplicate; S: split; Shift+Up/Down: octave; Ctrl+Shift: octave copy. Ctrl+C/V/A/Z/Y; Delete.",juce::dontSendNotification);}
     void edit(int operation){try{if(roll.drums){roll.cancel();roll.sync();}const auto p=owner.project();auto next=current(*p).midi->notes;const int index=selector.getSelectedId()-1;
         if(operation!=0&&(index<0||index>=static_cast<int>(notes.size())))throw std::runtime_error("Select a note");
@@ -1020,6 +1077,17 @@ void noteGridChecks(MidiClipPanel& editor,Desktop& d){
     check(rotary.start==65&&rotary.end==20&&rotary.range==80&&
           editor.quantizeKnobs[1].slider.getSliderStyle()==juce::Slider::RotaryHorizontalVerticalDrag&&
           !editor.quantizeKnobs[4].isEnabled(),"quantize rotary controls update supported preferences");
+    auto& dial=editor.quantizeKnobs[1].slider;
+    check(dial.getWidth()>=36&&dial.getHeight()>=36&&
+          dial.getBottom()<=editor.quantizeKnobs[1].field.getY(),"quantize dial has room above its value field");
+    juce::Image dialImage(juce::Image::ARGB,dial.getWidth(),dial.getHeight(),true);
+    {juce::Graphics dialGraphics(dialImage);dial.paintEntireComponent(dialGraphics,false);}
+    int visibleBluePixels=0;
+    for(int y=0;y<dialImage.getHeight();++y)for(int x=0;x<dialImage.getWidth();++x){
+        const auto pixel=dialImage.getPixelAt(x,y);
+        if(pixel.getAlpha()>80&&pixel.getBlue()>150&&pixel.getBlue()>pixel.getRed()+60)++visibleBluePixels;
+    }
+    check(visibleBluePixels>20,"the quantize knob paints a visible MR Pitch-style value arc");
     editor.quantizeKnobs[1].change(100);
     editor.quantizeKnobs[2].change(0);
     editor.quantizeKnobs[3].change(100);
@@ -1057,26 +1125,33 @@ void midiEditorWorkflowSmoke(){
     const auto second=d.app.create_midi_clip(secondTrack,0,16*mrs::ppq);
     const auto third=d.app.create_midi_clip(thirdTrack,4*mrs::ppq,16*mrs::ppq);
     auto guide=n;guide.id=mrs::new_id();
-    d.app.set_midi_notes(second,{guide});
+    d.app.set_midi_notes(second,{guide});d.app.set_track_midi_drum_mode(secondTrack,true);
     guide.id=mrs::new_id();d.app.set_midi_notes(third,{guide});
     check(editor.trackPicker.getBottom()<=editor.sideViewport.getY()&&
           editor.trackArm.getY()>=editor.sideViewport.getBottom(),"#572 sidebar picker/footer are fixed outside the scroll view");
-    editor.roll.setGhostClip(second,true);editor.roll.setGhostClip(third,true);
+    editor.roll.setGhostTrack(secondTrack,true);editor.roll.setGhostTrack(thirdTrack,true);
     check(editor.roll.ghostClips.size()==2&&editor.roll.contextClips.size()==1,"#572 ghost clips stay outside the editable note source");
+    const auto& ghost=editor.roll.ghostClips.front();
+    const auto rect=editor.roll.ghostRect(ghost.midi->notes.front(),*ghost.midi,true);
+    check(editor.roll.ghostIsDrum(ghost)&&!editor.roll.drums&&std::abs(rect.getWidth()-rect.getHeight())<.01f&&
+          std::abs(rect.getCentreX()-editor.roll.timelineX(ghost.midi->start+ghost.midi->notes.front().start-ghost.midi->source_offset))<.01f,
+          "#572 Drum Grid ghost uses a drum hit at its real onset in a Piano Roll");
     editor.roll.selectVisible();
     check(!editor.roll.selected.contains(guide.id.value),"#572 Select All excludes ghost notes");
     editor.viewport.setViewPosition(160,0);const auto horizontal=editor.viewport.getViewPositionX();
-    editor.switchEditorClip(second);
-    check(editor.id==second&&editor.roll.trackId()==secondTrack&&editor.viewport.getViewPositionX()==horizontal&&
+    editor.switchEditorTrack(secondTrack,0);
+    check(editor.id==second&&editor.roll.drums&&editor.roll.trackId()==secondTrack&&editor.viewport.getViewPositionX()==horizontal&&
           editor.roll.ghostClips.size()==1,"#572 switch retargets the editor without losing the timeline position or other ghosts");
     editor.trackMute.onClick();editor.trackSolo.onClick();editor.trackArm.onClick();
     const auto mixed=d.project();const auto mixedTrack=std::ranges::find(mixed->tracks,secondTrack,&mrs::Track::id);
     check(mixedTrack!=mixed->tracks.end()&&mixedTrack->mix.mute&&mixedTrack->mix.solo&&d.app.track_armed(secondTrack),
           "#572 mixer shortcuts target the active MIDI track");
-    editor.setDrumMode(true,false);
-    editor.switchEditorClip(id);
-    check(editor.id==id&&editor.roll.drums&&editor.roll.ghostClips.size()==2,"#572 Drum Grid switches clips and retains multiple ghost overlays");
-    editor.setDrumMode(false,false);editor.roll.setGhostClip(second,false);editor.roll.setGhostClip(third,false);
+    editor.switchEditorTrack(thirdTrack,0);
+    check(editor.id.value.empty()&&editor.roll.trackId()==thirdTrack&&editor.roll.notes.empty()&&editor.roll.contextClips.empty()&&
+          !editor.controllers.isEnabled()&&editor.viewport.getViewPositionX()==horizontal,"#572 an empty track position stays empty without a viewport jump");
+    editor.switchEditorTrack(track,0);
+    check(editor.id==id&&!editor.roll.drums&&editor.roll.ghostClips.size()==2,"#572 track switching restores its own mode and retains multiple ghost overlays");
+    editor.roll.setGhostTrack(secondTrack,false);editor.roll.setGhostTrack(thirdTrack,false);
     editor.viewport.setViewPosition(0,0);
 }
 void noteGridSmoke(){
@@ -2503,41 +2578,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         correctionApply{"Apply"},correctionCancel{"Cancel"};
     kit::MRButton correctionTarget{"Chromatic"};
     kit::MRButton correctCenter{"Pitch Center"},correctDrift{"Pitch Drift"};
-    class CorrectionDialLook final : public juce::LookAndFeel_V4 {
-        void drawRotarySlider(juce::Graphics& g,int x,int y,int width,int height,float position,
-                              float start,float end,juce::Slider& slider) override {
-            const auto area=juce::Rectangle<int>{x,y,width,height}.toFloat();
-            const auto center=area.getCentre();
-            const auto radius=area.getWidth()<area.getHeight()?area.getWidth()*0.5f-3.f:area.getHeight()*0.5f-3.f;
-            if(radius<=0.f)return;
-            const bool pressed=slider.isEnabled()&&(slider.isMouseButtonDown()||
-                static_cast<bool>(slider.getProperties()["mrPitchDialGesture"]));
-            const auto drawArc=[&](float from,float stop,juce::Colour colour,float thickness){
-                juce::Path arc;
-                arc.addCentredArc(center.x,center.y,radius,radius,0.f,from,stop,true);
-                g.setColour(colour);
-                g.strokePath(arc,juce::PathStrokeType(thickness,juce::PathStrokeType::curved,juce::PathStrokeType::rounded));
-            };
-            const auto blue=slider.findColour(juce::Slider::rotarySliderFillColourId);
-            if(static_cast<bool>(slider.getProperties()["mrPitchTransitionDial"])){
-                const auto face=juce::Rectangle<float>{radius*2.f,radius*2.f}.withCentre(center);
-                const auto angle=start+(end-start)*position;
-                const auto neutral=(start+end)*.5f;
-                g.setColour(kit::colour(slider,ColourRole::raised));
-                g.fillEllipse(face);
-                drawArc(start,end,slider.findColour(juce::Slider::rotarySliderOutlineColourId),1.8f);
-                if(std::abs(angle-neutral)>.002f)
-                    drawArc(std::min(angle,neutral),std::max(angle,neutral),blue,2.4f);
-                const juce::Point<float> direction{std::sin(angle),-std::cos(angle)};
-                g.setColour(blue);
-                g.drawLine({center+direction*(radius*.35f),center+direction*(radius*.78f)},2.f);
-                return;
-            }
-            drawArc(start,end,pressed&&position<=0.f?blue.withAlpha(.38f):slider.findColour(juce::Slider::rotarySliderOutlineColourId),1.6f);
-            if(position>0.f)drawArc(start,start+(end-start)*position,
-                pressed?blue.brighter(.45f):blue.withMultipliedAlpha(slider.isEnabled()?1.f:.35f),pressed?2.4f:1.6f);
-        }
-    } correctionDialLook;
+    EditorDialLook correctionDialLook;
     kit::MRKnob centerStrength{{"pitch-correction-center","Pitch Center",kit::Unit::percent,0,100,0,1,kit::Mapping::linear,0},kit::KnobSize::mini},
         driftStrength{{"pitch-correction-drift","Pitch Drift",kit::Unit::percent,0,100,0,1,kit::Mapping::linear,0},kit::KnobSize::mini};
     kit::MRButton noteHandles{"Note Handles"};
