@@ -7,7 +7,7 @@ namespace {
 auto find_clip(Project& p,const Id& id){auto i=std::find_if(p.clips.begin(),p.clips.end(),[&](const auto& c){return c.id==id;});if(i==p.clips.end())throw std::invalid_argument("unknown clip");return i;}
 auto midi_clip(Project& p,const Id& id){auto i=find_clip(p,id);if(!i->midi)throw std::invalid_argument("select a MIDI clip");return i;}
 void instrument(const Project& p,const Id& id){auto i=std::find_if(p.tracks.begin(),p.tracks.end(),[&](const auto& t){return t.id==id;});if(i==p.tracks.end()||i->kind!=TrackKind::instrument)throw std::invalid_argument("MIDI clip needs an instrument track");}
-void fresh_notes(Clip& c){if(c.midi){for(auto& n:c.midi->notes)n.id=new_id();for(auto& e:c.midi->events)e.id=new_id();}}
+void fresh_notes(Clip& c){if(c.midi){for(auto& n:c.midi->notes)n.id=new_id();if(c.midi->bass_degree_source)for(auto& n:*c.midi->bass_degree_source)n.id=new_id();for(auto& e:c.midi->events)e.id=new_id();}}
 Sample free_copy_start(const Project& p,const Clip& source){
     const Timeline time(p.time,p.sample_rate);const auto original=clip_start(source,time),end=clip_end(source,time);
     auto tick=source.midi?source.midi->start:time.to_ticks(original);
@@ -70,9 +70,13 @@ void trim_midi_source(MidiClip& m,Tick start,Tick end){
     const auto offset=m.source_offset+start-m.start;
     if(std::max(Tick{0},offset)>max_tick-(end-start))throw std::invalid_argument("MIDI trim exceeds source range");
     if(offset<0){const auto prefix=-offset;
-        for(const auto& n:m.notes)if(n.start>max_tick-n.length-prefix)throw std::invalid_argument("MIDI prefix exceeds note range");
+        const auto check_notes=[&](const auto& notes){
+            for(const auto& n:notes)if(n.start>max_tick-n.length-prefix)throw std::invalid_argument("MIDI prefix exceeds note range");
+        };
+        check_notes(m.notes);if(m.bass_degree_source)check_notes(*m.bass_degree_source);
         for(const auto& e:m.events)if(e.start>max_tick-prefix)throw std::invalid_argument("MIDI prefix exceeds event range");
         for(auto& n:m.notes){n.start+=prefix;}
+        if(m.bass_degree_source)for(auto& n:*m.bass_degree_source)n.start+=prefix;
         for(auto& e:m.events){e.start+=prefix;}
     }
     m.source_offset=std::max(Tick{0},offset);m.start=start;m.length=end-start;

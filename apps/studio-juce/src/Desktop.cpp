@@ -232,7 +232,7 @@ public:
     void setTargets(std::optional<mrs::Id> track,std::optional<mrs::Id> folderId,bool projectChanged){
         if(track==targetTrack&&folderId==targetFolder){if(projectChanged)sync();return;}
         stretchMode.hidePopup();
-        arrangerRole.hidePopup();arrangerMode.hidePopup();
+        arrangerRole.hidePopup();arrangerMode.hidePopup();bassRange.hidePopup();
         targetTrack=track;targetFolder=folderId;sync();
     }
     void syncStretchAvailability(){
@@ -240,6 +240,7 @@ public:
         stretchMode.setEnabled(stopped);
         arranger.setEnabled(stopped);arrangerRouting.setEnabled(stopped);
         arrangerRole.setEnabled(stopped);arrangerMode.setEnabled(stopped);
+        bassRange.setEnabled(stopped);bassChromatic.setEnabled(stopped);bassTessitura.setEnabled(stopped);
         const auto instance=currentArranger();
         const bool editable=stopped||(instance&&instance->input==mrs::SmartArrangerInput::track);
         choices.setEnabled(editable);
@@ -277,6 +278,7 @@ public:
         instrument.setBounds(toggles);
         area.removeFromTop(6);
         if(output.isVisible())output.setBounds(area.removeFromTop(24));
+
         if(arranger.isVisible()){
             area.removeFromTop(4);midiHeading.setBounds(area.removeFromTop(18));
             arranger.setBounds(area.removeFromTop(24));
@@ -293,6 +295,15 @@ public:
             area.removeFromTop(4);
             const auto detailRow=area.removeFromTop(24);
             advanced.setBounds(detailRow);bassHeading.setBounds(detailRow);
+            if(bassRange.isVisible()){
+                bassRange.setBounds(area.removeFromTop(24));
+                area.removeFromTop(4);
+                bassChromatic.setBounds(area.removeFromTop(24));
+                area.removeFromTop(4);
+                auto tessituraRow=area.removeFromTop(24);
+                bassTessituraLabel.setBounds(tessituraRow.removeFromLeft(88));
+                bassTessitura.setBounds(tessituraRow);
+            }
         }
         if(choices.isVisible()){
             area.removeFromTop(4);
@@ -349,6 +360,7 @@ public:
         folderMenu.setVisible(!hasChannel&&folderInfo!=nullptr);
         instrument.setVisible(hasChannel&&channel->kind==mrs::TrackKind::instrument);
         syncArranger(*p,channel);
+
         const bool audio=hasChannel&&channel->kind==mrs::TrackKind::audio;
         stretchLabel.setVisible(audio);stretchMode.setVisible(audio);syncStretchAvailability();
         stretchMode.setSelectedId(!audio?0:channel->stretch_backend==mrs::stretch::Backend::drums?2:1,juce::dontSendNotification);
@@ -456,6 +468,61 @@ private:
             addChildComponent(box);
         };
         configure(arrangerMode,"inspector-arranger-mode","Режим",{"Smart Voicing","Bass"});
+        configure(bassRange,"inspector-bass-range","Диапазон баса",{});
+        bassRange.setTextWhenNothingSelected(label("Без ограничения"));
+        bassRange.addItem(label("4 струны · E1"),4);
+        bassRange.addItem(label("5 струн · B0"),5);
+        bassRange.onChange=[this]{
+            auto next=currentArranger();
+            const auto strings=bassRange.getSelectedId();
+            if(!next||next->type!=mrs::SmartArrangerType::bass||(strings!=4&&strings!=5))return;
+            next->bass_strings=strings;
+            applyArranger(std::move(*next));
+        };
+        bassChromatic.setComponentID("inspector-bass-chromatic");
+        bassChromatic.setTitle(label("Хроматика баса"));
+        bassChromatic.setTooltip(label("Чёрные клавиши для альтераций текущего аккорда; выключено — чёрные клавиши не звучат"));
+        bassChromatic.getProperties().set("stripFont",true);
+        addChildComponent(bassChromatic);
+        bassChromatic.onClick=[this]{
+            const auto next=currentArranger();
+            if(!next||next->type!=mrs::SmartArrangerType::bass)return;
+            owner.run([&]{owner.app.set_smart_arranger_bass_options(next->id,!next->bass_chromatic,next->bass_tessitura);});
+            sync();
+        };
+        bassTessituraLabel.setFont(ui::Theme::detailFont());
+        bassTessituraLabel.setText(label("Тесситура"),juce::dontSendNotification);
+        addChildComponent(bassTessituraLabel);
+        bassTessitura.setComponentID("inspector-bass-tessitura");
+        bassTessitura.setTitle(label("Опорная нота тесситуры баса"));
+        bassTessitura.setTooltip(label("Опорная нота для октавной укладки баса, шаг один полутон"));
+        bassTessitura.setSliderStyle(juce::Slider::IncDecButtons);
+        bassTessitura.setTextBoxStyle(juce::Slider::TextBoxLeft,false,59,24);
+        bassTessitura.setRange(-1,127,1);
+        const auto noteLabel=[](int note){
+            static constexpr std::array names{"C","C#","D","D#","E","F","F#","G","G#","A","A#","B"};
+            return juce::String(names[static_cast<std::size_t>(note%12)])+juce::String(note/12-1);
+        };
+        bassTessitura.textFromValueFunction=[noteLabel](double value){
+            const auto note=static_cast<int>(value);
+            return note<0?label("Авто"):noteLabel(note).replace("#",label("♯"));
+        };
+        bassTessitura.valueFromTextFunction=[this,noteLabel](juce::String input){
+            const auto typed=input.trim().replace(label("♯"),"#");
+            if(typed.equalsIgnoreCase(label("Авто"))||typed.equalsIgnoreCase("Auto")||typed=="-1")return -1.;
+            for(int note=0;note<128;++note)if(typed.equalsIgnoreCase(noteLabel(note)))return static_cast<double>(note);
+            if(typed.isNotEmpty()&&typed.containsOnly("0123456789")&&typed.length()<4&&typed.getIntValue()<=127)
+                return static_cast<double>(typed.getIntValue());
+            return bassTessitura.getValue();
+        };
+        addChildComponent(bassTessitura);
+        bassTessitura.onValueChange=[this]{
+            const auto next=currentArranger();
+            if(!next||next->type!=mrs::SmartArrangerType::bass)return;
+            const auto note=static_cast<int>(bassTessitura.getValue());
+            owner.run([&]{owner.app.set_smart_arranger_bass_options(next->id,next->bass_chromatic,note);});
+            sync();
+        };
         modeHeading.setText(label("Режим"),juce::dontSendNotification);
         bassHeading.setText(label("Ступени аккорда"),juce::dontSendNotification);
         for(auto* caption:{&modeHeading,&bassHeading}){
@@ -465,7 +532,10 @@ private:
         arrangerMode.onChange=[this]{
             auto next=currentArranger();
             if(!next||!arrangerMode.getSelectedId())return;
-            next->type=static_cast<mrs::SmartArrangerType>(arrangerMode.getSelectedId());
+            const auto type=static_cast<mrs::SmartArrangerType>(arrangerMode.getSelectedId());
+            if(type==mrs::SmartArrangerType::bass&&next->type!=type&&next->bass_strings==0)
+                next->bass_strings=4;
+            next->type=type;
             next->input=mrs::SmartArrangerInput::track;
             applyArranger(std::move(*next));
         };
@@ -566,6 +636,14 @@ private:
         arrangerMode.setVisible(current.has_value());
         modeHeading.setVisible(current.has_value());
         bassHeading.setVisible(bass);
+        bassRange.setVisible(bass);
+        bassRange.setSelectedId(bass?current->bass_strings:0,juce::dontSendNotification);
+        bassChromatic.setVisible(bass);bassTessitura.setVisible(bass);bassTessituraLabel.setVisible(bass);
+        if(bass){
+            bassChromatic.setToggleState(current->bass_chromatic,juce::dontSendNotification);
+            bassChromatic.setButtonText(label(current->bass_chromatic?"Хроматика: вкл.":"Хроматика: выкл."));
+            bassTessitura.setValue(current->bass_tessitura,juce::dontSendNotification);
+        }
         advanced.setVisible(current&&!bass);
         advanced.setButtonText(label(expanded?"− Дополнительно":"+ Дополнительно"));
         arrangerRouting.setVisible(expanded);
@@ -798,12 +876,14 @@ private:
     juce::ComboBox stretchMode;
     std::optional<mrs::Id> arrangerOwner;
     std::vector<std::optional<mrs::ArrangerPartSource>> arrangerSources;
-    juce::Label modeHeading,bassHeading,midiHeading,partHeading;
+    juce::Label modeHeading,bassHeading,midiHeading,partHeading,bassTessituraLabel;
     juce::TextButton advanced;
     std::weak_ptr<mrs::IProjectStore> openProject;
     std::vector<mrs::Id> openArrangers;
     Choices choices;
-    juce::ComboBox arrangerRole,arrangerMode;
+    juce::ComboBox arrangerRole,arrangerMode,bassRange;
+    juce::TextButton bassChromatic;
+    juce::Slider bassTessitura;
     juce::TextButton arrangerRouting{"Parts / Setup"};
     Handle gain{false},pan{false};
     juce::TextButton mute{"M"},solo{"S"},output{"Out: Master"},instrument{"Instrument"},arranger{"Smart Arranger"},

@@ -1967,6 +1967,7 @@ void mixerSendsSmoke(){
     d.app.save_project(std::filesystem::path(file.getFullPathName().toWideCharPointer()));const auto saved=*d.project();d.app.open_project(d.app.path());d.refresh(true);check(*d.project()==saved&&row(second).gain==previewGain,"send UI gain/routing Save/Open");
     d.app.disconnect();d.removeFromDesktop();check(folder.getParentDirectory()==juce::File::getSpecialLocation(juce::File::tempDirectory)&&folder.getFileName().startsWith("mrs-send-ui"),"send cleanup scope");folder.deleteRecursively();
 }
+void bassPianoRollToolsSmoke(Desktop&,const mrs::Id&);
 void chordTrackSmoke(){
     const auto check=[](bool ok,const char* text){if(!ok)throw std::runtime_error(text);};
     struct Clock final:mrs::audio::IAudioDevice{
@@ -1991,6 +1992,9 @@ void chordTrackSmoke(){
     const auto control=[&](const char* id){return findControl(findControl,d,id);};
     auto* arranger=dynamic_cast<juce::TextButton*>(control("inspector-smart-arranger"));
     auto* mode=dynamic_cast<juce::ComboBox*>(control("inspector-arranger-mode"));
+    auto* bassRange=dynamic_cast<juce::ComboBox*>(control("inspector-bass-range"));
+    auto* bassChromatic=dynamic_cast<juce::TextButton*>(control("inspector-bass-chromatic"));
+    auto* bassTessitura=dynamic_cast<juce::Slider*>(control("inspector-bass-tessitura"));
     auto* role=dynamic_cast<juce::ComboBox*>(control("inspector-arranger-role"));
     auto* advanced=dynamic_cast<juce::TextButton*>(control("inspector-arranger-advanced"));
     auto* presets=control("inspector-arranger-routing");
@@ -2041,6 +2045,11 @@ void chordTrackSmoke(){
     check(mode->getText()=="Bass"&&!advanced->isVisible()&&!presets->isVisible()&&
           d.project()->smart_arrangers.back().type==mrs::SmartArrangerType::bass&&
           d.project()->smart_arrangers.front().type==mrs::SmartArrangerType::smart_voicing,"independent Bass selector");
+    check(bassRange&&bassRange->isVisible()&&bassRange->getSelectedId()==4&&
+          d.project()->smart_arrangers.back().bass_minimum_pitch()==28,"New Bass has four-string range");
+    bassRange->setSelectedId(5,juce::sendNotificationSync);
+    check(d.message.isEmpty()&&d.project()->smart_arrangers.back().bass_minimum_pitch()==23&&
+          d.project()->smart_arrangers.front().bass_strings==0,"Five-string range changes only the selected Bass");
     const bool showInspector=d.inspectorVisible;
     d.inspectorVisible=true;d.resized();d.refresh();
     check(d.inspectorPanelVisible()&&mode->isShowing()&&mode->getWidth()>80&&mode->getHeight()>0,"Bass mode layout");
@@ -2204,7 +2213,42 @@ void chordTrackSmoke(){
     d.refresh(true);
     PianoRoll bassRoll(d,bassClip);
     check(bassRoll.previewPitch(37)==32&&bassRoll.previewPitch(43,&fifth)==41,"Bass keyboard and clip preview positions");
+    check(PianoRoll::bassWhiteDegree(24)==1&&PianoRoll::bassWhiteDegree(35)==7&&
+          PianoRoll::bassWhiteDegree(36)==8&&PianoRoll::bassWhiteDegree(47)==14&&
+          PianoRoll::bassWhiteDegree(37)==0,"Bass degrees 1–7 and 8–14 on white keys only");
     referencePreview(bassRoll,"bass-roll");
+    d.selectedTrack=bassTrack;d.selectedClip=bassClip;d.refresh(true);
+    check(bassRange->isVisible()&&bassRange->getSelectedId()==0,"Legacy Bass retains the unrestricted range");
+    bassRange->setSelectedId(4,juce::sendNotificationSync);
+    check(bassRoll.previewPitch(24,&fifth)==35,"Bass preview folds B0 into the four-string range");
+    bassRange->setSelectedId(5,juce::sendNotificationSync);
+    check(bassRoll.previewPitch(24,&fifth)==23,"Bass preview can play B0 with five strings");
+    check(bassChromatic&&bassChromatic->isVisible()&&bassChromatic->getToggleState(),"Bass chromatic control");
+    bassChromatic->onClick();
+    check(!bassChromatic->getToggleState()&&bassRoll.previewPitch(37)<0&&
+          bassRoll.previewPitch(43,&fifth)==41,"Chromatic OFF suppresses only altered key preview");
+    bassChromatic->onClick();
+    check(bassTessitura&&bassTessitura->isVisible()&&bassTessitura->getInterval()==1,"Bass tessitura uses semitone steps");
+    bassTessitura->setValue(48,juce::sendNotificationSync);
+    check(bassTessitura->getTextFromValue(48)=="C3"&&bassRoll.previewPitch(24,&fifth)==47,
+          "Tessitura anchor is displayed as a MIDI note and applies to preview");
+    bassTessitura->setValue(-1,juce::sendNotificationSync);
+    using Role=mrs::audio::BassRole;
+    const auto guideChord=mrs::parse_chord_harmony("G13(b9)/Db");
+    const auto halfDim=mrs::parse_chord_harmony("Bm7b5");
+    check(guideChord&&halfDim&&PianoRoll::harmonicGuideRole(*guideChord,61)==Role::core&&
+          PianoRoll::harmonicGuideRole(*guideChord,64)==Role::extension&&
+          PianoRoll::harmonicGuideRole(*guideChord,68)==Role::alteration&&
+          PianoRoll::harmonicGuideRole(*halfDim,65)==Role::core,"Ordinary guide marks slash bass, extensions, alterations and structural flat fifth");
+    bassPianoRollToolsSmoke(d,bassClip);
+    check(bassRoll.previewPitch(24,&fifth)==23,"One Undo restores original Bass clip preview");
+    const auto neighbour=d.app.create_midi_clip(bassTrack,2*mrs::ppq,mrs::ppq);
+    const mrs::MidiNote raw{mrs::new_id(),0,mrs::ppq,24,91,0};
+    d.app.set_clip_smart_arranger_enabled(neighbour,false);
+    d.app.set_midi_notes(neighbour,{raw});
+    bassRoll.sync();
+    check(bassRoll.previewPitch(raw.pitch,&raw)==raw.pitch&&bassRoll.previewPitch(24,&fifth)==23,
+          "Neighbour clip OFF does not change the active ON clip preview");
     d.app.disconnect();d.removeFromDesktop();check(folder.getParentDirectory()==juce::File::getSpecialLocation(juce::File::tempDirectory)&&folder.getFileName().startsWith("mrs-chords-"),"chord fixture cleanup scope");folder.deleteRecursively();
 }
 void markerTrackSmoke(){

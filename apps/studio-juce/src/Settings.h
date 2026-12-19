@@ -44,7 +44,7 @@ struct ViewSettings {
     juce::String separationModel; // Stable catalogue ID; app preference, never project state
     bool noteClipColors{}, noteInstrumentColors{}; // Legacy/global standalone Live preference; Studio stores its mode per track.
     bool midiFollowPlayhead{},midiResumePlayback{true},midiQuantizeOpen{};
-    bool midiShowSections{},midiShowChords{},midiVelocityOpen{}; // Studio UI preferences, not project data.
+    bool midiShowSections{},midiShowChords{},midiVelocityOpen{},midiShowHarmonyGuide{}; // Studio UI preferences, not project data.
     int midiVelocityHeight{62}, midiControllerHeight{180};
     // Piano roll / drum grid snap grid: note value divisor, shape and swing
     // percentage. A view preference only; it never enters the project.
@@ -132,7 +132,7 @@ struct ViewSettings {
         object->setProperty("midiFollowPlayhead",midiFollowPlayhead);
         object->setProperty("midiResumePlayback",midiResumePlayback);
         object->setProperty("midiQuantizeOpen",midiQuantizeOpen);
-        object->setProperty("midiShowSections",midiShowSections);object->setProperty("midiShowChords",midiShowChords);object->setProperty("midiVelocityOpen",midiVelocityOpen);
+        object->setProperty("midiShowSections",midiShowSections);object->setProperty("midiShowChords",midiShowChords);object->setProperty("midiShowHarmonyGuide",midiShowHarmonyGuide);object->setProperty("midiVelocityOpen",midiVelocityOpen);
         object->setProperty("midiVelocityHeight",midiVelocityHeight); object->setProperty("midiControllerHeight",midiControllerHeight);
         object->setProperty("midiGridDivisor",midiGridDivisor); object->setProperty("midiGridShape",midiGridShape);
         object->setProperty("midiGridSwing",midiGridSwing); object->setProperty("midiGridSnap",midiGridSnap);
@@ -237,6 +237,7 @@ struct ViewSettings {
         if(value["midiShowSections"].isBool())result.midiShowSections=static_cast<bool>(value["midiShowSections"]);
         if(value["midiVelocityOpen"].isBool())result.midiVelocityOpen=static_cast<bool>(value["midiVelocityOpen"]);
         if(value["midiShowChords"].isBool())result.midiShowChords=static_cast<bool>(value["midiShowChords"]);
+        if(value["midiShowHarmonyGuide"].isBool())result.midiShowHarmonyGuide=static_cast<bool>(value["midiShowHarmonyGuide"]);
         if(value["midiVelocityHeight"].isInt())result.midiVelocityHeight=juce::jlimit(24,8192,static_cast<int>(value["midiVelocityHeight"]));
         if(value["midiControllerHeight"].isInt())result.midiControllerHeight=juce::jlimit(1,8192,static_cast<int>(value["midiControllerHeight"]));
         if(value["midiGridDivisor"].isInt())result.midiGridDivisor=juce::jlimit(1,64,static_cast<int>(value["midiGridDivisor"]));

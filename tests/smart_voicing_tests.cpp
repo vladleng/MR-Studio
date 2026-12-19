@@ -34,7 +34,7 @@ Project project_with_melody(MidiClip melody) {
 }
 
 void reference(const char* fixture) {
-    auto project = project_with_melody(MidiClip{0,8*ppq,0});
+    auto project = project_with_melody(MidiClip{0,8*ppq,0,{}});
     auto& clip = project.clips.back();
     int step = 0;
     for (const int pitch : {67,69,71,72,74,71,69,67}) {
@@ -74,7 +74,7 @@ void reference(const char* fixture) {
 }
 
 void expression_curve(){
-    auto project=project_with_melody(MidiClip{0,2*ppq,0});
+    auto project=project_with_melody(MidiClip{0,2*ppq,0,{}});
     auto& clip=*project.clips.back().midi;
     clip.events={{new_id(),0,2,0,11,10},{new_id(),ppq,2,0,11,110},
                  {new_id(),0,2,0,64,0},{new_id(),ppq,2,0,64,127}};
@@ -385,8 +385,26 @@ void bass_degrees() {
     check(bass_degree(parse_chord_harmony("Dm7"),69,c_major()).pitch==59,"key supplies natural sixth");
     check(bass_degree(parse_chord_harmony("B7"),127).pitch==126,"B below C in top octave");
     check(bass_degree(parse_chord_harmony("B7"),0).pitch==-1,"never emit negative MIDI");
+    check(bass_degree(parse_chord_harmony("B7"),0,{},28).pitch==35,"four-string E1 wraps below-range root");
+    check(bass_degree(parse_chord_harmony("B7"),0,{},23).pitch==23,"five-string B0 wraps below-range root");
+    check(bass_degree(parse_chord_harmony("Cmaj7"),24,{},28).pitch==36,"four-string minimum E1");
+    check(bass_degree(parse_chord_harmony("Cmaj7"),24,{},23).pitch==24,"five-string minimum B0");
     for(int root=0;root<12;++root)
         check(bass_degree(ChordHarmony{root},60).pitch==(root?48+root:60),"transpose root down from C");
+    const auto altered = parse_chord_harmony("G7(b9,#11)");
+    check(bass_degree(altered,25,{},23,false,31).pitch==-1,"chromatic off blocks accidental");
+    check(bass_degree(altered,25,{},23,true,31).pitch==32,"chromatic on plays supported accidental");
+    check(bass_degree(altered,31,{},23,false,31).pitch==38,"chromatic off keeps diatonic degree");
+    check(bass_degree(parse_chord_harmony("C"),24,{},23,true,30).pitch==24,"tessitura midpoint prefers lower root");
+    check(bass_degree(parse_chord_harmony("C"),24,{},23,true,31).pitch==36,"tessitura changes at nearest octave");
+    check(bass_degree(altered,24,{},23,true,31).pitch==31,"tessitura selects a different octave by chord");
+    check(bass_degree(altered,36,{},23,true,31).pitch==43,"tessitura retains input octave");
+    check(bass_degree(parse_chord_harmony("C"),24,{},23,true,40).pitch==36 &&
+          bass_degree(parse_chord_harmony("E7"),24,{},23,true,40).pitch==40 &&
+          bass_degree(parse_chord_harmony("Am"),24,{},23,true,40).pitch==45,
+          "one anchor selects playable chord roots rather than transposing fixed output");
+    check(bass_degree(parse_chord_harmony("C"),24,{},28,true,25).pitch==36,"tessitura honors instrument minimum");
+    check(bass_degree(parse_chord_harmony("C"),127,{},23,true,127).pitch==-1,"tessitura never exceeds MIDI bounds");
     SmartArranger bass;
     bass.type=SmartArrangerType::bass;
     check(!apply_arranger_keyswitch(bass,37),"low Bass keys do not change voicing");

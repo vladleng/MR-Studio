@@ -314,6 +314,7 @@ public:
     void remove_clip(const Id&);
     void remove_clips(std::vector<Id>);
     void move_clips(std::vector<Id>,Sample delta,int track_delta=0);
+    void set_clip_smart_arranger_enabled(const Id&,bool);
     Id create_midi_clip(const Id& track,Tick start,Tick length=4*ppq);
     void edit_midi_notes(const Id&,std::vector<Id>,const NoteEdit&);
     void set_midi_events(const Id&,std::vector<MidiChannelEvent>);
@@ -332,6 +333,7 @@ public:
     };
     void set_live_arranger_preview(std::optional<LiveArrangerPreview>);
     void set_smart_arranger(SmartArranger);
+    void set_smart_arranger_bass_options(const Id&,bool chromatic,int tessitura);
     void select_smart_voicing_main(const Id& owner, std::optional<Id> lead);
     bool set_smart_voicing_settings(const Id&, SmartVoicingSettings);
     void remove_smart_arranger(const Id&);

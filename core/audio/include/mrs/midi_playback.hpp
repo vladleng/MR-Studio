@@ -4,6 +4,7 @@ namespace mrs::audio {
 struct PlaybackMidiNote {
     Sample start{},end{};
     std::uint8_t pitch{},velocity{100},channel{};
+    bool smart_arranger_enabled{true}; // Originating clip; not part of emitted MIDI.
     bool operator==(const PlaybackMidiNote&) const = default;
 };
 struct PlaybackMidiEvent {
@@ -11,6 +12,7 @@ struct PlaybackMidiEvent {
     // A subsegment within one clip and tempo. No interpolation across clips.
     Sample end{};
     double from{},to{},bend{};
+    bool smart_arranger_enabled{true}; // Routing metadata, not emitted MIDI.
     bool operator==(const PlaybackMidiEvent&) const = default;
 };
 std::vector<std::vector<PlaybackMidiEvent>> compile_midi_events(const Project&,std::span<const Id>);

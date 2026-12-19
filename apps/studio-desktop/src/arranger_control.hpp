@@ -1,7 +1,13 @@
 #pragma once
+#include <algorithm>
 #include <mrs/midi_input.hpp>
 
 namespace mrs::desktop {
+inline bool arranger_bypassed_at(const ArrangerMidiInputRoute& route,Sample position){
+    const auto contains=[&](const auto& bounds){return bounds.first<=position&&position<bounds.second;};
+    return std::ranges::any_of(route.arranger_off,contains)&&!std::ranges::any_of(route.arranger_on,contains);
+}
+
 inline bool arranger_control_note(const ArrangerMidiInputRoute& route,processing::MidiEvent event){
     using Kind=processing::MidiKind;
     // A shared port also feeds inactive tracks. Their keyswitches must not

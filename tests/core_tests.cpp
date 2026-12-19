@@ -1142,6 +1142,11 @@ void serialization() {
         for (const auto* name : {"lead", "trombone", "double", "sax"})
             project.tracks.push_back({{name}, name, TrackKind::instrument});
         CHECK(deserialize(serialize(project)) == project);
+        CHECK(project.clips.front().smart_arranger_enabled); // Legacy clips default to ON.
+        project.clips.front().smart_arranger_enabled=false;
+        CHECK(serialize(project).starts_with("MRS_CORE_SNAPSHOT 59\n"));
+        CHECK(deserialize(serialize(project)) == project); // Clip-level OFF survives Save/Open.
+        project.clips.front().smart_arranger_enabled=true;
         ProjectStore store{project};
         SmartArranger brass{{"brass-arranger"}, "Brass", {"brass-folder"}, Id{"lead"}};
         brass.settings = {SmartVoicingType::drop2, SmartVoicingTension::color, SmartVoicingKey{2, 0x555}};
@@ -1150,6 +1155,22 @@ void serialization() {
         sax.distribution = DirectMidiDistribution::bottom_up;
         store.execute(SetSmartArranger{brass});
         store.execute(SetSmartArranger{sax});
+        {
+            auto ranged = *store.state().project;
+            auto& bass = ranged.smart_arrangers.front();
+            bass.type = SmartArrangerType::bass;
+            bass.bass_strings = 4;
+            CHECK(serialize(ranged).starts_with("MRS_CORE_SNAPSHOT 60\n"));
+            const auto prior = deserialize(serialize(ranged));
+            CHECK(prior == ranged && prior.smart_arrangers.front().bass_chromatic &&
+                  prior.smart_arrangers.front().bass_tessitura == -1);
+            bass.bass_chromatic = false;
+            bass.bass_tessitura = 37;
+            CHECK(serialize(ranged).starts_with("MRS_CORE_SNAPSHOT 61\n"));
+            CHECK(deserialize(serialize(ranged)) == ranged);
+            bass.bass_tessitura = 128;
+            rejects([&] { store.execute(SetSmartArranger{bass}); });
+        }
         const ArrangerPartSource brass_v2{brass.id, "v2"}, sax_v2{sax.id, "v2"};
         store.execute(SetArrangerPart{{"trombone"}, brass_v2});
         store.execute(SetArrangerPart{{"double"}, brass_v2});

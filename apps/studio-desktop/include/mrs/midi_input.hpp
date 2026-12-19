@@ -5,6 +5,7 @@
 #include <bitset>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 namespace mrs::desktop {
 struct MidiInputPort {std::string id,name;unsigned index{};bool operator==(const MidiInputPort&)const=default;};
@@ -15,11 +16,16 @@ struct ArrangerMidiInputRoute {
     audio::DirectMidiDistribution mode{};
     std::optional<audio::SmartVoicingSettings> melody{};
     bool preview{};
-    std::optional<Id> instance;
+    std::optional<Id> instance{};
     bool clip_playback{};
     bool recording{};
     bool monitor{true};
     bool bass{};
+    int bass_minimum_pitch{-1};
+    bool bass_chromatic{true};
+    int bass_tessitura{-1};
+    // Non-RT MIDI bridge data; an enabled clip takes priority when clips overlap.
+    std::vector<std::pair<Sample,Sample>> arranger_off{}, arranger_on{};
     bool operator==(const ArrangerMidiInputRoute&) const = default;
 };
 // Owned by the non-RT MIDI bridge. Each route keeps its own held notes and sustain.
@@ -32,7 +38,7 @@ public:
     void reset(std::uint64_t generation, std::uint64_t epoch);
     void set_playing(bool);
     void input(std::size_t source, processing::MidiEvent, std::uint64_t timestamp,
-               const audio::LiveVoicingTimeline::Harmony&);
+               const audio::LiveVoicingTimeline::Harmony&, Sample position=0);
     void flush(const audio::LiveVoicingTimeline::Harmony&);
 private:
     struct State;

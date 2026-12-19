@@ -32,6 +32,7 @@ public:
             if(roll.drums && viewport.getWidth()>0 && lastRollExtent!=juce::Point<int>{roll.getWidth(),roll.getHeight()})
                 layoutEditorPanes(viewport.getX(),viewport.getWidth());
             alignControllers();velocity.repaint();
+            if(clipArranger.isVisible())syncClipArrangerAvailability();
         };
         roll.followPosition=[this](float x){followPlayback(x);};
 #if defined(MRS_DRUM_MAP_UI)
@@ -62,6 +63,33 @@ public:
             pianoVelocity.onClick=[this]{roll.cancel();controllerLane.cancelGesture();velocity.cancel();owner.view.midiVelocityOpen=!owner.view.midiVelocityOpen;updateVelocityVisibility();resized();owner.syncMidiEditorTools();owner.saveSettings();};
             showSections.onClick=[this]{owner.view.midiShowSections=!owner.view.midiShowSections;updateMusicalLanes();owner.syncMidiEditorTools();owner.saveSettings();};
             showChords.onClick=[this]{owner.view.midiShowChords=!owner.view.midiShowChords;updateMusicalLanes();owner.syncMidiEditorTools();owner.saveSettings();};
+            for(auto* b:{&harmonyGuide,&clipArranger}){
+                addChildComponent(*b);
+                b->getProperties().set("mrSmallToolbarIcon",true);
+            }
+            harmonyGuide.getProperties().set("mrHostIcon","harmony_colours");
+            clipArranger.getProperties().set("mrHostIcon","arranger");
+            harmonyGuide.setComponentID("piano-harmony-guide");
+            harmonyGuide.setTitle("Piano Roll harmony colours");
+            harmonyGuide.setTooltip("Visual only: blue chord tones, green extensions, red altered extensions. Does not change MIDI notes.");
+            harmonyGuide.onClick=[this]{
+                owner.view.midiShowHarmonyGuide=!owner.view.midiShowHarmonyGuide;
+                syncArrangerTools();roll.repaint();owner.syncMidiEditorTools();owner.saveSettings();
+            };
+            clipArranger.setComponentID("piano-clip-smart-arranger");
+            clipArranger.setTitle("Smart Arranger for this MIDI clip");
+            clipArranger.onClick=[this]{
+                syncArrangerTools();
+                if(roll.drums||!clipArranger.isEnabled())return;
+                const auto p=owner.project();
+                const auto at=std::ranges::find(p->clips,id,&mrs::Clip::id);
+                if(at==p->clips.end()||!at->midi)return;
+                const bool enabled=!at->smart_arranger_enabled;
+                const auto clipId=at->id;
+                roll.cancel();controllerLane.cancelGesture();velocity.cancel();
+                owner.run([&]{owner.app.set_clip_smart_arranger_enabled(clipId,enabled);});
+                roll.sync();reload();
+            };
         }
         addAndMakeVisible(viewport);viewport.setViewedComponent(&roll,false);viewport.setScrollBarsShown(true,true);
         controllerLane.toFront(false);addAndMakeVisible(divider);addAndMakeVisible(blockDivider);
@@ -184,6 +212,8 @@ public:
         auto toolbarArea=juce::Rectangle<int>{toolbarLeft,2,std::max(0,getWidth()-toolbarLeft-8),28};
         const int available=toolbarArea.getWidth();
         const auto take=[&](int requested){auto cell=toolbarArea.removeFromLeft(std::min(requested,toolbarArea.getWidth()));toolbarArea.removeFromLeft(std::min(4,toolbarArea.getWidth()));return cell;};
+        if(clipArranger.isVisible())clipArranger.setBounds(take(32));
+        if(harmonyGuide.isVisible())harmonyGuide.setBounds(take(32));
         if(!owner.standaloneLive)quantizeButton.setBounds(take(32));
         gridSnap.setBounds(take(32));
         noteGrid.setBounds(take(juce::jlimit(72,104,available-300)));
@@ -229,7 +259,7 @@ private:
         noteColors.setSelectedId(static_cast<int>(roll.noteColorMode()),juce::dontSendNotification);
     }
     void restoreDrumMode(){
-        syncNoteColors();
+        syncNoteColors();syncArrangerTools();
         if(!drumMode.isVisible())return;
         const auto p=owner.project();
         const auto clip=std::find_if(p->clips.begin(),p->clips.end(),[&](const auto& c){return c.id==id&&c.midi.has_value();});
@@ -335,7 +365,7 @@ private:
         if(velocityChanged)velocity.cancel();
         updateVelocityVisibility();
         if(velocityChanged)resized();
-        syncNoteColors();
+        syncNoteColors();syncArrangerTools();
         const auto spec=noteGridFromView();const bool enabled=gridSnapEnabled();
         if(roll.gridSpec!=spec||roll.snapGrid!=enabled){
             controllerLane.cancelGesture();velocity.cancel();roll.setNoteGrid(spec,enabled);
@@ -569,7 +599,36 @@ private:
     } divider{*this},blockDivider{*this,true};
     void updateQuickCC(){for(std::size_t i=0;i<quickCC.size();++i)quickCC[i].setToggleState(controllerLane.displayedCC()==ccNumbers[i],juce::dontSendNotification);}
     static constexpr int rollTop=36,dividerHeight=22,maxRowHeight=48,quantizePanelHeight=80,musicalLaneHeight=22;
-    juce::TextButton showSections{"Sections"},showChords{"Chords"},pianoVelocity{"Velocity"};
+    juce::TextButton showSections{"Sections"},showChords{"Chords"},pianoVelocity{"Velocity"},harmonyGuide,clipArranger;
+    bool trackHasArranger{};
+    void syncClipArrangerAvailability(){
+        clipArranger.setEnabled(trackHasArranger&&!owner.app.recording()&&owner.displayState().playback!=mrs::PlaybackState::playing);
+    }
+    void syncArrangerTools(){
+        if(owner.standaloneLive)return;
+        const auto p=owner.project();
+        const auto at=std::ranges::find(p->clips,id,&mrs::Clip::id);
+        const bool valid=owner.app.workspace()!=mrs::desktop::Workspace::live&&!roll.drums&&at!=p->clips.end()&&at->midi.has_value();
+        const auto* bass=valid?mrs::audio::bass_arranger(*p,at->track):nullptr;
+        trackHasArranger=valid&&!p->freeze_for(at->track)&&std::ranges::any_of(p->smart_arrangers,[&](const auto& a){
+            return a.enabled&&a.lead==at->track;
+        });
+        const bool visibilityChanged=harmonyGuide.isVisible()!=valid||clipArranger.isVisible()!=valid;
+        harmonyGuide.setVisible(valid);clipArranger.setVisible(valid);
+        harmonyGuide.setToggleState(owner.view.midiShowHarmonyGuide,juce::dontSendNotification);
+        syncClipArrangerAvailability();
+        if(valid){
+            const auto enabled=trackHasArranger&&at->smart_arranger_enabled;
+            clipArranger.setToggleState(enabled,juce::dontSendNotification);
+            clipArranger.setTooltip(!trackHasArranger?"Enable Smart Arranger on this track first.":
+                enabled&&bass?"Turn Bass off and bake the sounding MIDI notes.":
+                !enabled&&at->midi->bass_degree_source?
+                    "Restore the original degree notes. Undo brings back your edits in ordinary MIDI.":
+                bass?"Turn Bass on. Current MIDI notes will be interpreted as chord degrees.":
+                    "Enable or bypass Smart Arranger for this clip only.");
+        }
+        if(visibilityChanged)resized();
+    }
     void updateVelocityVisibility(){
         pianoVelocity.setVisible(!owner.standaloneLive);
         pianoVelocity.setToggleState(owner.view.midiVelocityOpen,juce::dontSendNotification);
@@ -700,7 +759,7 @@ private:
     double number(std::size_t i) const{std::istringstream in(fields[i].getText().toStdString());in.imbue(std::locale::classic());double value{};if(!(in>>value)||!std::isfinite(value))throw std::runtime_error("Enter a valid number in every field");in>>std::ws;if(!in.eof())throw std::runtime_error("Unexpected characters in note field");return value;}
     void loadNote(){const int index=selector.getSelectedId()-1;mrs::MidiNote n;if(index>=0&&index<static_cast<int>(notes.size()))n=notes[static_cast<std::size_t>(index)];else{const auto p=owner.project();n.start=current(*p).midi->source_offset;}
         fields[0].setText(juce::String(n.pitch));fields[1].setText(juce::String(static_cast<double>(n.start)/mrs::ppq,6));fields[2].setText(juce::String(static_cast<double>(n.length)/mrs::ppq,6));fields[3].setText(juce::String(n.velocity));fields[4].setText(juce::String(n.channel+1));apply.setEnabled(index>=0);remove.setEnabled(index>=0);}
-    void reload(int selected=1){const auto p=owner.project();const auto& c=current(*p);notes=c.midi->notes;if(roll.drums)std::erase_if(notes,[&](const auto& n){return !roll.noteVisible(n);});velocity.repaint();selector.clear(juce::dontSendNotification);for(std::size_t i=0;i<notes.size();++i){const auto& n=notes[i];selector.addItem("Note "+juce::String(static_cast<int>(i)+1)+" | pitch "+juce::String(n.pitch)+" | beat "+juce::String(static_cast<double>(n.start)/mrs::ppq,3),static_cast<int>(i)+1);}selector.setTextWhenNothingSelected("Empty MIDI clip — add a note");selector.setSelectedId(juce::jlimit(0,static_cast<int>(notes.size()),selected),juce::dontSendNotification);loadNote();
+    void reload(int selected=1){const auto p=owner.project();const auto& c=current(*p);syncArrangerTools();notes=c.midi->notes;if(roll.drums)std::erase_if(notes,[&](const auto& n){return !roll.noteVisible(n);});velocity.repaint();selector.clear(juce::dontSendNotification);for(std::size_t i=0;i<notes.size();++i){const auto& n=notes[i];selector.addItem("Note "+juce::String(static_cast<int>(i)+1)+" | pitch "+juce::String(n.pitch)+" | beat "+juce::String(static_cast<double>(n.start)/mrs::ppq,3),static_cast<int>(i)+1);}selector.setTextWhenNothingSelected("Empty MIDI clip — add a note");selector.setSelectedId(juce::jlimit(0,static_cast<int>(notes.size()),selected),juce::dontSendNotification);loadNote();
         hint.setText("Start and length use quarter-note beats. Start is relative to the original clip source;\nDouble click: create/remove. Ctrl/Shift click or drag empty space: select. Drag: move; both edges: trim. Alt-drag: copy; Ctrl+Shift-drag: velocity.\nD: duplicate; S: split; Shift+Up/Down: octave; Ctrl+Shift: octave copy. Ctrl+C/V/A/Z/Y; Delete.",juce::dontSendNotification);}
     void edit(int operation){try{if(roll.drums){roll.cancel();roll.sync();}const auto p=owner.project();auto next=current(*p).midi->notes;const int index=selector.getSelectedId()-1;
         if(operation!=0&&(index<0||index>=static_cast<int>(notes.size())))throw std::runtime_error("Select a note");
@@ -713,6 +772,50 @@ private:
         owner.app.set_midi_notes(id,std::move(next));owner.refresh();roll.sync();reload(selected);
     }catch(const std::exception& e){hint.setText(juce::String::fromUTF8(e.what()),juce::dontSendNotification);}}
 };
+
+void bassPianoRollToolsSmoke(Desktop& d,const mrs::Id& id){
+    const auto check=[](bool ok,const char* text){if(!ok)throw std::runtime_error(text);};
+    MidiClipPanel bassClipPanel(d,id);
+    const auto find=[](auto&& visit,juce::Component& parent,const char* componentId)->juce::TextButton*{
+        if(parent.getComponentID()==componentId)return dynamic_cast<juce::TextButton*>(&parent);
+        for(auto* child:parent.getChildren())if(auto* control=visit(visit,*child,componentId))return control;
+        return nullptr;
+    };
+    auto* clipMode=find(find,bassClipPanel,"piano-clip-smart-arranger");
+    auto* guide=find(find,bassClipPanel,"piano-harmony-guide");
+    const auto project=d.project();
+    const auto& original=*std::ranges::find(project->clips,id,&mrs::Clip::id);
+    bassClipPanel.setSize(900,480);
+    check(clipMode&&clipMode->isVisible()&&clipMode->isEnabled()&&clipMode->getToggleState()&&
+          clipMode->getParentComponent()==&bassClipPanel&&clipMode->getY()==2&&
+          clipMode->getProperties()["mrHostIcon"].toString().isNotEmpty(),
+          "Piano Roll exposes a Bass toolbar icon for this clip");
+    check(guide&&guide->isVisible()&&guide->getParentComponent()==&bassClipPanel&&guide->getY()==2&&
+          guide->getProperties()["mrHostIcon"].toString().isNotEmpty(),"Harmony colours uses the same toolbar icon in Bass mode");
+    const auto previous=d.view.midiShowHarmonyGuide;
+    guide->onClick();
+    check(guide->getToggleState()!=previous&&ViewSettings::decode(d.view.encode()).midiShowHarmonyGuide!=previous&&
+          *d.project()==*project,"Harmony colours is a persistent view setting, not a MIDI edit");
+    clipMode->onClick();
+    const auto bakedProject=d.project();
+    const auto& baked=*std::ranges::find(bakedProject->clips,id,&mrs::Clip::id);
+    check(!baked.smart_arranger_enabled&&!clipMode->getToggleState()&&guide->isVisible()&&
+          guide->getToggleState()!=previous&&baked.midi->notes.size()==original.midi->notes.size()&&
+          baked.midi->notes!=original.midi->notes,"Bake commits sounding notes without changing the guide state");
+    clipMode->onClick();
+    check(clipMode->getToggleState()&&*d.project()==*project,"Re-enabling Bass restores the exact original MIDI notes");
+    check(d.app.undo()&&*d.project()==*bakedProject,"One Undo returns to ordinary MIDI");
+    check(d.app.redo()&&*d.project()==*project,"Redo restores Bass degrees");
+    guide->onClick();
+    const auto plainTrack=d.app.add_instrument_track("No Smart Arranger");
+    const auto plainClip=d.app.create_midi_clip(plainTrack,0,mrs::ppq);
+    bassClipPanel.activate(plainClip);
+    check(clipMode->isVisible()&&!clipMode->isEnabled()&&!clipMode->getToggleState()&&guide->isVisible(),
+          "Smart Arranger icon is disabled on a track without Smart Arranger");
+    const auto plainProject=d.project();
+    clipMode->onClick();
+    check(*d.project()==*plainProject,"A disabled Smart Arranger icon cannot edit the clip");
+}
 
 // Note grid: complete value list, swing displacement, palette hit testing and
 // the shared piano roll / drum grid projection of the chosen grid.

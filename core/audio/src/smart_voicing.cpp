@@ -84,7 +84,8 @@ hw::VoiceOutput voice(int melody, const LiveVoicingTimeline::Harmony& harmony,
 }
 
 BassDegree bass_degree(const std::optional<ChordHarmony>& chord,int pitch,
-                       const std::optional<SmartVoicingKey>& key) noexcept {
+                       const std::optional<SmartVoicingKey>& key, int minimum_pitch,
+                       bool chromatic, int tessitura) noexcept {
     if(pitch<0||pitch>127)return {};
     constexpr const char* labels[]{"1","♭9","2","♯9","3","4","♯11","5","♭13","6","","7"};
     constexpr int extensions[]{0,13,14,15,0,17,18,0,20,21,0,0};
@@ -96,7 +97,7 @@ BassDegree bass_degree(const std::optional<ChordHarmony>& chord,int pitch,
     BassRole role=BassRole::plain;
     switch(pc){
         case 1:case 3:case 6:case 8:case 10:
-            if(!extensions[pc]||!has(extensions[pc]))return {};
+            if(!chromatic||!extensions[pc]||!has(extensions[pc]))return {};
             role=BassRole::alteration;
             break;
         case 4:if(minor)interval=3;break;
@@ -120,9 +121,19 @@ BassDegree bass_degree(const std::optional<ChordHarmony>& chord,int pitch,
         }
     }
     // Anchor each input C to the closest chord root at or below it.
-    // Never wrap a note below MIDI 0 back into a higher octave.
+    // Only the explicit instrument range folds low notes into playable octaves.
     const int shift=root==0?0:root-12;
-    const int output=pitch-pc+shift+interval;
+    int output=pitch-pc+shift+interval;
+    if(minimum_pitch>127||tessitura<-1||tessitura>127)return {};
+    if(tessitura>=0){
+        // Explicit tessitura anchors the input C1 row to the nearest chord root.
+        // Midpoints prefer the lower root; other input octaves keep their offset.
+        const int below=(tessitura-root+12)%12;
+        const int anchored_root=tessitura-below+(below>6?12:0);
+        constexpr int reference_c1=24;
+        output=anchored_root+(pitch-pc-reference_c1)+interval;
+    }
+    if(minimum_pitch>=0)while(output<minimum_pitch)output+=12;
     return {output>=0&&output<=127?output:-1,role,labels[pc]};
 }
 
@@ -263,7 +274,7 @@ SmartVoicingParts compile_melody(const Project& project, const SmartVoicingSetti
     struct Input {Tick start,end;const MidiNote* note;};
     std::vector<Input> notes;
     const auto collect = [&](const Clip& source_clip) {
-        if (!source_clip.midi || source_clip.muted || (whole_track ? source_clip.track : source_clip.id) != source) return;
+        if (!source_clip.midi || source_clip.muted || !source_clip.smart_arranger_enabled || (whole_track ? source_clip.track : source_clip.id) != source) return;
         const auto& clip = *source_clip.midi;
         std::array<std::vector<std::pair<Tick,bool>>,16> pedal_changes;
         std::array<std::vector<Tick>,16> pedal_releases;
@@ -468,6 +479,7 @@ std::vector<PlaybackMidiEvent> voice_controls(const std::vector<PlaybackMidiEven
     std::array<bool,130> overridden{};
     std::vector<PlaybackMidiEvent> result;
     for(auto point:local){
+        if(!point.smart_arranger_enabled){result.push_back(point);continue;}
         const int key=lane(point.event);
         if(key<0)continue;
         overridden[static_cast<std::size_t>(key)]=true;
@@ -475,6 +487,7 @@ std::vector<PlaybackMidiEvent> voice_controls(const std::vector<PlaybackMidiEven
         result.push_back(point);
     }
     if(&lead!=&local)for(auto point:lead){
+        if(!point.smart_arranger_enabled)continue;
         const int key=lane(point.event);
         if(key<0||overridden[static_cast<std::size_t>(key)])continue;
         point.event.channel=channel;
@@ -505,7 +518,9 @@ void apply_project_arrangers(const Project& project, std::span<const Id> mixer_t
                 auto& lane=notes[index];
                 auto out=lane.begin();
                 for(auto note:lane){
-                    const auto mapped=bass_degree(timeline->at(note.start).chord,note.pitch,bass->settings.key);
+                    if(!note.smart_arranger_enabled){*out++=note;continue;}
+                    const auto mapped=bass_degree(timeline->at(note.start).chord,note.pitch,bass->settings.key,bass->bass_minimum_pitch(),
+                                                  bass->bass_chromatic,bass->bass_tessitura);
                     if(mapped.pitch<0)continue;
                     note.pitch=static_cast<std::uint8_t>(mapped.pitch);
                     *out++=note;
@@ -513,8 +528,11 @@ void apply_project_arrangers(const Project& project, std::span<const Id> mixer_t
                 lane.erase(out,lane.end());
                 continue;
             }
-            notes[index].clear();
+            // Keep untouched notes from clips with Smart Arranger disabled.
+            auto& lane=notes[index];
+            lane.erase(std::remove_if(lane.begin(),lane.end(),[](const PlaybackMidiNote& note){return note.smart_arranger_enabled;}),lane.end());
             routed[index].emplace();
+            for(const auto& point:events[index])if(!point.smart_arranger_enabled)routed[index]->push_back(point);
         }
     }
     for (const auto& arranger : project.smart_arrangers) {
@@ -528,7 +546,9 @@ void apply_project_arrangers(const Project& project, std::span<const Id> mixer_t
         const auto& lead=source==mixer_tracks.end()?empty:events[index];
         for (std::size_t voice = 0; voice < destinations.size(); ++voice)
             for (const auto track : destinations[voice]) {
-                notes[track] = parts[voice];
+                auto& destination=notes[track];
+                destination.erase(std::remove_if(destination.begin(),destination.end(),[](const PlaybackMidiNote& note){return note.smart_arranger_enabled;}),destination.end());
+                destination.insert(destination.end(),parts[voice].begin(),parts[voice].end());
                 routed[track]=voice_controls(lead,events[track],static_cast<std::uint8_t>(voice));
             }
     }

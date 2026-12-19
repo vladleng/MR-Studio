@@ -22,7 +22,7 @@ inline constexpr Tick ppq = 960;
 inline constexpr std::size_t max_project_midi_notes = 32768;
 inline constexpr Tick max_tick = 1'000'000'000'000;
 inline constexpr Sample max_sample = 4'503'599'627'370'496;
-inline constexpr std::uint32_t schema_version = 58;
+inline constexpr std::uint32_t schema_version = 62;
 struct Id {
     std::string value;
     bool operator==(const Id&) const = default;
@@ -57,7 +57,7 @@ enum class MarkerKind { generic, cue, warning, lyric, action, navigation };
 struct Folder {
     Id id;
     std::string name;
-    std::optional<Id> parent;
+    std::optional<Id> parent{};
     std::optional<Id> bus{};
     bool collapsed{};
     bool operator==(const Folder&) const = default;
@@ -228,7 +228,7 @@ struct Track {
     Id id;
     std::string name;
     TrackKind kind{TrackKind::audio};
-    std::optional<Id> folder;
+    std::optional<Id> folder{};
     struct Mix {
         static constexpr float minimum_gain=0,maximum_gain=16,initial_gain=1;
         static constexpr float minimum_pan=-1,maximum_pan=1,initial_pan=0;
@@ -263,7 +263,7 @@ struct Track {
     bool midi_drum_mode{}; // MIDI editor presentation only; instrument tracks
     MidiNoteColorMode midi_note_color_mode{MidiNoteColorMode::velocity}; // MIDI editor display only
     // Keep a missing source reference so the Inspector can show it as unassigned.
-    std::optional<ArrangerPartSource> arranger_part;
+    std::optional<ArrangerPartSource> arranger_part{};
     std::uint32_t default_clip_color() const noexcept { return color.value_or(default_channel_color); }
     bool operator==(const Track&) const = default;
 };
@@ -290,6 +290,9 @@ struct MidiClip {
     Tick start{}, length{4*ppq}, source_offset{};
     std::vector<MidiNote> notes;
     std::vector<MidiChannelEvent> events{};
+    // Dormant degree notes while a Bass clip is in ordinary (baked) MIDI mode.
+    // Not read by playback. Empty is distinct from a legacy bake with no source.
+    std::optional<std::vector<MidiNote>> bass_degree_source{};
     bool operator==(const MidiClip&) const = default;
 };
 // A view into a non-destructive processed source span. Shared source-domain
@@ -421,6 +424,7 @@ struct Clip {
     Sample fade_in{},fade_out{}; // Audio only, in visible clip samples.
     std::optional<ClipStretch> stretch{};
     bool muted{};
+    bool smart_arranger_enabled{true}; // Legacy clips retain existing arranger playback.
     FadeCurves fade_curves{};
     std::optional<PitchInstance> pitch{};
     bool operator==(const Clip&) const = default;
@@ -539,8 +543,14 @@ struct SmartArranger {
     bool enabled{true};
     SmartArrangerType type{SmartArrangerType::smart_voicing};
     SmartArrangerInput input{SmartArrangerInput::track};
-    SmartVoicingSettings settings;
+    SmartVoicingSettings settings{};
     DirectMidiDistribution distribution{DirectMidiDistribution::top_down};
+    int bass_strings{}; // 0 preserves the range of projects saved before string selection.
+    bool bass_chromatic{true};
+    int bass_tessitura{-1}; // Legacy at -1; otherwise concert MIDI anchor for the C1 root row.
+    [[nodiscard]] int bass_minimum_pitch() const noexcept {
+        return bass_strings==4 ? 28 : bass_strings==5 ? 23 : -1;
+    }
     bool operator==(const SmartArranger&) const = default;
 };
 struct Project {
