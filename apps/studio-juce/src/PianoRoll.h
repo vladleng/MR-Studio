@@ -5,6 +5,7 @@
 #include <mrs/musical.hpp>
 #include "DrumGridRows.h"
 #include "NoteGrid.h"
+#include "MidiGroove.h"
 #include <set>
 #include <map>
 namespace ui {
@@ -76,6 +77,51 @@ public:
             std::vector<BatchEdit> edits;for(const auto& source:contextClips){auto next=quantizeSelectedNotes(*source.midi,selected,spec,{p.start,p.end,p.range});if(next!=source.midi->notes)edits.push_back({source,std::move(next)});}submitBatch(std::move(edits));return;
         }
         submit(quantizeSelectedNotes(clip,selected,spec,{p.start,p.end,p.range}));
+    }
+    bool hasGrooveSelection() const{
+        if(owner.standaloneLive||selected.empty())return false;
+        for(const auto& source:contextClips)if(source.midi)
+            for(const auto& note:source.midi->notes)if(grooveEligible(note,*source.midi))return true;
+        return false;
+    }
+    std::optional<midi_groove::Groove> captureGroove(std::string name,mrs::Tick straightGrid,std::size_t stepCount) const{
+        if(owner.standaloneLive||selected.empty())return std::nullopt;
+        std::vector<midi_groove::Event> events;
+        for(const auto& source:contextClips)if(source.midi)
+            for(const auto& note:source.midi->notes)if(grooveEligible(note,*source.midi))
+                events.push_back({source.midi->start+note.start-source.midi->source_offset,note.velocity});
+        if(events.empty())return std::nullopt;
+        const auto earliest=std::min_element(events.begin(),events.end(),[](auto a,auto b){return a.tick<b.tick;})->tick;
+        return midi_groove::capture(std::move(name),straightGrid,stepCount,grooveAnchor(earliest,straightGrid),events);
+    }
+    bool applyGroove(const midi_groove::Groove& groove,bool timing,bool velocity){
+        if(owner.standaloneLive||(!timing&&!velocity)||!midi_groove::valid(groove))return false;
+        cancel();sync();if(selected.empty()||!editable())return false;
+        auto earliest=mrs::max_tick;
+        for(const auto& source:contextClips)if(source.midi)
+            for(const auto& note:source.midi->notes)if(grooveEligible(note,*source.midi))
+                earliest=std::min(earliest,source.midi->start+note.start-source.midi->source_offset);
+        if(earliest==mrs::max_tick)return false;
+        const auto anchor=grooveAnchor(earliest,groove.grid);
+        std::vector<BatchEdit> edits;
+        for(const auto& source:contextClips)if(source.midi){
+            const auto& midi=*source.midi;
+            auto next=midi.notes;
+            for(auto& note:next){
+                if(!grooveEligible(note,midi))continue;
+                const auto tick=midi.start+note.start-midi.source_offset;
+                const auto end=midi.source_offset+midi.length;
+                // Do not move an onset if movement could shorten an already cropped note.
+                const bool canMove=timing&&note.length<=end-note.start;
+                const auto adjusted=midi_groove::apply(groove,anchor,{tick,note.velocity},canMove,velocity);
+                const auto newStart=adjusted.tick-midi.start+midi.source_offset;
+                // Leave out-of-bounds events untouched instead of silently shifting to an unrelated beat.
+                if(canMove&&newStart>=midi.source_offset&&newStart<=end-note.length)note.start=newStart;
+                note.velocity=static_cast<decltype(note.velocity)>(adjusted.velocity);
+            }
+            if(next!=midi.notes)edits.push_back({source,std::move(next)});
+        }
+        return !edits.empty()&&submitBatch(std::move(edits));
     }
     void setNoteGrid(const NoteGridSpec& spec,bool snapEnabled){
         cancel();gridSpec=spec;snapGrid=snapEnabled;
@@ -550,6 +596,20 @@ public:
         auto next=notes;std::erase_if(next,[&](const auto& n){return (!drums||visible(n))&&selected.contains(n.id.value);});submit(std::move(next));selected.clear();repaintSelection();}
     void cancel(){releaseNote();if(gesture){if(gesture!=4)notes=before;selected=selectionBefore;}if(!beforeContext.empty()){contextClips=std::move(beforeContext);beforeContext.clear();}gesture=0;pendingNeighbour.reset();gestureStore.reset();copying=false;shiftRemove=false;copyIds.clear();repaintSelection();}
 private:
+    bool grooveEligible(const mrs::MidiNote& n,const mrs::MidiClip& midi)const{
+        return selected.contains(n.id.value)&&n.start>=midi.source_offset&&n.start<midi.source_offset+midi.length
+            &&noteTimeEditableIn(n,midi);
+    }
+    mrs::Tick grooveAnchor(mrs::Tick earliest,mrs::Tick straightGrid)const{
+        const auto project=owner.project();
+        const mrs::Timeline time(project->time,project->sample_rate);
+        const auto bar=time.musical_position(earliest).bar;
+        const auto start=time.to_ticks({bar,1,0});
+        // A slightly anticipated downbeat belongs to the upcoming bar.
+        if(straightGrid>1&&earliest<mrs::max_tick-straightGrid&&
+           time.musical_position(earliest+straightGrid/2).bar>bar)return time.to_ticks({bar+1,1,0});
+        return start;
+    }
     friend void stateBusySmoke();
     friend void pianoRoll214Smoke();
     friend void drumGridSmoke();

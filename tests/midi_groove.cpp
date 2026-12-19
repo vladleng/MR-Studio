@@ -1,0 +1,64 @@
+#include "../apps/studio-juce/src/MidiGroove.h"
+
+#include <cstdlib>
+#include <iostream>
+
+using namespace ui::midi_groove;
+
+int main() {
+    const auto check = [](bool condition, const char* text) {
+        if (!condition) { std::cerr << text << '\n'; std::exit(1); }
+    };
+
+    const auto performance = capture("Live hats", 120, 4, 480, {{479,90},{486,99},{600,54},{712,77},{837,0}});
+    check(performance.steps[0].timing == 3 && performance.steps[0].velocity == 95, "deterministic rounded means");
+    check(performance.steps[1].timing == 0 && performance.steps[1].velocity == 54, "real zero offset is not absence");
+    check(performance.steps[2].timing == -8 && !performance.steps[3].velocity, "sparse extraction");
+    auto event = apply(performance, 960, {960,60}, true, false);
+    check(event.tick == 963 && event.velocity == 60, "timing only at a different origin");
+    event = apply(performance, 960, {1084,99}, true, true);
+    check(event.tick == 1080 && event.velocity == 54, "starts map against the straight grid");
+    event = apply(performance, 960, {1320,66}, true, true);
+    check(event.tick == 1320 && event.velocity == 66, "empty slot is unchanged");
+    event = apply(performance, 960, {1440,60}, true, true);
+    check(event.tick == 1443 && event.velocity == 95, "periodically repeat past first cycle");
+    event = apply(performance, 960, {840,66}, true, true);
+    check(event.tick == 840 && event.velocity == 66, "negative relative phase wraps to the previous cycle");
+    event = apply(performance, 960, {420,66}, true, true);
+    check(event.tick == 483 && event.velocity == 95, "half-step ties forward across loop boundary");
+
+    const auto anticipatedDownbeat = capture("Pickup", 120, 4, 480, {{471,83}});
+    check(anticipatedDownbeat.steps[0].timing == -9 && !anticipatedDownbeat.steps[3].timing,
+          "an anticipated downbeat captures negative timing on step zero");
+    event = apply(anticipatedDownbeat, 960, {955,65}, true, true);
+    check(event.tick == 951 && event.velocity == 83, "wrapped step zero resolves to the same absolute downbeat");
+
+    const Groove accents{"Hats \"up\" \\ Ритм", 120, {{std::nullopt,100},{},{std::nullopt,75},{}}};
+    event = apply(accents, 0, {247,52}, true, true);
+    check(event.tick == 247 && event.velocity == 75, "velocity-only template irrespective of flags");
+    event = apply(performance, 480, {479,50}, false, true);
+    check(event.tick == 479 && event.velocity == 95, "velocity does not move onset");
+    event = apply(performance, 480, {479,50}, false, false);
+    check(event.tick == 479 && event.velocity == 50, "both parameters off is a no-op");
+    const auto maxTick = (std::numeric_limits<Tick>::max)();
+    const auto minTick = (std::numeric_limits<Tick>::min)();
+    const Groove overflow{"Overflow", 120, {{12,99}}};
+    event = apply(overflow, maxTick, {maxTick,1}, true, true);
+    check(event.tick == maxTick && event.velocity == 99, "overflowing onset stays while velocity is applied");
+    event = apply(overflow, maxTick, {minTick,1}, false, true);
+    check(event.tick == minTick && event.velocity == 99, "extreme anchor subtraction is safe");
+
+    const auto encoded = encode({performance, accents});
+    const auto decoded = decode(encoded);
+    check(decoded.size() == 2 && encode(decoded) == encoded, "names, flags and sparse values round-trip");
+    check(decode(encoded + " extra").empty(), "reject trailing junk");
+    check(decode(encoded.substr(0,encoded.size()-4)).empty(), "reject truncated library atomically");
+    check(decode("MR_MIDI_GROOVE 2 1").empty(), "reject unknown version");
+    check(decode("MR_MIDI_GROOVE 1 257").empty(), "reject unbounded groove count");
+    check(decode("MR_MIDI_GROOVE 1 1 \"Foo\" 120 4097").empty(), "reject unbounded step count");
+    check(decode("MR_MIDI_GROOVE 1 1 Foo 120 1 3 2 60").empty(), "reject unquoted name");
+    check(decode("MR_MIDI_GROOVE 1 1 \"Foo\" 120 1 3 61 60").empty(), "reject impossible timing offset");
+    check(decode("MR_MIDI_GROOVE 1 1 \"Foo\" 120 1 2 0 128").empty(), "reject invalid velocity");
+    check(decode("MR_MIDI_GROOVE 1 1 \"Foo\" 120 1 0 8 0").empty(), "reject values without flags");
+    std::cout << "MIDI groove tests passed\n";
+}

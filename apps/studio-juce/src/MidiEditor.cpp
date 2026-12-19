@@ -1,5 +1,6 @@
 #include <set>
 #include "PianoRoll.h"
+#include "MidiGroovePanel.h"
 #include "MusicalGrid.h"
 #include "MusicalEdit.h"
 #include "ControllerEditor.h"
@@ -178,7 +179,7 @@ public:
             syncToolbarPreferences();owner.syncMidiEditorTools();owner.saveSettings();
             if(roll.isShowing())roll.grabKeyboardFocus();
         };
-        if(!owner.standaloneLive)setupQuantizePanel();
+        if(!owner.standaloneLive){setupQuantizePanel();setupGroovePanel();}
         syncToolbarPreferences();
         addAndMakeVisible(follow);follow.setComponentID("midi-follow-playhead");follow.setClickingTogglesState(true);
         follow.setToggleState(owner.view.midiFollowPlayhead,juce::dontSendNotification);
@@ -256,7 +257,7 @@ public:
         auto toolbarArea=juce::Rectangle<int>{toolbarLeft,2,std::max(0,getWidth()-toolbarLeft-8),28};
         const int available=toolbarArea.getWidth();
         const auto take=[&](int requested){auto cell=toolbarArea.removeFromLeft(std::min(requested,toolbarArea.getWidth()));toolbarArea.removeFromLeft(std::min(4,toolbarArea.getWidth()));return cell;};
-        if(!owner.standaloneLive)quantizeButton.setBounds(take(32));
+        if(!owner.standaloneLive){quantizeButton.setBounds(take(32));grooveButton.setBounds(take(32));}
         gridSnap.setBounds(take(32));
         noteGrid.setBounds(take(juce::jlimit(72,104,available-300)));
         playheadMode.setBounds(take(juce::jlimit(70,94,available-270)));
@@ -277,6 +278,7 @@ private:
     friend void noteGridChecks(MidiClipPanel&,Desktop&);
     friend void noteGridSmoke();
     friend void midiEditorWorkflowSmoke();
+    friend void midiGrooveUiSmoke();
     friend class Desktop;
     Desktop& owner;mrs::Id id,hostClip;
     juce::TextButton trackPicker{"MIDI track"},trackMute{"M"},trackSolo{"S"},trackRecord{"Rec"},trackArm{"Arm"};
@@ -433,6 +435,58 @@ private:
         if(owner.standaloneLive)return canonicalNoteGrid({owner.view.midiGridDivisor,owner.view.midiGridSwing,static_cast<NoteGridSpec::Shape>(owner.view.midiGridShape)});
         const auto p=owner.app.midi_quantize_preferences();
         return canonicalNoteGrid({p.divisor,p.swing,static_cast<NoteGridSpec::Shape>(p.shape)});
+    }
+    void setupGroovePanel(){
+        addAndMakeVisible(grooveButton);
+        grooveButton.setComponentID("midi-groove");
+        grooveButton.setTitle("MIDI Groove");
+        grooveButton.setTooltip("Apply, capture or create a MIDI Groove");
+        grooveButton.setWantsKeyboardFocus(false);
+        grooveButton.onClick=[this]{openGroovePanel();};
+    }
+    void openGroovePanel(){
+        try{
+            const juce::File libraryPath(juce::String((owner.prefsFile.parent_path()/"midi-grooves.txt").wstring().c_str()));
+            auto library=readMidiGrooves(libraryPath);
+            const auto store=owner.app.services().projects;
+            const auto clipId=id;
+            const auto revision=store->state().revision;
+            juce::Component::SafePointer<MidiClipPanel> safe(this);
+            const auto sessionValid=[safe,store,clipId,revision]{
+                return safe&&safe->id==clipId&&safe->owner.app.services().projects==store&&store->state().revision==revision;
+            };
+            const auto selected=roll.hasGrooveSelection();
+            auto content=std::make_unique<MidiGroovePanel>(owner.theme,std::move(library),selected,
+                [safe,sessionValid](auto name,auto grid,auto count)->std::optional<midi_groove::Groove>{
+                    if(!sessionValid())throw std::runtime_error("The project changed. Reopen MIDI Groove.");
+                    return safe->roll.captureGroove(std::move(name),grid,count);
+                },
+                [safe,sessionValid](const auto& groove,bool timing,bool velocity){
+                    if(!sessionValid())throw std::runtime_error("The project changed. Reopen MIDI Groove.");
+                    return safe->roll.applyGroove(groove,timing,velocity);
+                },
+                [libraryPath](const auto& groove){saveMidiGroove(libraryPath,groove);});
+            auto* parent=grooveButton.getTopLevelComponent();
+            if(!parent)return;
+            auto* panel=content.get();
+            auto& box=juce::CallOutBox::launchAsynchronously(std::move(content),
+                parent->getLocalArea(&grooveButton,grooveButton.getLocalBounds()),parent);
+            // The component owns the shared Studio popup surface, as the Note Grid popup does.
+            struct GrooveCalloutLook final:juce::LookAndFeel_V4 {
+                void drawCallOutBoxBackground(juce::CallOutBox&,juce::Graphics&,const juce::Path&,juce::Image&) override {}
+            };
+            static GrooveCalloutLook look;
+            box.setLookAndFeel(&look);
+            box.setArrowSize(0.f);
+            box.setDismissalMouseClicksAreAlwaysConsumed(true);
+            const juce::Component::SafePointer<juce::CallOutBox> popup(&box);
+            panel->completed=[safe,popup]{
+                if(popup)popup->dismiss();
+                juce::MessageManager::callAsync([safe]{if(safe&&safe->roll.isShowing())safe->roll.grabKeyboardFocus();});
+            };
+        }catch(const std::exception& e){
+            owner.message="MIDI Groove: "+juce::String::fromUTF8(e.what());owner.repaint();
+        }
     }
     void setupQuantizePanel(){
         addAndMakeVisible(quantizeButton);quantizeButton.setComponentID("midi-quantize-toggle");
@@ -732,7 +786,7 @@ private:
     PianoRoll roll;ControllerPanel controllerLane;RollViewport viewport;bool showDetails{};bool firstLayout{true};
     bool fullScreenActive{},returnAttached{};
     juce::TextButton pointer{""},split{""},follow{"Follow playhead"},gridSnap{""},playheadMode{"Resume"};juce::ComboBox noteColors;NoteGridButton noteGrid;
-    juce::TextButton quantizeButton{"Q"};juce::Component quantizePanel;
+    juce::TextButton quantizeButton{"Q"},grooveButton{"G"};juce::Component quantizePanel;
     kit::MRDropdown quantizeDivision{"Grid division",{"1/1","1/2","1/4","1/8","1/16","1/32","1/64"}},
                     quantizeShape{"Grid shape",{"Straight","Triplet","Quintuplet","Septuplet"}};
     EditorDialLook quantizeDialLook;
@@ -1155,8 +1209,68 @@ void midiEditorWorkflowSmoke(){
     editor.roll.setGhostTrack(secondTrack,false);editor.roll.setGhostTrack(thirdTrack,false);
     editor.viewport.setViewPosition(0,0);
 }
+static void midiGrooveEditSmoke(){
+    const auto check=[](bool ok,const char* text){if(!ok)throw std::runtime_error(text);};
+    constexpr auto grid=mrs::ppq/4;
+    constexpr auto bar=4*mrs::ppq;
+    Desktop d(true);d.app.new_project(48000);
+    const auto track=d.app.add_instrument_track("Groove fixture");
+    const auto a=d.app.create_midi_clip(track,0,bar),b=d.app.create_midi_clip(track,bar,bar);
+    const auto source=d.app.create_midi_clip(track,2*bar,bar);
+    const auto note=[](mrs::Tick at,int pitch,int velocity){return mrs::MidiNote{mrs::new_id(),at,24,pitch,velocity,0};};
+    const auto a1=note(grid,42,66),a2=note(2*grid,44,55),untouched=note(grid,46,74);
+    const auto b1=note(grid,46,72);
+    const auto hat1=note(grid+8,42,96),hat2=note(grid+12,44,104);
+    d.app.set_midi_notes(a,{a1,a2,untouched});d.app.set_midi_notes(b,{b1});d.app.set_midi_notes(source,{hat1,hat2});
+    const auto findNote=[](const mrs::Project& p,const mrs::Id& id,const mrs::Id& noteId){
+        const auto clip=std::ranges::find(p.clips,id,&mrs::Clip::id);
+        if(clip==p.clips.end()||!clip->midi)throw std::runtime_error("MIDI Groove fixture: clip missing");
+        const auto at=std::ranges::find(clip->midi->notes,noteId,&mrs::MidiNote::id);
+        if(at==clip->midi->notes.end())throw std::runtime_error("MIDI Groove fixture: note missing");
+        return *at;
+    };
+    PianoRoll roll(d,source);
+    roll.selected={hat1.id.value,hat2.id.value};
+    const auto captured=roll.captureGroove("Hi-hat",grid,16);
+    check(captured&&captured->steps[1].timing==10&&captured->steps[1].velocity==100,
+          "MIDI Groove captures mixed hi-hat pitches and average step timing/velocity");
+    const auto before=*d.project();
+    roll.activate(a);
+    check(!roll.applyGroove(*captured,true,true)&&*d.project()==before,"MIDI Groove ignores empty selections");
+    roll.selected={a1.id.value,a2.id.value,b1.id.value};
+    const auto revision=d.app.services().projects->state().revision;
+    check(roll.applyGroove(*captured,true,true),"MIDI Groove applies both parameters");
+    const auto after=*d.project();
+    auto expected=a1;expected.start+=10;expected.velocity=100;
+    auto expectedB=b1;expectedB.start+=10;expectedB.velocity=100;
+    check(findNote(after,a,a1.id)==expected&&findNote(after,b,b1.id)==expectedB&&
+          findNote(after,a,a2.id)==a2&&findNote(after,a,untouched.id)==untouched&&findNote(after,source,hat1.id)==hat1,
+          "MIDI Groove preserves durations, pitches, missing steps, non-selected notes and source");
+    check(d.app.services().projects->state().revision==revision+1&&d.app.undo()&&*d.project()==before,
+          "MIDI Groove uses one Undo for multiple clips");
+    check(d.app.redo()&&*d.project()==after,"MIDI Groove Redo restores both clips");
+    const auto reopened=mrs::persistence::decode_project(mrs::persistence::encode(d.app.snapshot())).project;
+    check(findNote(reopened,a,a1.id)==expected&&findNote(reopened,b,b1.id)==expectedB,
+          "MIDI Groove note edits survive Save/Open");
+    check(d.app.undo(),"Restore groove fixtures");
+    roll.sync();roll.setDrums(true);roll.selected={a1.id.value};
+    check(roll.applyGroove(*captured,true,false),"Drum Grid accepts Timing-only");
+    expected=a1;expected.start+=10;
+    check(findNote(*d.project(),a,a1.id)==expected&&d.app.undo(),"Timing-only does not alter velocity");
+    auto manual=midi_groove::Groove{"Accents",grid,std::vector<midi_groove::Step>(16)};
+    manual.steps[1].velocity=110;
+    roll.sync();roll.selected={a1.id.value,a2.id.value};
+    check(!roll.applyGroove(manual,false,false)&&*d.project()==before,"No enabled Groove parameters is a no-op");
+    check(roll.applyGroove(manual,false,true),"Drum Grid applies a manually authored Velocity-only template");
+    expected=a1;expected.velocity=110;
+    check(findNote(*d.project(),a,a1.id)==expected&&findNote(*d.project(),a,a2.id)==a2,
+          "Manual accents leave timing and unmatched notes intact");
+}
+void midiGrooveUiSmoke();
 void noteGridSmoke(){
     midiEditorWorkflowSmoke();
+    midiGrooveEditSmoke();
+    midiGrooveUiSmoke();
     const auto check=[](bool ok,const char* text){if(!ok)throw std::runtime_error(text);};
     Desktop d(true);d.app.new_project();
     const auto pathFont=HomeDesign::projectPathFont();
@@ -1756,6 +1870,42 @@ void controllerScrollSmoke(){
     check(*d.project()==before&&d.app.services().projects->state().revision==revision,"scroll/zoom leave notes/controllers/history unchanged");
     viewport.setViewPosition(static_cast<int>(roll.noteRect(note).getX())-400,static_cast<int>(roll.noteRect(note).getY())-80);editor.alignControllers();aligned();
     for(float scale:{1.f,1.5f}){auto stream=juce::File::getCurrentWorkingDirectory().getChildFile("juce-controller-scroll-"+juce::String(static_cast<int>(scale*100))+"-preview.png").createOutputStream();check(stream!=nullptr,"controller scroll preview stream");stream->setPosition(0);stream->truncate();check(juce::PNGImageFormat().writeImageToStream(editor.createComponentSnapshot(editor.getLocalBounds(),true,scale,juce::SoftwareImageType{}),*stream),"controller scroll preview");}
+}
+
+void midiGrooveUiSmoke(){
+    const auto check=[](bool ok,const char* text){if(!ok)throw std::runtime_error(text);};
+    Desktop d(true);d.app.new_project(48000);
+    const auto track=d.app.add_instrument_track("Groove UI");
+    const auto clip=d.app.create_midi_clip(track,0,4*mrs::ppq);
+    MidiClipPanel editor(d,clip);editor.setSize(1000,800);
+    check(editor.grooveButton.isVisible()&&!editor.grooveButton.getBounds().isEmpty(),"#444 Groove enters via the shared toolbar");
+    editor.setDrumMode(true,false);
+    check(editor.grooveButton.isVisible()&&!editor.grooveButton.getBounds().isEmpty(),"#444 Drum Grid uses the shared Groove toolbar");
+    const auto file=juce::File::getSpecialLocation(juce::File::tempDirectory).getNonexistentChildFile("mrs-groove-ui",".txt");
+    juce::TemporaryFile cleanup(file);
+    const auto path=cleanup.getFile();
+    const auto save=[&](const auto& groove){saveMidiGroove(path,groove);};
+    bool velocityApplied=false;
+    MidiGroovePanel manual(d.theme,{},false,{}, {},save);
+    manual.setSize(360,352);manual.create.onClick();
+    manual.name.setText("Hi-hat accents");manual.length.setSelectedId(4,juce::sendNotificationSync);
+    manual.steps[0]->velocity.setText("95");manual.steps[2]->velocity.setText("75");
+    check(manual.perform(),"#444 manual Velocity-only groove saves with sparse steps");
+    const auto saved=readMidiGrooves(path);
+    check(saved.size()==1&&saved.front().steps.size()==4&&saved.front().steps[0].velocity==95&&
+          !saved.front().steps[1].velocity&&!saved.front().steps[0].timing,"#444 local named library survives reopening with independent sparse values");
+    MidiGroovePanel restored(d.theme,saved,true,{},
+        [&](const auto& groove,bool timing,bool velocity){
+            velocityApplied=!timing&&velocity&&groove.name=="Hi-hat accents";return velocityApplied;
+        },save);
+    restored.timing.setToggleState(false,juce::sendNotificationSync);
+    check(restored.perform()&&velocityApplied,"#444 restored template applies Velocity without Timing");
+    restored.velocity.setToggleState(false,juce::sendNotificationSync);
+    check(!restored.perform(),"#444 both disabled is a no-op");
+    check(path.replaceWithText("damaged archive"),"#444 damaged archive fixture");
+    bool refused=false;
+    try{save(saved.front());}catch(const std::exception&){refused=true;}
+    check(refused&&path.loadFileAsString()=="damaged archive","#444 unreadable templates are not overwritten");
 }
 
 void noteEditorLayoutSmoke(){

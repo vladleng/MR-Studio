@@ -1,0 +1,171 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <iomanip>
+#include <limits>
+#include <locale>
+#include <optional>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace ui::midi_groove {
+
+using Tick = std::int64_t;
+struct Step { std::optional<Tick> timing; std::optional<int> velocity; };
+struct Groove { std::string name; Tick grid{}; std::vector<Step> steps; };
+struct Event { Tick tick{}; int velocity{}; };
+
+inline constexpr std::size_t maxSteps = 4096;
+inline constexpr std::size_t maxGrooves = 256;
+inline constexpr std::size_t maxNameBytes = 128;
+inline constexpr Tick maxGrid = 1000000;
+inline constexpr std::size_t maxEncodedBytes = 24 * 1024 * 1024;
+
+inline bool validShape(const Groove& groove) {
+    if (groove.grid < 1 || groove.grid > maxGrid || groove.steps.empty() || groove.steps.size() > maxSteps ||
+        groove.name.empty() || groove.name.size() > maxNameBytes) return false;
+    bool hasNonSpace = false;
+    for (unsigned char ch : groove.name) {
+        if (ch < 32 || ch == 127) return false;
+        hasNonSpace |= ch != ' ';
+    }
+    return hasNonSpace;
+}
+
+inline bool valid(const Groove& groove) {
+    if (!validShape(groove)) return false;
+    const Tick half = groove.grid / 2;
+    for (const auto& step : groove.steps) {
+        if (step.timing && (*step.timing < -half || *step.timing > half)) return false;
+        if (step.velocity && (*step.velocity < 1 || *step.velocity > 127)) return false;
+    }
+    return true;
+}
+
+namespace detail {
+
+inline Tick positiveModulo(Tick value, Tick divisor) {
+    const auto remainder = value % divisor;
+    return remainder < 0 ? remainder + divisor : remainder;
+}
+
+struct Position { std::size_t step; Tick offset; };
+
+inline Position position(Tick grid, std::size_t count, Tick anchor, Tick tick) {
+    const auto period = grid * static_cast<Tick>(count);
+    // Reduce both absolute ticks before subtraction so even extreme anchors remain safe.
+    const auto phase = positiveModulo(positiveModulo(tick, period) - positiveModulo(anchor, period), period);
+    auto step = phase / grid;
+    auto offset = phase % grid;
+    if (offset >= grid - offset) {
+        ++step; // Half-grid ties belong to the following slot, including at a loop boundary.
+        offset -= grid;
+    }
+    return {static_cast<std::size_t>(step) % count, offset};
+}
+
+inline Tick mean(Tick sum, Tick count) {
+    const auto quotient = sum / count;
+    const auto remainder = sum % count;
+    const auto threshold = count / 2 + count % 2;
+    return quotient + (remainder >= threshold ? 1 : remainder <= -threshold ? -1 : 0);
+}
+
+} // namespace detail
+
+inline Groove capture(std::string name, Tick grid, std::size_t stepCount, Tick anchor,
+                      const std::vector<Event>& events) {
+    if (stepCount == 0 || stepCount > maxSteps || grid < 1 || grid > maxGrid)
+        throw std::invalid_argument("Invalid MIDI groove grid or length");
+    Groove groove{std::move(name), grid, std::vector<Step>(stepCount)};
+    if (!validShape(groove)) throw std::invalid_argument("Invalid MIDI groove name");
+    struct Sum { Tick timing{}, velocity{}, count{}; };
+    std::vector<Sum> sums(stepCount);
+    for (const auto& event : events) {
+        if (event.velocity < 1 || event.velocity > 127) continue;
+        const auto position = detail::position(grid, stepCount, anchor, event.tick);
+        auto& sum = sums[position.step];
+        sum.timing += position.offset;
+        sum.velocity += event.velocity;
+        ++sum.count;
+    }
+    for (std::size_t i = 0; i < stepCount; ++i) {
+        const auto& sum = sums[i];
+        if (sum.count != 0)
+            groove.steps[i] = {detail::mean(sum.timing, sum.count), static_cast<int>(detail::mean(sum.velocity, sum.count))};
+    }
+    return groove;
+}
+
+inline Event apply(const Groove& groove, Tick anchor, Event event, bool timing, bool velocity) {
+    if (groove.grid < 1 || groove.grid > maxGrid || groove.steps.empty() || groove.steps.size() > maxSteps)
+        return event;
+    const auto position = detail::position(groove.grid, groove.steps.size(), anchor, event.tick);
+    const auto& step = groove.steps[position.step];
+    const auto half = groove.grid / 2;
+    if (timing && step.timing && *step.timing >= -half && *step.timing <= half) {
+        const auto delta = *step.timing - position.offset;
+        if ((delta >= 0 && event.tick <= (std::numeric_limits<Tick>::max)() - delta) ||
+            (delta < 0 && event.tick >= (std::numeric_limits<Tick>::min)() - delta))
+            event.tick += delta;
+    }
+    if (velocity && step.velocity && *step.velocity >= 1 && *step.velocity <= 127)
+        event.velocity = *step.velocity;
+    return event;
+}
+
+inline std::string encode(const std::vector<Groove>& grooves) {
+    if (grooves.size() > maxGrooves) throw std::invalid_argument("Too many MIDI grooves");
+    std::ostringstream stream;
+    stream.imbue(std::locale::classic());
+    stream << "MR_MIDI_GROOVE 1 " << grooves.size() << '\n';
+    for (const auto& groove : grooves) {
+        if (!valid(groove)) throw std::invalid_argument("Invalid MIDI groove");
+        stream << std::quoted(groove.name) << ' ' << groove.grid << ' ' << groove.steps.size() << '\n';
+        for (const auto& step : groove.steps) {
+            const int flags = (step.timing ? 1 : 0) | (step.velocity ? 2 : 0);
+            stream << flags << ' ' << step.timing.value_or(0) << ' ' << step.velocity.value_or(0) << '\n';
+        }
+    }
+    return stream.str();
+}
+
+inline std::vector<Groove> decode(std::string_view text) {
+    if (text.empty() || text.size() > maxEncodedBytes) return {};
+    std::istringstream stream{std::string(text)};
+    stream.imbue(std::locale::classic());
+    std::string tag;
+    int version{};
+    std::size_t count{};
+    if (!(stream >> tag >> version >> count) || tag != "MR_MIDI_GROOVE" || version != 1 || count > maxGrooves)
+        return {};
+    std::vector<Groove> grooves;
+    grooves.reserve(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        Groove groove;
+        std::size_t stepCount{};
+        if ((stream >> std::ws).peek() != '"' ||
+            !(stream >> std::quoted(groove.name) >> groove.grid >> stepCount) ||
+            stepCount == 0 || stepCount > maxSteps) return {};
+        groove.steps.resize(stepCount);
+        for (auto& step : groove.steps) {
+            int flags{}, velocity{};
+            Tick timing{};
+            if (!(stream >> flags >> timing >> velocity) || flags < 0 || flags > 3 ||
+                (!(flags & 1) && timing != 0) || (!(flags & 2) && velocity != 0)) return {};
+            if (flags & 1) step.timing = timing;
+            if (flags & 2) step.velocity = velocity;
+        }
+        if (!valid(groove)) return {};
+        grooves.push_back(std::move(groove));
+    }
+    if ((stream >> std::ws).peek() != std::char_traits<char>::eof()) return {};
+    return grooves;
+}
+
+} // namespace ui::midi_groove
