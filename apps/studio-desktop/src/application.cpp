@@ -2876,20 +2876,18 @@ void Application::set_clip_smart_arranger_enabled(const Id& id,bool enabled){
                 auto& midi=*at->midi;
                 midi.bass_degree_source=midi.notes;
                 const auto left=midi.source_offset,right=left+midi.length;
-                auto out=midi.notes.begin();
-                for(auto note:midi.notes){
+                for(auto& note:midi.notes){
                     const auto begin=std::max(note.start,left),end=std::min(note.start+note.length,right);
                     if(begin<end){
                         // Use the same onset and harmony as compiled Bass playback, including trims.
                         const auto on=time.to_samples(midi.start+begin-left);
                         const auto degree=audio::bass_degree(harmony.at(on).chord,note.pitch,
                             bass->settings.key,bass->bass_minimum_pitch(),bass->bass_chromatic,bass->bass_tessitura);
-                        if(degree.pitch<0)continue; // An unsounded input must not become an audible raw note.
-                        note.pitch=degree.pitch;
+                        // Bake available Bass pitches, but keep unmapped authored notes
+                        // as literal MIDI. Switching modes must never delete them.
+                        if(degree.pitch>=0)note.pitch=degree.pitch;
                     }
-                    *out++=std::move(note);
                 }
-                midi.notes.erase(out,midi.notes.end());
             }
             at->smart_arranger_enabled=enabled;
         }

@@ -88,6 +88,7 @@ BassDegree bass_degree(const std::optional<ChordHarmony>& chord,int pitch,
                        bool chromatic, int tessitura) noexcept {
     if(pitch<0||pitch>127)return {};
     constexpr const char* labels[]{"1","♭9","2","♯9","3","4","♯11","5","♭13","6","","7"};
+    constexpr const char* chromatic_labels[]{"","♭2","","♯2","","","♯4","","♭6","","♭7",""};
     constexpr int extensions[]{0,13,14,15,0,17,18,0,20,21,0,0};
     const int pc=pitch%12,root=chord?chord->root:0;
     const auto has=[&](int n){return chord && (chord->intervals&(1u<<n));};
@@ -95,17 +96,23 @@ BassDegree bass_degree(const std::optional<ChordHarmony>& chord,int pitch,
     const bool dim7=minor&&has(6)&&has(9)&&!has(10)&&!has(11);
     int interval=pc;
     BassRole role=BassRole::plain;
+    const bool black_key=chromatic_labels[pc][0]!='\0';
+    const char* label=labels[pc];
     switch(pc){
         case 1:case 3:case 6:case 8:case 10:
-            if(!chromatic||!extensions[pc]||!has(extensions[pc]))return {};
-            role=BassRole::alteration;
+            if(extensions[pc]&&has(extensions[pc]))
+                role=BassRole::alteration;
+            else{
+                if(!chromatic)return {};
+                label=chromatic_labels[pc];
+            }
             break;
         case 4:if(minor)interval=3;break;
         case 7:if(!has(7))interval=has(6)?6:has(8)?8:7;break;
         case 11:interval=dim7?9:has(10)?10:11;break;
         default:break;
     }
-    if(role==BassRole::plain){
+    if(!black_key){
         if(has(interval)&&!(pc==9&&dim7))role=BassRole::core;
         else if(extensions[pc]&&has(extensions[pc]))role=BassRole::extension;
         else if(chord){
@@ -134,7 +141,7 @@ BassDegree bass_degree(const std::optional<ChordHarmony>& chord,int pitch,
         output=anchored_root+(pitch-pc-reference_c1)+interval;
     }
     if(minimum_pitch>=0)while(output<minimum_pitch)output+=12;
-    return {output>=0&&output<=127?output:-1,role,labels[pc]};
+    return {output>=0&&output<=127?output:-1,role,label};
 }
 
 LiveVoicingTimeline::LiveVoicingTimeline(const Project& project) {

@@ -481,7 +481,7 @@ private:
         };
         bassChromatic.setComponentID("inspector-bass-chromatic");
         bassChromatic.setTitle(label("Хроматика баса"));
-        bassChromatic.setTooltip(label("Чёрные клавиши для альтераций текущего аккорда; выключено — чёрные клавиши не звучат"));
+        bassChromatic.setTooltip(label("Вкл.: все чёрные клавиши звучат. Выкл.: звучат только альтерации текущего аккорда."));
         bassChromatic.getProperties().set("stripFont",true);
         addChildComponent(bassChromatic);
         bassChromatic.onClick=[this]{

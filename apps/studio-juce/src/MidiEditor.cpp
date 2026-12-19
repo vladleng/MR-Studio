@@ -220,7 +220,10 @@ public:
         const int sideWidth=juce::jlimit(156,196,getWidth()/4);
         const int footer=owner.standaloneLive?0:30;
         const int sideHeader=owner.standaloneLive?0:30;
-        trackPicker.setBounds(4,2,sideWidth-8,26);
+        auto trackHeader=juce::Rectangle<int>{4,2,sideWidth-8,26};
+        trackInstrument.setBounds(trackHeader.removeFromLeft(26));
+        trackHeader.removeFromLeft(4);
+        trackPicker.setBounds(trackHeader);
         sideViewport.setBounds(0,sideHeader,sideWidth,std::max(0,getHeight()-footer-sideHeader));
         auto footerBounds=juce::Rectangle<int>{3,std::max(0,getHeight()-footer),sideWidth-6,footer}.reduced(0,3);
         for(auto* b:{&trackMute,&trackSolo,&trackRecord,&trackArm})b->setBounds(footerBounds.removeFromLeft((sideWidth-6)/4).reduced(1,0));
@@ -289,6 +292,7 @@ private:
             cycle(wheel.deltaY<0.f?1:-1);
         }
     } trackPicker;
+    juce::DrawableButton trackInstrument{"Open instrument editor",juce::DrawableButton::ImageOnButtonBackground};
     juce::TextButton trackMute{"M"},trackSolo{"S"},trackRecord{"Rec"},trackArm{"Arm"};
     struct TrackPickerRow final:juce::PopupMenu::CustomComponent {
         TrackPickerRow(juce::String label,bool active,bool ghost,std::function<void(bool)> change)
@@ -312,6 +316,23 @@ private:
         for(auto* b:std::array<juce::TextButton*,5>{&trackPicker,&trackMute,&trackSolo,&trackRecord,&trackArm}){addAndMakeVisible(*b);b->setWantsKeyboardFocus(false);b->getProperties().set("stripFont",true);b->getProperties().set("flatMixerButton",true);}
         trackPicker.setComponentID("midi-track-picker");trackPicker.setTitle("Choose MIDI track");trackPicker.onClick=[this]{openTrackPicker();};
         trackPicker.cycle=[this](int direction){cycleEditorTrack(direction);};
+        addAndMakeVisible(trackInstrument);
+        trackInstrument.setComponentID("midi-track-instrument-editor");
+        trackInstrument.setTitle("Open instrument editor");
+        trackInstrument.setWantsKeyboardFocus(false);
+        trackInstrument.getProperties().set("flatMixerButton",true);
+        int iconSize{};
+        if(const auto* iconBytes=MRConceptAssets::getNamedResource("track_piano_compact_svg",iconSize)){
+            auto icon=juce::Drawable::createFromImageData(iconBytes,static_cast<std::size_t>(iconSize));
+            if(icon)trackInstrument.setImages(icon.get());
+        }
+        trackInstrument.onClick=[this]{
+            const auto snapshot=owner.project();
+            const auto source=roll.trackId();
+            const auto found=std::ranges::find(snapshot->tracks,source,&mrs::Track::id);
+            if(found==snapshot->tracks.end()||!editorInstrumentAvailable(*snapshot,*found))return;
+            owner.openInsert(source,found->inserts.front().id);
+        };
         trackMute.setTitle("Mute track");trackSolo.setTitle("Solo track");trackArm.setTitle("Arm recording");trackRecord.setTitle("Record transport");
         trackMute.setComponentID("midi-track-mute");trackSolo.setComponentID("midi-track-solo");trackArm.setComponentID("midi-track-arm");trackRecord.setComponentID("midi-track-record");
         for(auto* b:{&trackMute,&trackArm,&trackRecord})b->setColour(juce::TextButton::buttonOnColourId,juce::Colour(0xffd94747));
@@ -326,12 +347,20 @@ private:
         auto mix=t->mix;if(mute)mix.mute=!mix.mute;else mix.solo=!mix.solo;
         owner.run([&]{owner.app.set_track_mix(track,mix);});syncEditorTrackControls();
     }
+    static bool editorInstrumentAvailable(const mrs::Project& snapshot,const mrs::Track& source){
+        // The channel's instrument is the first VST3 slot, not a later insert effect.
+        return source.kind==mrs::TrackKind::instrument&&!snapshot.freeze_for(source.id)&&
+               !source.inserts.empty()&&source.inserts.front().kind==mrs::InsertKind::vst3;
+    }
     void syncEditorTrackControls(){
         if(owner.standaloneLive)return;
         const auto project=owner.project();const auto track=roll.trackId();
         const auto t=std::ranges::find(project->tracks,track,&mrs::Track::id);
         const auto clip=std::ranges::find(project->clips,id,&mrs::Clip::id);
         const bool valid=t!=project->tracks.end();
+        const bool instrumentAvailable=valid&&editorInstrumentAvailable(*project,*t);
+        trackInstrument.setEnabled(instrumentAvailable);
+        trackInstrument.setTooltip(instrumentAvailable?"Open or raise this track's instrument":"No instrument editor available on this track");
         for(auto* b:{&trackMute,&trackSolo,&trackArm,&trackRecord})b->setEnabled(valid);
         if(!valid)return;
         trackPicker.setButtonText(clipPickerLabel(t->name)+" ▾");
@@ -1243,6 +1272,10 @@ void midiEditorWorkflowSmoke(){
     guide.id=mrs::new_id();d.app.set_midi_notes(third,{guide});
     check(editor.trackPicker.getBottom()<=editor.sideViewport.getY()&&
           editor.trackArm.getY()>=editor.sideViewport.getBottom(),"#572 sidebar picker/footer are fixed outside the scroll view");
+    check(editor.trackInstrument.isVisible()&&!editor.trackInstrument.isEnabled()&&
+          editor.trackInstrument.getRight()<editor.trackPicker.getX()&&
+          editor.trackPicker.getRight()<=editor.sideViewport.getRight(),
+          "Sidebar piano opens no editor on an empty instrument track and fits beside its selector");
     editor.roll.setGhostTrack(secondTrack,true);editor.roll.setGhostTrack(thirdTrack,true);
     check(editor.roll.ghostClips.size()==2&&editor.roll.contextClips.size()==1,"#572 ghost clips stay outside the editable note source");
     const auto& ghost=editor.roll.ghostClips.front();
@@ -1697,6 +1730,69 @@ void noteGridSmoke(){
 #if defined(MRS_DRUM_MAP_UI)
 void drumGridSmoke(){
     const auto check=[](bool ok,const char* message){if(!ok)throw std::runtime_error(message);};
+    {
+        Desktop fixture(true);fixture.app.new_project(48000);
+        const auto track=fixture.app.add_instrument_track("Clip edge fixture");
+        const auto id=fixture.app.create_midi_clip(track,2*mrs::ppq,4*mrs::ppq);
+        constexpr auto offset=mrs::ppq/2;
+        const auto left=3*mrs::ppq-offset,right=6*mrs::ppq;
+        fixture.app.set_midi_notes(id,{
+            {{"edge-left"},offset-36,24,36,90,0},
+            {{"edge-right"},4*mrs::ppq+36,24,38,92,0},
+            {{"edge-distant"},6*mrs::ppq,24,42,88,0}
+        });
+        const auto project=fixture.project();
+        const mrs::Timeline time(project->time,project->sample_rate);
+        fixture.app.trim_clip(id,time.to_samples(left),time.to_samples(right));
+        MidiClipPanel panel(fixture,id);panel.setSize(1000,700);panel.setDrumMode(true,false);
+        auto& roll=panel.roll;panel.viewport.setViewPosition(0,0);
+        auto mouse=[&](juce::Point<float> current,juce::Point<float> origin,int mods){
+            const auto now=juce::Time::getCurrentTime();
+            return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),current,juce::ModifierKeys(mods),
+                1.f,0.f,0.f,0.f,0.f,&roll,&roll,now,origin,now,1,current!=origin);
+        };
+        auto drag=[&](juce::Point<float> from,juce::Point<float> to,int modifiers=0){
+            const auto pressed=juce::ModifierKeys::leftButtonModifier|modifiers;
+            roll.mouseDown(mouse(from,from,pressed));roll.mouseDrag(mouse(to,from,pressed));roll.mouseUp(mouse(to,from,modifiers));
+        };
+        const auto snapshot=[&]{const auto p=fixture.project();return *std::ranges::find(p->clips,id,&mrs::Clip::id)->midi;};
+        const auto original=snapshot();
+        check(original.source_offset==offset,"Drum edge fixture uses a nonzero source trim");
+        check(roll.displayedNoteRect(original.notes[2]).isEmpty(),"A distant clipped drum onset stays hidden");
+        for(const bool leading:{true,false}){
+            const auto index=leading?std::size_t{0}:std::size_t{1};
+            const auto& note=original.notes[index];const auto rect=roll.displayedNoteRect(note);
+            const auto from=rect.getCentre().withX(roll.timelineX(leading?left:right)+(leading?2.f:-2.f));
+            const auto hit=roll.contextHit(from);
+            check(!rect.isEmpty()&&hit.note&&hit.note->id==note.id,"Clipped drum diamond has a reachable edge fragment");
+            drag(from,from.translated(leading?18.f:-18.f,0.f),juce::ModifierKeys::shiftModifier);
+            const auto recovered=snapshot();
+            check(recovered.notes[index].start>=offset&&recovered.notes[index].start<offset+original.length&&
+                  recovered.notes[index].length==note.length,"Dragging a clipped diamond restores its onset inside without resizing the note");
+            check(fixture.app.undo()&&snapshot()==original,"A drum edge recovery is one Undo");roll.sync();
+            roll.selected.clear();
+        }
+        panel.setDrumMode(false,false);panel.viewport.setViewPosition(0,0);
+        NoteGridSpec sixteenths;sixteenths.divisor=16;roll.setNoteGrid(sixteenths,true);
+        constexpr auto quarter=mrs::ppq/4;
+        const auto headY=static_cast<float>(PianoRoll::ruler+3);
+        for(const bool leading:{true,false}){
+            const auto edge=leading?left:right;
+            const auto from=juce::Point<float>{roll.timelineX(edge)+(leading?1.f:-1.f),headY};
+            const auto target=roll.clipTrimTarget(from);
+            check(target.source&&target.source->id==id&&target.edge==(leading?-1:1),"Piano Roll trim bracket targets the clip edge");
+            const auto to=from.translated(leading?26.f:-26.f,0.f);
+            roll.mouseDown(mouse(from,from,juce::ModifierKeys::leftButtonModifier));
+            roll.mouseDrag(mouse(to,from,juce::ModifierKeys::leftButtonModifier));
+            check(snapshot()==original,"Clip trim preview does not edit the project");
+            roll.mouseUp(mouse(to,from,0));
+            const auto edited=snapshot();
+            check(edited.start==(leading?left+quarter:left)&&edited.length==original.length-quarter&&
+                  edited.source_offset==(leading?offset+quarter:offset)&&edited.notes==original.notes,
+                  "Canvas trim snaps the chosen edge without stretching or changing source notes");
+            check(fixture.app.undo()&&snapshot()==original,"One Undo restores the original MIDI clip");roll.sync();
+        }
+    }
     Desktop d(true);d.app.new_project();const auto track=d.app.add_instrument_track("Drums");
     const auto id=d.app.create_midi_clip(track,0,16*mrs::ppq);
     mrs::DrumMapProfile map;map.id={"map"};map.name="Test kit";
@@ -2191,9 +2287,14 @@ void pianoRoll214Smoke(){
     const mrs::Timeline time(d.project()->time,d.project()->sample_rate);d.app.trim_clip(clipId,time.to_samples(6*mrs::ppq),time.to_samples(20*mrs::ppq));
     mrs::MidiChannelEvent cc;cc.id=mrs::new_id();cc.start=4*mrs::ppq;cc.kind=2;cc.data1=1;cc.data2=60;d.app.set_midi_events(clipId,{cc});d.app.set_clip_colors({clipId},0xb45df0);
     d.refresh(true);d.openInsert(audio,gain.id);check(!d.windows.empty(),"Native FX window");juce::Component::SafePointer<EditorWindow> native(d.windows.back().get());native->getProperties().set("mrs-pinned",true);
-    d.openInsert(track,synth.id);check(d.windows.size()==2,"Synthetic instrument window");juce::Component::SafePointer<EditorWindow> instrument(d.windows.back().get());instrument->getProperties().set("mrs-pinned",true);
-    const auto generation=d.app.insert_generation();
     MidiClipPanel editor(d,clipId);editor.setSize(1000,700);editor.setVisible(true);editor.resized();auto& roll=editor.roll;auto& vp=editor.viewport;
+    check(editor.trackInstrument.isVisible()&&editor.trackInstrument.isEnabled()&&
+          editor.getComponentAt(editor.trackInstrument.getBounds().getCentre())==&editor.trackInstrument,
+          "Sidebar piano for the edited VST3 track is visible and clickable");
+    editor.trackInstrument.onClick();check(d.windows.size()==2,"Sidebar piano opens the edited track instrument");
+    juce::Component::SafePointer<EditorWindow> instrument(d.windows.back().get());instrument->getProperties().set("mrs-pinned",true);
+    editor.trackInstrument.onClick();check(d.windows.size()==2&&d.windows.back().get()==instrument.getComponent(),"Sidebar piano raises the existing editor");
+    const auto generation=d.app.insert_generation();
     const auto state=[&](){for(const auto& c:d.project()->clips)if(c.id==clipId)return c.midi->notes;throw std::runtime_error("Fixture clip missing");};
     const auto rev=[&](){return d.app.services().projects->state().revision;};
     const auto lifetime=[&](){check(d.app.insert_generation()==generation&&native&&native->isVisible()&&instrument&&instrument->isVisible(),"Note edit/history retains exact native/VST3 editors and DSP generation");for(const auto& c:d.project()->clips)if(c.id==clipId)check(c.midi->events==std::vector<mrs::MidiChannelEvent>{cc},"Note edits preserve controller events");};

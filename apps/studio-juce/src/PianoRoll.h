@@ -210,7 +210,7 @@ public:
         const int row=rowOf(n);if(row<0)return {};
         const float x=railWidth()+static_cast<float>(static_cast<double>(midi.start+n.start-midi.source_offset)/mrs::ppq)*beatWidth;
         const float y=ruler+row*rowHeight;
-        if(drums){if(n.start<midi.source_offset||n.start>=midi.source_offset+midi.length)return {};const float size=rowHeight;return {x-size*.5f,y+(rowHeight-size)*.5f,size,size};}
+        if(drums){if(!drumHitTouchesClip(n,midi,x))return {};const float size=rowHeight;return {x-size*.5f,y+(rowHeight-size)*.5f,size,size};}
         return {x,y,static_cast<float>(static_cast<double>(n.length)/mrs::ppq)*beatWidth,rowHeight-1};
     }
     static juce::String noteName(int pitch){static const std::array<const char*,12> names{"C","C#","D","D#","E","F","F#","G","G#","A","A#","B"};return juce::String(names[static_cast<std::size_t>(pitch%12)])+juce::String(pitch/12-1);}
@@ -249,7 +249,9 @@ public:
             }
         }
         setTooltip(tip);
-        if(splitTool){setMouseCursor(juce::MouseCursor::CrosshairCursor);return;}int edge=0;if(contextualSelection()){if(!drums)if(const auto hit=contextHit(e.position);hit.note)edge=edgeAtRect(eventRect(*hit.note,*hit.source->midi),e.position);}else{const auto hit=hitNote(e.position);if(hit>=0)edge=edgeAt(notes[static_cast<std::size_t>(hit)],e.position);}setMouseCursor(edge?noteTrimCursor(edge>0):juce::MouseCursor::NormalCursor);}
+        if(splitTool){setMouseCursor(juce::MouseCursor::CrosshairCursor);return;}
+        if(const auto target=clipTrimTarget(e.position);target.source){setMouseCursor(noteTrimCursor(target.edge>0));return;}
+        int edge=0;if(contextualSelection()){if(!drums)if(const auto hit=contextHit(e.position);hit.note)edge=edgeAtRect(eventRect(*hit.note,*hit.source->midi),e.position);}else{const auto hit=hitNote(e.position);if(hit>=0)edge=edgeAt(notes[static_cast<std::size_t>(hit)],e.position);}setMouseCursor(edge?noteTrimCursor(edge>0):juce::MouseCursor::NormalCursor);}
     void mouseExit(const juce::MouseEvent&)override{if(!gesture)setMouseCursor(juce::MouseCursor::NormalCursor);}
     void paint(juce::Graphics& g) override{
         g.fillAll(juce::Colour(surface));const auto bounds=g.getClipBounds();const int keyboardX=scrollX(),headerY=scrollY();g.setFont(owner.theme.font(10));
@@ -308,6 +310,10 @@ public:
              g.restoreState();
         }
         if(gesture==4){g.setColour(juce::Colours::skyblue.withAlpha(.15f));g.fillRect(box);g.setColour(juce::Colours::skyblue);g.drawRect(box,1);}
+        if(gesture==clipTrimGesture&&dragged){
+            const auto x=timelineX(trimPreview);
+            g.setColour(juce::Colour(accent));g.drawLine(x,static_cast<float>(headerY+ruler),x,static_cast<float>(getHeight()),1.5f);
+        }
         g.restoreState();
         if(drums)paintDrumRail(g,keyboardX,headerY+ruler);else paintKeyboard(g,keyboardX,headerY+ruler);
         g.setColour(juce::Colour(surface));g.fillRect(keyboardX,headerY,getWidth(),ruler);const auto p=owner.project();const auto visibleFirst=std::max(mrs::Tick{0},static_cast<mrs::Tick>((bounds.getX()-railWidth())/beatWidth*mrs::ppq));const auto visibleLast=std::min(timelineEnd,static_cast<mrs::Tick>((bounds.getRight()-railWidth())/beatWidth*mrs::ppq));int lastLabel=keyboardX+railWidth()-64;visitMeterGrid(p->time,visibleFirst,visibleLast,std::max(mrs::Tick{1},static_cast<mrs::Tick>(std::ceil(14*mrs::ppq/beatWidth))),[&](mrs::Tick tick,mrs::MusicalPosition pos){const int x=static_cast<int>(xAt(tick));if(x-lastLabel>=32){g.setColour(juce::Colours::lightgrey);g.drawText(juce::String(pos.bar)+":"+juce::String(pos.beat),x+3,headerY,60,ruler,juce::Justification::centredLeft);lastLabel=x;}});
@@ -325,6 +331,13 @@ public:
             const auto tick=snapGrid?std::clamp(gridSpec.snap(raw),mrs::Tick{0},mrs::max_tick):raw;
             owner.run([&]{owner.app.seek(mrs::Timeline(p->time,p->sample_rate).to_samples(tick));});
             repaint();return;
+        }
+        if(const auto target=clipTrimTarget(e.position);target.source&&editable()){
+            const auto expected=*target.source;cancel();trimExpected=expected;trimSide=target.edge;
+            trimPreview=target.edge<0?expected.midi->start:expected.midi->start+expected.midi->length;
+            gestureStore=owner.app.services().projects;trimRevision=gestureStore->state().revision;
+            origin=e.position;dragged=false;gesture=clipTrimGesture;
+            setMouseCursor(noteTrimCursor(trimSide>0));return;
         }
         if(contextualSelection()&&!splitTool&&e.x>=scrollX()+railWidth()&&e.y>=scrollY()+ruler){beginPianoPointer(e);return;}
         if(e.x>=scrollX()+railWidth()&&e.y>=scrollY()+ruler)for(const auto& c:contextClips)if(c.id!=id&&e.x>=railWidth()+static_cast<double>(c.midi->start)/mrs::ppq*beatWidth&&e.x<railWidth()+static_cast<double>(c.midi->start+c.midi->length)/mrs::ppq*beatWidth){
@@ -369,6 +382,7 @@ public:
     }
     void mouseDoubleClick(const juce::MouseEvent& e) override{
         if(splitTool)return;cancel();sync();if(!editable()||e.x<scrollX()+railWidth()||e.y<scrollY()+ruler||!e.mods.isLeftButtonDown())return;
+        if(clipTrimTarget(e.position).source)return;
         if(contextualSelection())if(const auto hit=contextHit(e.position);hit.note){selected={hit.note->id.value};erase();return;}
         if(!insideActive(e.position.x))return;const auto hit=hitNote(e.position);if(hit>=0){selected={notes[static_cast<std::size_t>(hit)].id.value};erase();return;}
         if(drums&&contextualSelection())if(const auto* row=drumRowAt(e.position.y);row&&row->header&&row->closed){
@@ -378,6 +392,7 @@ public:
         auto next=notes;mrs::MidiNote n;n.id=mrs::new_id();n.start=position(static_cast<float>(e.x));n.length=std::min(snapGrid?grid:mrs::ppq/4,clip.source_offset+clip.length-n.start);n.pitch=juce::jlimit(0,127,127-(e.y-ruler)/static_cast<int>(rowHeight));n.velocity=100;n.channel=0;if(drums){const auto* r=drumRowAt(e.position.y);if(!r||r->pitch<0)return;n.pitch=r->pitch;n.channel=r->channel;}if(n.length<1)return;next.push_back(n);selected={n.id.value};submit(std::move(next));
     }
     void mouseDrag(const juce::MouseEvent& e) override{
+        if(gesture==clipTrimGesture){updateClipTrim(e);return;}
         if(!gesture||gesture==6)return;dragged=dragged||origin.getDistanceFrom(e.position)>4.f;
         if(gesture==4){if(pendingNeighbour&&!dragged)return;box=juce::Rectangle<float>(origin,e.position);selected=initialSelection;
             if(contextualSelection()){for(const auto& source:contextClips)for(const auto& n:source.midi->notes)if(noteDisplayedIn(n,*source.midi)&&contextVisibleRect(n,*source.midi).intersects(box))selected.insert(n.id.value);}
@@ -417,6 +432,7 @@ public:
         repaintSelection();
     }
     void mouseUp(const juce::MouseEvent& e) override{
+        if(gesture==clipTrimGesture){finishClipTrim(e);return;}
         // A fast drag can deliver its final displacement only at mouse-up.
         // Never interpret that as a click that activates the neighbouring clip.
         if(gesture==4&&contextualSelection()&&origin.getDistanceFrom(e.position)>4.f)mouseDrag(e);
@@ -604,7 +620,7 @@ public:
             if(submitBatch(std::move(edits)))selected.clear();repaintSelection();return;
         }
         auto next=notes;std::erase_if(next,[&](const auto& n){return (!drums||visible(n))&&selected.contains(n.id.value);});submit(std::move(next));selected.clear();repaintSelection();}
-    void cancel(){releaseNote();if(gesture){if(gesture!=4)notes=before;selected=selectionBefore;}if(!beforeContext.empty()){contextClips=std::move(beforeContext);beforeContext.clear();}gesture=0;pendingNeighbour.reset();gestureStore.reset();copying=false;shiftRemove=false;copyIds.clear();repaintSelection();}
+    void cancel(){releaseNote();if(gesture&&gesture!=clipTrimGesture){if(gesture!=4)notes=before;selected=selectionBefore;}if(!beforeContext.empty()){contextClips=std::move(beforeContext);beforeContext.clear();}gesture=0;trimExpected.reset();pendingNeighbour.reset();gestureStore.reset();copying=false;shiftRemove=false;copyIds.clear();repaintSelection();}
 private:
     bool grooveEligible(const mrs::MidiNote& n,const mrs::MidiClip& midi)const{
         return selected.contains(n.id.value)&&n.start>=midi.source_offset&&n.start<midi.source_offset+midi.length
@@ -615,6 +631,61 @@ private:
     friend void drumGridSmoke();
     Desktop& owner;mrs::Id id,track,dragNote;int gesture{};juce::Point<float> origin;juce::Rectangle<float> box;std::set<std::string> initialSelection;std::vector<mrs::MidiNote> before;mrs::MidiClip beforeClip;
     bool copying{},dragged{},shiftRemove{};
+    static constexpr int clipTrimGesture=7;
+    std::optional<mrs::Clip> trimExpected;
+    mrs::Tick trimPreview{};
+    std::uint64_t trimRevision{};
+    int trimSide{};
+    struct ClipTrimTarget{const mrs::Clip* source{};int edge{};};
+    ClipTrimTarget clipTrimTarget(juce::Point<float> point)const{
+        constexpr float depth=14.f,threshold=5.f;
+        if(owner.standaloneLive||splitTool||id.value.empty()||owner.app.recording()||
+           point.x<scrollX()+railWidth()||point.y<scrollY()+ruler||point.y>=scrollY()+ruler+depth)return {};
+        ClipTrimTarget result;float distance=threshold;
+        for(auto source=contextClips.rbegin();source!=contextClips.rend();++source){
+            const auto& midi=*source->midi;
+            for(const int edge:{-1,1}){
+                const auto x=timelineX(edge<0?midi.start:midi.start+midi.length);
+                const auto dx=std::abs(point.x-x);
+                if(dx<distance){distance=dx;result={&*source,edge};}
+            }
+        }
+        // A visible diamond fragment must remain draggable even in the top row.
+        if(result.source&&drums&&contextHit(point).note)return {};
+        return result;
+    }
+    void updateClipTrim(const juce::MouseEvent& e){
+        if(!trimExpected)return;
+        dragged=dragged||std::abs(e.position.x-origin.x)>3.f;
+        if(!dragged)return;
+        const auto& midi=*trimExpected->midi;
+        const auto end=midi.start+midi.length;
+        const auto initial=trimSide<0?midi.start:end;
+        const auto movement=static_cast<mrs::Tick>(std::llround((e.position.x-origin.x)/beatWidth*mrs::ppq));
+        auto candidate=std::clamp(initial+movement,mrs::Tick{0},mrs::max_tick);
+        if(snapGrid&&!e.mods.isShiftDown())candidate=gridSpec.snap(candidate);
+        trimPreview=trimSide<0?std::clamp(candidate,mrs::Tick{0},end-1):std::clamp(candidate,midi.start+1,mrs::max_tick);
+        repaint();
+    }
+    void finishClipTrim(const juce::MouseEvent& e){
+        updateClipTrim(e);
+        auto expected=std::move(trimExpected);trimExpected.reset();
+        const auto target=trimPreview;
+        const bool left=trimSide<0;
+        const bool current=gestureStore&&gestureStore==owner.app.services().projects&&gestureStore->state().revision==trimRevision;
+        gesture=0;gestureStore.reset();
+        if(expected&&dragged&&current){
+            const auto& midi=*expected->midi;
+            const auto initial=left?midi.start:midi.start+midi.length;
+            const auto project=owner.project();const mrs::Timeline time(project->time,project->sample_rate);
+            const auto delta=time.to_samples(target)-time.to_samples(initial);
+            if(delta){
+                owner.run([&]{owner.app.trim_clips({*expected},delta,left);});
+                sync();if(changed)changed();
+            }
+        }
+        mouseMove(e);repaint();
+    }
     std::optional<mrs::Id> pendingNeighbour;
     std::vector<mrs::Clip> beforeContext;
     bool hasContextSelection()const{
@@ -840,12 +911,18 @@ private:
         }
         g.setColour(juce::Colour(0xff181d21));g.fillRect(keyboard.withWidth(1));g.fillRect(keyboard.withLeft(keyboard.getRight()-1));
     }
+    bool drumHitTouchesClip(const mrs::MidiNote& note,const mrs::MidiClip& midi,float x)const{
+        if(note.start>=midi.source_offset&&note.start<midi.source_offset+midi.length)return true;
+        if(owner.standaloneLive)return false;
+        return x+rowHeight*.5f>timelineX(midi.start)&&x-rowHeight*.5f<timelineX(midi.start+midi.length);
+    }
     juce::Rectangle<float> displayedRect(const mrs::MidiNote& note,const mrs::MidiClip& midi)const{
         const auto normal=eventRect(note,midi);
-        if(!normal.isEmpty()||!drums||note.start<midi.source_offset||note.start>=midi.source_offset+midi.length)return normal;
+        if(!normal.isEmpty()||!drums)return normal;
+        const auto x=timelineX(midi.start+note.start-midi.source_offset);
+        if(!drumHitTouchesClip(note,midi,x))return {};
         const int row=drumRows.summaryIndex(note.pitch,note.channel);if(row<0)return {};
         const float size=rowHeight;
-        const float x=railWidth()+static_cast<float>(static_cast<double>(midi.start+note.start-midi.source_offset)/mrs::ppq)*beatWidth;
         return {x-size*.5f,ruler+row*rowHeight+(rowHeight-size)*.5f,size,size};
     }
     bool visible(const mrs::MidiNote& n)const{return drumAddressVisible(n)&&n.start<clip.source_offset+clip.length&&(drums?n.start>=clip.source_offset:n.start+n.length>clip.source_offset);}
