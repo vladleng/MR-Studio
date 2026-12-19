@@ -48,12 +48,31 @@ int main() {
     event = apply(overflow, maxTick, {minTick,1}, false, true);
     check(event.tick == minTick && event.velocity == 99, "extreme anchor subtraction is safe");
 
+    const auto lengths = capture("Length", 120, 4, 707, {{707,44,40},{712,60,61},{827,78}});
+    check(lengths.steps[0].duration == 51 && !lengths.steps[1].duration, "mean positive durations, sparse duration");
+    event = apply(lengths, 345, {345,32,12}, false, false, true);
+    check(event.tick == 345 && event.velocity == 32 && event.duration == 51,
+          "End Note alone starts from arbitrary first selection onset");
+    event = apply(lengths, 345, {465,32,12}, true, true, true);
+    check(event.tick == 465 && event.velocity == 78 && event.duration == 12,
+          "preserve duration where the matching step has no duration value");
+    event = apply(lengths, 345, {345,32,12}, true, true);
+    check(event.duration == 12, "End Note is opt-in");
+    const auto lengthArchive = encode({lengths, accents});
+    const auto reopened = decode(lengthArchive);
+    check(lengthArchive.rfind("MR_MIDI_GROOVE 2 ",0) == 0 && reopened.size() == 2 &&
+          reopened.front().steps.front().duration == 51 && encode(reopened) == lengthArchive,
+          "v2 round-trips optional duration alongside legacy-style templates");
+    check(decode("MR_MIDI_GROOVE 2 1 \"Foo\" 120 1 4 0 0 0").empty(), "reject zero duration with a duration flag");
+    check(decode("MR_MIDI_GROOVE 2 1 \"Foo\" 120 1 0 0 0 40").empty(), "reject unflagged duration");
+    check(decode("MR_MIDI_GROOVE 2 1 \"Foo\" 120 1 4 0 0 1000000000001").empty(), "reject duration above the project limit");
+
     const auto encoded = encode({performance, accents});
     const auto decoded = decode(encoded);
-    check(decoded.size() == 2 && encode(decoded) == encoded, "names, flags and sparse values round-trip");
+    check(encoded.rfind("MR_MIDI_GROOVE 1 ",0) == 0 && decoded.size() == 2 && !decoded.front().steps.front().duration && encode(decoded) == encoded, "names, flags and sparse values round-trip");
     check(decode(encoded + " extra").empty(), "reject trailing junk");
     check(decode(encoded.substr(0,encoded.size()-4)).empty(), "reject truncated library atomically");
-    check(decode("MR_MIDI_GROOVE 2 1").empty(), "reject unknown version");
+    check(decode("MR_MIDI_GROOVE 3 1").empty(), "reject unknown version");
     check(decode("MR_MIDI_GROOVE 1 257").empty(), "reject unbounded groove count");
     check(decode("MR_MIDI_GROOVE 1 1 \"Foo\" 120 4097").empty(), "reject unbounded step count");
     check(decode("MR_MIDI_GROOVE 1 1 Foo 120 1 3 2 60").empty(), "reject unquoted name");

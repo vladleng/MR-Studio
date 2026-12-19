@@ -2,7 +2,7 @@
 
 #include <algorithm>
 #include <array>
-#include <charconv>
+#include <cmath>
 #include "Controls.h"
 #include "MidiGroove.h"
 
@@ -19,12 +19,19 @@ inline std::vector<midi_groove::Groove> readMidiGrooves(const juce::File& file){
     return library;
 }
 
-inline void saveMidiGroove(const juce::File& file,const midi_groove::Groove& groove){
+inline void saveMidiGroove(const juce::File& file,const midi_groove::Groove& groove,const std::string& replacedName={}){
     auto library=readMidiGrooves(file);
-    if(std::ranges::any_of(library,[&](const auto& saved){return saved.name==groove.name;}))
-        throw std::runtime_error("That name is already in use. Choose a different name.");
-    if(library.size()>=midi_groove::maxGrooves)throw std::runtime_error("MIDI Groove library is full");
-    library.push_back(groove);
+    const auto sameName=std::ranges::find_if(library,[&](const auto& saved){return saved.name==groove.name;});
+    if(replacedName.empty()){
+        if(sameName!=library.end())throw std::runtime_error("That name is already in use.");
+        if(library.size()>=midi_groove::maxGrooves)throw std::runtime_error("MIDI Groove library is full");
+        library.push_back(groove);
+    }else{
+        const auto previous=std::ranges::find_if(library,[&](const auto& saved){return saved.name==replacedName;});
+        if(previous==library.end())throw std::runtime_error("The original groove no longer exists.");
+        if(sameName!=library.end()&&sameName!=previous)throw std::runtime_error("That name is already in use.");
+        *previous=groove;
+    }
     const auto encoded=midi_groove::encode(library);
     if(file.getParentDirectory().createDirectory().failed())throw std::runtime_error("Could not create the MIDI Groove folder");
     juce::TemporaryFile temporary(file);
@@ -37,43 +44,48 @@ class MidiGroovePanel final : public juce::Component {
 public:
     using Groove=midi_groove::Groove;
     using Capture=std::function<std::optional<Groove>(std::string,mrs::Tick,std::size_t)>;
-    using Apply=std::function<bool(const Groove&,bool,bool)>;
-    using Save=std::function<void(const Groove&)>;
+    using Apply=std::function<bool(const Groove&,bool,bool,bool)>;
+    using Save=std::function<void(const Groove&,const std::string&)>;
 
     MidiGroovePanel(Theme& theme,std::vector<Groove> grooves,bool selection,Capture captureCallback,Apply apply,Save save)
         :library(std::move(grooves)),hasSelection(selection),
          captureTemplate(std::move(captureCallback)),applyTemplate(std::move(apply)),saveTemplate(std::move(save)){
         setLookAndFeel(&theme);
         setName("MIDI Groove");setComponentID("midi-groove-popup");
-        for(auto* c:std::array<juce::Component*,16>{&choose,&capture,&create,&templateBox,&timing,&velocity,&name,&division,&length,&rows,&stepTitle,&stepIndex,&stepTiming,&stepVelocity,&status,&confirm})
+        for(auto* c:std::array<juce::Component*,14>{&choose,&capture,&create,&edit,&templateBox,&timing,&velocity,&endNote,
+                                                  &name,&division,&length,&rows,&stepTitle,&confirm})
             addAndMakeVisible(*c);
-        rows.setViewedComponent(&stepBody,false);
-        rows.setScrollBarsShown(true,false);
-        for(auto* c:{&stepTitle,&stepIndex,&stepTiming,&stepVelocity,&status})configureStudioDialogLabel(*c,StudioDialogText::secondary);
-        stepTitle.setText("Leave a field blank to skip that parameter.",juce::dontSendNotification);
-        stepIndex.setText("Step",juce::dontSendNotification);
-        stepTiming.setText("Timing (ticks)",juce::dontSendNotification);
-        stepVelocity.setText("Velocity (1–127)",juce::dontSendNotification);
+        addAndMakeVisible(status);
+        rows.setViewedComponent(&grid,false);
+        rows.setScrollBarsShown(false,true);
+        grid.setComponentID("midi-groove-step-grid");
+        for(auto* c:{&stepTitle,&status})configureStudioDialogLabel(*c,StudioDialogText::secondary);
         name.setTitle("Groove name");name.setTextToShowWhenEmpty("Groove name",juce::Colour(secondaryText));
         templateBox.setTitle("Saved MIDI Groove");templateBox.setTextWhenNothingSelected("Choose a saved groove");
         for(std::size_t i=0;i<library.size();++i)templateBox.addItem(juce::String::fromUTF8(library[i].name.c_str()),static_cast<int>(i)+1);
         if(!library.empty())templateBox.setSelectedId(1,juce::dontSendNotification);
-        division.setTitle("Straight groove grid");
-        division.setTooltip("Straight note division for each step");
+        division.setTitle("Straight groove grid");division.setTooltip("Straight note division for each step");
         for(int i=0;i<7;++i)division.addItem("1/"+juce::String(1<<i),i+1);
         division.setSelectedId(5,juce::dontSendNotification);
         length.setTitle("Groove length in steps");length.setTooltip("Length of the repeating groove in grid steps");
         for(int i=1;i<=128;++i)length.addItem(juce::String(i)+" steps",i);
         length.setSelectedId(16,juce::dontSendNotification);
-        length.onChange=[this]{syncMode();};
+        length.onChange=[this]{syncMode();};division.onChange=[this]{syncMode();};
         timing.setToggleState(true,juce::dontSendNotification);velocity.setToggleState(true,juce::dontSendNotification);
-        timing.onClick=[this]{syncMode();};velocity.onClick=[this]{syncMode();};
+        timing.onClick=[this]{syncMode();};velocity.onClick=[this]{syncMode();};endNote.onClick=[this]{syncMode();};
         templateBox.onChange=[this]{syncMode();};
         configureStudioDialogPrimary(confirm);
-        choose.onClick=[this]{setMode(Mode::apply);};capture.onClick=[this]{setMode(Mode::capture);};create.onClick=[this]{setMode(Mode::manual);};
+        choose.onClick=[this]{setMode(Mode::apply);};
+        capture.onClick=[this]{replacedName.clear();name.clear();setMode(Mode::capture);};
+        create.onClick=[this]{
+            replacedName.clear();name.clear();grid.steps.clear();
+            division.setSelectedId(5,juce::dontSendNotification);length.setSelectedId(16,juce::dontSendNotification);
+            setMode(Mode::manual);rows.setViewPosition(0,0);
+        };
+        edit.onClick=[this]{loadDraft();};
         confirm.onClick=[this]{if(perform()&&completed)completed();};
         setMode(Mode::apply);
-        setSize(360,352);
+        setSize(536,360);
     }
     ~MidiGroovePanel() override{rows.setViewedComponent(nullptr,false);setLookAndFeel(nullptr);}
     std::function<void()> completed;
@@ -93,10 +105,10 @@ public:
         confirm.setBounds(buttonLine.removeFromRight(116));status.setBounds(buttonLine.reduced(2,0));
         body.removeFromBottom(6);
         if(mode==Mode::apply){
-            templateBox.setBounds(body.removeFromTop(28));
-            auto optionRow=body.removeFromTop(32);
-            timing.setBounds(optionRow.removeFromLeft(optionRow.getWidth()/2));
-            velocity.setBounds(optionRow);
+            auto saved=body.removeFromTop(28);
+            edit.setBounds(saved.removeFromRight(64));
+            templateBox.setBounds(saved.withTrimmedRight(4));
+            layoutFlags(body.removeFromTop(32));
             return;
         }
         name.setBounds(body.removeFromTop(28));body.removeFromTop(4);
@@ -104,79 +116,222 @@ public:
         division.setBounds(shape.removeFromLeft(shape.getWidth()/2).reduced(0,1));
         length.setBounds(shape.withTrimmedLeft(4).reduced(0,1));body.removeFromTop(4);
         if(mode==Mode::manual){
-            stepTitle.setBounds(body.removeFromTop(24));
-            auto header=body.removeFromTop(22);
-            const int remaining=header.getWidth()-46;
-            stepIndex.setBounds(header.removeFromLeft(46));stepTiming.setBounds(header.removeFromLeft(remaining/2));stepVelocity.setBounds(header);
-            rows.setBounds(body);layoutSteps();
-        }else stepTitle.setBounds(body.removeFromTop(42));
+            stepTitle.setBounds(body.removeFromTop(40));
+            rows.setBounds(body);
+        }else{
+            layoutFlags(body.removeFromTop(32));
+            stepTitle.setBounds(body.removeFromTop(42));
+        }
     }
 private:
     friend void midiGrooveUiSmoke();
     enum class Mode{apply,capture,manual};
-    struct StepFields {
-        juce::Label index;
-        juce::TextEditor timing,velocity;
-        StepFields(int number){
-            configureStudioDialogLabel(index,StudioDialogText::secondary);
-            index.setText(juce::String(number),juce::dontSendNotification);
-            timing.setTitle("Timing ticks for step "+juce::String(number));
-            velocity.setTitle("Velocity for step "+juce::String(number));
-            timing.setInputRestrictions(8,"-+0123456789");velocity.setInputRestrictions(3,"0123456789");
+    class GrooveGrid final : public juce::Component {
+    public:
+        static constexpr int slotWidth=40, notesTop=24,notesBottom=59,velocityTop=78,velocityBottom=139;
+        std::vector<midi_groove::Step> steps;
+        void configure(mrs::Tick divisionTicks,std::size_t stepsInView){
+            const auto priorTicks=ticks;
+            if(divisionTicks!=priorTicks){
+                for(auto& step:steps){
+                    if(step.timing)step.timing=std::clamp(scaleTicks(*step.timing,divisionTicks,priorTicks),-divisionTicks/2,divisionTicks/2);
+                    if(step.duration)step.duration=std::clamp(scaleTicks(*step.duration,divisionTicks,priorTicks),mrs::Tick{1},midi_groove::maxDuration);
+                }
+            }
+            ticks=divisionTicks;count=stepsInView;
+            if(steps.size()<count)steps.resize(count);
+            setSize(static_cast<int>(count)*slotWidth+slotWidth,velocityBottom+5);
+            repaint();
         }
+        void load(const Groove& groove){
+            steps=groove.steps;ticks=groove.grid;configure(groove.grid,groove.steps.size());
+        }
+        void paint(juce::Graphics& g) override{
+            g.fillAll(juce::Colour(surface).darker(.12f));
+            const auto grooveAccent=juce::Colour(ConceptSkin::selection);
+            const auto subtle=juce::Colour(secondaryText);
+            g.setColour(subtle);g.setFont(Theme::detailFont());
+            g.drawText("Velocity",3,velocityTop-18,62,18,juce::Justification::centredLeft);
+            for(std::size_t i=0;i<count;++i){
+                const int slot=static_cast<int>(i)*slotWidth;
+                const int mark=slot+slotWidth/2;
+                g.setColour(subtle.withAlpha(.2f));
+                g.drawVerticalLine(mark,static_cast<float>(notesTop),static_cast<float>(notesBottom));
+                g.drawVerticalLine(mark,static_cast<float>(velocityTop),static_cast<float>(velocityBottom));
+                g.setColour(subtle.withAlpha(.58f));
+                g.drawText(juce::String(static_cast<int>(i)+1),slot,0,slotWidth,13,juce::Justification::centred);
+                const auto& step=steps[i];
+                if(step.timing||step.duration||step.velocity){
+                    const auto block=noteBounds(i);
+                    if(step.timing)g.setColour(grooveAccent.withAlpha(.86f));
+                    else g.setColour(grooveAccent.withAlpha(.32f));
+                    g.fillRoundedRectangle(block,3.f);
+                    g.setColour(grooveAccent.withAlpha(step.timing?.95f:.48f));
+                    g.drawRoundedRectangle(block,3.f,1.f);
+                    g.setColour(step.duration?juce::Colours::white.withAlpha(.8f):subtle.withAlpha(.5f));
+                    g.drawVerticalLine(static_cast<int>(block.getRight()-3.f),block.getY()+3.f,block.getBottom()-3.f);
+                }
+                if(step.velocity){
+                    const auto barHeight=1.f+static_cast<float>(*step.velocity-1)/126.f*static_cast<float>(velocityBottom-velocityTop-1);
+                    g.setColour(grooveAccent.withAlpha(.74f));g.fillRect(static_cast<float>(mark)-5.f,static_cast<float>(velocityBottom)-barHeight,10.f,barHeight);
+                }else if(step.timing||step.duration){
+                    g.setColour(subtle.withAlpha(.6f));
+                    g.drawHorizontalLine(velocityBottom-1,static_cast<float>(mark)-4.f,static_cast<float>(mark)+4.f);
+                }
+            }
+            g.setColour(subtle.withAlpha(.3f));
+            g.drawHorizontalLine(notesBottom,0.f,static_cast<float>(getWidth()));
+            g.drawHorizontalLine(velocityBottom,0.f,static_cast<float>(getWidth()));
+        }
+        void mouseDown(const juce::MouseEvent& e) override{
+            if(count==0)return;
+            dragging=Drag::none;
+            const auto position=e.position;
+            const bool noteLane=position.y>=notesTop&&position.y<notesBottom;
+            const bool velocityLane=position.y>=velocityTop&&position.y<=velocityBottom;
+            if(!noteLane&&!velocityLane)return;
+            auto at=static_cast<std::size_t>(std::clamp(static_cast<int>(position.x)/slotWidth,0,static_cast<int>(count)-1));
+            bool handle=false;
+            if(noteLane){
+                // Hit any visible right handle first; a long note can cross later slots.
+                for(std::size_t i=count;i>0;--i){
+                    const auto index=i-1;
+                    const auto& step=steps[index];
+                    if(!step.timing&&!step.duration&&!step.velocity)continue;
+                    const auto area=noteBounds(index);
+                    if(area.contains(position)&&area.getRight()-position.x<=7.f){at=index;handle=true;break;}
+                    if(area.contains(position)&&!noteBounds(at).contains(position))at=index;
+                }
+            }
+            if(e.mods.isPopupMenu()){openStepMenu(at);return;}
+            if(!e.mods.isLeftButtonDown())return;
+            active=at;anchorX=position.x;
+            auto& step=steps[active];
+            if(velocityLane){
+                dragging=Drag::velocity;setVelocity(position.y);
+            }else if(handle){
+                dragging=Drag::duration;
+                initial=static_cast<mrs::Tick>(std::llround(static_cast<double>(noteBounds(active).getWidth())*static_cast<double>(ticks)/slotWidth));
+
+            }else{
+                dragging=Drag::timing;initial=step.timing.value_or(0);
+                if(!step.timing&&!step.duration&&!step.velocity)step.timing=initial;
+            }
+            repaint();
+        }
+        void mouseDrag(const juce::MouseEvent& e) override{
+            if(active>=count||dragging==Drag::none)return;
+            auto& step=steps[active];
+            if(dragging==Drag::velocity)setVelocity(e.position.y);
+            else{
+                const auto delta=static_cast<mrs::Tick>(std::llround(static_cast<double>(e.position.x-anchorX)*static_cast<double>(ticks)/slotWidth));
+                if(dragging==Drag::timing)step.timing=std::clamp(initial+delta,-ticks/2,ticks/2);
+                else step.duration=std::clamp(initial+delta,mrs::Tick{1},midi_groove::maxDuration);
+            }
+            repaint();
+        }
+        void mouseUp(const juce::MouseEvent&) override{dragging=Drag::none;}
+    private:
+        enum class Drag{none,timing,duration,velocity};
+        static mrs::Tick scaleTicks(mrs::Tick value,mrs::Tick newTicks,mrs::Tick oldTicks){
+            return static_cast<mrs::Tick>(std::llround(static_cast<double>(value)*static_cast<double>(newTicks)/static_cast<double>(oldTicks)));
+        }
+        juce::Rectangle<float> noteBounds(std::size_t index)const{
+            const auto& step=steps[index];
+            const auto toPixel=[this](mrs::Tick value){return static_cast<float>(static_cast<double>(value)/static_cast<double>(ticks)*slotWidth);};
+            const auto start=static_cast<float>(index)*slotWidth+slotWidth*.5f+toPixel(step.timing.value_or(0));
+            const auto span=(std::max)(8.f,toPixel(step.duration.value_or((std::max)(mrs::Tick{1},ticks/2))));
+            return {start,static_cast<float>(notesTop+5),(std::min)(span,(std::max)(8.f,static_cast<float>(getWidth())-start-2.f)),static_cast<float>(notesBottom-notesTop-10)};
+        }
+        void setVelocity(float atY){
+            const auto strength=std::clamp((static_cast<float>(velocityBottom)-atY)/static_cast<float>(velocityBottom-velocityTop),0.f,1.f);
+            steps[active].velocity=1+static_cast<int>(std::round(strength*126.f));
+        }
+        void openStepMenu(std::size_t index){
+            const auto& step=steps[index];
+            juce::PopupMenu menu;
+            menu.addItem(1,"Clear Timing",step.timing.has_value());
+            menu.addItem(2,"Clear End Note",step.duration.has_value());
+            menu.addItem(3,"Clear Velocity",step.velocity.has_value());
+            menu.addSeparator();
+            menu.addItem(4,"Remove step",step.timing||step.duration||step.velocity);
+            const juce::Component::SafePointer<GrooveGrid> safe(this);
+            const auto mouse=juce::Desktop::getMousePosition();
+            menu.showMenuAsync(studioPopupOptions(nullptr,mouse),
+                [safe,index](int action){
+                    if(!safe||index>=safe->count||action==0)return;
+                    auto& target=safe->steps[index];
+                    switch(action){case 1:target.timing.reset();break;case 2:target.duration.reset();break;
+                        case 3:target.velocity.reset();break;case 4:target={};break;default:return;}
+                    safe->repaint();
+                });
+        }
+        mrs::Tick ticks{mrs::ppq/4},initial{};
+        std::size_t count{},active{};
+        float anchorX{};
+        Drag dragging{Drag::none};
     };
-    void setMode(Mode next){mode=next;syncMode();resized();}
+    void layoutFlags(juce::Rectangle<int> options){
+        const auto third=options.getWidth()/3;
+        timing.setBounds(options.removeFromLeft(third));velocity.setBounds(options.removeFromLeft(third));endNote.setBounds(options);
+    }
+    bool anyFlag()const{return timing.getToggleState()||velocity.getToggleState()||endNote.getToggleState();}
+    static mrs::Tick divisionFor(int choice){return static_cast<mrs::Tick>(4*mrs::ppq/(mrs::Tick{1}<<(choice-1)));}
+    int selectedTemplate()const{
+        const int chosen=templateBox.getSelectedId()-1;
+        return chosen>=0&&static_cast<std::size_t>(chosen)<library.size()?chosen:-1;
+    }
+    void loadDraft(){
+        const int chosen=selectedTemplate();if(chosen<0)return;
+        const auto& saved=library[static_cast<std::size_t>(chosen)];
+        int choice=1;while(choice<=7&&divisionFor(choice)!=saved.grid)++choice;
+        if(choice>7||saved.steps.size()>128){
+            status.setText("This groove uses an unsupported editor grid or length.",juce::dontSendNotification);return;
+        }
+        replacedName=saved.name;
+        name.setText(juce::String::fromUTF8(saved.name.c_str()));
+        grid.load(saved);
+        division.setSelectedId(choice,juce::dontSendNotification);
+        length.setSelectedId(static_cast<int>(saved.steps.size()),juce::dontSendNotification);
+        setMode(Mode::manual);rows.setViewPosition(0,0);
+    }
+    void setMode(Mode next){
+        if(next!=mode){
+            if(mode!=Mode::manual){
+                auto& priorFlags=mode==Mode::apply?applyFlags:captureFlags;
+                priorFlags={timing.getToggleState(),velocity.getToggleState(),endNote.getToggleState()};
+            }
+            if(next!=Mode::manual){
+                const auto& nextFlags=next==Mode::apply?applyFlags:captureFlags;
+                timing.setToggleState(nextFlags[0],juce::dontSendNotification);
+                velocity.setToggleState(nextFlags[1],juce::dontSendNotification);
+                endNote.setToggleState(nextFlags[2],juce::dontSendNotification);
+            }
+        }
+        mode=next;syncMode();resized();
+    }
     void syncMode(){
         const bool applying=mode==Mode::apply,manual=mode==Mode::manual;
         choose.setToggleState(applying,juce::dontSendNotification);
         capture.setToggleState(mode==Mode::capture,juce::dontSendNotification);
-        create.setToggleState(manual,juce::dontSendNotification);
-        for(auto* c:std::array<juce::Component*,3>{&templateBox,&timing,&velocity})c->setVisible(applying);
+        create.setToggleState(manual&&replacedName.empty(),juce::dontSendNotification);
+        templateBox.setVisible(applying);edit.setVisible(applying);edit.setEnabled(selectedTemplate()>=0);
+        for(auto* option:{&timing,&velocity,&endNote})option->setVisible(!manual);
         for(auto* c:std::array<juce::Component*,4>{&name,&division,&length,&stepTitle})c->setVisible(!applying);
-        for(auto* c:std::array<juce::Component*,4>{&rows,&stepIndex,&stepTiming,&stepVelocity})c->setVisible(manual);
-        stepTitle.setText(manual?"Leave a field blank to skip that parameter.":"Capture the timing and velocity of selected notes.",juce::dontSendNotification);
-        confirm.setButtonText(applying?"Apply":manual?"Save":"Capture & Save");
-        confirm.setEnabled(applying?hasSelection&&templateBox.getSelectedId()>0&&(timing.getToggleState()||velocity.getToggleState()):manual||hasSelection);
+        rows.setVisible(manual);
+        stepTitle.setText(manual?"Drag notes for Timing, the right edge for End Note, and bars for Velocity. Right-click a step to clear.":"Capture the checked attributes from selected notes.",juce::dontSendNotification);
+        confirm.setButtonText(applying?"Apply":manual?(replacedName.empty()?"Save":"Save changes"):"Capture & Save");
+        confirm.setEnabled(applying?hasSelection&&selectedTemplate()>=0&&anyFlag():manual||(hasSelection&&anyFlag()));
         status.setText(!manual&&!hasSelection?"Select notes first.":applying&&library.empty()?"No saved grooves yet.":"",juce::dontSendNotification);
-        if(manual)layoutSteps();
-    }
-    void layoutSteps(){
-        const auto count=static_cast<std::size_t>(length.getSelectedId());
-        while(steps.size()<count){
-            auto fields=std::make_unique<StepFields>(static_cast<int>(steps.size())+1);
-            stepBody.addChildComponent(fields->index);
-            stepBody.addChildComponent(fields->timing);
-            stepBody.addChildComponent(fields->velocity);
-            steps.push_back(std::move(fields));
-        }
-        const int width=std::max(0,rows.getWidth()-rows.getScrollBarThickness());
-        stepBody.setSize(width,static_cast<int>(count)*28);
-        for(std::size_t i=0;i<steps.size();++i){
-            auto& step=*steps[i];const bool visible=i<count;
-            step.index.setVisible(visible);step.timing.setVisible(visible);step.velocity.setVisible(visible);
-            if(!visible)continue;
-            auto cell=juce::Rectangle<int>{0,static_cast<int>(i)*28,width,28}.reduced(0,2);
-            step.index.setBounds(cell.removeFromLeft(46));
-            step.timing.setBounds(cell.removeFromLeft(cell.getWidth()/2).withTrimmedRight(4));
-            step.velocity.setBounds(cell);
-        }
-    }
-    static std::optional<int> number(const juce::TextEditor& editor){
-        const auto raw=editor.getText().trim().toStdString();
-        if(raw.empty())return std::nullopt;
-        int n{};
-        const auto* begin=raw.data()+(raw.front()=='+'?1:0);
-        const auto* end=raw.data()+raw.size();
-        const auto parsed=std::from_chars(begin,end,n);
-        if(parsed.ec!=std::errc{}||parsed.ptr!=end)throw std::runtime_error("Enter whole numbers or leave the field blank.");
-        return n;
+        if(manual&&division.getSelectedId()>0&&length.getSelectedId()>0)
+            grid.configure(divisionFor(division.getSelectedId()),static_cast<std::size_t>(length.getSelectedId()));
     }
     bool perform(){
         try{
             if(mode==Mode::apply){
-                const int index=templateBox.getSelectedId()-1;
-                if(index<0||static_cast<std::size_t>(index)>=library.size()||!hasSelection||(!timing.getToggleState()&&!velocity.getToggleState()))return false;
-                if(!applyTemplate(library[static_cast<std::size_t>(index)],timing.getToggleState(),velocity.getToggleState()))
+                const int index=selectedTemplate();
+                if(index<0||!hasSelection||!anyFlag())return false;
+                if(!applyTemplate(library[static_cast<std::size_t>(index)],timing.getToggleState(),velocity.getToggleState(),endNote.getToggleState()))
                     throw std::runtime_error("No changes to the selected notes.");
                 return true;
             }
@@ -184,45 +339,41 @@ private:
             if(title.empty()||title.size()>midi_groove::maxNameBytes)throw std::runtime_error("Enter a short, non-empty groove name.");
             const int shape=division.getSelectedId(),count=length.getSelectedId();
             if(shape<1||shape>7||count<1||count>128)throw std::runtime_error("Choose a grid and a groove length.");
-            const auto grid=static_cast<mrs::Tick>(4*mrs::ppq/(mrs::Tick{1}<<(shape-1)));
+            const auto divisionTicks=divisionFor(shape);
             if(mode==Mode::capture){
-                auto groove=captureTemplate(title,grid,static_cast<std::size_t>(count));
+                if(!anyFlag())return false;
+                auto groove=captureTemplate(title,divisionTicks,static_cast<std::size_t>(count));
                 if(!groove)throw std::runtime_error("Select notes to capture.");
-                saveTemplate(*groove);
+                for(auto& step:groove->steps){
+                    if(!timing.getToggleState())step.timing.reset();
+                    if(!velocity.getToggleState())step.velocity.reset();
+                    if(!endNote.getToggleState())step.duration.reset();
+                }
+                saveTemplate(*groove,{});
                 return true;
             }
-            Groove groove{title,grid,{}};
+            Groove groove{title,divisionTicks,grid.steps};
             groove.steps.resize(static_cast<std::size_t>(count));
-            bool populated=false;
-            for(std::size_t i=0;i<groove.steps.size();++i){
-                auto& step=groove.steps[i];
-                if(const auto value=number(steps[i]->timing)){
-                    if(*value < -grid/2||*value > grid/2)throw std::runtime_error("Timing must be within half a grid step.");
-                    step.timing=*value;populated=true;
-                }
-                if(const auto value=number(steps[i]->velocity)){
-                    if(*value<1||*value>127)throw std::runtime_error("Velocity must be between 1 and 127.");
-                    step.velocity=*value;populated=true;
-                }
-            }
-            if(!populated||!midi_groove::valid(groove))throw std::runtime_error("Enter a valid timing or velocity value.");
-            saveTemplate(groove);
+            if(!std::ranges::any_of(groove.steps,[](const auto& step){return step.timing||step.velocity||step.duration;})||
+               !midi_groove::valid(groove))throw std::runtime_error("Enter at least one valid groove step.");
+            saveTemplate(groove,replacedName);
             return true;
         }catch(const std::exception& e){const auto message=juce::String::fromUTF8(e.what());status.setText(message,juce::dontSendNotification);status.setTooltip(message);return false;}
     }
     Mode mode{Mode::apply};
     std::vector<Groove> library;
     bool hasSelection{};
+    std::array<bool,3> applyFlags{true,true,false},captureFlags{true,true,false};
     Capture captureTemplate;
     Apply applyTemplate;
     Save saveTemplate;
-    juce::TextButton choose{"Saved"},capture{"From selection"},create{"Create manually"},confirm{"Apply"};
+    std::string replacedName;
+    juce::TextButton choose{"Saved"},capture{"From selection"},create{"Create manually"},edit{"Edit"},confirm{"Apply"};
     juce::ComboBox templateBox,division,length;
-    juce::ToggleButton timing{"Timing"},velocity{"Velocity"};
+    juce::ToggleButton timing{"Timing"},velocity{"Velocity"},endNote{"End Note"};
     juce::TextEditor name;
-    juce::Label stepTitle,stepIndex,stepTiming,stepVelocity,status;
-    std::vector<std::unique_ptr<StepFields>> steps;
-    juce::Component stepBody;
+    juce::Label stepTitle,status;
+    GrooveGrid grid;
     juce::Viewport rows;
 };
 

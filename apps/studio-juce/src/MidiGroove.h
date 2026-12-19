@@ -16,15 +16,16 @@
 namespace ui::midi_groove {
 
 using Tick = std::int64_t;
-struct Step { std::optional<Tick> timing; std::optional<int> velocity; };
+struct Step { std::optional<Tick> timing; std::optional<int> velocity; std::optional<Tick> duration{}; };
 struct Groove { std::string name; Tick grid{}; std::vector<Step> steps; };
-struct Event { Tick tick{}; int velocity{}; };
+struct Event { Tick tick{}; int velocity{}; Tick duration{}; };
 
 inline constexpr std::size_t maxSteps = 4096;
 inline constexpr std::size_t maxGrooves = 256;
 inline constexpr std::size_t maxNameBytes = 128;
 inline constexpr Tick maxGrid = 1000000;
-inline constexpr std::size_t maxEncodedBytes = 24 * 1024 * 1024;
+inline constexpr Tick maxDuration = 1'000'000'000'000;
+inline constexpr std::size_t maxEncodedBytes = 32 * 1024 * 1024;
 
 inline bool validShape(const Groove& groove) {
     if (groove.grid < 1 || groove.grid > maxGrid || groove.steps.empty() || groove.steps.size() > maxSteps ||
@@ -43,6 +44,7 @@ inline bool valid(const Groove& groove) {
     for (const auto& step : groove.steps) {
         if (step.timing && (*step.timing < -half || *step.timing > half)) return false;
         if (step.velocity && (*step.velocity < 1 || *step.velocity > 127)) return false;
+        if (step.duration && (*step.duration < 1 || *step.duration > maxDuration)) return false;
     }
     return true;
 }
@@ -84,7 +86,7 @@ inline Groove capture(std::string name, Tick grid, std::size_t stepCount, Tick a
         throw std::invalid_argument("Invalid MIDI groove grid or length");
     Groove groove{std::move(name), grid, std::vector<Step>(stepCount)};
     if (!validShape(groove)) throw std::invalid_argument("Invalid MIDI groove name");
-    struct Sum { Tick timing{}, velocity{}, count{}; };
+    struct Sum { Tick timing{}, velocity{}, count{}, duration{}, durationCount{}; };
     std::vector<Sum> sums(stepCount);
     for (const auto& event : events) {
         if (event.velocity < 1 || event.velocity > 127) continue;
@@ -93,16 +95,21 @@ inline Groove capture(std::string name, Tick grid, std::size_t stepCount, Tick a
         sum.timing += position.offset;
         sum.velocity += event.velocity;
         ++sum.count;
+        if (event.duration > 0 && event.duration <= maxDuration) {
+            sum.duration += event.duration;
+            ++sum.durationCount;
+        }
     }
     for (std::size_t i = 0; i < stepCount; ++i) {
         const auto& sum = sums[i];
         if (sum.count != 0)
             groove.steps[i] = {detail::mean(sum.timing, sum.count), static_cast<int>(detail::mean(sum.velocity, sum.count))};
+        if (sum.durationCount != 0) groove.steps[i].duration = detail::mean(sum.duration, sum.durationCount);
     }
     return groove;
 }
 
-inline Event apply(const Groove& groove, Tick anchor, Event event, bool timing, bool velocity) {
+inline Event apply(const Groove& groove, Tick anchor, Event event, bool timing, bool velocity, bool duration = false) {
     if (groove.grid < 1 || groove.grid > maxGrid || groove.steps.empty() || groove.steps.size() > maxSteps)
         return event;
     const auto position = detail::position(groove.grid, groove.steps.size(), anchor, event.tick);
@@ -116,6 +123,8 @@ inline Event apply(const Groove& groove, Tick anchor, Event event, bool timing, 
     }
     if (velocity && step.velocity && *step.velocity >= 1 && *step.velocity <= 127)
         event.velocity = *step.velocity;
+    if (duration && step.duration && *step.duration >= 1 && *step.duration <= maxDuration)
+        event.duration = *step.duration;
     return event;
 }
 
@@ -123,13 +132,18 @@ inline std::string encode(const std::vector<Groove>& grooves) {
     if (grooves.size() > maxGrooves) throw std::invalid_argument("Too many MIDI grooves");
     std::ostringstream stream;
     stream.imbue(std::locale::classic());
-    stream << "MR_MIDI_GROOVE 1 " << grooves.size() << '\n';
+    bool hasDuration = false;
+    for (const auto& groove : grooves)
+        for (const auto& step : groove.steps) hasDuration |= step.duration.has_value();
+    stream << "MR_MIDI_GROOVE " << (hasDuration ? 2 : 1) << ' ' << grooves.size() << '\n';
     for (const auto& groove : grooves) {
         if (!valid(groove)) throw std::invalid_argument("Invalid MIDI groove");
         stream << std::quoted(groove.name) << ' ' << groove.grid << ' ' << groove.steps.size() << '\n';
         for (const auto& step : groove.steps) {
-            const int flags = (step.timing ? 1 : 0) | (step.velocity ? 2 : 0);
-            stream << flags << ' ' << step.timing.value_or(0) << ' ' << step.velocity.value_or(0) << '\n';
+            const int flags = (step.timing ? 1 : 0) | (step.velocity ? 2 : 0) | (step.duration ? 4 : 0);
+            stream << flags << ' ' << step.timing.value_or(0) << ' ' << step.velocity.value_or(0);
+            if (hasDuration) stream << ' ' << step.duration.value_or(0);
+            stream << '\n';
         }
     }
     return stream.str();
@@ -142,7 +156,7 @@ inline std::vector<Groove> decode(std::string_view text) {
     std::string tag;
     int version{};
     std::size_t count{};
-    if (!(stream >> tag >> version >> count) || tag != "MR_MIDI_GROOVE" || version != 1 || count > maxGrooves)
+    if (!(stream >> tag >> version >> count) || tag != "MR_MIDI_GROOVE" || (version != 1 && version != 2) || count > maxGrooves)
         return {};
     std::vector<Groove> grooves;
     grooves.reserve(count);
@@ -155,11 +169,13 @@ inline std::vector<Groove> decode(std::string_view text) {
         groove.steps.resize(stepCount);
         for (auto& step : groove.steps) {
             int flags{}, velocity{};
-            Tick timing{};
-            if (!(stream >> flags >> timing >> velocity) || flags < 0 || flags > 3 ||
+            Tick timing{}, duration{};
+            if (!(stream >> flags >> timing >> velocity) || flags < 0 || flags > (version == 2 ? 7 : 3) ||
                 (!(flags & 1) && timing != 0) || (!(flags & 2) && velocity != 0)) return {};
+            if (version == 2 && (!(stream >> duration) || (!(flags & 4) && duration != 0))) return {};
             if (flags & 1) step.timing = timing;
             if (flags & 2) step.velocity = velocity;
+            if (flags & 4) step.duration = duration;
         }
         if (!valid(groove)) return {};
         grooves.push_back(std::move(groove));

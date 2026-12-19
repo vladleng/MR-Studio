@@ -89,20 +89,21 @@ public:
         std::vector<midi_groove::Event> events;
         for(const auto& source:contextClips)if(source.midi)
             for(const auto& note:source.midi->notes)if(grooveEligible(note,*source.midi))
-                events.push_back({source.midi->start+note.start-source.midi->source_offset,note.velocity});
+                events.push_back({source.midi->start+note.start-source.midi->source_offset,note.velocity,
+                    std::min(note.length,source.midi->source_offset+source.midi->length-note.start)});
         if(events.empty())return std::nullopt;
         const auto earliest=std::min_element(events.begin(),events.end(),[](auto a,auto b){return a.tick<b.tick;})->tick;
-        return midi_groove::capture(std::move(name),straightGrid,stepCount,grooveAnchor(earliest,straightGrid),events);
+        return midi_groove::capture(std::move(name),straightGrid,stepCount,earliest,events);
     }
-    bool applyGroove(const midi_groove::Groove& groove,bool timing,bool velocity){
-        if(owner.standaloneLive||(!timing&&!velocity)||!midi_groove::valid(groove))return false;
+    bool applyGroove(const midi_groove::Groove& groove,bool timing,bool velocity,bool duration=false){
+        if(owner.standaloneLive||(!timing&&!velocity&&!duration)||!midi_groove::valid(groove))return false;
         cancel();sync();if(selected.empty()||!editable())return false;
         auto earliest=mrs::max_tick;
         for(const auto& source:contextClips)if(source.midi)
             for(const auto& note:source.midi->notes)if(grooveEligible(note,*source.midi))
                 earliest=std::min(earliest,source.midi->start+note.start-source.midi->source_offset);
         if(earliest==mrs::max_tick)return false;
-        const auto anchor=grooveAnchor(earliest,groove.grid);
+        const auto anchor=earliest; // Step 1 begins at the first selected onset, regardless of bar or clip.
         std::vector<BatchEdit> edits;
         for(const auto& source:contextClips)if(source.midi){
             const auto& midi=*source.midi;
@@ -111,12 +112,18 @@ public:
                 if(!grooveEligible(note,midi))continue;
                 const auto tick=midi.start+note.start-midi.source_offset;
                 const auto end=midi.source_offset+midi.length;
-                // Do not move an onset if movement could shorten an already cropped note.
-                const bool canMove=timing&&note.length<=end-note.start;
-                const auto adjusted=midi_groove::apply(groove,anchor,{tick,note.velocity},canMove,velocity);
+                const auto adjusted=midi_groove::apply(groove,anchor,{tick,note.velocity,note.length},timing,velocity,duration);
                 const auto newStart=adjusted.tick-midi.start+midi.source_offset;
-                // Leave out-of-bounds events untouched instead of silently shifting to an unrelated beat.
-                if(canMove&&newStart>=midi.source_offset&&newStart<=end-note.length)note.start=newStart;
+                // Preserve clip bounds. Retry an individually valid edit if two requested edits do not fit together.
+                const bool validStart=newStart>=midi.source_offset&&newStart<end;
+                if(validStart&&adjusted.duration<=end-newStart){
+                    note.start=newStart;
+                    note.length=adjusted.duration;
+                }else if(adjusted.duration!=note.length&&adjusted.duration<=end-note.start){
+                    note.length=adjusted.duration;
+                }else if(validStart&&note.length<=end-newStart){
+                    note.start=newStart;
+                }
                 note.velocity=static_cast<decltype(note.velocity)>(adjusted.velocity);
             }
             if(next!=midi.notes)edits.push_back({source,std::move(next)});
@@ -599,16 +606,6 @@ private:
     bool grooveEligible(const mrs::MidiNote& n,const mrs::MidiClip& midi)const{
         return selected.contains(n.id.value)&&n.start>=midi.source_offset&&n.start<midi.source_offset+midi.length
             &&noteTimeEditableIn(n,midi);
-    }
-    mrs::Tick grooveAnchor(mrs::Tick earliest,mrs::Tick straightGrid)const{
-        const auto project=owner.project();
-        const mrs::Timeline time(project->time,project->sample_rate);
-        const auto bar=time.musical_position(earliest).bar;
-        const auto start=time.to_ticks({bar,1,0});
-        // A slightly anticipated downbeat belongs to the upcoming bar.
-        if(straightGrid>1&&earliest<mrs::max_tick-straightGrid&&
-           time.musical_position(earliest+straightGrid/2).bar>bar)return time.to_ticks({bar+1,1,0});
-        return start;
     }
     friend void stateBusySmoke();
     friend void pianoRoll214Smoke();
