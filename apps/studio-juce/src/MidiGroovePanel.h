@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <iterator>
 #include "Controls.h"
 #include "MidiGroove.h"
 
@@ -19,6 +20,15 @@ inline std::vector<midi_groove::Groove> readMidiGrooves(const juce::File& file){
     return library;
 }
 
+inline void writeMidiGrooves(const juce::File& file,const std::vector<midi_groove::Groove>& library){
+    const auto encoded=midi_groove::encode(library);
+    if(file.getParentDirectory().createDirectory().failed())throw std::runtime_error("Could not create the MIDI Groove folder");
+    juce::TemporaryFile temporary(file);
+    if(!temporary.getFile().replaceWithText(juce::String::fromUTF8(encoded.c_str()))||
+       !temporary.overwriteTargetFileWithTemporary())
+        throw std::runtime_error("Could not save the MIDI Groove library");
+}
+
 inline void saveMidiGroove(const juce::File& file,const midi_groove::Groove& groove,const std::string& replacedName={}){
     auto library=readMidiGrooves(file);
     const auto sameName=std::ranges::find_if(library,[&](const auto& saved){return saved.name==groove.name;});
@@ -32,12 +42,15 @@ inline void saveMidiGroove(const juce::File& file,const midi_groove::Groove& gro
         if(sameName!=library.end()&&sameName!=previous)throw std::runtime_error("That name is already in use.");
         *previous=groove;
     }
-    const auto encoded=midi_groove::encode(library);
-    if(file.getParentDirectory().createDirectory().failed())throw std::runtime_error("Could not create the MIDI Groove folder");
-    juce::TemporaryFile temporary(file);
-    if(!temporary.getFile().replaceWithText(juce::String::fromUTF8(encoded.c_str()))||
-       !temporary.overwriteTargetFileWithTemporary())
-        throw std::runtime_error("Could not save the MIDI Groove library");
+    writeMidiGrooves(file,library);
+}
+
+inline void deleteMidiGroove(const juce::File& file,const std::string& named){
+    auto library=readMidiGrooves(file);
+    const auto found=std::ranges::find_if(library,[&](const auto& saved){return saved.name==named;});
+    if(found==library.end())throw std::runtime_error("That groove no longer exists.");
+    library.erase(found);
+    writeMidiGrooves(file,library);
 }
 
 class MidiGroovePanel final : public juce::Component {
@@ -52,7 +65,7 @@ public:
          captureTemplate(std::move(captureCallback)),applyTemplate(std::move(apply)),saveTemplate(std::move(save)){
         setLookAndFeel(&theme);
         setName("MIDI Groove");setComponentID("midi-groove-popup");
-        for(auto* c:std::array<juce::Component*,14>{&choose,&capture,&create,&edit,&templateBox,&timing,&velocity,&endNote,
+        for(auto* c:std::array<juce::Component*,16>{&choose,&capture,&create,&edit,&removeSaved,&cancelRemove,&templateBox,&timing,&velocity,&endNote,
                                                   &name,&division,&length,&rows,&stepTitle,&confirm})
             addAndMakeVisible(*c);
         addAndMakeVisible(status);
@@ -62,8 +75,7 @@ public:
         for(auto* c:{&stepTitle,&status})configureStudioDialogLabel(*c,StudioDialogText::secondary);
         name.setTitle("Groove name");name.setTextToShowWhenEmpty("Groove name",juce::Colour(secondaryText));
         templateBox.setTitle("Saved MIDI Groove");templateBox.setTextWhenNothingSelected("Choose a saved groove");
-        for(std::size_t i=0;i<library.size();++i)templateBox.addItem(juce::String::fromUTF8(library[i].name.c_str()),static_cast<int>(i)+1);
-        if(!library.empty())templateBox.setSelectedId(1,juce::dontSendNotification);
+        rebuildTemplateBox(0);
         division.setTitle("Straight groove grid");division.setTooltip("Straight note division for each step");
         for(int i=0;i<7;++i)division.addItem("1/"+juce::String(1<<i),i+1);
         division.setSelectedId(5,juce::dontSendNotification);
@@ -72,8 +84,9 @@ public:
         length.setSelectedId(16,juce::dontSendNotification);
         length.onChange=[this]{syncMode();};division.onChange=[this]{syncMode();};
         timing.setToggleState(true,juce::dontSendNotification);velocity.setToggleState(true,juce::dontSendNotification);
-        timing.onClick=[this]{syncMode();};velocity.onClick=[this]{syncMode();};endNote.onClick=[this]{syncMode();};
-        templateBox.onChange=[this]{syncMode();};
+        const auto updateFlags=[this]{syncMode();notifyApplyChoice();};
+        timing.onClick=updateFlags;velocity.onClick=updateFlags;endNote.onClick=updateFlags;
+        templateBox.onChange=[this]{clearDeletePrompt();syncMode();notifyApplyChoice();};
         configureStudioDialogPrimary(confirm);
         choose.onClick=[this]{setMode(Mode::apply);};
         capture.onClick=[this]{replacedName.clear();name.clear();setMode(Mode::capture);};
@@ -83,12 +96,29 @@ public:
             setMode(Mode::manual);rows.setViewPosition(0,0);
         };
         edit.onClick=[this]{loadDraft();};
+        removeSaved.onClick=[this]{confirmDelete();};
+        cancelRemove.onClick=[this]{clearDeletePrompt();syncMode();};
         confirm.onClick=[this]{if(perform()&&completed)completed();};
         setMode(Mode::apply);
         setSize(536,360);
     }
     ~MidiGroovePanel() override{rows.setViewedComponent(nullptr,false);setLookAndFeel(nullptr);}
     std::function<void()> completed;
+    std::function<void(const std::string&)> templateRemoved;
+    std::function<void(const std::string&,int)> applyChoiceChanged;
+    void restoreApplyChoice(const std::string& named,int parameters){
+        const auto found=std::ranges::find(library,named,&Groove::name);
+        if(found==library.end()){templateBox.setSelectedId(0,juce::dontSendNotification);syncMode();return;}
+        templateBox.setSelectedId(static_cast<int>(std::distance(library.begin(),found))+1,juce::dontSendNotification);
+        timing.setToggleState((parameters&1)!=0,juce::dontSendNotification);
+        velocity.setToggleState((parameters&2)!=0,juce::dontSendNotification);
+        endNote.setToggleState((parameters&4)!=0,juce::dontSendNotification);
+        syncMode();
+    }
+    void setRemoveTemplate(std::function<void(const std::string&)> operation){
+        removeTemplate=std::move(operation);
+        syncMode();
+    }
     void paint(juce::Graphics& g) override{
         drawPopupSurface(g,getWidth(),getHeight(),popupFillAlpha,juce::Colour(surface),juce::Colour(menuBorder),
                          studioPopupCornerRadius);
@@ -106,7 +136,10 @@ public:
         body.removeFromBottom(6);
         if(mode==Mode::apply){
             auto saved=body.removeFromTop(28);
-            edit.setBounds(saved.removeFromRight(64));
+            removeSaved.setBounds(saved.removeFromRight(68));
+            saved.removeFromRight(4);
+            auto& alternate=pendingDelete?cancelRemove:edit;
+            alternate.setBounds(saved.removeFromRight(64));
             templateBox.setBounds(saved.withTrimmedRight(4));
             layoutFlags(body.removeFromTop(32));
             return;
@@ -281,6 +314,63 @@ private:
         const int chosen=templateBox.getSelectedId()-1;
         return chosen>=0&&static_cast<std::size_t>(chosen)<library.size()?chosen:-1;
     }
+    void notifyApplyChoice(){
+        const int chosen=selectedTemplate();
+        if(mode!=Mode::apply||chosen<0||!applyChoiceChanged)return;
+        const int parameters=(timing.getToggleState()?1:0)|(velocity.getToggleState()?2:0)|(endNote.getToggleState()?4:0);
+        applyChoiceChanged(library[static_cast<std::size_t>(chosen)].name,parameters);
+    }
+    void rebuildTemplateBox(std::size_t priorIndex){
+        templateBox.clear(juce::dontSendNotification);
+        for(std::size_t i=0;i<library.size();++i)
+            templateBox.addItem(juce::String::fromUTF8(library[i].name.c_str()),static_cast<int>(i)+1);
+        if(!library.empty())templateBox.setSelectedId(static_cast<int>((std::min)(priorIndex,library.size()-1))+1,juce::dontSendNotification);
+    }
+    void clearDeletePrompt(){
+        pendingDelete.reset();
+        status.setTooltip({});
+    }
+    void confirmDelete(){
+        const int chosen=selectedTemplate();
+        if(chosen<0||!removeTemplate||deletePosted)return;
+        if(!pendingDelete){
+            pendingDelete=library[static_cast<std::size_t>(chosen)].name;
+            syncMode();
+            return;
+        }
+        const auto named=*pendingDelete;
+        const juce::Component::SafePointer<MidiGroovePanel> safe(this);
+        deletePosted=true;
+        syncMode();
+        if(!juce::MessageManager::callAsync([safe,named]{
+            if(!safe)return;
+            safe->deletePosted=false;
+            safe->clearDeletePrompt();
+            safe->syncMode();
+            safe->deleteSaved(named);
+        })){
+            deletePosted=false;
+            syncMode();
+        }
+    }
+    void deleteSaved(std::string named){
+        if(!removeTemplate)return;
+        const auto found=std::ranges::find_if(library,[&](const auto& saved){return saved.name==named;});
+        if(found==library.end())return;
+        const auto removedIndex=static_cast<std::size_t>(std::distance(library.begin(),found));
+        const int prior=selectedTemplate();
+        auto nextIndex=prior<0?removedIndex:static_cast<std::size_t>(prior);
+        if(nextIndex>removedIndex)--nextIndex;
+        try{removeTemplate(named);}
+        catch(const std::exception& e){const auto message=juce::String::fromUTF8(e.what());status.setText(message,juce::dontSendNotification);status.setTooltip(message);return;}
+        library.erase(found);
+        rebuildTemplateBox(nextIndex);
+        if(prior>=0&&static_cast<std::size_t>(prior)==removedIndex)templateBox.setSelectedId(0,juce::dontSendNotification);
+        syncMode();
+        status.setText(library.empty()?"No saved grooves yet.":"Groove deleted.",juce::dontSendNotification);
+        status.setTooltip({});
+        if(templateRemoved)templateRemoved(named);
+    }
     void loadDraft(){
         const int chosen=selectedTemplate();if(chosen<0)return;
         const auto& saved=library[static_cast<std::size_t>(chosen)];
@@ -297,6 +387,7 @@ private:
     }
     void setMode(Mode next){
         if(next!=mode){
+            clearDeletePrompt();
             if(mode!=Mode::manual){
                 auto& priorFlags=mode==Mode::apply?applyFlags:captureFlags;
                 priorFlags={timing.getToggleState(),velocity.getToggleState(),endNote.getToggleState()};
@@ -315,14 +406,23 @@ private:
         choose.setToggleState(applying,juce::dontSendNotification);
         capture.setToggleState(mode==Mode::capture,juce::dontSendNotification);
         create.setToggleState(manual&&replacedName.empty(),juce::dontSendNotification);
-        templateBox.setVisible(applying);edit.setVisible(applying);edit.setEnabled(selectedTemplate()>=0);
-        for(auto* option:{&timing,&velocity,&endNote})option->setVisible(!manual);
+        const bool confirming=applying&&pendingDelete.has_value();
+        templateBox.setVisible(applying);templateBox.setEnabled(!confirming);
+        edit.setVisible(applying&&!confirming);edit.setEnabled(selectedTemplate()>=0);
+        removeSaved.setVisible(applying);removeSaved.setEnabled(!deletePosted&&selectedTemplate()>=0&&static_cast<bool>(removeTemplate));
+        removeSaved.setButtonText(confirming?"Confirm":"Delete");
+        cancelRemove.setVisible(confirming);cancelRemove.setEnabled(!deletePosted);
+        for(auto* option:{&timing,&velocity,&endNote}){option->setVisible(!manual);option->setEnabled(!confirming);}
         for(auto* c:std::array<juce::Component*,4>{&name,&division,&length,&stepTitle})c->setVisible(!applying);
         rows.setVisible(manual);
-        stepTitle.setText(manual?"Drag notes for Timing, the right edge for End Note, and bars for Velocity. Right-click a step to clear.":"Capture the checked attributes from selected notes.",juce::dontSendNotification);
+        stepTitle.setText(manual?"Left-drag to add and move notes or edit velocity; drag the right edge for End Note. Right-drag notes to erase. Right-click for step options.":"Capture the checked attributes from selected notes.",juce::dontSendNotification);
         confirm.setButtonText(applying?"Apply":manual?(replacedName.empty()?"Save":"Save changes"):"Capture & Save");
-        confirm.setEnabled(applying?hasSelection&&selectedTemplate()>=0&&anyFlag():manual||(hasSelection&&anyFlag()));
-        status.setText(!manual&&!hasSelection?"Select notes first.":applying&&library.empty()?"No saved grooves yet.":"",juce::dontSendNotification);
+        confirm.setEnabled(applying?!confirming&&hasSelection&&selectedTemplate()>=0&&anyFlag():manual||(hasSelection&&anyFlag()));
+        if(confirming){
+            const auto question="Delete \"" + juce::String::fromUTF8(pendingDelete->c_str()) + "\" from the library?";
+            status.setText(question,juce::dontSendNotification);status.setTooltip(question);
+        }else status.setText(!manual&&!hasSelection?"Select notes first.":applying&&library.empty()?"No saved grooves yet.":"",juce::dontSendNotification);
+        if(applying)resized();
         if(manual&&division.getSelectedId()>0&&length.getSelectedId()>0)
             grid.configure(divisionFor(division.getSelectedId()),static_cast<std::size_t>(length.getSelectedId()));
     }
@@ -330,7 +430,7 @@ private:
         try{
             if(mode==Mode::apply){
                 const int index=selectedTemplate();
-                if(index<0||!hasSelection||!anyFlag())return false;
+                if(index<0||pendingDelete||!hasSelection||!anyFlag())return false;
                 if(!applyTemplate(library[static_cast<std::size_t>(index)],timing.getToggleState(),velocity.getToggleState(),endNote.getToggleState()))
                     throw std::runtime_error("No changes to the selected notes.");
                 return true;
@@ -367,8 +467,11 @@ private:
     Capture captureTemplate;
     Apply applyTemplate;
     Save saveTemplate;
+    std::function<void(const std::string&)> removeTemplate;
+    std::optional<std::string> pendingDelete;
+    bool deletePosted{};
     std::string replacedName;
-    juce::TextButton choose{"Saved"},capture{"From selection"},create{"Create manually"},edit{"Edit"},confirm{"Apply"};
+    juce::TextButton choose{"Saved"},capture{"From selection"},create{"Create manually"},edit{"Edit"},removeSaved{"Delete"},cancelRemove{"Cancel"},confirm{"Apply"};
     juce::ComboBox templateBox,division,length;
     juce::ToggleButton timing{"Timing"},velocity{"Velocity"},endNote{"End Note"};
     juce::TextEditor name;

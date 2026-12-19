@@ -458,17 +458,41 @@ private:
         const auto p=owner.app.midi_quantize_preferences();
         return canonicalNoteGrid({p.divisor,p.swing,static_cast<NoteGridSpec::Shape>(p.shape)});
     }
+    juce::File grooveLibraryPath()const{
+        return juce::File(juce::String((owner.prefsFile.parent_path()/"midi-grooves.txt").wstring().c_str()));
+    }
+    void rememberGroove(const std::string& named,int parameters){
+        const auto text=juce::String::fromUTF8(named.c_str());
+        if(text==owner.view.lastMidiGroove&&parameters==owner.view.midiGrooveParameters)return;
+        owner.view.lastMidiGroove=text;
+        owner.view.midiGrooveParameters=parameters;
+        owner.saveSettings();
+    }
+    void applyLastGroove(){
+        const auto named=owner.view.lastMidiGroove.toStdString();
+        const auto parameters=owner.view.midiGrooveParameters;
+        if(!parameters||named.empty()||!roll.hasGrooveSelection())return;
+        try{
+            const auto library=readMidiGrooves(grooveLibraryPath());
+            const auto chosen=std::ranges::find(library,named,&midi_groove::Groove::name);
+            if(chosen==library.end()){rememberGroove({},parameters);return;}
+            roll.applyGroove(*chosen,(parameters&1)!=0,(parameters&2)!=0,(parameters&4)!=0);
+        }catch(const std::exception& e){
+            owner.message="MIDI Groove: "+juce::String::fromUTF8(e.what());owner.repaint();
+        }
+    }
     void setupGroovePanel(){
         addAndMakeVisible(grooveButton);
         grooveButton.setComponentID("midi-groove");
         grooveButton.setTitle("MIDI Groove");
-        grooveButton.setTooltip("Apply, capture or create a MIDI Groove");
+        grooveButton.setTooltip("Open MIDI Groove settings (keyboard G applies the last selected groove)");
         grooveButton.setWantsKeyboardFocus(false);
         grooveButton.onClick=[this]{openGroovePanel();};
+        roll.applyRememberedGroove=[this]{applyLastGroove();};
     }
     void openGroovePanel(){
         try{
-            const juce::File libraryPath(juce::String((owner.prefsFile.parent_path()/"midi-grooves.txt").wstring().c_str()));
+            const auto libraryPath=grooveLibraryPath();
             auto library=readMidiGrooves(libraryPath);
             const auto store=owner.app.services().projects;
             const auto clipId=id;
@@ -487,7 +511,20 @@ private:
                     if(!sessionValid())throw std::runtime_error("The project changed. Reopen MIDI Groove.");
                     return safe->roll.applyGroove(groove,timing,velocity,duration);
                 },
-                [libraryPath](const auto& groove,const std::string& replacedName){saveMidiGroove(libraryPath,groove,replacedName);});
+                [libraryPath,safe](const auto& groove,const std::string& replacedName){
+                    saveMidiGroove(libraryPath,groove,replacedName);
+                    if(safe&&!replacedName.empty()&&replacedName==safe->owner.view.lastMidiGroove.toStdString())
+                        safe->rememberGroove(groove.name,safe->owner.view.midiGrooveParameters);
+                });
+            content->restoreApplyChoice(owner.view.lastMidiGroove.toStdString(),owner.view.midiGrooveParameters);
+            content->applyChoiceChanged=[safe](const std::string& named,int parameters){
+                if(safe)safe->rememberGroove(named,parameters);
+            };
+            content->setRemoveTemplate([libraryPath](const std::string& named){deleteMidiGroove(libraryPath,named);});
+            content->templateRemoved=[safe](const std::string& named){
+                if(safe&&named==safe->owner.view.lastMidiGroove.toStdString())
+                    safe->rememberGroove({},safe->owner.view.midiGrooveParameters);
+            };
             auto* parent=grooveButton.getTopLevelComponent();
             if(!parent)return;
             auto* groovePanel=content.get();
@@ -1989,6 +2026,59 @@ void midiGrooveUiSmoke(){
     const auto captures=readMidiGrooves(path);
     check(captures.size()==2&&!captures.back().steps[0].timing&&!captures.back().steps[0].velocity&&
           captures.back().steps[0].duration==42,"#444 From selection writes only the checked attributes");
+    MidiGroovePanel choicePanel(d.theme,captures,true,{}, {},save);
+    choicePanel.restoreApplyChoice("Length only",4);
+    check(choicePanel.templateBox.getSelectedId()==2&&choicePanel.endNote.getToggleState()&&
+          !choicePanel.timing.getToggleState()&&!choicePanel.velocity.getToggleState(),
+          "#444 menu restores last groove and its flags");
+    std::string remembered;int rememberedFlags=0;
+    choicePanel.applyChoiceChanged=[&](const std::string& named,int parameters){remembered=named;rememberedFlags=parameters;};
+    choicePanel.templateBox.setSelectedId(1,juce::sendNotificationSync);
+    check(remembered=="Hi-hat accents"&&rememberedFlags==4,"#444 changing the selection remembers the choice, even without Apply");
+    choicePanel.setRemoveTemplate([&](const std::string& named){deleteMidiGroove(path,named);});
+    std::string removed;
+    choicePanel.templateRemoved=[&](const std::string& named){removed=named;};
+    choicePanel.removeSaved.onClick();
+    check(choicePanel.pendingDelete.has_value()&&readMidiGrooves(path).size()==2,"#444 first Delete click only asks for confirmation");
+    choicePanel.cancelRemove.onClick();
+    check(!choicePanel.pendingDelete&&readMidiGrooves(path).size()==2,"#444 cancel keeps both templates");
+    choicePanel.deleteSaved("Length only");
+    check(removed=="Length only"&&readMidiGrooves(path).size()==1&&readMidiGrooves(path).front().name=="Hi-hat accents",
+          "#444 delete removes only the requested groove from the file");
+    choicePanel.deleteSaved("Hi-hat accents");
+    check(readMidiGrooves(path).empty(),"#444 deleting the last groove leaves a valid empty library");
+
+    struct GrooveFixtureDirectory {
+        juce::File root;
+        ~GrooveFixtureDirectory(){root.getChildFile("midi-grooves.txt").deleteFile();root.deleteFile();}
+    } fixture{juce::File::getSpecialLocation(juce::File::tempDirectory).getNonexistentChildFile("mrs-groove-key","")};
+    check(fixture.root.createDirectory().wasOk(),"#444 isolated shortcut fixture");
+    d.prefsFile=std::filesystem::path(fixture.root.getChildFile("preferences.json").getFullPathName().toWideCharPointer());
+    auto preset=captures.back();preset.steps.front().timing=7;preset.steps.front().velocity=110;
+    saveMidiGroove(editor.grooveLibraryPath(),preset);
+    editor.rememberGroove("Length only",4);
+    const auto persisted=ViewSettings::decode(d.view.encode());
+    check(persisted.lastMidiGroove=="Length only"&&persisted.midiGrooveParameters==4,
+          "#444 shortcut preferences survive restart");
+    d.view=persisted;
+    const auto originalNote=mrs::MidiNote{mrs::new_id(),100,20,42,73,0};
+    d.app.set_midi_notes(clip,{originalNote});editor.roll.sync();
+    const auto originalRevision=d.app.services().projects->state().revision;
+    check(editor.roll.keyPressed(juce::KeyPress('G'))&&d.app.services().projects->state().revision==originalRevision,
+          "#444 shortcut with no selection is a no-op");
+    editor.roll.selected={originalNote.id.value};
+    check(editor.roll.keyPressed(juce::KeyPress('G')),"#444 G applies from the Drum Grid");
+    editor.roll.sync();auto longer=originalNote;longer.length=42;
+    check(editor.roll.notes.size()==1&&editor.roll.notes.front()==longer&&d.app.undo(),
+          "#444 G applies only the remembered flags and supports undo");
+    editor.setDrumMode(false,false);editor.roll.sync();editor.roll.selected={originalNote.id.value};
+    check(editor.roll.keyPressed(juce::KeyPress('G'))&&editor.roll.notes.front()==longer&&d.app.undo(),
+          "#444 G also applies from Piano Roll");
+    deleteMidiGroove(editor.grooveLibraryPath(),"Length only");
+    editor.roll.sync();editor.roll.selected={originalNote.id.value};
+    check(editor.roll.keyPressed(juce::KeyPress('G'))&&editor.roll.notes.front()==originalNote&&d.view.lastMidiGroove.isEmpty(),
+          "#444 stale deleted selection clears without applying a substitute");
+
     check(path.replaceWithText("damaged archive"),"#444 damaged archive fixture");
     bool refused=false;
     try{save(saved.front(),saved.front().name);}catch(const std::exception&){refused=true;}

@@ -16,7 +16,7 @@ public:
     PianoRoll(Desktop& d,mrs::Id clip):owner(d),id(std::move(clip)),playhead([this]{const float timelineX=static_cast<float>(owner.visualTick()/mrs::ppq)*beatWidth;if(!gesture&&followPosition)followPosition(timelineX);const float x=railWidth()+timelineX;const int top=scrollY()+ruler;return x>=scrollX()+railWidth()&&x<getWidth()?juce::Rectangle<float>{x,static_cast<float>(top),1.f,static_cast<float>(juce::jmax(0,getHeight()-top))}:juce::Rectangle<float>{};}){setName("Piano roll");setComponentID("piano-roll");setWantsKeyboardFocus(true);addAndMakeVisible(playhead);sync();startTimer(120);}
     void resized() override{playhead.update();}
     ~PianoRoll() override{releaseNote();}
-    std::function<void()> changed,viewChanged,selectionChanged;
+    std::function<void()> changed,viewChanged,selectionChanged,applyRememberedGroove;
     bool contextualSelection() const{return !owner.standaloneLive;}
     void repaintSelection(){repaint();if(selectionChanged)selectionChanged();}
     bool noteDisplayedIn(const mrs::MidiNote& n,const mrs::MidiClip& midi) const{
@@ -67,7 +67,7 @@ public:
     // grid stays the nominal step in ticks for callers that only need a length.
     NoteGridSpec gridSpec{};
     bool snapGrid{true};
-    bool quantizeKeyHeld{};
+    bool quantizeKeyHeld{},grooveKeyHeld{};
     void releaseQuantizeKey(){if(!juce::KeyPress::isKeyCurrentlyDown('Q'))quantizeKeyHeld=false;}
     void quantize(){
         cancel();sync();if(selected.empty()||!editable())return;
@@ -462,6 +462,7 @@ public:
     void focusLost(FocusChangeType) override{cancel();}
     bool keyStateChanged(bool) override{
         releaseQuantizeKey();
+        if(!juce::KeyPress::isKeyCurrentlyDown('G'))grooveKeyHeld=false;
         const bool down=juce::KeyPress::isKeyCurrentlyDown(juce::KeyPress::spaceKey);
         if(!down){owner.spaceKey(false);return false;}
         if(juce::Component::getCurrentlyModalComponent()||juce::ModifierKeys::getCurrentModifiersRealtime().isAnyModifierKeyDown())return false;
@@ -476,6 +477,13 @@ public:
         if(!owner.standaloneLive&&!mods.isAnyModifierKeyDown()&&(code=='Q'||code=='q')){
             if(juce::Component::getCurrentlyModalComponent())return false;
             releaseQuantizeKey();if(!quantizeKeyHeld){quantizeKeyHeld=juce::KeyPress::isKeyCurrentlyDown('Q');quantize();}return true;
+        }
+        if(applyRememberedGroove&&!mods.isAnyModifierKeyDown()&&(code=='G'||code=='g')){
+            if(juce::Component::getCurrentlyModalComponent())return false;
+            const bool down=juce::KeyPress::isKeyCurrentlyDown('G');
+            if(!down)grooveKeyHeld=false;
+            if(!grooveKeyHeld){grooveKeyHeld=down;applyRememberedGroove();}
+            return true;
         }
         if(code==juce::KeyPress::escapeKey){cancel();return true;}
         if(!mods.isAnyModifierKeyDown()&&(code=='1'||code=='3')){setSplitTool(code=='3');return true;}

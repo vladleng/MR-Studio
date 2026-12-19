@@ -44,6 +44,8 @@ struct ViewSettings {
     juce::String separationModel; // Stable catalogue ID; app preference, never project state
     bool noteClipColors{}, noteInstrumentColors{}; // Legacy/global standalone Live preference; Studio stores its mode per track.
     bool midiFollowPlayhead{},midiResumePlayback{true},midiQuantizeOpen{};
+    juce::String lastMidiGroove;
+    int midiGrooveParameters{3}; // Timing=1, Velocity=2, End Note=4.
     bool midiShowSections{},midiShowChords{},midiVelocityOpen{},midiShowHarmonyGuide{}; // Studio UI preferences, not project data.
     int midiVelocityHeight{62}, midiControllerHeight{180};
     // Piano roll / drum grid snap grid: note value divisor, shape and swing
@@ -132,6 +134,8 @@ struct ViewSettings {
         object->setProperty("midiFollowPlayhead",midiFollowPlayhead);
         object->setProperty("midiResumePlayback",midiResumePlayback);
         object->setProperty("midiQuantizeOpen",midiQuantizeOpen);
+        object->setProperty("lastMidiGroove",lastMidiGroove);
+        object->setProperty("midiGrooveParameters",midiGrooveParameters);
         object->setProperty("midiShowSections",midiShowSections);object->setProperty("midiShowChords",midiShowChords);object->setProperty("midiShowHarmonyGuide",midiShowHarmonyGuide);object->setProperty("midiVelocityOpen",midiVelocityOpen);
         object->setProperty("midiVelocityHeight",midiVelocityHeight); object->setProperty("midiControllerHeight",midiControllerHeight);
         object->setProperty("midiGridDivisor",midiGridDivisor); object->setProperty("midiGridShape",midiGridShape);
@@ -234,6 +238,11 @@ struct ViewSettings {
         if(value["midiFollowPlayhead"].isBool())result.midiFollowPlayhead=static_cast<bool>(value["midiFollowPlayhead"]);
         if(value["midiResumePlayback"].isBool())result.midiResumePlayback=static_cast<bool>(value["midiResumePlayback"]);
         if(value["midiQuantizeOpen"].isBool())result.midiQuantizeOpen=static_cast<bool>(value["midiQuantizeOpen"]);
+        if(value["lastMidiGroove"].isString())result.lastMidiGroove=value["lastMidiGroove"].toString();
+        if(value["midiGrooveParameters"].isInt()){
+            const auto settings=static_cast<int>(value["midiGrooveParameters"]);
+            if(settings>=0&&settings<=7)result.midiGrooveParameters=settings;
+        }
         if(value["midiShowSections"].isBool())result.midiShowSections=static_cast<bool>(value["midiShowSections"]);
         if(value["midiVelocityOpen"].isBool())result.midiVelocityOpen=static_cast<bool>(value["midiVelocityOpen"]);
         if(value["midiShowChords"].isBool())result.midiShowChords=static_cast<bool>(value["midiShowChords"]);
