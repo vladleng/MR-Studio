@@ -662,6 +662,7 @@ private:
     friend void interface212Smoke();
     friend void channel213Smoke();
     friend void pianoRoll214Smoke();
+    friend class MidiClipPanel;
 #if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
     friend void pitchEditorSmoke();
 #endif
