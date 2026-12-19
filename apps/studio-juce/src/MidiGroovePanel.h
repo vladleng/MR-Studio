@@ -14,8 +14,9 @@ inline std::vector<midi_groove::Groove> readMidiGrooves(const juce::File& file){
     if(file.getSize()>static_cast<juce::int64>(midi_groove::maxEncodedBytes))
         throw std::runtime_error("MIDI Groove library is too large");
     const auto text=file.loadFileAsString().toStdString();
-    auto library=midi_groove::decode(text);
-    if(library.empty()&&text!=midi_groove::encode({}))
+    bool parsed=false;
+    auto library=midi_groove::decode(text,&parsed);
+    if(!parsed)
         throw std::runtime_error("MIDI Groove library could not be read; the file was not changed.");
     return library;
 }

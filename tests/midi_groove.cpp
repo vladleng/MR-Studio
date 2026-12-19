@@ -70,6 +70,12 @@ int main() {
     const auto encoded = encode({performance, accents});
     const auto decoded = decode(encoded);
     check(encoded.rfind("MR_MIDI_GROOVE 1 ",0) == 0 && decoded.size() == 2 && !decoded.front().steps.front().duration && encode(decoded) == encoded, "names, flags and sparse values round-trip");
+    bool parsed = false;
+    check(decode("MR_MIDI_GROOVE 1 0\r\n", &parsed).empty() && parsed,
+          "a valid empty archive with Windows line endings is distinguishable from damage");
+    check(decode("MR_MIDI_GROOVE 1 0\r\ncorrupt", &parsed).empty() && !parsed,
+          "trailing corruption still fails closed, even for an empty archive");
+    check(decode("", &parsed).empty() && !parsed, "an empty file is not a valid archive");
     check(decode(encoded + " extra").empty(), "reject trailing junk");
     check(decode(encoded.substr(0,encoded.size()-4)).empty(), "reject truncated library atomically");
     check(decode("MR_MIDI_GROOVE 3 1").empty(), "reject unknown version");

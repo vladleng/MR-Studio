@@ -149,7 +149,8 @@ inline std::string encode(const std::vector<Groove>& grooves) {
     return stream.str();
 }
 
-inline std::vector<Groove> decode(std::string_view text) {
+inline std::vector<Groove> decode(std::string_view text, bool* parsed = nullptr) {
+    if (parsed) *parsed = false;
     if (text.empty() || text.size() > maxEncodedBytes) return {};
     std::istringstream stream{std::string(text)};
     stream.imbue(std::locale::classic());
@@ -181,6 +182,7 @@ inline std::vector<Groove> decode(std::string_view text) {
         grooves.push_back(std::move(groove));
     }
     if ((stream >> std::ws).peek() != std::char_traits<char>::eof()) return {};
+    if (parsed) *parsed = true;
     return grooves;
 }
 
