@@ -1744,8 +1744,8 @@ void drumGridSmoke(){
         const auto project=fixture.project();
         const mrs::Timeline time(project->time,project->sample_rate);
         fixture.app.trim_clip(id,time.to_samples(left),time.to_samples(right));
-        MidiClipPanel panel(fixture,id);panel.setSize(1000,700);panel.setDrumMode(true,false);
-        auto& roll=panel.roll;panel.viewport.setViewPosition(0,0);
+        MidiClipPanel edgeEditor(fixture,id);edgeEditor.setSize(1000,700);edgeEditor.setDrumMode(true,false);
+        auto& roll=edgeEditor.roll;edgeEditor.viewport.setViewPosition(0,0);
         auto mouse=[&](juce::Point<float> current,juce::Point<float> origin,int mods){
             const auto now=juce::Time::getCurrentTime();
             return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),current,juce::ModifierKeys(mods),
@@ -1772,7 +1772,7 @@ void drumGridSmoke(){
             check(fixture.app.undo()&&snapshot()==original,"A drum edge recovery is one Undo");roll.sync();
             roll.selected.clear();
         }
-        panel.setDrumMode(false,false);panel.viewport.setViewPosition(0,0);
+        edgeEditor.setDrumMode(false,false);edgeEditor.viewport.setViewPosition(0,0);
         NoteGridSpec sixteenths;sixteenths.divisor=16;roll.setNoteGrid(sixteenths,true);
         constexpr auto quarter=mrs::ppq/4;
         const auto headY=static_cast<float>(PianoRoll::ruler+3);
