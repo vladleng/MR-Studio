@@ -761,7 +761,8 @@ private:
         void apply(int h) { if(total) owner.setBlockHeight(h); else owner.setLaneHeight(h); }
     } divider{*this},blockDivider{*this,true};
     void updateQuickCC(){for(std::size_t i=0;i<quickCC.size();++i)quickCC[i].setToggleState(controllerLane.displayedCC()==ccNumbers[i],juce::dontSendNotification);}
-    static constexpr int rollTop=36,dividerHeight=22,maxRowHeight=48,quantizePanelHeight=96,musicalLaneHeight=22;
+    // Outer and inner padding (8 px each), 20 px label, 28 px value and 40 px dial.
+    static constexpr int rollTop=36,dividerHeight=22,maxRowHeight=48,quantizePanelHeight=104,musicalLaneHeight=22;
     juce::TextButton showSections{"Sections"},showChords{"Chords"},pianoVelocity{"Velocity"},harmonyGuide,clipArranger;
     bool trackHasArranger{};
     void syncClipArrangerAvailability(){
