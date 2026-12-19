@@ -40,9 +40,9 @@ public:
     using Apply=std::function<bool(const Groove&,bool,bool)>;
     using Save=std::function<void(const Groove&)>;
 
-    MidiGroovePanel(Theme& theme,std::vector<Groove> grooves,bool selection,Capture capture,Apply apply,Save save)
+    MidiGroovePanel(Theme& theme,std::vector<Groove> grooves,bool selection,Capture captureCallback,Apply apply,Save save)
         :library(std::move(grooves)),hasSelection(selection),
-         captureTemplate(std::move(capture)),applyTemplate(std::move(apply)),saveTemplate(std::move(save)){
+         captureTemplate(std::move(captureCallback)),applyTemplate(std::move(apply)),saveTemplate(std::move(save)){
         setLookAndFeel(&theme);
         setName("MIDI Groove");setComponentID("midi-groove-popup");
         for(auto* c:std::array<juce::Component*,16>{&choose,&capture,&create,&templateBox,&timing,&velocity,&name,&division,&length,&rows,&stepTitle,&stepIndex,&stepTiming,&stepVelocity,&status,&confirm})
