@@ -1269,6 +1269,12 @@ void multiple_live_arranger_routes() {
     };
     router.input(0,{0,Kind::note_on,2,37,93},0,altered);pump();expect(Kind::note_on,32);
     router.input(0,{0,Kind::note_off,2,37,0},0,harmony);pump();expect(Kind::note_off,32);
+    // Chromatic ON keeps the literal note through a gap and releases that
+    // same pitch when harmony changes while the key is held.
+    router.input(0,{0,Kind::note_on,2,42,93},0,{});pump();expect(Kind::note_on,42);
+    router.input(0,{0,Kind::note_off,2,42,0},0,altered);pump();expect(Kind::note_off,42);
+    bass.bass_chromatic=false;
+    router.configure(std::array{bass,backing});
     router.input(0,{0,Kind::note_on,2,42,93},0,{});pump();expect(Kind::note_on,-1);
     router.input(0,{0,Kind::note_off,2,42,0},0,altered);pump();expect(Kind::note_off,-1);
     router.input(0,{0,Kind::note_on,2,42,93},0,altered);pump();expect(Kind::note_on,37);
