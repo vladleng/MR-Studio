@@ -1073,6 +1073,7 @@ private:
     void loadNote(){const int index=selector.getSelectedId()-1;mrs::MidiNote n;if(index>=0&&index<static_cast<int>(notes.size()))n=notes[static_cast<std::size_t>(index)];else{const auto p=owner.project();n.start=current(*p).midi->source_offset;}
         fields[0].setText(juce::String(n.pitch));fields[1].setText(juce::String(static_cast<double>(n.start)/mrs::ppq,6));fields[2].setText(juce::String(static_cast<double>(n.length)/mrs::ppq,6));fields[3].setText(juce::String(n.velocity));fields[4].setText(juce::String(n.channel+1));apply.setEnabled(index>=0);remove.setEnabled(index>=0);}
     void reload(int selected=1){const auto p=owner.project();syncArrangerTools();
+        syncEditorTrackControls();
         const bool hasClip=!id.value.empty();
         for(auto* b:{&controllers,&musical,&details,&add})b->setEnabled(hasClip);
         if(!hasClip){notes.clear();selector.clear(juce::dontSendNotification);apply.setEnabled(false);remove.setEnabled(false);hint.setText("No MIDI clip at the playhead",juce::dontSendNotification);velocity.repaint();return;}
@@ -1272,10 +1273,11 @@ void midiEditorWorkflowSmoke(){
     guide.id=mrs::new_id();d.app.set_midi_notes(third,{guide});
     check(editor.trackPicker.getBottom()<=editor.sideViewport.getY()&&
           editor.trackArm.getY()>=editor.sideViewport.getBottom(),"#572 sidebar picker/footer are fixed outside the scroll view");
-    check(editor.trackInstrument.isVisible()&&!editor.trackInstrument.isEnabled()&&
-          editor.trackInstrument.getRight()<editor.trackPicker.getX()&&
+    check(editor.trackInstrument.isVisible()&&!editor.trackInstrument.isEnabled(),
+          "Sidebar piano is initially visible but disabled on an empty instrument track");
+    check(editor.trackInstrument.getRight()<editor.trackPicker.getX()&&
           editor.trackPicker.getRight()<=editor.sideViewport.getRight(),
-          "Sidebar piano opens no editor on an empty instrument track and fits beside its selector");
+          "Sidebar piano and track selector both fit in the editor sidebar");
     editor.roll.setGhostTrack(secondTrack,true);editor.roll.setGhostTrack(thirdTrack,true);
     check(editor.roll.ghostClips.size()==2&&editor.roll.contextClips.size()==1,"#572 ghost clips stay outside the editable note source");
     const auto& ghost=editor.roll.ghostClips.front();
