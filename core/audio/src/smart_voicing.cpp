@@ -85,7 +85,7 @@ hw::VoiceOutput voice(int melody, const LiveVoicingTimeline::Harmony& harmony,
 
 BassDegree bass_degree(const std::optional<ChordHarmony>& chord,int pitch,
                        const std::optional<SmartVoicingKey>& key, int minimum_pitch,
-                       bool chromatic, int tessitura) noexcept {
+                       bool chromatic, int tessitura, bool root_chromatic) noexcept {
     if(pitch<0||pitch>127)return {};
     constexpr const char* labels[]{"1","♭9","2","♯9","3","4","♯11","5","♭13","6","","7"};
     constexpr const char* chromatic_labels[]{"","♭2","","♯2","","","♯4","","♭6","","♭7",""};
@@ -103,7 +103,7 @@ BassDegree bass_degree(const std::optional<ChordHarmony>& chord,int pitch,
             if(extensions[pc]&&has(extensions[pc]))
                 role=BassRole::alteration;
             else{
-                if(!chromatic)return {};
+                if(!chromatic&&!root_chromatic)return {};
                 label=chromatic_labels[pc];
             }
             break;
@@ -127,6 +127,11 @@ BassDegree bass_degree(const std::optional<ChordHarmony>& chord,int pitch,
             }else if(!altered&&minor&&(pc==9||pc==11))interval=pc-1;
         }
     }
+    if(root_chromatic){
+        interval=pc;
+        role=has(pc)?BassRole::core:extensions[pc]&&has(extensions[pc])?BassRole::extension:BassRole::plain;
+        label=black_key?chromatic_labels[pc]:labels[pc];
+    }
     // Anchor each input C to the closest chord root at or below it.
     // Only the explicit instrument range folds low notes into playable octaves.
     const int shift=root==0?0:root-12;
@@ -140,7 +145,9 @@ BassDegree bass_degree(const std::optional<ChordHarmony>& chord,int pitch,
         constexpr int reference_c1=24;
         output=anchored_root+(pitch-pc-reference_c1)+interval;
     }
-    if(minimum_pitch>=0)while(output<minimum_pitch)output+=12;
+    // Fold the C anchor once for the entire chromatic octave.
+    const int floor=minimum_pitch+(root_chromatic?pc:0);
+    if(minimum_pitch>=0&&output<floor)output+=12*((floor-output+11)/12);
     return {output>=0&&output<=127?output:-1,role,label};
 }
 
@@ -527,7 +534,7 @@ void apply_project_arrangers(const Project& project, std::span<const Id> mixer_t
                 for(auto note:lane){
                     if(!note.smart_arranger_enabled){*out++=note;continue;}
                     const auto mapped=bass_degree(timeline->at(note.start).chord,note.pitch,bass->settings.key,bass->bass_minimum_pitch(),
-                                                  bass->bass_chromatic,bass->bass_tessitura);
+                                                  bass->bass_chromatic,bass->bass_tessitura,bass->bass_root_chromatic);
                     if(mapped.pitch<0)continue;
                     note.pitch=static_cast<std::uint8_t>(mapped.pitch);
                     *out++=note;

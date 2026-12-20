@@ -1,6 +1,6 @@
 #include "LibraryBrowserView.h"
 #include "Desktop.h"
-namespace ui { void noteGridSmoke(); void exportAudioSmoke(); void chordTrackSmoke(); void musicalContextSmoke(bool checkArrangeGeometry); }
+namespace ui { void clipCopySmoke(); void clipRangeSmoke(); void noteGridSmoke(); void exportAudioSmoke(); void chordTrackSmoke(); void musicalContextSmoke(bool checkArrangeGeometry); }
 #if defined(MRS_DRUM_MAP_UI)
 #include "DrumMapEditor.h"
 namespace ui { void drumGridSmoke(); void articulationSmoke(); }
@@ -224,6 +224,18 @@ public:
             const auto failure=juce::File::getCurrentWorkingDirectory().getChildFile("track-rename-failure.txt");failure.deleteFile();
             try{ui::trackRenameSmoke();setApplicationReturnValue(0);}
             catch(const std::exception& e){failure.replaceWithText(e.what());setApplicationReturnValue(1);}
+            quit();return;
+        }
+        if(args.contains("--clip-copy-smoke")||args.contains("--clip-range-smoke")){
+            try{
+                if(args.contains("--clip-range-smoke"))ui::clipRangeSmoke();
+                else ui::clipCopySmoke();
+                setApplicationReturnValue(0);
+            }
+            catch(const std::exception& e){
+                juce::File::getCurrentWorkingDirectory().getChildFile(args.contains("--clip-range-smoke")?"clip-range-failure.txt":"clip-copy-failure.txt").replaceWithText(e.what());
+                setApplicationReturnValue(1);
+            }
             quit();return;
         }
         if(args.contains("--chord-track-smoke")){

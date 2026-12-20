@@ -252,6 +252,7 @@ if(BUILD_TESTING)
   add_test(NAME juce_j3_smoke COMMAND MoonRiverStudioJuce --j3-smoke --fixture "$<TARGET_FILE:mrs_vst3_fixture>")
   set_tests_properties(juce_j3_smoke PROPERTIES TIMEOUT 75) # Expanded musical lane gesture/palette coverage.
   set_tests_properties(juce_j2_smoke juce_j3_smoke PROPERTIES RUN_SERIAL TRUE)
+  add_test(NAME juce_clip_range COMMAND MoonRiverStudioJuce --clip-range-smoke)
   add_test(NAME juce_chord_track COMMAND MoonRiverStudioJuce --chord-track-smoke)
   set_tests_properties(juce_chord_track PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE)
   add_test(NAME juce_midi_groove_drop COMMAND MoonRiverStudioJuce --midi-groove-drop-smoke "$<TARGET_FILE:mrs_vst3_fixture>")

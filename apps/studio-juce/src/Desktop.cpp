@@ -238,7 +238,7 @@ public:
     void setTargets(std::optional<mrs::Id> track,std::optional<mrs::Id> folderId,bool projectChanged){
         if(track==targetTrack&&folderId==targetFolder){if(projectChanged)sync();return;}
         stretchMode.hidePopup();
-        arrangerRole.hidePopup();arrangerMode.hidePopup();bassRange.hidePopup();
+        arrangerRole.hidePopup();arrangerMode.hidePopup();bassRange.hidePopup();bassLayout.hidePopup();
         targetTrack=track;targetFolder=folderId;sync();
     }
     void syncStretchAvailability(){
@@ -247,7 +247,7 @@ public:
         artMap.setEnabled(stopped);artEdit.setEnabled(stopped);
         arranger.setEnabled(stopped);arrangerRouting.setEnabled(stopped);
         arrangerRole.setEnabled(stopped);arrangerMode.setEnabled(stopped);
-        bassRange.setEnabled(stopped);bassChromatic.setEnabled(stopped);bassTessitura.setEnabled(stopped);
+        bassRange.setEnabled(stopped);bassLayout.setEnabled(stopped);bassChromatic.setEnabled(stopped);bassTessitura.setEnabled(stopped);
         const auto instance=currentArranger();
         const bool editable=stopped||(instance&&instance->input==mrs::SmartArrangerInput::track);
         choices.setEnabled(editable);
@@ -309,7 +309,11 @@ public:
             if(bassRange.isVisible()){
                 bassRange.setBounds(area.removeFromTop(24));
                 area.removeFromTop(4);
-                bassChromatic.setBounds(area.removeFromTop(24));
+                bassLayout.setBounds(area.removeFromTop(24));
+                if(bassChromatic.isVisible()){
+                    area.removeFromTop(4);
+                    bassChromatic.setBounds(area.removeFromTop(24));
+                }
                 area.removeFromTop(4);
                 auto tessituraRow=area.removeFromTop(24);
                 bassTessituraLabel.setBounds(tessituraRow.removeFromLeft(88));
@@ -490,8 +494,17 @@ private:
             next->bass_strings=strings;
             applyArranger(std::move(*next));
         };
+        configure(bassLayout,"inspector-bass-layout","Раскладка баса",{});
+        bassLayout.addItem(label("Ступени аккорда"),1);
+        bassLayout.addItem(label("Хроматика от тоники аккорда"),2);
+        bassLayout.onChange=[this]{
+            auto next=currentArranger();
+            if(!next||next->type!=mrs::SmartArrangerType::bass)return;
+            next->bass_root_chromatic=bassLayout.getSelectedId()==2;
+            applyArranger(std::move(*next));
+        };
         bassChromatic.setComponentID("inspector-bass-chromatic");
-        bassChromatic.setTitle(label("Хроматика баса"));
+        bassChromatic.setTitle(label("Чёрные клавиши в режиме ступеней"));
         bassChromatic.setTooltip(label("Вкл.: все чёрные клавиши звучат. Выкл.: звучат только альтерации текущего аккорда."));
         bassChromatic.getProperties().set("stripFont",true);
         addChildComponent(bassChromatic);
@@ -659,14 +672,17 @@ private:
         bassRecord.setVisible(bass);
         bassRange.setVisible(bass);
         bassRange.setSelectedId(bass?current->bass_strings:0,juce::dontSendNotification);
-        bassChromatic.setVisible(bass);bassTessitura.setVisible(bass);bassTessituraLabel.setVisible(bass);
+        bassLayout.setVisible(bass);
+        bassLayout.setSelectedId(bass?(current->bass_root_chromatic?2:1):0,juce::dontSendNotification);
+        bassChromatic.setVisible(bass&&!current->bass_root_chromatic);bassTessitura.setVisible(bass);bassTessituraLabel.setVisible(bass);
         if(bass){
             const bool degrees=owner.app.bass_record_degrees(current->id);
             bassRecord.setEnabled(current->enabled&&current->lead.has_value());
             bassRecord.setToggleState(degrees,juce::dontSendNotification);
-            bassRecord.setButtonText(label(degrees?"Запись по ступеням: вкл.":"Запись по ступеням: выкл."));
+            bassRecord.setButtonText(label(current->bass_root_chromatic?
+                (degrees?"Запись хроматики: вкл.":"Запись хроматики: выкл."):degrees?"Запись по ступеням: вкл.":"Запись по ступеням: выкл."));
             bassChromatic.setToggleState(current->bass_chromatic,juce::dontSendNotification);
-            bassChromatic.setButtonText(label(current->bass_chromatic?"Хроматика: вкл.":"Хроматика: выкл."));
+            bassChromatic.setButtonText(label(current->bass_chromatic?"Все чёрные клавиши":"Только альтерации"));
             bassTessitura.setValue(current->bass_tessitura,juce::dontSendNotification);
         }
         advanced.setVisible(current&&!bass);
@@ -906,7 +922,7 @@ private:
     std::weak_ptr<mrs::IProjectStore> openProject;
     std::vector<mrs::Id> openArrangers;
     Choices choices;
-    juce::ComboBox arrangerRole,arrangerMode,bassRange;
+    juce::ComboBox arrangerRole,arrangerMode,bassRange,bassLayout;
     juce::TextButton bassRecord,bassChromatic;
     juce::Slider bassTessitura;
     ArticulationPicker artMap{owner};
@@ -3135,6 +3151,17 @@ std::optional<FadeHit> fadeHit(const mrs::Clip& clip,juce::Rectangle<float> rect
     return {};
 }
 }
+bool Arrangement::rangeZone(const mrs::Clip& c,const juce::MouseEvent& e) const{
+    return !owner.standaloneLive&&!owner.knifeMode&&!owner.app.recording()&&
+        !e.mods.isAnyModifierKeyDown()&&!clipInCollapsedFolder(c)&&!edgeAt(c,e.position)&&
+        e.position.y<clipRect(c).getCentreY();
+}
+mrs::Sample Arrangement::rangePoint(const mrs::Clip& c,float x) const{
+    const auto p=owner.project();
+    const mrs::Timeline time(p->time,p->sample_rate);
+    const auto start=mrs::clip_start(c,time);
+    return std::clamp(sampleAt(x)-start,mrs::Sample{0},mrs::clip_end(c,time)-start);
+}
 void Arrangement::mouseMove(const juce::MouseEvent& e){
     if(!owner.standaloneLive&&e.x>=left&&e.y>=0&&e.y<20){
         setTooltip("Click to seek. Shift-drag to select a loop range.");
@@ -3158,6 +3185,7 @@ void Arrangement::mouseMove(const juce::MouseEvent& e){
             }
         }
         const auto edge=edgeAt(*c,e.position);
+        if(rangeZone(*c,e)){setMouseCursor(juce::MouseCursor::CrosshairCursor);return;}
         // JUCE also sends a mouse move at the current position on modifier changes.
         const bool stretch=edge&&e.mods.isAltDown()&&!e.mods.isCtrlDown()&&!c->midi&&!owner.standaloneLive
             &&owner.app.engine()->state().playback!=mrs::PlaybackState::playing;
@@ -3638,13 +3666,13 @@ void Arrangement::mouseDown(const juce::MouseEvent& e){
     sections->clearSelection();
     meters->clearSelection();tempos->clearSelection();
     const auto p=owner.project();const int index=trackAt(e.position.y);if(index>=0&&index<static_cast<int>(p->tracks.size()))owner.selectTrack(p->tracks[static_cast<std::size_t>(index)].id,e.mods);
-    dragGroup.clear();dragTrackDelta=0;copyDrag=false;dragMoved=false;transcriptionDrop=false;selectingAudioRange=false;
+    rangeSource.reset();dragGroup.clear();dragTrackDelta=0;copyDrag=false;dragMoved=false;transcriptionDrop=false;selectingAudioRange=false;
     if(const auto id=clipAt(e.position)){
         const auto c=std::find_if(p->clips.begin(),p->clips.end(),[&](const auto& clip){return clip.id==*id;});
         if(e.mods.isCtrlDown()&&!c->midi&&!owner.app.recording()&&!owner.standaloneLive){
             owner.activateClip(c->id);drag.reset();dragGroup.clear();selectingAudioRange=true;
-            audioRangeAnchor=std::clamp(sampleAt(e.position.x)-c->start,mrs::Sample{0},c->length-1);
-            selectedAudioRange=AudioRange{c->id,audioRangeAnchor,1,owner.app.services().projects->state().revision};repaint();return;
+            audioRangeAnchor=rangePoint(*c,e.position.x);
+            selectedAudioRange=AudioRange{c->id,audioRangeAnchor,0,owner.app.services().projects->state().revision};repaint();return;
         }
         if(selectedAudioRange&&selectedAudioRange->clip!=c->id)selectedAudioRange.reset();
         if(owner.knifeMode){std::vector<mrs::Id> ids;if(owner.selectedClips.contains(c->id.value)){for(const auto& item:p->clips)if(owner.selectedClips.contains(item.id.value))ids.push_back(item.id);}else ids.push_back(c->id);owner.run([&]{const auto right=owner.app.split_clips(ids,sampleAt(e.position.x,!e.mods.isShiftDown()));owner.activateClip(right.front());owner.selectedClips.clear();for(const auto& id:right)owner.selectedClips.insert(id.value);});return;}
@@ -3670,18 +3698,51 @@ void Arrangement::mouseDown(const juce::MouseEvent& e){
             }
         }
 
-        for(const auto& item:p->clips)if(owner.selectedClips.contains(item.id.value))dragGroup.push_back(item);
+        if(rangeZone(*c,e)){
+            drag.reset();
+            owner.selectedClips={c->id.value};
+            selectingAudioRange=true;
+            audioRangeAnchor=rangePoint(*c,e.position.x);
+            selectedAudioRange=AudioRange{c->id,audioRangeAnchor,0,owner.app.services().projects->state().revision};
+            setMouseCursor(juce::MouseCursor::CrosshairCursor);
+            repaint();return;
+        }
+        if(copyDrag&&selectedAudioRange&&selectedAudioRange->clip==c->id&&
+           selectedAudioRange->revision==owner.app.services().projects->state().revision){
+            const mrs::Timeline timeline(p->time,p->sample_rate);
+            const auto first=mrs::clip_start(*c,timeline)+selectedAudioRange->offset;
+            const auto last=first+selectedAudioRange->length;
+            const auto hit=sampleAt(e.position.x,false);
+            if(hit>=first&&hit<last){
+                auto part=*c;
+                bool ready=false;
+                owner.run([&]{
+                    if(part.midi)mrs::trim_midi_source(*part.midi,timeline.to_ticks(first),timeline.to_ticks(last));
+                    else mrs::trim_audio_source(part,first,last,owner.app.source_frames(c->id));
+                    ready=true;
+                });
+                if(!ready)return;
+                rangeSource=*c;
+                dragGroup.push_back(std::move(part));
+                owner.selectedClips={c->id.value};
+            }
+        }
+        if(!rangeSource){
+            if(!copyDrag)selectedAudioRange.reset();
+            for(const auto& item:p->clips)if(owner.selectedClips.contains(item.id.value))dragGroup.push_back(item);
+        }
         drag=*c;const mrs::Timeline time(p->time,p->sample_rate);drag->start=mrs::clip_start(*c,time);drag->length=mrs::clip_end(*c,time)-drag->start;
+        if(rangeSource){drag->start+=selectedAudioRange->offset;drag->length=selectedAudioRange->length;}
         dragX=e.position.x;dragStart=trimStart=drag->start;trimEnd=drag->start+drag->length;
         trimPreviews.clear();trimFrames.clear();if(trim){bool ready=false;owner.run([&]{for(const auto& item:dragGroup)if(!item.midi)trimFrames[item.id.value]=owner.app.source_frames(item.id);dragSourceFrames=c->midi?0:trimFrames.at(c->id.value);ready=true;});if(!ready){drag.reset();dragGroup.clear();return;}trimPreviews=dragGroup;}
         setMouseCursor(trim?bracketCursor(trim>0):juce::MouseCursor(juce::MouseCursor::NormalCursor));repaint();return;
     }
-    drag.reset();dragTrack.reset();selecting=true;selectionOrigin=e.position;selectionBox={e.position,e.position};selectionBase=e.mods.isShiftDown()?owner.selectedClips:std::set<std::string>{};if(e.mods.isShiftDown()&&owner.selectedClip)selectionBase.insert(owner.selectedClip->value);owner.selectedClips=selectionBase;if(selectionBase.empty())owner.selectedClip.reset();repaint();
+    selectedAudioRange.reset();drag.reset();dragTrack.reset();selecting=true;selectionOrigin=e.position;selectionBox={e.position,e.position};selectionBase=e.mods.isShiftDown()?owner.selectedClips:std::set<std::string>{};if(e.mods.isShiftDown()&&owner.selectedClip)selectionBase.insert(owner.selectedClip->value);owner.selectedClips=selectionBase;if(selectionBase.empty())owner.selectedClip.reset();repaint();
 }
 void Arrangement::mouseDrag(const juce::MouseEvent& e){
     if(rulerLoop){updateRulerLoop(e.position.x);repaint();return;}
     if(stretchDrag){updateStretchDrag(e.position.x,owner.snap&&!e.mods.isShiftDown());repaint();return;}
-    if(selectingAudioRange&&selectedAudioRange){for(const auto& c:owner.project()->clips)if(c.id==selectedAudioRange->clip){const auto end=std::clamp(sampleAt(e.position.x)-c.start,mrs::Sample{0},c.length);selectedAudioRange->offset=std::min(audioRangeAnchor,end);selectedAudioRange->length=std::max(mrs::Sample{1},std::abs(end-audioRangeAnchor));}repaint();return;}
+    if(selectingAudioRange&&selectedAudioRange){for(const auto& c:owner.project()->clips)if(c.id==selectedAudioRange->clip){const auto end=rangePoint(c,e.position.x);selectedAudioRange->offset=std::min(audioRangeAnchor,end);selectedAudioRange->length=std::abs(end-audioRangeAnchor);}repaint();return;}
     if(drag&&!trim&&!drag->midi&&dragGroup.size()==1&&!owner.standaloneLive&&!clipInCollapsedFolder(*drag)){const auto p=owner.project();const auto target=trackAt(e.position.y);if(e.x>=left&&target>=0&&target<static_cast<int>(p->tracks.size())&&p->tracks[static_cast<std::size_t>(target)].kind==mrs::TrackKind::instrument&&e.getDistanceFromDragStart()>=2){transcriptionDrop=true;dragTrack=p->tracks[static_cast<std::size_t>(target)].id;dragStart=sampleAt(e.position.x);dragMoved=true;setMouseCursor(juce::MouseCursor::CopyingCursor);setTooltip(juce::String::fromUTF8("Convert stem to MIDI · Instrument Track"));repaint();return;}transcriptionDrop=false;}
     if(fadeDrag){
         auto& fade=*fadeDrag;
@@ -3739,7 +3800,11 @@ void Arrangement::mouseUp(const juce::MouseEvent& e){
         });
         return;
     }
-    if(selectingAudioRange){selectingAudioRange=false;repaint();return;}
+    if(selectingAudioRange){
+        selectingAudioRange=false;
+        if(selectedAudioRange&&!selectedAudioRange->length)selectedAudioRange.reset();
+        repaint();return;
+    }
 #if defined(MRS_TRANSCRIPTION_UI)
     if(transcriptionDrop&&drag&&dragTrack){
         const auto clip=drag->id;const auto baseline=dragGroup.front();auto placement=transcriptionRange(clip);placement.target_track=dragTrack;placement.position=sampleAt(e.position.x);
@@ -3765,9 +3830,19 @@ void Arrangement::mouseUp(const juce::MouseEvent& e){
 #ifdef MRS_HAS_ARA
     if(!copy&&!dragMoved&&std::abs(e.x-dragX)<2)owner.followAra(c.id);
 #endif
+    const auto source=std::move(rangeSource);
+    rangeSource.reset();
     const auto baseline=dragGroup;std::vector<mrs::Id> group;for(const auto& clip:baseline)group.push_back(clip.id);
     drag.reset();dragTrack.reset();dragGroup.clear();dragTrackDelta=0;trim=0;copyDrag=false;dragMoved=false;setMouseCursor(juce::MouseCursor::NormalCursor);
-    if(edge){if(begin!=c.start||end!=c.start+c.length)owner.run([&]{owner.app.trim_clips(baseline,edge<0?begin-c.start:end-c.start-c.length,edge<0);});}
+    if(source){
+        if(selectedAudioRange&&(std::abs(e.x-dragX)>=2||trackDelta!=0))owner.run([&]{
+            if(selectedAudioRange->revision!=owner.app.services().projects->state().revision)
+                throw std::runtime_error("Project changed; reselect the range");
+            const auto id=owner.app.copy_clip_range(*source,selectedAudioRange->offset,c.length,dragStart,trackDelta);
+            selectedAudioRange.reset();
+            owner.activateClip(id);owner.selectedClips={id.value};
+        });
+    }else if(edge){if(begin!=c.start||end!=c.start+c.length)owner.run([&]{owner.app.trim_clips(baseline,edge<0?begin-c.start:end-c.start-c.length,edge<0);});}
     else if(std::abs(e.x-dragX)>=2||trackDelta!=0)owner.run([&]{if(copy){const auto p=owner.project();for(const auto& original:baseline){const auto current=std::find_if(p->clips.begin(),p->clips.end(),[&](const auto& item){return item.id==original.id;});if(current==p->clips.end()||*current!=original)throw std::runtime_error("Source clip changed; retry copy drag");}const auto copied=owner.app.copy_clips(std::move(group),delta,trackDelta);owner.activateClip(copied.front());owner.selectedClips.clear();for(const auto& id:copied)owner.selectedClips.insert(id.value);}else owner.app.move_clips(std::move(group),delta,trackDelta);});
     repaint();
 }
@@ -3776,7 +3851,7 @@ bool Arrangement::keyPressed(const juce::KeyPress& key){if(key.getKeyCode()!=juc
 if(owner.separationJob)owner.separationJob->cancel();
 #endif
 cancelGesture();return true;}
-void Arrangement::cancelGesture(){rulerLoop.reset();stretchDrag.reset();transcriptionDrop=false;selectingAudioRange=false;rulerSeeking=false;fadeDrag.reset();shiftRemove=false;setMouseCursor(juce::MouseCursor::NormalCursor);drag.reset();dragTrack.reset();dragGroup.clear();copyDrag=false;dragMoved=false;selecting=false;selectionBox={};repaint();}
+void Arrangement::cancelGesture(){rangeSource.reset();if(selectingAudioRange)selectedAudioRange.reset();rulerLoop.reset();stretchDrag.reset();transcriptionDrop=false;selectingAudioRange=false;rulerSeeking=false;fadeDrag.reset();shiftRemove=false;setMouseCursor(juce::MouseCursor::NormalCursor);drag.reset();dragTrack.reset();dragGroup.clear();copyDrag=false;dragMoved=false;selecting=false;selectionBox={};repaint();}
 void Arrangement::focusLost(FocusChangeType){cancelGesture();}
 void Arrangement::wheel(float delta,juce::ModifierKeys mods,float x,float y){
     if(rulerLoop||stretchDrag)return;

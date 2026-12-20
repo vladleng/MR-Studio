@@ -54,6 +54,15 @@ void engine(const std::filesystem::path& fixture){
         CHECK(synth->take_output_note(fx.id)==37&&output.back()>0.49f);
         router.input(0,{0,MidiKind::note_off,0,42,0},0,altered);pump();
         CHECK(output.back()==0);
+        bass.bass_root_chromatic=true;
+        bass.bass_minimum_pitch=28;
+        router.configure(std::array{bass});
+        const LiveVoicingTimeline::Harmony dm{parse_chord_harmony("Dm7"),{}};
+        router.input(0,{0,MidiKind::note_on,0,28,127},0,dm);pump();
+        CHECK(synth->take_output_note(fx.id)==42&&output.back()>0.49f);
+        router.input(0,{0,MidiKind::note_off,0,28,0},0,plain);pump();
+        CHECK(output.back()==0);
+        bass.bass_root_chromatic=false;
         bass.bass_chromatic=false;
         router.configure(std::array{bass});
         router.input(0,{0,MidiKind::note_on,0,42,127},0,plain);pump();

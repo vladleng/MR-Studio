@@ -376,6 +376,18 @@ void melody_live() {
 }
 
 void bass_degrees() {
+    for(int low:{28,23})for(int anchor:{-1,24,40})for(int root=0;root<12;++root){
+        auto chord=*parse_chord_harmony("Dm7");
+        chord.root=root;
+        for(int base:{12,24,36,48}){
+            int first=-1;
+            for(int i=0;i<12;++i){
+                const int out=bass_degree(chord,base+i,c_major(),low,true,anchor,true).pitch;
+                if(!i)first=out;
+                check(first>=low&&first%12==root&&out==first+i,"root chromatic octave must ascend in semitones");
+            }
+        }
+    }
     auto project=demo_project();
     project.chords={{{"unrelated-caption"},"C",0,ppq,{},parse_chord_harmony("G7(b9,#11)")}};
     const LiveVoicingTimeline timeline(project);

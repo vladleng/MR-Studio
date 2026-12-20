@@ -851,6 +851,9 @@ public:
     mrs::TranscriptionPlacement transcriptionRange(mrs::Id) const;
     struct AudioRange {mrs::Id clip; mrs::Sample offset{},length{};std::uint64_t revision{};};
     std::optional<AudioRange> selectedAudioRange;
+    std::optional<mrs::Clip> rangeSource;
+    bool rangeZone(const mrs::Clip&,const juce::MouseEvent&) const;
+    mrs::Sample rangePoint(const mrs::Clip&,float x) const;
     int trackAt(float) const;
     int trackY(int) const;
     void rebuildFolderLayout();

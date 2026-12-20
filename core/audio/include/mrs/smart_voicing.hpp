@@ -18,7 +18,7 @@ struct BassDegree {
 };
 BassDegree bass_degree(const std::optional<ChordHarmony>&, int pitch,
                        const std::optional<SmartVoicingKey>& key = {}, int minimum_pitch = -1,
-                       bool chromatic = true, int tessitura = -1) noexcept;
+                       bool chromatic = true, int tessitura = -1, bool root_chromatic = false) noexcept;
 
 struct SmartVoicingPreset {
     SmartArrangerInput input{SmartArrangerInput::track};

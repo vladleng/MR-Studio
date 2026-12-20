@@ -371,6 +371,7 @@ public:
     void set_ara_preparation(std::shared_ptr<std::atomic<bool>>,std::function<void()>);
 #endif
     Id merge_midi_clips(std::vector<Id>);
+    Id copy_clip_range(const Clip&,Sample offset,Sample length,Sample destination,int track_delta);
     std::vector<Id> copy_clips(std::vector<Id>,Sample delta,int track_delta=0);
     void set_time_map(TimeMap);
     void set_musical_data(TimeMap,std::vector<Chord>,std::vector<ArrangerSection>,std::vector<Marker> = {});

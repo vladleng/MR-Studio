@@ -23,6 +23,7 @@ struct ArrangerMidiInputRoute {
     bool bass{};
     int bass_minimum_pitch{-1};
     bool bass_chromatic{true};
+    bool bass_root_chromatic{};
     int bass_tessitura{-1};
     // Non-RT MIDI bridge data; an enabled clip takes priority when clips overlap.
     std::vector<std::pair<Sample,Sample>> arranger_off{}, arranger_on{};

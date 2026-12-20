@@ -1670,14 +1670,61 @@ void stateBusySmoke(){
     d.app.seek(9600);engine->process(nullptr,out.data(),128);check(d.displayState().sample==9600,"UI recovers on next coherent publication");
     d.resetDevice();check(d.lastDisplayState.sample==0,"new session clears display cache");
 }
-void clipCopySmoke(){
-    const auto check=[](bool ok,const char* text){if(!ok)throw std::runtime_error(text);};
-    struct Clock final:mrs::audio::IAudioDevice{
+    struct ClipCopyClock final:mrs::audio::IAudioDevice{
         std::vector<mrs::audio::DeviceInfo> enumerate()override{return {{0,"Copy fixture",{}, {"L","R"},16,8192,128,1}};}
         void control_panel(int)override{}void open(const mrs::audio::DeviceConfig&,std::shared_ptr<mrs::audio::AudioEngine>)override{}
         void start()override{}void stop()override{}void close()noexcept override{}mrs::audio::DeviceStatus status()override{return {mrs::audio::DevicePhase::running,48000};}
     };
-    Desktop d(true);d.app.demo();d.app.connect(std::make_unique<Clock>(),{0,48000,128,{}, {0,1}});
+
+void clipRangeSmoke(){
+    const auto check=[](bool ok,const char* text){if(!ok)throw std::runtime_error(text);};
+    Desktop d(true);d.app.demo();d.app.connect(std::make_unique<ClipCopyClock>(),{0,48000,128,{}, {0,1}});
+    const auto keys=d.app.add_instrument_track("Copy MIDI"),midi=d.app.create_midi_clip(keys,mrs::ppq/3,mrs::ppq);
+    d.app.set_midi_notes(midi,{{mrs::new_id(),0,mrs::ppq/2,60,90,0}});
+    d.setWorkspace(mrs::desktop::Workspace::arrange);d.refresh(true);d.setSize(1200,900);d.setVisible(true);d.snap=false;
+    auto& a=*d.arrangement;a.pixelsPerSecond=30.;
+    auto mouse=[&](juce::Point<float> point,int mods){return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),point,juce::ModifierKeys(mods),1,0,0,0,0,&a,&a,juce::Time::getCurrentTime(),point,juce::Time::getCurrentTime(),1,true);};
+    auto stored=[&](mrs::Id id){const auto p=d.project();return *std::find_if(p->clips.begin(),p->clips.end(),[&](const auto& c){return c.id==id;});};
+    const auto audio=d.project()->clips.front().id;
+    a.pixelsPerSecond=240.;a.horizontal=0;
+    for(const auto id:{audio,midi})for(bool grid:{false,true}){
+        d.snap=grid;
+        d.activateClip(id);
+        const auto original=stored(id);
+        const auto count=d.project()->clips.size();
+        const auto r=a.clipRect(original);
+        const auto first=juce::Point<float>{r.getX()+26.f,r.getY()+r.getHeight()*.32f};
+        const auto last=first.translated(61.f,0);
+        const int left=juce::ModifierKeys::leftButtonModifier,alt=left|juce::ModifierKeys::altModifier;
+        const mrs::Timeline time(d.project()->time,d.project()->sample_rate);
+        const auto start=mrs::clip_start(original,time);
+        const auto lo=a.sampleAt(first.x),hi=a.sampleAt(last.x);
+        a.mouseMove(mouse(first,0));
+        check(a.getMouseCursor()==juce::MouseCursor::CrosshairCursor,"Upper half range cursor");
+        a.mouseDown(mouse(last,left));a.mouseDrag(mouse(first,left));a.mouseUp(mouse(first,0));
+        const auto range=a.transcriptionRange(id);
+        check(range.range_offset==lo-start&&range.range_length==hi-lo&&hi>lo,"Reverse range selection respects snap");
+        const auto grab=first.translated(30.f,0),drop=grab.translated(330.f,0);
+        a.mouseDown(mouse(grab,alt));a.mouseDrag(mouse(drop,alt));
+        check(stored(id)==original&&d.project()->clips.size()==count,"Range drag is preview only");
+        a.mouseUp(mouse(drop,0));
+        check(d.selectedClip&&*d.selectedClip!=id&&stored(id)==original&&d.project()->clips.size()==count+1,"Copy range preserves source");
+        const auto copy=stored(*d.selectedClip);
+        if(original.midi){
+            check(copy.midi&&copy.midi->source_offset==time.to_ticks(lo)-original.midi->start&&
+                  copy.midi->length==time.to_ticks(hi)-time.to_ticks(lo),"MIDI copied source window");
+        }else check(copy.source_offset==original.source_offset+lo-start&&copy.length==hi-lo,"Audio copied source window");
+        check(mrs::clip_start(copy,time)>hi,"Range moved to drop position");
+        d.action(10);
+        check(stored(id)==original&&d.project()->clips.size()==count,"Range copy one Undo");
+        d.action(11);
+        check(stored(copy.id)==copy&&stored(id)==original,"Range copy Redo");
+        d.action(10);
+    }
+}
+void clipCopySmoke(){
+    const auto check=[](bool ok,const char* text){if(!ok)throw std::runtime_error(text);};
+    Desktop d(true);d.app.demo();d.app.connect(std::make_unique<ClipCopyClock>(),{0,48000,128,{}, {0,1}});
     const auto keys=d.app.add_instrument_track("Copy MIDI"),midi=d.app.create_midi_clip(keys,mrs::ppq/3,mrs::ppq);
     d.app.set_midi_notes(midi,{{mrs::new_id(),0,mrs::ppq/2,60,90,0}});
     d.setWorkspace(mrs::desktop::Workspace::arrange);d.refresh(true);d.setSize(1200,900);d.setVisible(true);d.snap=false;
@@ -1970,6 +2017,36 @@ void mixerSendsSmoke(){
 void bassPianoRollToolsSmoke(Desktop&,const mrs::Id&);
 void chordTrackSmoke(){
     const auto check=[](bool ok,const char* text){if(!ok)throw std::runtime_error(text);};
+    {
+        Desktop guide(true);
+        guide.app.new_project();
+        const auto track=guide.app.add_instrument_track("Root colours");
+        const auto clip=guide.app.create_midi_clip(track,0,4*mrs::ppq);
+        guide.app.add_chord("Dm7",0,mrs::ppq);
+        guide.app.add_chord("E7",2*mrs::ppq,3*mrs::ppq);
+        guide.setWorkspace(mrs::desktop::Workspace::arrange);
+        guide.refresh(true);
+        PianoRoll roll(guide,clip);
+        const auto render=[&](bool enabled){
+            guide.view.midiShowHarmonyGuide=enabled;
+            juce::Image image(juce::Image::ARGB,400,2400,true);
+            juce::Graphics graphics(image);
+            roll.paint(graphics);
+            return image;
+        };
+        const auto off=render(false),on=render(true);
+        for(int pitch=0;pitch<128;++pitch){
+            const int y=PianoRoll::ruler+static_cast<int>((127-pitch+.5f)*roll.rowHeight);
+            for(int beat=0;beat<3;++beat){
+                const int x=roll.railWidth()+static_cast<int>(beat*roll.beatWidth)+17;
+                const auto color=on.getPixelAt(x,y);
+                if(beat==1)check(color==off.getPixelAt(x,y),"No harmony overlay in gap");
+                else if(pitch%12==(beat?4:2))
+                    check(color.getRed()>color.getBlue()&&color.getBlue()>color.getGreen()&&color!=off.getPixelAt(x,y),
+                          "Pink tonic in each octave");
+            }
+        }
+    }
     struct Clock final:mrs::audio::IAudioDevice{
         std::vector<mrs::audio::DeviceInfo> enumerate()override{return {{0,"Chord fixture",{}, {"L","R"},16,8192,128,1}};}
         void control_panel(int)override{}void open(const mrs::audio::DeviceConfig&,std::shared_ptr<mrs::audio::AudioEngine>)override{}
@@ -2241,6 +2318,12 @@ void chordTrackSmoke(){
     check(!bassChromatic->getToggleState()&&bassRoll.previewPitch(37)==32&&bassRoll.previewPitch(39)<0&&
           bassRoll.previewPitch(43,&fifth)==43,"Chromatic OFF retains explicit alterations only");
     bassChromatic->onClick();
+    auto* layout=dynamic_cast<juce::ComboBox*>(control("inspector-bass-layout"));
+    check(layout&&layout->isVisible()&&layout->getSelectedId()==1,"Legacy Bass opens in degree mode");
+    layout->setSelectedId(2,juce::sendNotificationSync);
+    check(!bassChromatic->isVisible()&&bassRoll.previewPitch(24)==31&&bassRoll.previewPitch(35)==42,"Root chromatic octave");
+    layout->setSelectedId(1,juce::sendNotificationSync);
+    check(bassChromatic->isVisible()&&bassChromatic->getToggleState(),"Return to original accidental policy");
     check(bassTessitura&&bassTessitura->isVisible()&&bassTessitura->getInterval()==1,"Bass tessitura uses semitone steps");
     bassTessitura->setValue(48,juce::sendNotificationSync);
     check(bassTessitura->getTextFromValue(48)=="C3"&&bassRoll.previewPitch(24)==43&&bassRoll.previewPitch(24,&fifth)==24,

@@ -344,8 +344,8 @@ void Application::start_empty_clock(bool prepare_plugins) {
     audio::RenderGraph graph;
     const auto p = services_.projects->state().project;
     prepare_mixer(graph);
-    prepare_midi_clips(graph);
     if(prepare_plugins)prepare_inserts(graph,c);
+    prepare_midi_clips(graph);
     engine_->prepare({p->sample_rate,0,2,8192},std::move(graph));
     const auto clock_infos = device->enumerate(); device_info_ = clock_infos.front();
     device->open(c,engine_); device->start(); device_ = std::move(device); device_config_ = c; default_inputs_.clear(); audio_name_ = "Offline clock (no sound)";
@@ -1731,7 +1731,7 @@ void Application::rebuild_audio(bool retain_inserts) {
         const auto position = engine_->state();
         if (reopen) device_->close();
         audio::RenderGraph graph;
-        if (audio_name_ == "Offline clock (no sound)") { prepare_mixer(graph); prepare_midi_clips(graph); prepare_inserts(graph,c,retain_inserts); }
+        if (audio_name_ == "Offline clock (no sound)") { prepare_mixer(graph); prepare_inserts(graph,c,retain_inserts); prepare_midi_clips(graph); }
         else graph = render(c,retain_inserts);
         // Reprepare clears live MIDI tracking/generation. With every processing
         // owner stopped and joined, release retained instruments before that
@@ -2210,7 +2210,7 @@ void Application::publish_midi_routes(){
                 arranger.input==SmartArrangerInput::live_direct ? std::nullopt : std::optional{arranger.settings},
                 false,arranger.id,automatic,recording,!automatic||recording||lead->midi_monitor||track_armed(lead->id),
                 arranger.type==SmartArrangerType::bass,arranger.bass_minimum_pitch(),
-                arranger.bass_chromatic,arranger.bass_tessitura});
+                arranger.bass_chromatic,arranger.bass_root_chromatic,arranger.bass_tessitura});
             if(arrangers.back().bass){
                 auto& route=arrangers.back();
                 route.bass_record_degrees=bass_record_degrees(arranger.id);
@@ -2931,6 +2931,7 @@ void Application::set_clip_smart_arranger_enabled(const Id& id,bool enabled){
     struct SetClipArranger final : ICommand {
         Id clip;
         bool enabled{};
+        processing::ArticulationKeys keys{};
         std::string_view name() const override {
             return enabled?"Enable clip Smart Arranger":"Convert Smart Arranger clip to MIDI";
         }
@@ -2950,11 +2951,11 @@ void Application::set_clip_smart_arranger_enabled(const Id& id,bool enabled){
                 const auto left=midi.source_offset,right=left+midi.length;
                 for(auto& note:midi.notes){
                     const auto begin=std::max(note.start,left),end=std::min(note.start+note.length,right);
-                    if(begin<end){
+                    if(begin<end&&!(bass->bass_root_chromatic&&keys[note.channel][note.pitch])){
                         // Use the same onset and harmony as compiled Bass playback, including trims.
                         const auto on=time.to_samples(midi.start+begin-left);
                         const auto degree=audio::bass_degree(harmony.at(on).chord,note.pitch,
-                            bass->settings.key,bass->bass_minimum_pitch(),bass->bass_chromatic,bass->bass_tessitura);
+                            bass->settings.key,bass->bass_minimum_pitch(),bass->bass_chromatic,bass->bass_tessitura,bass->bass_root_chromatic);
                         // Bake available Bass pitches, but keep unmapped authored notes
                         // as literal MIDI. Switching modes must never delete them.
                         if(degree.pitch>=0)note.pitch=degree.pitch;
@@ -2965,6 +2966,11 @@ void Application::set_clip_smart_arranger_enabled(const Id& id,bool enabled){
         }
     } command;
     command.clip=id;
+    if(!enabled){
+        const auto p=services_.projects->state().project;
+        const auto clip=std::ranges::find(p->clips,id,&Clip::id);
+        if(clip!=p->clips.end())command.keys=instrument_articulation_keys(clip->track);
+    }
     command.enabled=enabled;
     edit_clip_command(command);
 }
@@ -3063,6 +3069,42 @@ Id Application::merge_midi_clips(std::vector<Id> ids){
     const auto merged=new_id();
     edit_clip_command(MergeMidiClips{std::move(ids),merged});
     return merged;
+}
+Id Application::copy_clip_range(const Clip& expected,Sample offset,Sample length,Sample destination,int track_delta){
+    struct CopyRange final:ICommand {
+        Clip source;
+        Id result{new_id()},target;
+        Sample begin{},end{},frames{},position{};
+        std::string_view name()const override{return "Copy clip range";}
+        void apply(Project& p)const override{
+            require(std::ranges::find(p.clips,source)!=p.clips.end(),"Source clip changed; retry copy drag");
+            const Timeline time(p.time,p.sample_rate);
+            DuplicateClip{source.id,result,target,clip_start(source,time)}.apply(p);
+            auto& copy=p.clips.back();
+            if(copy.midi){
+                trim_midi_source(*copy.midi,time.to_ticks(begin),time.to_ticks(end));
+                copy.midi->start=time.to_ticks(position);
+            }else{
+                trim_audio_source(copy,begin,end,frames);
+                copy.start=position;
+            }
+        }
+    } command;
+    const auto p=services_.projects->state().project;
+    const Timeline time(p->time,p->sample_rate);
+    const auto start=clip_start(expected,time),duration=clip_end(expected,time)-start;
+    require(offset>=0&&length>0&&offset<=duration-length&&destination>=0&&destination<=max_sample-length,"Invalid copy range");
+    const auto track=std::ranges::find(p->tracks,expected.track,&Track::id);
+    const auto index=(track-p->tracks.begin())+track_delta;
+    require(track!=p->tracks.end()&&index>=0&&index<std::ssize(p->tracks),"Invalid destination track");
+    command.source=expected;
+    command.target=p->tracks[static_cast<std::size_t>(index)].id;
+    command.begin=start+offset;
+    command.end=command.begin+length;
+    command.position=destination;
+    if(!expected.midi)command.frames=source_frames(expected.id);
+    edit_clip_command(command);
+    return command.result;
 }
 std::vector<Id> Application::copy_clips(std::vector<Id> ids,Sample delta,int track_delta){
     struct Copies final:ICommand{std::vector<Id> source,created;Sample delta{};int track_delta{};std::string_view name()const override{return "Copy selected clips";}void apply(Project& p)const override{const Timeline time(p.time,p.sample_rate);for(std::size_t i=0;i<source.size();++i){const auto c=std::find_if(p.clips.begin(),p.clips.end(),[&](const auto& item){return item.id==source[i];});require(c!=p.clips.end(),"unknown source clip");const auto t=std::find_if(p.tracks.begin(),p.tracks.end(),[&](const auto& item){return item.id==c->track;});const auto index=static_cast<int>(t-p.tracks.begin())+track_delta;require(index>=0&&index<static_cast<int>(p.tracks.size()),"copy exceeds track range");const auto start=clip_start(*c,time);require(delta>=-start&&delta<=max_sample-start,"copy exceeds timeline range");DuplicateClip{source[i],created[i],p.tracks[static_cast<std::size_t>(index)].id,start+delta}.apply(p);}}} command;
@@ -3283,10 +3325,23 @@ void project_mixer(const Project* project,audio::RenderGraph& result,std::vector
     }
     result.master_gain = project->master_gain;
 }
-void project_midi(const Project* p,audio::RenderGraph& graph,const std::vector<Id>& mixer_tracks,
+void project_midi(const Application& app,const Project* p,audio::RenderGraph& graph,const std::vector<Id>& mixer_tracks,
                   const audio::ClickSettings& click,bool arrangers=true){
     const Timeline time(p->time,p->sample_rate);graph.click_time=p->time;graph.click=click;graph.midi_events=audio::compile_midi_events(*p,mixer_tracks);graph.midi_notes=audio::compile_midi_clips(*p,mixer_tracks);
-    if(arrangers)audio::apply_project_arrangers(*p,mixer_tracks,graph.midi_notes,graph.midi_events);
+    if(arrangers){
+        // Resolve VST3 keyswitches during graph preparation, never in the callback.
+        for(std::size_t i=0;i<mixer_tracks.size();++i){
+            const auto* bass=audio::bass_arranger(*p,mixer_tracks[i]);
+            if(!bass||!bass->bass_root_chromatic)continue;
+            const auto track=std::ranges::find(p->tracks,mixer_tracks[i],&Track::id);
+            const auto keys=i<graph.inserts.size()&&graph.inserts[i]&&track!=p->tracks.end()&&!track->inserts.empty()
+                ?graph.inserts[i]->articulation_keys(track->inserts.front().id)
+                :app.instrument_articulation_keys(mixer_tracks[i]);
+            for(auto& note:graph.midi_notes[i])
+                if(note.role!=audio::NoteRole::music||keys[note.channel][note.pitch])note.smart_arranger_enabled=false;
+        }
+        audio::apply_project_arrangers(*p,mixer_tracks,graph.midi_notes,graph.midi_events);
+    }
     for(const auto& tempo:p->time.tempos)graph.tempos.push_back({time.to_samples(tempo.tick),tempo.bpm,static_cast<double>(tempo.tick)/ppq});
 }
 }
@@ -3297,7 +3352,7 @@ void Application::prepare_mixer(audio::RenderGraph& result) {
 }
 void Application::prepare_midi_clips(audio::RenderGraph& result) {
     const auto project=preparing_project_?preparing_project_:services_.projects->state().project.get();
-    project_midi(project,result,mixer_tracks_,click_settings_,workspace_!=Workspace::live&&!performance_plan_);
+    project_midi(*this,project,result,mixer_tracks_,click_settings_,workspace_!=Workspace::live&&!performance_plan_);
     // Targets of a recording Main listen to the keyboard. Existing clips stay
     // in the project and return to the schedule when the take ends.
     for(const auto& instance:project->smart_arrangers){
@@ -3580,7 +3635,7 @@ std::shared_ptr<Application::PreparedInstrumentFreeze> Application::make_instrum
         constexpr std::uint32_t block=512;
         audio::RenderGraph graph;
         std::vector<Id> ids;
-        project_mixer(&isolated,graph,ids,{});project_midi(&isolated,graph,ids,{});
+        project_mixer(&isolated,graph,ids,{});project_midi(*this,&isolated,graph,ids,{});
         graph.monitoring=false;graph.live_midi.assign(1,false);graph.midi_monitor.assign(1,false);
         graph.master_outputs={0,1};
         if(!instrument)graph.voices=prepare_clip_voices(isolated,ids,2,true);
@@ -3851,7 +3906,7 @@ void Application::commit_freeze_batch(std::span<const FreezeInstrument> steps){
         require(transaction!=nullptr,"Project store cannot stage Freeze");
         preparing_project_=&candidate;
         audio::RenderGraph graph;
-        if(silent){prepare_mixer(graph);prepare_midi_clips(graph);graph.click=mapped_click(click_settings_,c.outputs);prepare_inserts(graph,c,retain_graph);}
+        if(silent){prepare_mixer(graph);prepare_inserts(graph,c,retain_graph);prepare_midi_clips(graph);graph.click=mapped_click(click_settings_,c.outputs);}
         else graph=render(c,retain_graph);
         for(const auto& id:changed)require(!instrument_errors_.contains(id.value),"Could not restore the VST3 instrument");
         preparing_project_=nullptr;
@@ -3987,7 +4042,7 @@ void Application::commit_freeze_change(const Project& requested,const ICommand* 
         if(bootstrapped&&!retain_chain){staged_insert_target_=id.value;staged_insert_graph_=chain;}
         preparing_project_=&candidate;
         audio::RenderGraph graph;
-        if(silent){prepare_mixer(graph);prepare_midi_clips(graph);graph.click=mapped_click(click_settings_,c.outputs);prepare_inserts(graph,c,retain_chain);}
+        if(silent){prepare_mixer(graph);prepare_inserts(graph,c,retain_chain);prepare_midi_clips(graph);graph.click=mapped_click(click_settings_,c.outputs);}
         else graph=render(c,retain_chain);
         require(!instrument_errors_.contains(id.value),"Could not restore the VST3 instrument");
         preparing_project_=nullptr;staged_insert_target_.reset();staged_insert_graph_.reset();
@@ -4094,7 +4149,7 @@ std::shared_ptr<Application::PreparedClipRender> Application::prepare_clip_rende
         isolated.clips=selection.clips;
         audio::RenderGraph graph;std::vector<Id> mixer_ids;
         project_mixer(&isolated,graph,mixer_ids,{});
-        project_midi(&isolated,graph,mixer_ids,{});
+        project_midi(*this,&isolated,graph,mixer_ids,{});
         graph.monitoring=false;graph.live_midi.assign(mixer_ids.size(),false);
         graph.midi_monitor.assign(mixer_ids.size(),false);graph.input_monitoring.assign(mixer_ids.size(),false);
         // Render into a neutral stereo pair, independent of the project's Master output mapping.
@@ -4258,7 +4313,7 @@ std::shared_ptr<Application::PreparedMasterExport> Application::prepare_audio_ex
         audio::RenderGraph graph;
         std::vector<Id> tracks;
         project_mixer(&project,graph,tracks,{});
-        project_midi(&project,graph,tracks,{});
+        project_midi(*this,&project,graph,tracks,{});
         graph.monitoring=false;
         graph.live_midi.assign(tracks.size(),false);
         graph.midi_monitor.assign(tracks.size(),false);
@@ -4334,8 +4389,9 @@ audio::RenderGraph Application::render(const audio::DeviceConfig& c,bool retain_
         prepared_ = std::make_shared<processing::PreparedGraph>(graphState,config);
     result.processors = prepared_;
     prepare_mixer(result);
-    prepare_midi_clips(result);
+    // Resolve instrument keyswitches before compiling Bass pitches on first open.
     prepare_inserts(result,c,retain_inserts);
+    prepare_midi_clips(result);
     const auto mapped = [&](const std::vector<int>& outputs) {
         std::vector<std::size_t> result;
         for (const auto channel : outputs) {
@@ -4475,7 +4531,7 @@ void Application::connect(std::unique_ptr<audio::IAudioDevice> device, audio::De
     const auto previous_defaults=default_inputs_; default_inputs_=defaults;
     try {
         audio::RenderGraph graph;
-        if (offline) { prepare_mixer(graph); prepare_midi_clips(graph); graph.click=mapped_click(click_settings_,c.outputs); prepare_inserts(graph,c); }
+        if (offline) { prepare_mixer(graph); prepare_inserts(graph,c); prepare_midi_clips(graph); graph.click=mapped_click(click_settings_,c.outputs); }
         else graph = render(c);
         engine_->prepare({c.sample_rate,static_cast<std::uint32_t>(c.inputs.size()),static_cast<std::uint32_t>(c.outputs.size()),8192,c.buffer_frames,c.processing_workers},std::move(graph),position);
         device->open(c,engine_); device->start(); audio_name_ = info->name; device_ = std::move(device); device_config_ = c; device_info_ = *info; default_inputs_ = defaults; poll();

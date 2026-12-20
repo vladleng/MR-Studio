@@ -68,7 +68,7 @@ void prerecord(){
  app.seek(0);app.engine()->process(input.data(),output.data(),128);app.start_recording(dir.path/"zero.wav");for(int block=0;block<751;++block)app.engine()->process(input.data(),output.data(),128);CHECK(app.stop_recording());const auto zero=app.services().projects->state().project->clips.back();CHECK(!zero.midi&&zero.start==0&&zero.source_offset==0&&zero.length==128);
  app.disconnect();
 }
-void bass_take(const NativeInsert& fx){
+void bass_take(const NativeInsert& fx,int strings,bool chromatic){
     Directory dir;
     Application app;
     app.new_project(48000);
@@ -77,7 +77,8 @@ void bass_take(const NativeInsert& fx){
     app.select_smart_voicing_main(track,track);
     auto mode=app.snapshot().project.smart_arrangers.front();
     mode.type=SmartArrangerType::bass;
-    mode.bass_strings=4;
+    mode.bass_strings=strings;
+    mode.bass_root_chromatic=chromatic;
     mode.bass_tessitura=24; // C1 anchor keeps the progression in one register.
     app.set_smart_arranger(mode);
     app.add_chord("Cmaj7",0,ppq);
@@ -100,6 +101,7 @@ void bass_take(const NativeInsert& fx){
     route.bass=true;route.recording=true;route.destinations[0]={0};
     route.bass_minimum_pitch=mode.bass_minimum_pitch();
     route.bass_tessitura=mode.bass_tessitura;
+    route.bass_root_chromatic=mode.bass_root_chromatic;
     route.bass_record_degrees=app.bass_record_degrees(mode.id);
     route.articulation_keys=app.instrument_articulation_keys(track);
     CHECK(route.articulation_keys[0].count()==3&&route.articulation_keys[0][15]&&route.articulation_keys[1].none());
@@ -130,8 +132,14 @@ void bass_take(const NativeInsert& fx){
     };
     strike(36,36);
     for(int i=0;i<185;++i)pump();
-    strike(36,38);
-    for(int i=0;i<185;++i)pump();
+    if(chromatic){
+        const int root=strings==4?38:26;
+        for(int i=0;i<12;++i)strike(static_cast<std::uint8_t>(24+i),root+i);
+        for(int i=0;i<152;++i)pump();
+    }else{
+        strike(36,38);
+        for(int i=0;i<185;++i)pump();
+    }
     strike(12,12);strike(13,13);
     CHECK(app.bass_record_degrees(mode.id));
     strike(36,40,true);
@@ -153,16 +161,36 @@ void bass_take(const NativeInsert& fx){
     const auto playback=engine->stopped_graph().midi_notes.front();
     CHECK(playback.size()==expected.size());
     for(std::size_t i=0;i<expected.size();++i)CHECK(playback[i].pitch==expected[i].pitch);
+    if(chromatic){
+        app.set_clip_smart_arranger_enabled(take.id,true);
+        const auto mapped=engine->stopped_graph().midi_notes.front();
+        CHECK(mapped.size()==expected.size());
+        for(std::size_t i=0;i<expected.size();++i)
+            if(expected[i].pitch==12||expected[i].pitch==13)CHECK(mapped[i].pitch==expected[i].pitch);
+        CHECK(app.undo());
+    }
     expected.back().pitch=45;
     app.set_midi_notes(take.id,expected);
     const auto file=dir.path/"bass.mrsproject";
     app.save_project(file);app.open_project(file);
     CHECK(app.snapshot().project.clips.front().midi->notes==expected);
     CHECK(!app.snapshot().project.clips.front().smart_arranger_enabled);
+    if(chromatic){
+        app.set_clip_smart_arranger_enabled(take.id,true);
+        const auto mappedFile=dir.path/"mapped.mrsproject";
+        app.save_project(mappedFile);app.open_project(mappedFile);
+        app.connect(std::make_unique<Device>(),{0,48000,128,{}, {0,1}});
+        const auto reopened=app.engine()->stopped_graph().midi_notes.front();
+        CHECK(reopened.size()==expected.size());
+        for(std::size_t i=0;i<expected.size();++i)
+            if(expected[i].pitch==12||expected[i].pitch==13)CHECK(reopened[i].pitch==expected[i].pitch);
+    }
 }
 void application(const std::filesystem::path& fixture){
  Directory dir;const auto plugin=dir.path/"instrument.vst3";std::filesystem::copy_file(fixture,plugin);const auto u=plugin.u8string();const auto info=probe_vst3(std::string(u.begin(),u.end())).front();NativeInsert fx;fx.id=new_id();fx.kind=InsertKind::vst3;fx.plugin_path=info.path;fx.class_id=info.class_id;fx.plugin_name=info.name;
- bass_take(fx);
+ bass_take(fx,4,false);
+ bass_take(fx,4,true);
+ bass_take(fx,5,true);
  for(const bool combined:{false,true})for(const bool monitor:{false,true}){
  Application app;app.new_project();const auto track=app.add_instrument_track("Keys");app.set_inserts(track,{fx});app.set_midi_input(track,"fixture:unavailable",-1,monitor);app.set_track_armed(track,true);CHECK(app.services().projects->state().project->tracks.back().midi_monitor);app.set_midi_input(track,"fixture:unavailable",-1,monitor);std::optional<Id> audio;
  if(combined){audio=app.add_audio_track("Raw");app.set_track_input(*audio,0);app.set_track_armed(*audio,true);app.set_track_monitoring(*audio,false);}

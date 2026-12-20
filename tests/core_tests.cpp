@@ -1168,6 +1168,9 @@ void serialization() {
             bass.bass_tessitura = 37;
             CHECK(serialize(ranged).starts_with("MRS_CORE_SNAPSHOT 61\n"));
             CHECK(deserialize(serialize(ranged)) == ranged);
+            bass.bass_root_chromatic=true;
+            CHECK(serialize(ranged).starts_with("MRS_CORE_SNAPSHOT 66\n"));
+            CHECK(deserialize(serialize(ranged))==ranged);
             bass.bass_tessitura = 128;
             rejects([&] { store.execute(SetSmartArranger{bass}); });
         }
