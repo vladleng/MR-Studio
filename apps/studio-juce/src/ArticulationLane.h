@@ -37,7 +37,7 @@ class ArticulationLane final : public juce::Component,public juce::SettableToolt
             std::erase_if(events,[&](const Event& e){return e.start==next->start;});
             events.push_back(*next);
         }
-        owner.run([&]{owner.app.set_articulations(clipId,std::move(events));roll.sync();owner.refresh();});
+        owner.run([&]{owner.app.set_articulations(clipId,std::move(events));roll.sync();});
     }
     void menu(juce::PopupMenu::Options options,Tick at,Tick length,std::optional<Event> old){
         source=owner.project();
@@ -77,7 +77,8 @@ public:
     }
     int height() const{return !owner.standaloneLive&&binding(*owner.project())&&!clipId.value.empty()?(expanded?62:header):0;}
     void update(){
-        assign.setEnabled(std::ranges::any_of(roll.clip.notes,[&](const auto& n){return roll.selected.contains(n.id.value)&&roll.noteDisplayed(n);}));
+        if(getHeight()==0)return;
+        assign.setEnabled(!roll.selected.empty()&&std::ranges::any_of(roll.clip.notes,[&](const auto& n){return roll.selected.contains(n.id.value)&&roll.noteDisplayed(n);}));
         repaint();
     }
     void resized() override{
@@ -88,6 +89,8 @@ public:
         const auto p=owner.project();const auto* map=binding(*p);
         if(!expanded||!map)return;
         const int left=roll.railWidth(),h=getHeight()-header;
+        g.setColour(juce::Colour(secondaryText));g.setFont(HomeDesign::projectPathFont(10.f));
+        if(getWidth()>420)g.drawText(juce::String(map->name),402,0,getWidth()-414,header,juce::Justification::centredRight);
         g.reduceClipRegion(left,header,getWidth()-left,h);
         const auto step=std::max(1.,roll.gridSpec.step())*roll.beatWidth/mrs::ppq;
         const auto stride=std::max(1,static_cast<int>(std::ceil(5./step)));
@@ -96,11 +99,14 @@ public:
             g.setColour(juce::Colour(secondaryText).withAlpha(t%mrs::ppq==0?.32f:.12f));
             g.drawVerticalLine(x(t+roll.clip.source_offset-roll.clip.start),static_cast<float>(header),static_cast<float>(getHeight()));
         }
-        auto events=roll.clip.articulations;
+        std::vector<Event> changed;
         if(original&&preview){
+            auto& events=changed;
+            events=roll.clip.articulations;
             std::erase(events,*original);events.push_back(*preview);
             std::ranges::sort(events,{},&Event::start);
         }
+        const auto& events=preview?changed:roll.clip.articulations;
         g.setFont(HomeDesign::projectPathFont(10.f));
         for(auto it=events.begin();it!=events.end();++it){
             if(it->start>=roll.clip.source_offset+roll.clip.length)break;

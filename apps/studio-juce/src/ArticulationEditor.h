@@ -76,7 +76,7 @@ class ArticulationEditor final : public juce::Component {
     juce::TextEditor title,name,pitch,velocity,color,lead,pulse,report;
     juce::Label note;
     juce::ToggleButton initial{"Default"};
-    juce::TextButton add{"+ Add"},remove{"Remove"},save{"Save map..."},load{"Open map..."},
+    juce::TextButton swatch,add{"+ Add"},remove{"Remove"},save{"Save map..."},load{"Open map..."},
         importButton{"Импорт Sound Variations..."},apply{"Apply"},clear{"Unassign"};
     std::unique_ptr<juce::FileChooser> chooser;
     static String hex(std::uint32_t value){return String::toHexString(static_cast<int>(value)).paddedLeft('0',6).toUpperCase();}
@@ -155,7 +155,22 @@ public:
         for(auto* b:{&add,&remove,&save,&load,&importButton,&apply,&clear})addAndMakeVisible(*b);
         for(auto* e:{&title,&name,&pitch,&velocity,&color,&lead,&pulse,&report})addAndMakeVisible(*e);
         for(auto* e:{&pitch,&velocity,&lead,&pulse})e->setInputRestrictions(4,"0123456789");
-        color.setInputRestrictions(6,"0123456789abcdefABCDEF");color.onTextChange=[this]{repaint();};
+        addAndMakeVisible(swatch);swatch.setTooltip("Выбрать цвет артикуляции");
+        color.setInputRestrictions(6,"0123456789abcdefABCDEF");
+        color.onTextChange=[this]{
+            swatch.setColour(juce::TextButton::buttonColourId,juce::Colour(0xff000000u|static_cast<unsigned>(color.getText().getHexValue32())));
+        };
+        swatch.onClick=[this]{
+            if(!desktop)return;
+            auto chosen=std::make_shared<std::uint32_t>(color.getText().getHexValue32());
+            juce::PopupMenu popup;
+            auto palette=std::make_unique<MenuColourPalette>(desktop->theme,*chosen,chosen,true,true);
+            palette->setName("Articulation colors");
+            popup.addCustomItem(1,std::move(palette),nullptr,"Articulation colors");
+            popup.showMenuAsync(studioPopupOptions(&swatch),[safe=juce::Component::SafePointer<ArticulationEditor>(this),chosen](int result){
+                if(safe&&result==1)safe->color.setText(hex(*chosen));
+            });
+        };
         pitch.onTextChange=[this]{note.setText(PianoRoll::noteName(std::clamp(pitch.getText().getIntValue(),0,127)),juce::dontSendNotification);};
         configureStudioDialogLabel(note);addAndMakeVisible(note);
         for(auto* box:{&rows,&type,&channel})addAndMakeVisible(*box);
@@ -191,28 +206,28 @@ public:
         caption("Карта / патч",18,6,290);caption("Lead 0–500 ms",336,6,128);caption("Latch 1–2000 ms",474,6,135);
         caption("Имя",18,99,270);caption("RGB",324,99,96);caption("Тип",446,99,140);
         caption("MIDI 0–127",18,157,120);caption("Канал",172,157,115);caption("Velocity 1–127",324,157,120);
-        g.setColour(juce::Colour(0xff000000u|static_cast<unsigned>(color.getText().getHexValue32())));
-        g.fillRoundedRectangle(410.f,122.f,24.f,24.f,4.f);
     }
     void resized() override{
         title.setBounds(18,27,304,26);lead.setBounds(336,27,124,26);pulse.setBounds(474,27,134,26);
         rows.setBounds(18,61,408,26);add.setBounds(434,61,78,26);remove.setBounds(520,61,88,26);
-        name.setBounds(18,120,292,28);color.setBounds(324,120,80,28);type.setBounds(446,120,162,28);
+        name.setBounds(18,120,292,28);color.setBounds(324,120,80,28);swatch.setBounds(408,120,28,28);type.setBounds(446,120,162,28);
         pitch.setBounds(18,178,78,28);note.setBounds(98,178,70,28);channel.setBounds(172,178,138,28);
         velocity.setBounds(324,178,110,28);initial.setBounds(446,178,140,28);
         importButton.setBounds(18,231,236,28);load.setBounds(262,231,162,28);save.setBounds(432,231,176,28);
         report.setBounds(18,268,590,121);clear.setBounds(18,398,128,30);apply.setBounds(458,398,150,30);
     }
 };
-inline void openArticulationEditor(Desktop& desktop,const mrs::Id& id){
+inline juce::DialogWindow* openArticulationEditor(Desktop& desktop,const mrs::Id& id){
     auto p=desktop.project();
     auto t=std::ranges::find(p->tracks,id,&mrs::Track::id);
-    if(t==p->tracks.end()||t->kind!=mrs::TrackKind::instrument||desktop.standaloneLive)return;
+    if(t==p->tracks.end()||t->kind!=mrs::TrackKind::instrument||desktop.standaloneLive)return nullptr;
     juce::DialogWindow::LaunchOptions options;
     options.dialogTitle="Артикуляции · "+juce::String(t->name);
     options.dialogBackgroundColour=juce::Colour(studioDialogBackground);
     options.content.setOwned(new ArticulationEditor(desktop,*t));
     options.componentToCentreAround=&desktop;options.resizable=false;options.useNativeTitleBar=true;
-    options.launchAsync()->setLookAndFeel(&desktop.theme);
+    auto* window=options.launchAsync();
+    window->setLookAndFeel(&desktop.theme);
+    return window;
 }
 }

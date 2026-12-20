@@ -1792,8 +1792,10 @@ void articulationSmoke(){
             check(stream&&stream->setPosition(0)&&stream->truncate().wasOk()&&juce::PNGImageFormat().writeImageToStream(c.createComponentSnapshot(c.getLocalBounds()),*stream),"preview");
         };
         capture(panel,"lane.png");
-        ArticulationEditor editor(d,d.project()->tracks.front());editor.setLookAndFeel(&d.theme);
-        capture(editor,"map.png");editor.setLookAndFeel(nullptr);
+        auto* window=openArticulationEditor(d,track);
+        check(window&&window->isShowing()&&window->getContentComponent()->getWidth()>=626,"map window geometry");
+        capture(*window,"map.png");
+        window->exitModalState(0);window->setLookAndFeel(nullptr);
     }
 }
 void drumGridSmoke(){
