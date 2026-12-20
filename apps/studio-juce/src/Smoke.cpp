@@ -1993,6 +1993,7 @@ void chordTrackSmoke(){
     auto* arranger=dynamic_cast<juce::TextButton*>(control("inspector-smart-arranger"));
     auto* mode=dynamic_cast<juce::ComboBox*>(control("inspector-arranger-mode"));
     auto* bassRange=dynamic_cast<juce::ComboBox*>(control("inspector-bass-range"));
+    auto* bassRecord=dynamic_cast<juce::TextButton*>(control("inspector-bass-record-degrees"));
     auto* bassChromatic=dynamic_cast<juce::TextButton*>(control("inspector-bass-chromatic"));
     auto* bassTessitura=dynamic_cast<juce::Slider*>(control("inspector-bass-tessitura"));
     auto* role=dynamic_cast<juce::ComboBox*>(control("inspector-arranger-role"));
@@ -2207,12 +2208,23 @@ void chordTrackSmoke(){
     d.app.set_smart_arranger(bassMode);
     d.app.add_chord("G13(b9)",0,2*mrs::ppq);
     d.app.add_chord("Bm7b5",2*mrs::ppq,4*mrs::ppq);
+    d.selectedTrack=bassTrack;d.selectedClip.reset();d.refresh(true);
+    check(bassRecord&&bassRecord->isVisible()&&bassRecord->isEnabled()&&!bassRecord->getToggleState()&&
+          d.project()->clips.empty(),"Bass input is available before the first clip");
+    bassRecord->onClick();
+    check(bassRecord->getToggleState()&&d.app.bass_record_degrees(bassMode.id),"Bass track switch");
+    const auto labelFor=[](const char* chord,int pitch){
+        return PianoRoll::bassDegreeLabel(pitch,mrs::audio::bass_degree(mrs::parse_chord_harmony(chord),pitch));
+    };
+    check(labelFor("G7",37).isEmpty()&&labelFor("G7(b9)",37)==juce::String::fromUTF8("♭9")&&
+          labelFor("G7",38).isEmpty()&&labelFor("G7",36).isNotEmpty()&&
+          PianoRoll::bassDegreeLabel(36,mrs::audio::bass_degree({},36)).isEmpty(),"Only chord members have labels");
     const auto bassClip=d.app.create_midi_clip(bassTrack,0,4*mrs::ppq);
     const mrs::MidiNote fifth{mrs::new_id(),2*mrs::ppq,mrs::ppq,43,86,0};
     d.app.set_midi_notes(bassClip,{{mrs::new_id(),0,mrs::ppq,37,86,0},fifth});
     d.refresh(true);
     PianoRoll bassRoll(d,bassClip);
-    check(bassRoll.previewPitch(37)==32&&bassRoll.previewPitch(43,&fifth)==41,"Bass keyboard and clip preview positions");
+    check(bassRoll.previewPitch(37)==32&&bassRoll.previewPitch(43,&fifth)==43,"Bass keyboard maps input, MIDI edits audition actual notes");
     check(PianoRoll::bassWhiteDegree(24)==1&&PianoRoll::bassWhiteDegree(35)==7&&
           PianoRoll::bassWhiteDegree(36)==8&&PianoRoll::bassWhiteDegree(47)==14&&
           PianoRoll::bassWhiteDegree(37)==0,"Bass degrees 1–7 and 8–14 on white keys only");
@@ -2220,18 +2232,18 @@ void chordTrackSmoke(){
     d.selectedTrack=bassTrack;d.selectedClip=bassClip;d.refresh(true);
     check(bassRange->isVisible()&&bassRange->getSelectedId()==0,"Legacy Bass retains the unrestricted range");
     bassRange->setSelectedId(4,juce::sendNotificationSync);
-    check(bassRoll.previewPitch(24,&fifth)==35,"Bass preview folds B0 into the four-string range");
+    check(bassRoll.previewPitch(24)==31&&bassRoll.previewPitch(24,&fifth)==24,"Bass range folds live input only");
     bassRange->setSelectedId(5,juce::sendNotificationSync);
-    check(bassRoll.previewPitch(24,&fifth)==23,"Bass preview can play B0 with five strings");
+    check(bassRoll.previewPitch(24)==31&&bassRoll.previewPitch(24,&fifth)==24,"Five strings preserve ordinary notes");
     check(bassChromatic&&bassChromatic->isVisible()&&bassChromatic->getToggleState(),"Bass chromatic control");
     check(bassRoll.previewPitch(39)==34,"Chromatic ON auditions unsupported black keys");
     bassChromatic->onClick();
     check(!bassChromatic->getToggleState()&&bassRoll.previewPitch(37)==32&&bassRoll.previewPitch(39)<0&&
-          bassRoll.previewPitch(43,&fifth)==41,"Chromatic OFF retains explicit alterations only");
+          bassRoll.previewPitch(43,&fifth)==43,"Chromatic OFF retains explicit alterations only");
     bassChromatic->onClick();
     check(bassTessitura&&bassTessitura->isVisible()&&bassTessitura->getInterval()==1,"Bass tessitura uses semitone steps");
     bassTessitura->setValue(48,juce::sendNotificationSync);
-    check(bassTessitura->getTextFromValue(48)=="C3"&&bassRoll.previewPitch(24,&fifth)==47,
+    check(bassTessitura->getTextFromValue(48)=="C3"&&bassRoll.previewPitch(24)==43&&bassRoll.previewPitch(24,&fifth)==24,
           "Tessitura anchor is displayed as a MIDI note and applies to preview");
     bassTessitura->setValue(-1,juce::sendNotificationSync);
     using Role=mrs::audio::BassRole;
@@ -2242,14 +2254,15 @@ void chordTrackSmoke(){
           PianoRoll::harmonicGuideRole(*guideChord,68)==Role::alteration&&
           PianoRoll::harmonicGuideRole(*halfDim,65)==Role::core,"Ordinary guide marks slash bass, extensions, alterations and structural flat fifth");
     bassPianoRollToolsSmoke(d,bassClip);
-    check(bassRoll.previewPitch(24,&fifth)==23,"One Undo restores original Bass clip preview");
+    bassRecord->onClick();
+    check(!bassRecord->getToggleState()&&bassRoll.previewPitch(37)==37,"Switch off restores literal keyboard");
+    bassRecord->onClick();
     const auto neighbour=d.app.create_midi_clip(bassTrack,2*mrs::ppq,mrs::ppq);
     const mrs::MidiNote raw{mrs::new_id(),0,mrs::ppq,24,91,0};
-    d.app.set_clip_smart_arranger_enabled(neighbour,false);
     d.app.set_midi_notes(neighbour,{raw});
     bassRoll.sync();
-    check(bassRoll.previewPitch(raw.pitch,&raw)==raw.pitch&&bassRoll.previewPitch(24,&fifth)==23,
-          "Neighbour clip OFF does not change the active ON clip preview");
+    check(bassRoll.previewPitch(raw.pitch,&raw)==raw.pitch&&bassRoll.previewPitch(24,&fifth)==24,
+          "Both ordinary clips audition their actual notes");
     d.app.disconnect();d.removeFromDesktop();check(folder.getParentDirectory()==juce::File::getSpecialLocation(juce::File::tempDirectory)&&folder.getFileName().startsWith("mrs-chords-"),"chord fixture cleanup scope");folder.deleteRecursively();
 }
 void markerTrackSmoke(){

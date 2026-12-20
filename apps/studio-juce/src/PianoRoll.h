@@ -146,6 +146,11 @@ public:
         const auto octave=((pitch-firstBassOctave)%24+24)%24/12;
         return degree?degree+(octave%2)*7:0;
     }
+    static juce::String bassDegreeLabel(int pitch,const mrs::audio::BassDegree& harmony){
+        if(harmony.role==mrs::audio::BassRole::plain)return {};
+        const auto white=bassWhiteDegree(pitch);
+        return white?juce::String(white):juce::String::fromUTF8(harmony.label);
+    }
     static mrs::audio::BassRole harmonicGuideRole(const mrs::ChordHarmony& chord,int pitch) noexcept {
         using Role=mrs::audio::BassRole;
         if(pitch<0||pitch>127)return Role::plain;
@@ -173,7 +178,8 @@ public:
                 break;
             }
         }
-        if(!clipUsesArranger(*project,sourceId))return pitch;
+        // Only legacy clip notes need interpretation. Keyboard input follows the track.
+        if(note?!clipUsesArranger(*project,sourceId):!owner.app.bass_record_degrees(bass->id))return pitch;
         return mrs::audio::bass_degree(mrs::harmony_at(*project,tick),pitch,bass->settings.key,bass->bass_minimum_pitch(),bass->bass_chromatic,bass->bass_tessitura).pitch;
     }
     int auditionPitch() const{return sounding;}
@@ -237,7 +243,7 @@ public:
             if(const auto* bass=activeBass(*project);bass&&insideActive(e.position.x)){
                 const auto degree=mrs::audio::bass_degree(mrs::harmony_at(*project,tick),pitch,
                     bass->settings.key,bass->bass_minimum_pitch(),bass->bass_chromatic,bass->bass_tessitura);
-                if(degree.pitch>=0)tip=bassDegreeLabel(pitch,degree)+"  →  "+noteName(degree.pitch);
+                if(degree.pitch>=0&&degree.role!=mrs::audio::BassRole::plain)tip=bassDegreeLabel(pitch,degree)+"  →  "+noteName(degree.pitch);
             }else if(!bass&&harmonyGuideEnabled()&&pitch>=0&&pitch<128){
                 if(const auto chord=mrs::harmony_at(*project,tick)){
                     using Role=mrs::audio::BassRole;
@@ -852,10 +858,6 @@ private:
         for(int pitch=0;pitch<128;++pitch)if(!isBlackKey(pitch)&&whiteKeyBounds(pitch,x).contains(point))return pitch;
         return -1;
     }
-    static juce::String bassDegreeLabel(int pitch,const mrs::audio::BassDegree& harmony){
-        const auto white=bassWhiteDegree(pitch);
-        return white?juce::String(white):juce::String::fromUTF8(harmony.label);
-    }
     static bool clipUsesArranger(const mrs::Project& project,const mrs::Id& id){
         const auto at=std::ranges::find(project.clips,id,&mrs::Clip::id);
         return at!=project.clips.end()&&at->smart_arranger_enabled;
@@ -873,7 +875,8 @@ private:
         const juce::Rectangle<int> keyboard{x,top,keys,getHeight()-top};
         if(keyboard.isEmpty()||!g.reduceClipRegion(keyboard))return;
         const auto project=owner.project();
-        const auto* bass=activeBass(*project);
+        const auto* bass=owner.standaloneLive?nullptr:mrs::audio::bass_arranger(*project,track);
+        if(bass&&!owner.app.bass_record_degrees(bass->id)&&!clipUsesArranger(*project,id))bass=nullptr;
         const auto chord=bass?mrs::harmony_at(*project,playheadTick()):std::nullopt;
         const auto degreeLabel=[&](int pitch){
             return bassDegreeLabel(pitch,mrs::audio::bass_degree(chord,pitch,bass->settings.key,

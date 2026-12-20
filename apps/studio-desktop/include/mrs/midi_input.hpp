@@ -26,6 +26,8 @@ struct ArrangerMidiInputRoute {
     int bass_tessitura{-1};
     // Non-RT MIDI bridge data; an enabled clip takes priority when clips overlap.
     std::vector<std::pair<Sample,Sample>> arranger_off{}, arranger_on{};
+    bool bass_record_degrees{};
+    processing::ArticulationKeys articulation_keys{};
     bool operator==(const ArrangerMidiInputRoute&) const = default;
 };
 // Owned by the non-RT MIDI bridge. Each route keeps its own held notes and sustain.

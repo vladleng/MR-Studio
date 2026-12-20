@@ -320,6 +320,7 @@ public:
         std::uint64_t timestamp_ns{};std::uint32_t audition_release_ms{};
         std::uint64_t router_epoch{}; // generated monitor events are scoped to this reset epoch
         bool suppress_monitor{}; // retain the original input in the recorder
+        bool record_routed{}; // Bass input: one event for both capture and monitoring
     };
     // Single non-RT MIDI bridge producer, device callback consumer. No graph access here.
     bool enqueue_live_midi(const LiveMidi& message) noexcept {

@@ -2163,7 +2163,11 @@ void Application::publish_midi_routes(){
                 false,arranger.id,automatic,recording,!automatic||recording||lead->midi_monitor||track_armed(lead->id),
                 arranger.type==SmartArrangerType::bass,arranger.bass_minimum_pitch(),
                 arranger.bass_chromatic,arranger.bass_tessitura});
-            if(automatic){
+            if(arrangers.back().bass){
+                auto& route=arrangers.back();
+                route.bass_record_degrees=bass_record_degrees(arranger.id);
+                route.articulation_keys=instrument_articulation_keys(lead->id);
+            }else if(automatic){
                 auto& route=arrangers.back();
                 const Timeline time(snapshot.project->time,snapshot.project->sample_rate);
                 for(const auto& clip:snapshot.project->clips)if(clip.track==*arranger.lead&&clip.midi&&!clip.muted){
@@ -2231,6 +2235,26 @@ void Application::set_smart_arranger(SmartArranger arranger){
     edit(SetSmartArranger{std::move(arranger)}, {}, true);
     smart_voicing_preview_.reset();
     live_arranger_preview_.reset();
+}
+// A live input switch, like record arm. Do not edit the project or rebuild the
+// graph during a take, and never carry a switch into a different project.
+bool Application::bass_record_degrees(const Id& id) const {
+    return bass_input_store_.lock()==services_.projects&&bass_input_enabled_.contains(id.value);
+}
+void Application::set_bass_record_degrees(const Id& id,bool enabled){
+    require(workspace_!=Workspace::live&&!performance_plan_,"Bass recording is Studio-only");
+    const auto p=services_.projects->state().project;
+    const auto at=std::ranges::find(p->smart_arrangers,id,&SmartArranger::id);
+    require(at!=p->smart_arrangers.end()&&at->type==SmartArrangerType::bass,"Choose a Bass arranger");
+    if(bass_record_degrees(id)==enabled)return;
+    if(bass_input_store_.lock()!=services_.projects){
+        bass_input_enabled_.clear();
+        bass_input_store_=services_.projects;
+    }
+    if(enabled)bass_input_enabled_.insert(id.value);
+    else bass_input_enabled_.erase(id.value);
+    midi_route_revision_=~std::uint64_t{};
+    publish_midi_routes();
 }
 void Application::set_smart_arranger_bass_options(const Id& id,bool chromatic,int tessitura){
     const auto project=services_.projects->state().project;
@@ -2896,10 +2920,25 @@ void Application::set_clip_smart_arranger_enabled(const Id& id,bool enabled){
     command.enabled=enabled;
     edit_clip_command(command);
 }
-Id Application::create_midi_clip(const Id& track,Tick start,Tick length){Clip c;c.id=new_id();c.track=track;c.name="MIDI clip";c.midi=MidiClip{start,length,0,{}};edit(AddMidiClip{c});return c.id;}
+// Preserve the legacy flag on loaded/copied clips. New Bass clips always
+// contain literal MIDI, including when the arranger itself is bypassed.
+static bool use_clip_arranger(const Project& project,const Id& track){
+    return std::ranges::none_of(project.smart_arrangers,[&](const auto& a){
+        return a.type==SmartArrangerType::bass&&a.lead==track;
+    });
+}
+Id Application::create_midi_clip(const Id& track,Tick start,Tick length){Clip c;c.id=new_id();c.track=track;c.name="MIDI clip";c.smart_arranger_enabled=use_clip_arranger(*services_.projects->state().project,track);c.midi=MidiClip{start,length,0,{}};edit(AddMidiClip{c});return c.id;}
 std::uint64_t Application::live_note_activity(const Id& track) const noexcept {
     const auto at = std::find(mixer_tracks_.begin(), mixer_tracks_.end(), track);
     return at == mixer_tracks_.end() ? 0 : engine_->live_note_activity(static_cast<std::size_t>(at - mixer_tracks_.begin()));
+}
+processing::ArticulationKeys Application::instrument_articulation_keys(const Id& id) const {
+    const auto runtime=insert_runtime_.find(id.value);
+    if(runtime==insert_runtime_.end()||!runtime->second.graph)return {};
+    const auto p=services_.projects->state().project;
+    const auto track=std::ranges::find(p->tracks,id,&Track::id);
+    if(track==p->tracks.end()||track->inserts.empty())return {};
+    return runtime->second.graph->articulation_keys(track->inserts.front().id);
 }
 int Application::take_instrument_output_note(const Id& id) {
     const auto runtime = insert_runtime_.find(id.value);
@@ -3144,7 +3183,7 @@ std::vector<Id> Application::import_midi(const std::vector<std::filesystem::path
     for(const auto& file:paths){auto parts=load_midi_file(file);for(auto& part:parts){
         const auto id=target&&!usedTarget?*target:new_id();if(!target||usedTarget)candidate.tracks.push_back({id,utf8(file.stem())+" — "+part.name,TrackKind::instrument,{}});usedTarget=true;
         require(part.midi.length<=max_tick-start,"MIDI drop exceeds timeline range");part.midi.start=start;
-        Clip c;c.id=new_id();c.track=id;c.name=utf8(file.stem())+" — "+part.name;c.midi=std::move(part.midi);AddMidiClip{c}.apply(candidate);clips.push_back(c.id);
+        Clip c;c.id=new_id();c.track=id;c.name=utf8(file.stem())+" — "+part.name;c.smart_arranger_enabled=use_clip_arranger(candidate,id);c.midi=std::move(part.midi);AddMidiClip{c}.apply(candidate);clips.push_back(c.id);
     }}
     commit_midi_project(std::move(candidate),"Import MIDI");return clips;
 }
@@ -4615,7 +4654,7 @@ audio::RecordStatus Application::recording_status() const {if(recording_)return 
 std::vector<Clip> Application::midi_recording_preview() const {
     if(engine_->state().count_remaining)return {};
     const auto p=services_.projects->state().project;const Timeline time(p->time,p->sample_rate);std::vector<Clip> result;
-    for(const auto& capture:midi_captures_){Clip c;c.id=Id{"record-preview-"+capture.track.value};c.track=capture.track;c.name="Recording MIDI";c.midi=capture.recorder->preview(time);const auto visible=time.to_ticks(recording_visible_start_);c.midi->source_offset=visible-c.midi->start;c.midi->length=std::max(Tick{1},c.midi->length-c.midi->source_offset);c.midi->start=visible;result.push_back(std::move(c));}return result;
+    for(const auto& capture:midi_captures_){Clip c;c.id=Id{"record-preview-"+capture.track.value};c.track=capture.track;c.name="Recording MIDI";c.smart_arranger_enabled=use_clip_arranger(*p,capture.track);c.midi=capture.recorder->preview(time);const auto visible=time.to_ticks(recording_visible_start_);c.midi->source_offset=visible-c.midi->start;c.midi->length=std::max(Tick{1},c.midi->length-c.midi->source_offset);c.midi->start=visible;result.push_back(std::move(c));}return result;
 }
 std::vector<AudioRecordingPreview> Application::audio_recording_preview() const {
     if(engine_->state().count_remaining)return {};
@@ -4752,7 +4791,7 @@ bool Application::stop_recording() {
             } catch (const std::exception& e) { failure=e.what(); }
         }
         const auto project=services_.projects->state().project;const Timeline time(project->time,project->sample_rate);
-        for(const auto& capture:midi_sessions){if(capture.recorder->end()<=recording_visible_start_)continue;auto data=capture.recorder->finish(time);if(capture.recorder->fault())recording_error_="MIDI recording interrupted (input/queue/capacity); captured prefix retained";if(data.notes.empty()&&data.events.empty())continue;const auto visible=time.to_ticks(recording_visible_start_);data.source_offset=visible-data.start;data.length=std::max(Tick{1},data.length-data.source_offset);data.start=visible;Clip clip;clip.id=new_id();clip.track=capture.track;clip.name=capture.recorder->loop()?"MIDI recording":"MIDI take";clip.midi=std::move(data);command.clips.push_back(std::move(clip));}
+        for(const auto& capture:midi_sessions){if(capture.recorder->end()<=recording_visible_start_)continue;auto data=capture.recorder->finish(time);if(capture.recorder->fault())recording_error_="MIDI recording interrupted (input/queue/capacity); captured prefix retained";if(data.notes.empty()&&data.events.empty())continue;const auto visible=time.to_ticks(recording_visible_start_);data.source_offset=visible-data.start;data.length=std::max(Tick{1},data.length-data.source_offset);data.start=visible;Clip clip;clip.id=new_id();clip.track=capture.track;clip.name=capture.recorder->loop()?"MIDI recording":"MIDI take";clip.smart_arranger_enabled=use_clip_arranger(*project,capture.track);clip.midi=std::move(data);command.clips.push_back(std::move(clip));}
         // Capture sinks have been detached by preparing an empty render graph.
         // A voice-only transition cannot restore that graph's mixer, inserts or MIDI.
         // Rebuild the complete graph while retaining the existing insert runtimes.

@@ -10,6 +10,7 @@
 #include <array>
 #include <vector>
 #include "pluginterfaces/vst/ivstevents.h"
+#include "pluginterfaces/vst/ivstnoteexpression.h"
 #include "pluginterfaces/vst/ivstmidicontrollers.h"
 #include "pluginterfaces/vst/ivstprefetchablesupport.h"
 extern void* moduleHandle;
@@ -26,7 +27,7 @@ extern "C" __declspec(dllexport) unsigned mrsFixtureCaptures(){return fixtureCap
 static bool fixtureLatencyChanges{},fixtureRejectRestores{};
 extern "C" __declspec(dllexport) void mrsFixtureLatencyChanges(unsigned enabled){fixtureLatencyChanges=enabled!=0;}
 extern "C" __declspec(dllexport) void mrsFixtureRejectRestores(unsigned enabled){fixtureRejectRestores=enabled!=0;}
-class Fixture final : public SingleComponentEffect, public IMidiMapping, public IPrefetchableSupport {
+class Fixture final : public SingleComponentEffect, public IMidiMapping, public IKeyswitchController, public IPrefetchableSupport {
     EventBus* previewMidi_{};
     int32 preparedMode_{kRealtime};bool offlineOnly_{},constantTail_{},loadingInstrument_{},realtimeOnlyInstrument_{},resetOnOffline_{};
     unsigned loadingBlocks_{};
@@ -40,10 +41,19 @@ class Fixture final : public SingleComponentEffect, public IMidiMapping, public 
 public:
     tresult PLUGIN_API queryInterface(const TUID iid,void** obj) override{
         if(FUnknownPrivate::iidEqual(iid,IMidiMapping::iid))*obj=static_cast<IMidiMapping*>(this);
+        else if(FUnknownPrivate::iidEqual(iid,IKeyswitchController::iid))*obj=static_cast<IKeyswitchController*>(this);
         else if(loadingInstrument_&&FUnknownPrivate::iidEqual(iid,IPrefetchableSupport::iid))
             *obj=static_cast<IPrefetchableSupport*>(this);
         else return SingleComponentEffect::queryInterface(iid,obj);
         SingleComponentEffect::addRef();
+        return kResultOk;
+    }
+    int32 PLUGIN_API getKeyswitchCount(int32 bus,int16 channel) override {
+        return bus==0&&channel==0?1:0;
+    }
+    tresult PLUGIN_API getKeyswitchInfo(int32 bus,int16 channel,int32 index,KeyswitchInfo& info) override {
+        if(!getKeyswitchCount(bus,channel)||index!=0)return kResultFalse;
+        info.keyswitchMin=12;info.keyswitchMax=13;info.keyRemapped=15;
         return kResultOk;
     }
     tresult PLUGIN_API getPrefetchableSupport(PrefetchableSupport& support) override {

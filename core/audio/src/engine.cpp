@@ -1880,7 +1880,7 @@ void AudioEngine::process_block(const float* input, float* output, std::uint32_t
         if(midi.generation!=midi_generation_.load(std::memory_order_relaxed))continue;
         if(midi.router_epoch&&midi.router_epoch!=midi_router_epoch())continue;
         if(midi.track>=graph_.live_midi.size()||!graph_.live_midi[midi.track]||midi.event.channel>15||midi.event.data1>127||midi.event.data2>127||static_cast<int>(midi.event.kind)<0||midi.event.kind>processing::MidiKind::poly_pressure){++midi_dropped_;continue;}
-        for(const auto& capture:graph_.midi_recordings)if(!midi.router_epoch&&capture.track==midi.track&&capture_head>=capture.recorder->start()&&(rt_.playback==PlaybackState::playing||counting)){
+        for(const auto& capture:graph_.midi_recordings)if((!midi.router_epoch||midi.record_routed)&&capture.track==midi.track&&capture_head>=capture.recorder->start()&&(rt_.playback==PlaybackState::playing||counting)){
             const auto prefix_ns=static_cast<std::uint64_t>(1e9*(rt_.play_start-capture.recorder->start())/config_.sample_rate);
             const auto earliest=record_start_ns_>prefix_ns?record_start_ns_-prefix_ns:0;
             if(!earliest||!midi.timestamp_ns||midi.timestamp_ns>=earliest)capture.recorder->capture(midi_record_sample(capture_head,capture.recorder->start(),midi_now,midi.timestamp_ns,config_.sample_rate),midi.event);

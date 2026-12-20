@@ -230,6 +230,7 @@ public:
     std::bitset<128> held_chord_notes(const Id& instrument) const;
     std::string midi_status(const Id&) const;
     bool audition_note(const Id& track,int pitch,int velocity,int channel=0,bool on=true,unsigned release_ms=0);
+    processing::ArticulationKeys instrument_articulation_keys(const Id& track) const;
     int take_instrument_output_note(const Id& track);
     std::uint64_t live_note_activity(const Id& track) const noexcept;
     void midi_panic() noexcept {engine_->midi_panic();external_midi_->panic();}
@@ -333,6 +334,8 @@ public:
     };
     void set_live_arranger_preview(std::optional<LiveArrangerPreview>);
     void set_smart_arranger(SmartArranger);
+    bool bass_record_degrees(const Id&) const;
+    void set_bass_record_degrees(const Id&,bool);
     void set_smart_arranger_bass_options(const Id&,bool chromatic,int tessitura);
     void select_smart_voicing_main(const Id& owner, std::optional<Id> lead);
     bool set_smart_voicing_settings(const Id&, SmartVoicingSettings);
@@ -611,6 +614,8 @@ private:
     std::map<std::string,std::string> instrument_errors_;
     std::uint64_t midi_route_revision_{~std::uint64_t{}},midi_route_generation_{};
     std::weak_ptr<IProjectStore> live_arranger_store_;
+    std::weak_ptr<IProjectStore> bass_input_store_;
+    std::set<std::string> bass_input_enabled_;
     std::optional<LiveArrangerPreview> live_arranger_preview_;
     std::shared_ptr<const Project> live_arranger_harmony_source_;
     std::shared_ptr<const audio::LiveVoicingTimeline> live_arranger_harmony_;

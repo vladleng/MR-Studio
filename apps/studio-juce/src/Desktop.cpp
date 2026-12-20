@@ -294,7 +294,7 @@ public:
             arrangerMode.setBounds(modeRow);
             area.removeFromTop(4);
             const auto detailRow=area.removeFromTop(24);
-            advanced.setBounds(detailRow);bassHeading.setBounds(detailRow);
+            advanced.setBounds(detailRow);bassRecord.setBounds(detailRow);
             if(bassRange.isVisible()){
                 bassRange.setBounds(area.removeFromTop(24));
                 area.removeFromTop(4);
@@ -524,11 +524,19 @@ private:
             sync();
         };
         modeHeading.setText(label("Режим"),juce::dontSendNotification);
-        bassHeading.setText(label("Ступени аккорда"),juce::dontSendNotification);
-        for(auto* caption:{&modeHeading,&bassHeading}){
-            caption->setFont(ui::Theme::detailFont());
-            addChildComponent(caption);
-        }
+        modeHeading.setFont(ui::Theme::detailFont());
+        addChildComponent(modeHeading);
+        bassRecord.setComponentID("inspector-bass-record-degrees");
+        bassRecord.setTitle(label("Запись по ступеням"));
+        bassRecord.setTooltip(label("Применять аккорд к входным нотам. В MIDI записывается звучащая высота."));
+        bassRecord.getProperties().set("stripFont",true);
+        addChildComponent(bassRecord);
+        bassRecord.onClick=[this]{
+            const auto next=currentArranger();
+            if(!next||next->type!=mrs::SmartArrangerType::bass)return;
+            owner.run([&]{owner.app.set_bass_record_degrees(next->id,!owner.app.bass_record_degrees(next->id));});
+            sync();
+        };
         arrangerMode.onChange=[this]{
             auto next=currentArranger();
             if(!next||!arrangerMode.getSelectedId())return;
@@ -635,11 +643,15 @@ private:
         arranger.setToggleState(current&&current->enabled,juce::dontSendNotification);
         arrangerMode.setVisible(current.has_value());
         modeHeading.setVisible(current.has_value());
-        bassHeading.setVisible(bass);
+        bassRecord.setVisible(bass);
         bassRange.setVisible(bass);
         bassRange.setSelectedId(bass?current->bass_strings:0,juce::dontSendNotification);
         bassChromatic.setVisible(bass);bassTessitura.setVisible(bass);bassTessituraLabel.setVisible(bass);
         if(bass){
+            const bool degrees=owner.app.bass_record_degrees(current->id);
+            bassRecord.setEnabled(current->enabled&&current->lead.has_value());
+            bassRecord.setToggleState(degrees,juce::dontSendNotification);
+            bassRecord.setButtonText(label(degrees?"Запись по ступеням: вкл.":"Запись по ступеням: выкл."));
             bassChromatic.setToggleState(current->bass_chromatic,juce::dontSendNotification);
             bassChromatic.setButtonText(label(current->bass_chromatic?"Хроматика: вкл.":"Хроматика: выкл."));
             bassTessitura.setValue(current->bass_tessitura,juce::dontSendNotification);
@@ -876,13 +888,13 @@ private:
     juce::ComboBox stretchMode;
     std::optional<mrs::Id> arrangerOwner;
     std::vector<std::optional<mrs::ArrangerPartSource>> arrangerSources;
-    juce::Label modeHeading,bassHeading,midiHeading,partHeading,bassTessituraLabel;
+    juce::Label modeHeading,midiHeading,partHeading,bassTessituraLabel;
     juce::TextButton advanced;
     std::weak_ptr<mrs::IProjectStore> openProject;
     std::vector<mrs::Id> openArrangers;
     Choices choices;
     juce::ComboBox arrangerRole,arrangerMode,bassRange;
-    juce::TextButton bassChromatic;
+    juce::TextButton bassRecord,bassChromatic;
     juce::Slider bassTessitura;
     juce::TextButton arrangerRouting{"Parts / Setup"};
     Handle gain{false},pan{false};

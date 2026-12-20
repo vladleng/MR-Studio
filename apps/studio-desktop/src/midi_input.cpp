@@ -58,10 +58,11 @@ struct ArrangerMidiRouter::State {
         if(at->second.empty())bypass_notes.erase(at);
         return raw;
     }
-    void bass_input(processing::MidiEvent event,const audio::LiveVoicingTimeline::Harmony& harmony,bool bypass){
+    void bass_input(processing::MidiEvent event,const audio::LiveVoicingTimeline::Harmony& harmony){
         using Kind=processing::MidiKind;
         const int index=128*event.channel+event.data1;
         if(event.kind==Kind::note_on&&event.data2){
+            const bool bypass=!route.bass_record_degrees||route.articulation_keys[event.channel][event.data1];
             const int pitch=bypass ? event.data1 : audio::bass_degree(harmony.chord,event.data1,route.melody?route.melody->key:std::nullopt,route.bass_minimum_pitch,route.bass_chromatic,route.bass_tessitura).pitch;
             bass_notes[index].push_back(pitch);
             if(pitch<0)return;
@@ -96,7 +97,7 @@ struct ArrangerMidiRouter::State {
     void forward(audio::AudioEngine& engine, std::uint64_t generation, std::uint64_t epoch, std::uint64_t time) {
         for (const auto& event : routed)
             for (const auto destination : route.destinations[event.voice])
-                engine.enqueue_live_midi({generation, destination, event.midi, time, 0, epoch});
+                engine.enqueue_live_midi({generation, destination, event.midi, time, 0, epoch, false, route.bass&&route.recording});
         routed.clear();
     }
     void flush_group(const audio::LiveVoicingTimeline::Harmony& harmony) {
@@ -128,6 +129,9 @@ bool ArrangerMidiRouter::update_melody_settings(std::span<const ArrangerMidiInpu
     }
     for(std::size_t i=0;i<routes.size();++i){
         auto& current=arrangers_[i];
+        // Input-only changes affect the next attack. Retain the FIFO for held notes.
+        current.route.bass_record_degrees=routes[i].bass_record_degrees;
+        current.route.articulation_keys=routes[i].articulation_keys;
         if(current.route.melody==routes[i].melody)continue;
         current.melody->set_settings(*routes[i].melody,current.routed);
         current.forward(engine_,generation_,epoch_,audio::midi_clock_ns());
@@ -180,7 +184,7 @@ void ArrangerMidiRouter::input(std::size_t source, processing::MidiEvent event, 
         }
         if(keyswitch||(playing_&&!route.bass&&route.clip_playback&&!route.recording))continue;
         if(route.bass){
-            arranger.bass_input(event,harmony,bypass);
+            arranger.bass_input(event,harmony);
             arranger.forward(engine_,generation_,epoch_,timestamp);
         }else if (arranger.melody) {
             const bool note=event.kind==Kind::note_on||event.kind==Kind::note_off;
@@ -335,7 +339,11 @@ struct MidiInputs::Impl {
                                     keyswitches.push_back({*arranger.instance,event.data1,active_generation});
                             }
                         }
-                        if(!keyswitch)engine->enqueue_live_midi({active_generation,route.track,event,message.timestamp,0,0,suppressed.test(route.track)});
+                        // Bass owns the source event even for a silent alteration.
+                        const bool bass=std::ranges::any_of(active_config,[&](const auto& a){
+                            return a.bass&&a.monitor&&a.source==route.track;
+                        });
+                        if(!keyswitch&&!bass)engine->enqueue_live_midi({active_generation,route.track,event,message.timestamp,0,0,suppressed.test(route.track)});
                         arranger_router.input(route.track,event,message.timestamp,harmony,position.sample);
                     }
                 }

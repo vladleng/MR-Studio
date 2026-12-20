@@ -11,6 +11,7 @@
 #include "pluginterfaces/vst/ivsteditcontroller.h"
 #include "pluginterfaces/vst/ivstprocesscontext.h"
 #include "pluginterfaces/vst/ivstevents.h"
+#include "pluginterfaces/vst/ivstnoteexpression.h"
 #include "pluginterfaces/vst/ivstmidicontrollers.h"
 #include "pluginterfaces/gui/iplugview.h"
 #include <windows.h>
@@ -273,6 +274,23 @@ public:
     void reset() noexcept override{context_.projectTimeSamples=0;reset_midi_=true;}
     bool edited() noexcept override{if(refresh_values_.exchange(false))for(std::size_t i=0;i<infos_.size();++i)values_[i]=static_cast<float>(controller_->getParamNormalized(infos_[i].id));return edited_.exchange(false);}
     void sync_controller(std::uint32_t id,float value) override{controller_->setParamNormalized(id,value);if(auto i=index(id))values_[*i]=value;}
+    ArticulationKeys articulation_keys() const override {
+        ArticulationKeys keys{};
+        FUnknownPtr<IKeyswitchController> controller(controller_);
+        if(!controller)return keys;
+        for(int16 channel=0;channel<16;++channel){
+            const auto count=controller->getKeyswitchCount(0,channel);
+            for(int32 i=0;i<count&&i<1024;++i){
+                KeyswitchInfo info{};
+                info.keyRemapped=-1;
+                if(controller->getKeyswitchInfo(0,channel,i,info)!=kResultOk)continue;
+                if(info.keyswitchMin>=0&&info.keyswitchMax<128)
+                    for(int key=info.keyswitchMin;key<=info.keyswitchMax;++key)keys[channel].set(key);
+                if(info.keyRemapped>=0&&info.keyRemapped<128)keys[channel].set(info.keyRemapped);
+            }
+        }
+        return keys;
+    }
     int take_output_note() noexcept override { return output_note_.exchange(-1, std::memory_order_relaxed); }
     bool failed() const noexcept override{return fault_.load();}
     bool can_borrow_instrument(bool freeze) const noexcept override {

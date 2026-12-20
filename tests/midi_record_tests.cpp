@@ -68,8 +68,97 @@ void prerecord(){
  app.seek(0);app.engine()->process(input.data(),output.data(),128);app.start_recording(dir.path/"zero.wav");for(int block=0;block<751;++block)app.engine()->process(input.data(),output.data(),128);CHECK(app.stop_recording());const auto zero=app.services().projects->state().project->clips.back();CHECK(!zero.midi&&zero.start==0&&zero.source_offset==0&&zero.length==128);
  app.disconnect();
 }
+void bass_take(const NativeInsert& fx){
+    Directory dir;
+    Application app;
+    app.new_project(48000);
+    const auto track=app.add_instrument_track("Bass");
+    app.set_inserts(track,{fx});
+    app.select_smart_voicing_main(track,track);
+    auto mode=app.snapshot().project.smart_arrangers.front();
+    mode.type=SmartArrangerType::bass;
+    mode.bass_strings=4;
+    app.set_smart_arranger(mode);
+    app.add_chord("Cmaj7",0,ppq);
+    app.add_chord("Dm7",ppq,2*ppq);
+    app.add_chord("E7",2*ppq,3*ppq);
+    CHECK(app.snapshot().project.clips.empty()&&!app.bass_record_degrees(mode.id));
+    app.set_bass_record_degrees(mode.id,true);
+    app.set_midi_input(track,"fixture:bass",-1,true);
+    app.set_track_armed(track,true);
+    auto click=app.click_settings();click.count_bars=0;app.set_click_settings(click);
+    app.connect(std::make_unique<Device>(),{0,48000,128,{}, {0,1}});
+    app.start_recording({});
+    const auto engine=app.engine();
+    const auto epoch=engine->midi_router_epoch();
+    ArrangerMidiRouter router(*engine);
+    ArrangerMidiInputRoute route{0,{},DirectMidiDistribution::top_down,mode.settings};
+    route.bass=true;route.recording=true;route.destinations[0]={0};
+    route.bass_minimum_pitch=28;
+    route.bass_record_degrees=app.bass_record_degrees(mode.id);
+    route.articulation_keys=app.instrument_articulation_keys(track);
+    CHECK(route.articulation_keys[0].count()==3&&route.articulation_keys[0][15]&&route.articulation_keys[1].none());
+    router.configure(std::array{route});router.reset(engine->midi_generation(),epoch);
+    const auto project=app.snapshot().project;
+    const LiveVoicingTimeline harmony(project);
+    const Timeline time(project.time,48000);
+    std::array<float,256> out{};
+    const auto pump=[&]{allocations=0;probe=true;engine->process(nullptr,out.data(),128);probe=false;CHECK(!allocations);};
+    pump();
+    const auto toggle=[&](bool enabled){
+        app.set_bass_record_degrees(mode.id,enabled);
+        route.bass_record_degrees=app.bass_record_degrees(mode.id);
+        CHECK(route.bass_record_degrees==enabled&&router.update_melody_settings(std::array{route}));
+        CHECK(engine->midi_router_epoch()==epoch);
+    };
+    std::vector<MidiNote> expected;
+    const auto strike=[&](std::uint8_t key,int pitch,bool change=false){
+        const auto start=engine->state().sample;
+        router.input(0,{0,MidiKind::note_on,0,key,95},0,harmony.at(start),start);
+        pump();
+        CHECK(app.take_instrument_output_note(track)==pitch);
+        if(change)toggle(false);
+        const auto end=engine->state().sample;
+        router.input(0,{0,MidiKind::note_off,0,key,0},0,harmony.at(end),end);
+        pump();pump();
+        CHECK(std::abs(out.back())<.01f);
+        expected.push_back({new_id(),time.to_ticks(start),time.to_ticks(end)-time.to_ticks(start),pitch,95,0});
+    };
+    strike(36,36);
+    for(int i=0;i<185;++i)pump();
+    strike(36,38);
+    for(int i=0;i<185;++i)pump();
+    strike(12,12);strike(13,13);
+    CHECK(app.bass_record_degrees(mode.id));
+    strike(36,40,true);
+    strike(36,36);
+    toggle(true);
+    const auto preview=app.midi_recording_preview();
+    CHECK(preview.size()==1&&!preview.front().smart_arranger_enabled&&preview.front().midi->notes.size()==expected.size());
+    CHECK(app.stop_recording());
+    const auto take=app.snapshot().project.clips.front();
+    CHECK(!take.smart_arranger_enabled&&!take.midi->bass_degree_source&&take.midi->notes.size()==expected.size());
+    for(std::size_t i=0;i<expected.size();++i){
+        expected[i].id=take.midi->notes[i].id;
+        CHECK(take.midi->notes[i]==expected[i]);
+    }
+    app.set_bass_record_degrees(mode.id,false);
+    app.remove_chords(project.chords);
+    app.add_chord("G7",0,3*ppq);
+    CHECK(app.snapshot().project.clips.front()==take);
+    const auto playback=engine->stopped_graph().midi_notes.front();
+    CHECK(playback.size()==expected.size());
+    for(std::size_t i=0;i<expected.size();++i)CHECK(playback[i].pitch==expected[i].pitch);
+    expected.back().pitch=45;
+    app.set_midi_notes(take.id,expected);
+    const auto file=dir.path/"bass.mrsproject";
+    app.save_project(file);app.open_project(file);
+    CHECK(app.snapshot().project.clips.front().midi->notes==expected);
+    CHECK(!app.snapshot().project.clips.front().smart_arranger_enabled);
+}
 void application(const std::filesystem::path& fixture){
  Directory dir;const auto plugin=dir.path/"instrument.vst3";std::filesystem::copy_file(fixture,plugin);const auto u=plugin.u8string();const auto info=probe_vst3(std::string(u.begin(),u.end())).front();NativeInsert fx;fx.id=new_id();fx.kind=InsertKind::vst3;fx.plugin_path=info.path;fx.class_id=info.class_id;fx.plugin_name=info.name;
+ bass_take(fx);
  for(const bool combined:{false,true})for(const bool monitor:{false,true}){
  Application app;app.new_project();const auto track=app.add_instrument_track("Keys");app.set_inserts(track,{fx});app.set_midi_input(track,"fixture:unavailable",-1,monitor);app.set_track_armed(track,true);CHECK(app.services().projects->state().project->tracks.back().midi_monitor);app.set_midi_input(track,"fixture:unavailable",-1,monitor);std::optional<Id> audio;
  if(combined){audio=app.add_audio_track("Raw");app.set_track_input(*audio,0);app.set_track_armed(*audio,true);app.set_track_monitoring(*audio,false);}

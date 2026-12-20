@@ -905,12 +905,11 @@ void bass_project() {
     app.engine()->process(nullptr,out.data(),128);
     ArrangerMidiRouter router(*app.engine());
     ArrangerMidiInputRoute route{1,{},DirectMidiDistribution::top_down,mode.settings};
-    route.bass=true;route.recording=true;route.destinations[0]={1};
+    route.bass=true;route.bass_record_degrees=true;route.recording=true;route.destinations[0]={1};
     router.configure(std::array{route});router.reset(generation,epoch);
     const auto harmony=audio::LiveVoicingTimeline(loaded).at(0);
     for(const auto kind:{processing::MidiKind::note_on,processing::MidiKind::note_off}){
         const processing::MidiEvent event{0,kind,2,37,93};
-        CHECK(app.engine()->enqueue_live_midi({generation,1,event,0,0,0,true}));
         router.input(1,event,0,harmony);
         app.engine()->process(nullptr,out.data(),128);
     }
@@ -918,7 +917,7 @@ void bass_project() {
     const auto recorded=app.snapshot().project;
     const auto take=std::ranges::find_if(recorded.clips,[&](const auto& c){return c.track==bass&&c.id!=clip;});
     CHECK(take!=recorded.clips.end()&&take->midi&&take->midi->notes.size()==1);
-    CHECK(take->midi->notes[0].pitch==37&&take->midi->notes[0].velocity==93);
+    CHECK(!take->smart_arranger_enabled&&take->midi->notes[0].pitch==32&&take->midi->notes[0].velocity==93);
 
 }
 
@@ -937,6 +936,9 @@ void bass_bake_chord_progression(){
     app.add_chord("Am",2*ppq,3*ppq);
     const auto clip=app.create_midi_clip(bass,0,3*ppq);
     const auto sibling=app.create_midi_clip(bass,3*ppq,ppq);
+    // Reconstruct pre-Upd6 project flags to exercise legacy conversion and undo.
+    app.set_clip_smart_arranger_enabled(clip,true);
+    app.set_clip_smart_arranger_enabled(sibling,true);
     const std::vector<MidiNote> degrees{
         {new_id(),0,ppq+20,24,91,2}, // stays on its attack chord when held over a change
         {new_id(),ppq,ppq/2,24,83,2},
@@ -1012,6 +1014,8 @@ void bass_range_and_clip_bypass() {
     app.add_chord("Cmaj7",0,3*ppq);
     const auto dry=app.create_midi_clip(bass,0,ppq);
     const auto wet=app.create_midi_clip(bass,ppq,ppq);
+    app.set_clip_smart_arranger_enabled(dry,true);
+    app.set_clip_smart_arranger_enabled(wet,true);
     for(const auto& clip:{dry,wet})
         app.set_midi_notes(clip,{{new_id(),0,ppq,26,93,2}});
     const auto before=app.snapshot().project;
@@ -1076,10 +1080,14 @@ void bass_range_and_clip_bypass() {
     };
     router.input(0,{0,Kind::note_on,2,26,93},0,harmony,99);
     CHECK(match(Kind::note_on,26));
+    route.bass_record_degrees=true;
+    CHECK(router.update_melody_settings(std::array{route}));
     router.input(0,{0,Kind::note_off,2,26,0},0,harmony,100);
     CHECK(match(Kind::note_off,26));
     router.input(0,{0,Kind::note_on,2,26,93},0,harmony,100);
     CHECK(match(Kind::note_on,38));
+    route.bass_record_degrees=false;
+    CHECK(router.update_melody_settings(std::array{route}));
     router.input(0,{0,Kind::note_off,2,26,0},0,harmony,99);
     CHECK(match(Kind::note_off,38));
 
@@ -1254,7 +1262,7 @@ void multiple_live_arranger_routes() {
     CHECK(count(Kind::note_on)==backing_only);
 
     ArrangerMidiInputRoute bass{0,{},DirectMidiDistribution::top_down,SmartVoicingSettings{}};
-    bass.bass=true;bass.clip_playback=true;bass.instance=new_id();bass.destinations[0]={0};
+    bass.bass=true;bass.bass_record_degrees=true;bass.clip_playback=true;bass.instance=new_id();bass.destinations[0]={0};
     router.configure(std::array{bass,backing});
     const audio::LiveVoicingTimeline::Harmony altered{parse_chord_harmony("G7(b9,#11)"),{}};
     const auto expect=[&](Kind kind,int pitch){

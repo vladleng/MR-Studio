@@ -36,7 +36,7 @@ void engine(const std::filesystem::path& fixture){
     std::array<float,256> output{};const auto generation=engine.midi_generation();
     {
         ArrangerMidiInputRoute bass{0,{},DirectMidiDistribution::top_down,SmartVoicingSettings{}};
-        bass.bass=true;bass.destinations[0]={0};bass.instance=new_id();bass.clip_playback=true;
+        bass.bass=true;bass.bass_record_degrees=true;bass.destinations[0]={0};bass.instance=new_id();bass.clip_playback=true;
         ArrangerMidiRouter router(engine);
         router.configure(std::array{bass});router.reset(generation,engine.midi_router_epoch());
         const LiveVoicingTimeline::Harmony altered{parse_chord_harmony("G7(b9,#11)"),{}};

@@ -119,7 +119,7 @@ public:
             clipArranger.setTitle("Smart Arranger for this MIDI clip");
             clipArranger.onClick=[this]{
                 syncArrangerTools();
-                if(roll.drums||!clipArranger.isEnabled())return;
+                if(roll.drums||!clipArranger.isVisible()||!clipArranger.isEnabled())return;
                 const auto p=owner.project();
                 const auto at=std::ranges::find(p->clips,id,&mrs::Clip::id);
                 if(at==p->clips.end()||!at->midi)return;
@@ -915,22 +915,20 @@ private:
         const auto p=owner.project();
         const auto at=std::ranges::find(p->clips,id,&mrs::Clip::id);
         const bool valid=owner.app.workspace()!=mrs::desktop::Workspace::live&&!roll.drums&&at!=p->clips.end()&&at->midi.has_value();
-        const auto* bass=valid?mrs::audio::bass_arranger(*p,at->track):nullptr;
-        trackHasArranger=valid&&!p->freeze_for(at->track)&&std::ranges::any_of(p->smart_arrangers,[&](const auto& a){
+        const bool bass=valid&&std::ranges::any_of(p->smart_arrangers,[&](const auto& a){
+            return a.type==mrs::SmartArrangerType::bass&&a.lead==at->track;
+        });
+        trackHasArranger=valid&&!bass&&!p->freeze_for(at->track)&&std::ranges::any_of(p->smart_arrangers,[&](const auto& a){
             return a.enabled&&a.lead==at->track;
         });
-        const bool visibilityChanged=harmonyGuide.isVisible()!=valid||clipArranger.isVisible()!=valid;
-        harmonyGuide.setVisible(valid);clipArranger.setVisible(valid);
+        const bool visibilityChanged=harmonyGuide.isVisible()!=valid||clipArranger.isVisible()!=(valid&&!bass);
+        harmonyGuide.setVisible(valid);clipArranger.setVisible(valid&&!bass);
         harmonyGuide.setToggleState(owner.view.midiShowHarmonyGuide,juce::dontSendNotification);
         syncClipArrangerAvailability();
         if(valid){
             const auto enabled=trackHasArranger&&at->smart_arranger_enabled;
             clipArranger.setToggleState(enabled,juce::dontSendNotification);
             clipArranger.setTooltip(!trackHasArranger?"Enable Smart Arranger on this track first.":
-                enabled&&bass?"Turn Bass off and bake the sounding MIDI notes.":
-                !enabled&&at->midi->bass_degree_source?
-                    "Restore the original degree notes. Undo brings back your edits in ordinary MIDI.":
-                bass?"Turn Bass on. Current MIDI notes will be interpreted as chord degrees.":
                     "Enable or bypass Smart Arranger for this clip only.");
         }
         if(visibilityChanged)resized();
@@ -1102,28 +1100,16 @@ void bassPianoRollToolsSmoke(Desktop& d,const mrs::Id& id){
     auto* clipMode=find(find,bassClipPanel,"piano-clip-smart-arranger");
     auto* guide=find(find,bassClipPanel,"piano-harmony-guide");
     const auto project=d.project();
-    const auto& original=*std::ranges::find(project->clips,id,&mrs::Clip::id);
     bassClipPanel.setSize(900,480);
-    check(clipMode&&clipMode->isVisible()&&clipMode->isEnabled()&&clipMode->getToggleState()&&
-          clipMode->getParentComponent()==&bassClipPanel&&clipMode->getY()>PianoRoll::ruler&&
-          clipMode->getProperties()["mrHostIcon"].toString().isNotEmpty(),
-          "Piano Roll exposes a Bass toolbar icon for this clip");
-    check(guide&&guide->isVisible()&&guide->getParentComponent()==&bassClipPanel&&guide->getY()==clipMode->getY()&&
-          guide->getProperties()["mrHostIcon"].toString().isNotEmpty(),"Harmony colours uses the same toolbar icon in Bass mode");
+    check(clipMode&&!clipMode->isVisible()&&!clipMode->isEnabled(),"Bass has no clip switch");
+    check(guide&&guide->isVisible()&&guide->getParentComponent()==&bassClipPanel&&
+          guide->getProperties()["mrHostIcon"].toString().isNotEmpty(),"Harmony colours remains available");
     const auto previous=d.view.midiShowHarmonyGuide;
     guide->onClick();
     check(guide->getToggleState()!=previous&&ViewSettings::decode(d.view.encode()).midiShowHarmonyGuide!=previous&&
           *d.project()==*project,"Harmony colours is a persistent view setting, not a MIDI edit");
     clipMode->onClick();
-    const auto bakedProject=d.project();
-    const auto& baked=*std::ranges::find(bakedProject->clips,id,&mrs::Clip::id);
-    check(!baked.smart_arranger_enabled&&!clipMode->getToggleState()&&guide->isVisible()&&
-          guide->getToggleState()!=previous&&baked.midi->notes.size()==original.midi->notes.size()&&
-          baked.midi->notes!=original.midi->notes,"Bake commits sounding notes without changing the guide state");
-    clipMode->onClick();
-    check(clipMode->getToggleState()&&*d.project()==*project,"Re-enabling Bass restores the exact original MIDI notes");
-    check(d.app.undo()&&*d.project()==*bakedProject,"One Undo returns to ordinary MIDI");
-    check(d.app.redo()&&*d.project()==*project,"Redo restores Bass degrees");
+    check(*d.project()==*project,"Hidden Bass control cannot reinterpret MIDI");
     guide->onClick();
     const auto plainTrack=d.app.add_instrument_track("No Smart Arranger");
     const auto plainClip=d.app.create_midi_clip(plainTrack,0,mrs::ppq);
