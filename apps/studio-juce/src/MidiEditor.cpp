@@ -1867,13 +1867,17 @@ void articulationSmoke(){
     check(events().size()==4&&otherMidi().articulations.size()==2,"copy to unselected clip");
     lane.mouseUp(gesture(10,0,127,mods));
     check(otherMidi().articulations.back().velocity==1&&events()[2].velocity==0,"independent velocity in second clip");
-    check(lane.keyPressed(juce::KeyPress('D'))&&otherMidi().articulations.size()==3,"duplicate in second clip");
+    check(lane.keyPressed(juce::KeyPress('D'))&&otherMidi().articulations.size()==2,"duplicate cannot overrun clip edge");
+    lane.mouseUp(gesture(12,-96,0,0,0));
+    check(otherMidi().articulations.back().length==mrs::ppq,"resize in second clip");
+    check(lane.keyPressed(juce::KeyPress('D'))&&otherMidi().articulations.size()==3&&
+          otherMidi().articulations.back().start==2*mrs::ppq,"duplicate in second clip");
     check(d.app.undo(),"undo duplicate");artEditor.roll.sync();
     artEditor.roll.selected={adjacentNote.value};lane.update();
     auto* assignButton=dynamic_cast<juce::TextButton*>(lane.findChildWithID("art-assign"));
     check(assignButton&&assignButton->isEnabled(),"context note assignment available");
     assignButton->onClick();
-    check(otherMidi().articulations.back().length==mrs::ppq&&artEditor.roll.clip.start==0,"assign to unselected clip notes");
+    check(otherMidi().articulations.back().length==mrs::ppq&&otherMidi().articulations.back().velocity==0&&artEditor.roll.clip.start==0,"assign to unselected clip notes");
     const auto folder=juce::SystemStats::getEnvironmentVariable("MRS_ART_PREVIEW",{});
     if(folder.isNotEmpty()){
         auto capture=[&](juce::Component& c,const char* filename){
