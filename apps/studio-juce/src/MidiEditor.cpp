@@ -1776,7 +1776,7 @@ void articulationSmoke(){
     check(fold!=nullptr,"fold control");fold->onClick();check(lane.getHeight()==24,"collapse");fold->onClick();
     auto drag=[&](int from,int to){
         auto mouse=[&](int beat){
-            const auto pt=juce::Point<float>{artEditor.roll.timelineX(beat*mrs::ppq),40.f};
+            const auto pt=juce::Point<float>{artEditor.roll.timelineX(beat*mrs::ppq)+(from==0?12.f:0.f),40.f};
             return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),pt,
                 juce::ModifierKeys::leftButtonModifier,1,0,0,0,0,&lane,&lane,juce::Time::getCurrentTime(),pt,juce::Time::getCurrentTime(),1,true);
         };
@@ -1803,16 +1803,61 @@ void articulationSmoke(){
     check(d.project()->clips.front().midi->articulations.size()==4&&!removeLane->isEnabled(),"simultaneous events retained");
     check(d.project()->clips.front().midi->articulations[1].lane==1,"new event on second lane");
     auto tmp=juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile(juce::String(mrs::new_id().value));
-    const auto saved=storeArticulation(tmp,test.map);
+    d.prefsFile=std::filesystem::path(tmp.getChildFile("preferences.json").getFullPathName().toWideCharPointer());
+    const auto library=articulationLibrary(d);
+    const auto saved=storeArticulation(library,test.map);
     check(loadArticulationFile(saved)==test.map,"saved map library round trip");
-    saved.deleteFile();tmp.deleteFile();
+    {
+        const auto snapshot=d.project();
+        const auto bound=std::ranges::find(snapshot->tracks,track,&mrs::Track::id);
+        ArticulationEditor patch(d,*bound);
+        auto* update=dynamic_cast<juce::TextButton*>(patch.findChildWithID("art-map-update"));
+        auto* value=dynamic_cast<juce::TextEditor*>(patch.findChildWithID("art-map-velocity"));
+        check(update&&value,"patch update controls");
+        value->setText("39");update->onClick();
+        const auto changed=d.project();
+        check(std::ranges::find(changed->tracks,track,&mrs::Track::id)->articulations->rows.front().velocity==39&&
+            loadArticulationFile(saved).rows.front().velocity==39&&library.getNumberOfChildFiles(juce::File::findFiles)==1,"update in place");
+        check(d.app.undo()&&*d.project()==*snapshot,"undo track patch");artEditor.roll.sync();
+    }
+    saved.deleteFile();library.deleteFile();tmp.deleteFile();
+    const auto mods=juce::ModifierKeys::ctrlModifier|juce::ModifierKeys::shiftModifier;
+    auto gesture=[&](int beat,int dx,int dy,int flags,int inset=20){
+        auto start=juce::Point<float>{artEditor.roll.timelineX(beat*mrs::ppq)+static_cast<float>(inset),40.f};
+        auto pointer=[&](juce::Point<float> pt){
+            return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),pt,
+                juce::ModifierKeys::leftButtonModifier|flags,1,0,0,0,0,&lane,&lane,juce::Time::getCurrentTime(),start,juce::Time::getCurrentTime(),1,true);
+        };
+        lane.mouseMove(pointer(start));
+        lane.mouseDown(pointer(start));
+        lane.mouseDrag(pointer(start.translated(static_cast<float>(dx),static_cast<float>(dy))));
+        return pointer(start);
+    };
+    const auto baseline=d.project();
+    lane.mouseUp(gesture(0,0,50,mods));check(*d.project()==*baseline,"Latch ignores velocity");
+    const auto down=gesture(3,0,127,mods);
+    auto* dialHost=artEditor.findChildWithID("art-velocity-panel");
+    check(dialHost&&dialHost->isVisible(),"Momentary velocity wheel");
+    lane.mouseUp(down);
+    auto events=[&]{return d.project()->clips.front().midi->articulations;};
+    check(!dialHost->isVisible()&&events()[2].velocity==1,"Momentary velocity drag");
+    check(lane.keyPressed(juce::KeyPress('D'))&&events().size()==5&&events()[3].velocity==1&&events()[3].start==5*mrs::ppq,"D copies velocity");
+    check(lane.keyPressed(juce::KeyPress(juce::KeyPress::deleteKey))&&events().size()==4,"delete duplicate");
+    lane.mouseUp(gesture(3,0,30,juce::ModifierKeys::altModifier));
+    check(events().size()==5&&events()[3].lane==1&&events()[3].velocity==1,"Alt drag copies across lanes");
+    lane.mouseUp(gesture(3,96,0,0,0));
+    check(lane.getMouseCursor()==juce::MouseCursor::LeftRightResizeCursor,"edge cursor");
+    check(events().back().start==6*mrs::ppq&&events()[3].start==4*mrs::ppq&&events()[3].length==mrs::ppq,"left resize preserves end");
+    for(int i=0;i<5;++i)check(d.app.undo(),"gesture undo step");
+    artEditor.roll.sync();check(*d.project()==*baseline,"gesture undo restores events");
     const auto folder=juce::SystemStats::getEnvironmentVariable("MRS_ART_PREVIEW",{});
     if(folder.isNotEmpty()){
         auto capture=[&](juce::Component& c,const char* filename){
             auto stream=juce::File(folder).getChildFile(filename).createOutputStream();
             check(stream&&stream->setPosition(0)&&stream->truncate().wasOk()&&juce::PNGImageFormat().writeImageToStream(c.createComponentSnapshot(c.getLocalBounds()),*stream),"preview");
         };
-        capture(artEditor,"lane.png");
+        const auto wheel=gesture(3,0,47,mods);
+        capture(artEditor,"lane.png");lane.mouseUp(wheel);
         auto* window=openArticulationEditor(d,track);
         check(window&&window->isShowing()&&window->getContentComponent()->getWidth()>=626,"map window geometry");
         auto* table=dynamic_cast<juce::ListBox*>(window->getContentComponent()->findChildWithID("art-map-table"));

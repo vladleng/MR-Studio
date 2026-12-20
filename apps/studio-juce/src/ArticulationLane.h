@@ -16,7 +16,21 @@ class ArticulationLane final : public juce::Component,public juce::SettableToolt
     std::string choice;
     mrs::Id boundClip;
     std::optional<Event> selection;
-    bool expanded{true},resizeEnd{};
+    bool expanded{true},copying{};
+    int edge{},initialVelocity{};
+    struct VelocityPanel final : juce::Component {
+        kit::MRKnob knob{{"art-velocity","Velocity",kit::Unit::none,1,127,100,1,kit::Mapping::linear,0},kit::KnobSize::mini};
+        VelocityPanel(){
+            setComponentID("art-velocity-panel");setInterceptsMouseClicks(false,false);
+            addAndMakeVisible(knob);setSize(84,108);knob.setBounds(getLocalBounds().reduced(2));
+        }
+        void paint(juce::Graphics& g) override{
+            g.fillAll(juce::Colour(studioDialogBackground));drawStudioDialogSection(g,getLocalBounds());
+        }
+    } dial;
+    void cancel(){
+        original.reset();preview.reset();copying=false;initialVelocity=0;dial.setVisible(false);repaint();
+    }
     static constexpr int rowH=30;
     int visibleRows() const{return std::min(3,roll.clip.articulation_lanes);}
     void focusLane(int lane){
@@ -59,8 +73,7 @@ class ArticulationLane final : public juce::Component,public juce::SettableToolt
         auto events=roll.clip.articulations;
         if(old)std::erase(events,*old);
         if(next){
-            if(old&&std::ranges::any_of(events,[&](const Event& e){return e.lane==next->lane&&e.start==next->start;}))return;
-            std::erase_if(events,[&](const Event& e){return e.lane==next->lane&&e.start==next->start;});
+            if(std::ranges::any_of(events,[&](const Event& e){return e.lane==next->lane&&e.start==next->start;}))return;
             events.push_back(*next);
         }
         owner.run([&]{owner.app.set_articulations(clipId,std::move(events));selection=next;roll.sync();});
@@ -77,14 +90,15 @@ class ArticulationLane final : public juce::Component,public juce::SettableToolt
             juce::Graphics g(icon);g.setColour(ink);g.fillRoundedRectangle(1.f,1.f,12.f,12.f,2.f);
             popup.addItem(++n,juce::String(r.name)+artText("  ·  ")+juce::String(r.pitch),true,(old?old->row:choice)==r.id,icon);
         }
-        if(old){popup.addSeparator();popup.addItem(1000,artText("Удалить блок"));}
+        if(old){popup.addSeparator();if(old->velocity)popup.addItem(1001,artText("Вернуть Velocity карты"));popup.addItem(1000,artText("Удалить блок"));}
         popup.showMenuAsync(options,[safe=juce::Component::SafePointer<ArticulationLane>(this),old,
             p=source,clip=clipId,map](int result){
             if(!safe||!result||safe->clipId!=clip||p!=safe->owner.project())return;
             safe->source=p;
+            if(result==1001&&old){auto changed=*old;changed.velocity=0;safe->submit(old,changed);return;}
             if(result==1000){safe->submit(old,{});return;}
             safe->choice=map->rows.at(static_cast<std::size_t>(result-1)).id;
-            if(old){auto changed=*old;changed.row=safe->choice;safe->submit(old,changed);}
+            if(old){auto changed=*old;if(changed.row!=safe->choice)changed.velocity=0;changed.row=safe->choice;safe->submit(old,changed);}
             safe->update();
         });
     }
@@ -110,8 +124,8 @@ public:
         }else juce::Component::mouseWheelMove(e,w);
     }
     ArticulationLane(Desktop& d,PianoRoll& r,juce::Viewport& v,mrs::Id& id):owner(d),roll(r),view(v),clipId(id){
-        setComponentID("articulation-lane");
-        setTooltip(artText("Щелчок — поставить блок, ПКМ — заменить или удалить. Перетащите блок или правый край."));
+        setComponentID("articulation-lane");setWantsKeyboardFocus(true);
+        setTooltip(artText("Щелчок — поставить блок, ПКМ — заменить или удалить. Края — длина, D — дубликат, Alt + перетаскивание — копия. Ctrl + Shift + ЛКМ вверх/вниз — Velocity Momentary."));
         addAndMakeVisible(fold);addAndMakeVisible(assign);addAndMakeVisible(plus);addAndMakeVisible(minus);
         plus.setComponentID("art-add-lane");minus.setComponentID("art-remove-lane");
         plus.setTooltip(artText("Добавить ряд"));minus.setTooltip(artText("Удалить выбранный пустой ряд"));
@@ -140,7 +154,7 @@ public:
         const bool available=track!=p->tracks.end()&&track->kind==mrs::TrackKind::instrument&&!p->freeze_for(track->id);
         picker.bind(available?&*track:nullptr);picker.setEnabled(available&&!owner.app.recording());
         edit.setEnabled(picker.isEnabled());variation.setEnabled(map!=nullptr);
-        if(boundClip!=clipId){boundClip=clipId;active=firstLane=0;selection.reset();choice.clear();}
+        if(boundClip!=clipId){cancel();boundClip=clipId;active=firstLane=0;selection.reset();choice.clear();}
         if(!map){variation.setButtonText(artText("Выберите карту"));variation.removeColour(juce::TextButton::buttonColourId);return;}
         focusLane(active);
         auto current=std::ranges::find(map->rows,choice,&mrs::Articulation::id);
@@ -184,7 +198,8 @@ public:
         if(original&&preview){
             auto& events=changed;
             events=roll.clip.articulations;
-            std::erase(events,*original);events.push_back(*preview);
+            if(!copying)std::erase(events,*original);
+            events.push_back(*preview);
             std::ranges::sort(events,{},&Event::start);
         }
         const auto& events=preview?changed:roll.clip.articulations;
@@ -203,31 +218,80 @@ public:
             if(!moment){g.setColour(ink.withAlpha(.22f));g.fillRect(a,y,next-a,rowH-1);}
             if(b<=left||b<=a)continue;
             auto rect=juce::Rectangle<int>(a,y+2,std::max(1,b-a-1),rowH-5);
-            g.setColour(ink);g.fillRoundedRectangle(rect.toFloat(),3.f);
-            g.setColour(ink.contrasting());g.setFont(HomeDesign::projectPathFont(10.f));
+            const float alpha=moment?.22f+.78f*static_cast<float>(it->velocity?it->velocity:r->velocity)/127.f:1.f;
+            const auto fill=ink.withAlpha(alpha);
+            g.setColour(fill);g.fillRoundedRectangle(rect.toFloat(),3.f);
+            g.setColour(juce::Colour(contentSurface).overlaidWith(fill).contrasting());g.setFont(HomeDesign::projectPathFont(10.f));
             g.drawText(known?juce::String(r->name):juce::String("? ")+juce::String(it->row),rect.reduced(5,0),juce::Justification::centredLeft);
             if(!moment)g.fillRect(a+2,y+5,2,rowH-11);
             if(b-a>14)g.fillRect(b-5,y+8,2,rowH-17);
             if(selection==*it||preview==*it){g.setColour(juce::Colour(primaryText));g.drawRoundedRectangle(rect.toFloat(),3.f,1.5f);}
         }
     }
+    const Event* hit(const juce::MouseEvent& e) const{
+        if(!expanded||e.y<header||e.x<roll.railWidth())return nullptr;
+        const auto& c=roll.clip;
+        for(auto it=c.articulations.rbegin();it!=c.articulations.rend();++it){
+            if(it->lane==laneAt(e.y)&&it->start<c.source_offset+c.length&&e.x>=x(it->start)&&e.x<=blockEnd(*it)+2)return &*it;
+        }
+        return nullptr;
+    }
+    int edgeAt(const Event& ev,int px) const{
+        const int a=x(ev.start),b=blockEnd(ev),zone=std::min(5,(b-a)/3);
+        return px>=b-zone?1:px<=a+zone?-1:0;
+    }
+    void mouseMove(const juce::MouseEvent& e) override{
+        const auto* ev=hit(e);
+        using Cursor=juce::MouseCursor;
+        setMouseCursor(!ev?Cursor::NormalCursor:e.mods.isAltDown()?Cursor::CopyingCursor:
+            edgeAt(*ev,e.x)?Cursor::LeftRightResizeCursor:Cursor::DraggingHandCursor);
+    }
+    bool keyPressed(const juce::KeyPress& k) override{
+        if(k.getKeyCode()==juce::KeyPress::escapeKey){cancel();selection.reset();return true;}
+        if(original)return true;
+        if(!k.getModifiers().isAnyModifierKeyDown()&&(k.isKeyCode('D')||k.isKeyCode(juce::KeyPress::deleteKey)||k.isKeyCode(juce::KeyPress::backspaceKey))){
+            const auto& c=roll.clip;
+            if(!selection||std::ranges::find(c.articulations,*selection)==c.articulations.end())return true;
+            source=owner.project();
+            if(!k.isKeyCode('D'))submit(selection,{});
+            else{
+                auto ev=*selection;ev.start+=ev.length;
+                if(ev.start+ev.length<=c.source_offset+c.length)submit({},ev);
+            }
+            return true;
+        }
+        return false;
+    }
     void mouseDown(const juce::MouseEvent& e) override{
-        original.reset();preview.reset();source=owner.project();
-        if(!expanded||!binding(*source)||e.y<header)return;
+        cancel();source=owner.project();
+        const auto* map=binding(*source);
+        if(!expanded||!map||e.y<header)return;
+        if(isShowing())grabKeyboardFocus();
         active=laneAt(e.y);selection.reset();update();
         if(e.x<roll.railWidth())return;
         const auto& c=roll.clip;
-        for(auto it=c.articulations.rbegin();it!=c.articulations.rend();++it){
-            const auto& event=*it;
-            if(event.lane!=active||event.start>=c.source_offset+c.length)continue;
-            const int a=x(event.start),b=blockEnd(event);
-            if(e.x<a||e.x>b+2)continue;
+        const bool velocityGesture=e.mods.isCtrlDown()&&e.mods.isShiftDown()&&e.mods.isLeftButtonDown();
+        if(const auto* found=hit(e)){
+            const auto event=*found;
             selection=event;choice=event.row;update();
-            resizeEnd=e.x>=b-5&&e.x>a+2;
-            if(e.mods.isPopupMenu())menu(studioPopupOptions(this,e.getScreenPosition()),event);
-            else{original=event;grab=e.x-(resizeEnd?b:a);}
+            if(e.mods.isPopupMenu()){menu(studioPopupOptions(this,e.getScreenPosition()),event);return;}
+            if(velocityGesture){
+                const auto row=std::ranges::find(map->rows,event.row,&mrs::Articulation::id);
+                if(row==map->rows.end()||!row->momentary)return;
+                initialVelocity=event.velocity?event.velocity:row->velocity;
+                dial.knob.setValue(initialVelocity);
+                auto* dialHost=getParentComponent();
+                dialHost->addAndMakeVisible(dial);
+                dial.setTopLeftPosition(std::clamp(getX()+e.x-42,0,std::max(0,dialHost->getWidth()-dial.getWidth())),
+                                        std::max(0,getY()+e.y-dial.getHeight()-18));
+                dial.toFront(false);
+            }
+            copying=e.mods.isAltDown()&&!velocityGesture;
+            edge=copying?0:edgeAt(event,e.x);
+            original=event;grab=e.x-(edge>0?blockEnd(event):x(event.start));
             return;
         }
+        if(velocityGesture||e.mods.isAltDown())return;
         if(e.x<x(c.source_offset)||e.x>=x(c.source_offset+c.length)||choice.empty()||e.mods.isPopupMenu())return;
         const auto at=tick(e.x);
         submit({},Event{at,std::min<Tick>(mrs::ppq,c.source_offset+c.length-at),choice,active});
@@ -235,7 +299,14 @@ public:
     void mouseDrag(const juce::MouseEvent& e) override{
         if(!original||!e.mouseWasDraggedSinceMouseDown())return;
         preview=original;
-        if(resizeEnd)preview->length=std::max<Tick>(1,tick(e.x-grab,true)-original->start);
+        if(initialVelocity){
+            const int v=std::clamp(initialVelocity-e.getDistanceFromDragStartY(),1,127);
+            dial.knob.setValue(v);
+            if(v!=initialVelocity)preview->velocity=v;
+        }else if(edge<0){
+            const auto end=original->start+original->length;
+            preview->start=std::min(end-1,tick(e.x-grab));preview->length=end-preview->start;
+        }else if(edge>0)preview->length=std::max<Tick>(1,tick(e.x-grab,true)-original->start);
         else{
             preview->start=tick(e.x-grab);
             preview->lane=laneAt(e.y);
@@ -243,8 +314,9 @@ public:
         repaint();
     }
     void mouseUp(const juce::MouseEvent&) override{
-        const auto old=original,next=preview;original.reset();preview.reset();repaint();
-        if(next){active=next->lane;submit(old,next);}
+        const auto old=original,next=preview;
+        const bool copy=copying;cancel();
+        if(next&&next!=old){active=next->lane;submit(copy?std::nullopt:old,next);}
     }
 };
 }

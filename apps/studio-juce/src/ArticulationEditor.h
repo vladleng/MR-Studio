@@ -97,6 +97,29 @@ class ArticulationEditor final : public juce::Component,private juce::ListBoxMod
     std::vector<int> filtered;
     bool syncing{};
     juce::TextButton librarySave{artText("Сохранить в библиотеку")};
+    juce::TextButton patchUpdate{"Update"};
+    juce::File libraryFile;
+    std::optional<mrs::ArticulationMap> savedPatch;
+    void bindPatch(juce::File file){
+        libraryFile=file;
+        savedPatch=map;
+        patchUpdate.setTooltip(artText("Обновить патч на дорожке и в библиотеке\n")+file.getFullPathName());
+    }
+    void locatePatch(){
+        libraryFile=juce::File{};savedPatch.reset();
+        patchUpdate.setTooltip(artText("Обновить патч на дорожке без закрытия редактора"));
+        if(!desktop)return;
+        const auto files=articulationLibrary(*desktop).findChildFiles(juce::File::findFiles,false,"*.mrart");
+        juce::File match;
+        for(const auto& file:files){
+            try{
+                if(loadArticulationFile(file)!=map)continue;
+                if(match!=juce::File{})return;
+                match=file;
+            }catch(const std::exception&){continue;}
+        }
+        if(match!=juce::File{})bindPatch(match);
+    }
     int getNumRows() override{return static_cast<int>(filtered.size());}
     void paintListBoxItem(int i,juce::Graphics& g,int width,int h,bool selected) override{
         if(i<0||i>=getNumRows())return;
@@ -201,7 +224,7 @@ class ArticulationEditor final : public juce::Component,private juce::ListBoxMod
                         if(preview.map.rows.empty())return;
                         safe->map=std::move(preview.map);
                     }else{safe->map=mrs::read_articulations(text.toStdString());safe->report.setText(file.getFileName());}
-                    safe->search.clear();safe->index=0;safe->showRow();
+                    safe->locatePatch();safe->search.clear();safe->index=0;safe->showRow();
                 });
             });
     }
@@ -234,10 +257,27 @@ public:
         addAndMakeVisible(rows);addAndMakeVisible(search);addAndMakeVisible(librarySave);
         search.setTextToShowWhenEmpty(artText("Поиск по имени или MIDI"),juce::Colour(secondaryText));
         search.onTextChange=[this]{refreshList();};
+        addAndMakeVisible(patchUpdate);patchUpdate.setComponentID("art-map-update");
+        velocity.setComponentID("art-map-velocity");
+        patchUpdate.onClick=[this]{attempt([&]{
+            if(!desktop||desktop->project()->id!=projectId)throw std::runtime_error("Project changed. Reopen this editor.");
+            commitRow();refreshList();
+            if(savedPatch&&loadArticulationFile(libraryFile)!=*savedPatch)
+                throw std::runtime_error("Patch changed on disk. Reopen it or save a copy.");
+            desktop->app.set_articulation_map(track,map);
+            desktop->refresh(true);
+            if(savedPatch){
+                if(!libraryFile.replaceWithText(mrs::serialize_articulations(map)))
+                    throw std::runtime_error("Track updated. Cannot update library file.");
+                savedPatch=map;
+                report.setText(artText("Патч обновлён на дорожке и в библиотеке\n")+libraryFile.getFullPathName());
+            }else report.setText(artText("Патч обновлён на дорожке. Для повторного использования сохраните его в библиотеку."));
+        });};
         librarySave.onClick=[this]{attempt([&]{
             if(!desktop)return;
             commitRow();refreshList();
             const auto saved=storeArticulation(articulationLibrary(*desktop),map);
+            bindPatch(saved);
             report.setText(artText("Сохранено в библиотеку\n")+saved.getFullPathName());
         });};
         for(auto* box:{&type,&channel})addAndMakeVisible(*box);
@@ -265,7 +305,7 @@ public:
         });};
         apply.onClick=[assign]{assign(false);};clear.onClick=[assign]{assign(true);};
         if(t.articulations){map=*t.articulations;showRow();}else{map.name=t.name;append();}
-        setSize(934,684);
+        locatePatch();setSize(934,684);
     }
     ~ArticulationEditor() override{rows.setModel(nullptr);}
     void paint(juce::Graphics& g) override{
@@ -293,7 +333,7 @@ public:
         channel.setBounds(786,183,122,28);velocity.setBounds(638,242,132,28);
         color.setBounds(786,242,86,28);swatch.setBounds(880,242,28,28);
         type.setBounds(638,301,132,28);initial.setBounds(786,301,122,28);
-        report.setBounds(624,406,298,174);librarySave.setBounds(624,590,298,30);
+        report.setBounds(624,406,298,174);librarySave.setBounds(624,590,185,30);patchUpdate.setBounds(817,590,105,30);
         clear.setBounds(624,631,105,33);apply.setBounds(737,631,185,33);
     }
 };
