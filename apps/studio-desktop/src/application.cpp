@@ -2102,21 +2102,33 @@ void Application::set_articulation_map(const Id& id,std::optional<ArticulationMa
     edit_timing(std::move(candidate),&command,{},true,true,true);
 }
 void Application::set_articulations(const Id& id,std::vector<ArticulationEvent> events,int lanes){
+    const auto p=services_.projects->state().project;
+    const auto it=std::ranges::find(p->clips,id,&Clip::id);
+    require(it!=p->clips.end()&&it->midi,"Missing MIDI clip");
+    std::vector<ArticulationEdit> edits;
+    edits.push_back({id,std::move(events)});
+    edit_track_articulations(it->track,std::move(edits),lanes);
+}
+void Application::edit_track_articulations(const Id& track,std::vector<ArticulationEdit> edits,int lanes){
     struct Command final : ICommand {
-        Id clip;
-        std::vector<ArticulationEvent> value;
+        Id track;
+        std::vector<ArticulationEdit> edits;
         int count{};
         std::string_view name() const override{return "Edit articulations";}
         void apply(Project& p) const override{
-            auto it=std::ranges::find(p.clips,clip,&Clip::id);
-            require(it!=p.clips.end()&&it->midi,"Missing MIDI clip");
-            it->midi->articulations=value;
-            if(count)it->midi->articulation_lanes=count;
+            int shared=1;
+            for(const auto& c:p.clips)if(c.track==track&&c.midi)shared=std::max(shared,c.midi->articulation_lanes);
+            for(auto& c:p.clips)if(c.track==track&&c.midi)c.midi->articulation_lanes=count?count:shared;
+            for(const auto& change:edits){
+                auto it=std::ranges::find(p.clips,change.clip,&Clip::id);
+                require(it!=p.clips.end()&&it->track==track&&it->midi,"Missing MIDI clip on track");
+                it->midi->articulations=change.events;
+            }
         }
     } command;
-    command.clip=id;command.value=std::move(events);
-    command.count=lanes;
-    std::ranges::sort(command.value,{},[](const auto& e){return std::pair{e.start,e.lane};});
+    command.track=track;command.edits=std::move(edits);command.count=lanes;
+    for(auto& change:command.edits)
+        std::ranges::sort(change.events,{},[](const auto& e){return std::pair{e.start,e.lane};});
     edit_clip_command(command);
 }
 void Application::set_track_drum_map(const Id& id, std::optional<DrumMapBinding> binding) {
@@ -2963,7 +2975,11 @@ static bool use_clip_arranger(const Project& project,const Id& track){
         return a.type==SmartArrangerType::bass&&a.lead==track;
     });
 }
-Id Application::create_midi_clip(const Id& track,Tick start,Tick length){Clip c;c.id=new_id();c.track=track;c.name="MIDI clip";c.smart_arranger_enabled=use_clip_arranger(*services_.projects->state().project,track);c.midi=MidiClip{start,length,0,{}};edit(AddMidiClip{c});return c.id;}
+Id Application::create_midi_clip(const Id& track,Tick start,Tick length){Clip c;c.id=new_id();c.track=track;c.name="MIDI clip";c.smart_arranger_enabled=use_clip_arranger(*services_.projects->state().project,track);c.midi=MidiClip{start,length,0,{}};
+    const auto p=services_.projects->state().project;
+    for(const auto& item:p->clips)if(item.track==track&&item.midi)
+        c.midi->articulation_lanes=std::max(c.midi->articulation_lanes,item.midi->articulation_lanes);
+    edit(AddMidiClip{c});return c.id;}
 std::uint64_t Application::live_note_activity(const Id& track) const noexcept {
     const auto at = std::find(mixer_tracks_.begin(), mixer_tracks_.end(), track);
     return at == mixer_tracks_.end() ? 0 : engine_->live_note_activity(static_cast<std::size_t>(at - mixer_tracks_.begin()));

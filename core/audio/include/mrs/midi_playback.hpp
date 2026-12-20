@@ -8,6 +8,7 @@ struct PlaybackMidiNote {
     bool smart_arranger_enabled{true}; // Originating clip; not part of emitted MIDI.
     NoteRole role{NoteRole::music};
     int lane{};
+    Sample latch_until{max_sample}; // Exclusive clip edge, independent of the pulse duration.
     bool operator==(const PlaybackMidiNote&) const = default;
 };
 struct PlaybackMidiEvent {

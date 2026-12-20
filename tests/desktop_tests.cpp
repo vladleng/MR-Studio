@@ -335,6 +335,22 @@ void articulations(){
     render(0);CHECK(log.size==4&&log.events[0].data1==24&&log.events[1].data1==26);
     render(512);CHECK(log.size==4&&log.events[0].data1==24&&log.events[1].data1==26);
     render(576,false);CHECK(!log.size);
+    const auto later=app.create_midi_clip(a,6*ppq,2*ppq);
+    app.set_midi_notes(later,{{new_id(),0,ppq,64,92,2}});
+    auto extended=*std::ranges::find(p.tracks,a,&Track::id)->articulations;
+    extended.rows.push_back({"c","Alternative",0x436784,86,42,3,false});
+    app.set_articulation_map(a,extended);
+    app.edit_track_articulations(a,{{clip,{{0,ppq,"c",1}}},{later,{{ppq,ppq,"b",1}}}},2);
+    const auto shared=app.snapshot().project;
+    CHECK(shared.clips.front().midi->articulation_lanes==2&&shared.clips.back().midi->articulation_lanes==2);
+    CHECK(shared.clips[1].midi->articulation_lanes==1&&deserialize(serialize(shared))==shared);
+    CHECK(app.undo()&&app.redo()&&app.snapshot().project==shared);
+    player.prepare(audio::compile_midi_clips(shared,std::array{a})[0]);
+    render(beat*4-32);CHECK(log.size==4&&std::ranges::count(log.view(),32u,&processing::MidiEvent::offset)==2);
+    render(beat*5);CHECK(log.size==0);
+    render(beat*6);CHECK(log.size==2&&log.events[0].data1==85&&log.events[1].data1==64);
+    app.create_midi_clip(a,10*ppq);
+    CHECK(app.snapshot().project.clips.back().midi->articulation_lanes==2);
 }
 void drum_maps() {
     Application app;
