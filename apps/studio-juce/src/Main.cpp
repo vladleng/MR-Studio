@@ -3,7 +3,7 @@
 namespace ui { void noteGridSmoke(); void exportAudioSmoke(); void chordTrackSmoke(); void musicalContextSmoke(bool checkArrangeGeometry); }
 #if defined(MRS_DRUM_MAP_UI)
 #include "DrumMapEditor.h"
-namespace ui { void drumGridSmoke(); }
+namespace ui { void drumGridSmoke(); void articulationSmoke(); }
 #endif
 #if defined(MRS_TRANSCRIPTION_UI)
 #include "TranscriptionView.h"
@@ -267,6 +267,11 @@ public:
             quit();return;
         }
 #if defined(MRS_DRUM_MAP_UI)
+        if(args.contains("--articulation-smoke")){
+            try{ui::articulationSmoke();setApplicationReturnValue(0);}
+            catch(const std::exception& e){juce::File::getCurrentWorkingDirectory().getChildFile("articulation-failure.txt").replaceWithText(juce::String::fromUTF8(e.what()));setApplicationReturnValue(1);}
+            quit();return;
+        }
         if (args.contains("--drum-grid-smoke")) {
             try { ui::drumGridSmoke(); setApplicationReturnValue(0); }
             catch (const std::exception& e) { juce::File::getCurrentWorkingDirectory().getChildFile("drum-grid-failure.txt").replaceWithText(juce::String::fromUTF8(e.what())); setApplicationReturnValue(1); }

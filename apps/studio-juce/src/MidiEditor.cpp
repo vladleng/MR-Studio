@@ -1,5 +1,7 @@
 #include <set>
 #include "PianoRoll.h"
+#include "ArticulationLane.h"
+#include "ArticulationEditor.h"
 #include "MidiGroovePanel.h"
 #include "MusicalGrid.h"
 #include "MusicalEdit.h"
@@ -66,8 +68,9 @@ public:
         velocityHeight=owner.view.midiVelocityHeight;laneHeight=owner.view.midiControllerHeight;
         for(auto* b:{&drumMode,&drumMap,&expand,&collapse})b->setVisible(false);
         addAndMakeVisible(controllerLane);controllerLane.setComponentID("embedded-controllers");controllerLane.setEmbedded();controllerLane.setVisible(owner.view.controllersOpen);
-        viewport.changed=[this]{alignControllers();velocity.repaint();};roll.selectionChanged=[this]{velocity.repaint();};roll.viewChanged=[this]{
-            if(roll.drums && viewport.getWidth()>0 && lastRollExtent!=juce::Point<int>{roll.getWidth(),roll.getHeight()})
+        addAndMakeVisible(artLane);
+        viewport.changed=[this]{alignControllers();velocity.repaint();};roll.selectionChanged=[this]{velocity.repaint();artLane.update();};roll.viewChanged=[this]{
+            if(viewport.getWidth()>0 && (artLane.getHeight()!=artLane.height()||(roll.drums&&lastRollExtent!=juce::Point<int>{roll.getWidth(),roll.getHeight()})))
                 layoutEditorPanes(viewport.getX(),viewport.getWidth());
             alignControllers();velocity.repaint();
             if(clipArranger.isVisible())syncClipArrangerAvailability();
@@ -278,6 +281,7 @@ private:
     friend void noteEditorLayoutSmoke();
     friend void pianoRoll214Smoke();
     friend void drumGridSmoke();
+    friend void articulationSmoke();
     friend void noteGridChecks(MidiClipPanel&,Desktop&);
     friend void noteGridSmoke();
     friend void midiEditorWorkflowSmoke();
@@ -872,6 +876,7 @@ private:
     } velocity{*this};
     struct RollViewport : juce::Viewport {std::function<void()> changed;void visibleAreaChanged(const juce::Rectangle<int>&) override{if(changed)changed();}};
     PianoRoll roll;ControllerPanel controllerLane;RollViewport viewport;bool showDetails{};bool firstLayout{true};
+    ArticulationLane artLane{owner,roll,viewport,id};
     bool fullScreenActive{},returnAttached{};
     juce::TextButton pointer{""},split{""},follow{"Follow playhead"},gridSnap{""},playheadMode{"Resume"};juce::ComboBox noteColors;NoteGridButton noteGrid;
     juce::TextButton quantizeButton{"Q"},grooveButton{"G"};juce::Component quantizePanel;
@@ -996,13 +1001,13 @@ private:
     int clampLaneHeight(int height) const{
         // Keep room for the ruler, a full pitch row even at maximum zoom, and the scrollbar.
         const int minRollHeight=PianoRoll::ruler+maxRowHeight+viewport.getScrollBarThickness();
-        const int maxHeight=juce::jmax(0,getHeight()-editorRollTop()-dividerHeight-minRollHeight);
+        const int maxHeight=juce::jmax(0,getHeight()-editorRollTop()-artLane.height()-dividerHeight-minRollHeight);
         return juce::jlimit(juce::jmin(90,maxHeight),maxHeight,height);
     }
     static constexpr int minVelocityHeight=24;
     int blockCapacity() const {
         const int minRollHeight=PianoRoll::ruler+maxRowHeight+viewport.getScrollBarThickness();
-        return std::max(0,getHeight()-editorRollTop()-minRollHeight-dividerHeight*(controllerLane.isVisible()?2:1));
+        return std::max(0,getHeight()-editorRollTop()-artLane.height()-minRollHeight-dividerHeight*(controllerLane.isVisible()?2:1));
     }
     void saveMidiLaneHeights(){
         if(owner.view.midiVelocityHeight==velocityHeight && owner.view.midiControllerHeight==laneHeight)return;
@@ -1039,12 +1044,13 @@ private:
         if(showVelocity){
             const int scrollbar=roll.getWidth()>width?viewport.getScrollBarThickness():0;
             const int gridExtent=roll.getHeight()+scrollbar;
-            const int spareHeight=rollArea.getHeight()-dividerHeight-gridExtent;
+            const int spareHeight=rollArea.getHeight()-artLane.height()-dividerHeight-gridExtent;
             const int effectiveVelocity=std::max(std::min(velocityHeight,std::max(0,capacity-ccHeight)),spareHeight);
             velocity.setBounds(rollArea.removeFromBottom(effectiveVelocity));
             blockDivider.setBounds(rollArea.removeFromBottom(dividerHeight));
         }
         if(!owner.standaloneLive){
+            artLane.setBounds(rollArea.removeFromBottom(artLane.height()));
             const auto gutter=rollArea.withWidth(roll.railWidth()).withHeight(PianoRoll::ruler);
             const int iconWidth=std::min(20,gutter.getWidth()/2);
             clipArranger.setBounds(gutter.getX()+1,gutter.getY(),iconWidth,gutter.getHeight());
@@ -1059,7 +1065,7 @@ private:
     juce::TextButton fullScreen{"Full screen"},zoomIn{"Zoom +"},zoomOut{"Zoom -"},copy{"Copy"},paste{"Paste"},selectAll{"Select all"},musical{"Musical edit..."},controllers{"Controllers"},attach{"Attach"},details{"Note details"};
     void deferFullScreen(){juce::Component::SafePointer<MidiClipPanel> safe(this);juce::MessageManager::callAsync([safe]{if(!safe)return;safe->roll.cancel();safe->controllerLane.cancelGesture();if(!safe->fullScreenActive){safe->returnAttached=static_cast<bool>(safe->getProperties()["mrs-attached"]);if(safe->returnAttached){safe->owner.attachClipEditor(safe,safe->hostClip,false,false);safe->owner.view.editorAttached=true;}if(auto* w=safe->findParentComponentOfClass<EditorWindow>()){safe->fullScreenActive=true;w->onClose=[safe]{if(!safe)return;if(safe->fullScreenActive){if(auto* host=safe->findParentComponentOfClass<EditorWindow>())host->setFullScreen(false);safe->fullScreenActive=false;if(safe->returnAttached){safe->owner.attachClipEditor(safe,safe->hostClip,true,false);safe->setVisible(false);}safe->resized();}safe->owner.setWorkspace(mrs::desktop::Workspace::arrange);};w->setFullScreen(true);safe->resized();}}else{if(auto* w=safe->findParentComponentOfClass<EditorWindow>())w->setFullScreen(false);safe->fullScreenActive=false;if(safe->returnAttached)safe->owner.attachClipEditor(safe,safe->hostClip,true,false);safe->resized();}});}
     void deferAttach(){juce::Component::SafePointer<MidiClipPanel> safe(this);juce::MessageManager::callAsync([safe]{if(safe){safe->roll.cancel();safe->controllerLane.cancelGesture();if(safe->fullScreenActive){if(auto* w=safe->findParentComponentOfClass<EditorWindow>())w->setFullScreen(false);safe->fullScreenActive=false;}safe->owner.attachClipEditor(safe,safe->hostClip,!static_cast<bool>(safe->getProperties()["mrs-attached"]));}});}
-    void alignControllers(){if(musicalLanes.isVisible())musicalLanes.repaint();if(viewport.getWidth()<=0)return;controllerLane.setTimeView(roll.clip.source_offset-roll.clip.start+static_cast<double>(viewport.getViewPositionX())/roll.beatWidth*mrs::ppq,juce::jmax(1,viewport.getWidth()-roll.railWidth()-ControllerPanel::timeViewRightInset)/roll.beatWidth*mrs::ppq,roll.railWidth());}
+    void alignControllers(){artLane.update();if(musicalLanes.isVisible())musicalLanes.repaint();if(viewport.getWidth()<=0)return;controllerLane.setTimeView(roll.clip.source_offset-roll.clip.start+static_cast<double>(viewport.getViewPositionX())/roll.beatWidth*mrs::ppq,juce::jmax(1,viewport.getWidth()-roll.railWidth()-ControllerPanel::timeViewRightInset)/roll.beatWidth*mrs::ppq,roll.railWidth());}
     void wheel(float delta,juce::ModifierKeys mods,float x,float y){roll.cancel();const auto vx=viewport.getViewPositionX(),vy=viewport.getViewPositionY();if(mods.isCtrlDown()){if(mods.isShiftDown()){const float before=roll.beatWidth;roll.beatWidth=juce::jlimit(24.f,384.f,before*std::pow(1.25f,delta*4));roll.sync();viewport.setViewPosition(juce::jmax(0,static_cast<int>((x-roll.railWidth())*roll.beatWidth/before-(x-vx-roll.railWidth()))),vy);}else{const float before=roll.rowHeight;roll.rowHeight=juce::jlimit(8.f,static_cast<float>(maxRowHeight),before+std::round(delta*24));roll.sync();viewport.setViewPosition(vx,juce::jmax(0,static_cast<int>((y-PianoRoll::ruler)*roll.rowHeight/before-(y-vy-PianoRoll::ruler))));}}else if(mods.isShiftDown())viewport.setViewPosition(juce::jmax(0,vx-static_cast<int>(delta*160)),vy);else viewport.setViewPosition(vx,juce::jmax(0,vy-static_cast<int>(delta*128)));alignControllers();}
     void zoom(float factor){const auto x=viewport.getViewPositionX();roll.cancel();roll.beatWidth=juce::jlimit(24.f,384.f,roll.beatWidth*factor);roll.sync();viewport.setViewPosition(static_cast<int>(x*factor),viewport.getViewPositionY());alignControllers();}
     juce::ComboBox selector;
@@ -1719,6 +1725,57 @@ void noteGridSmoke(){
 }
 
 #if defined(MRS_DRUM_MAP_UI)
+void articulationSmoke(){
+    const auto check=[](bool ok,const char* message){if(!ok)throw std::runtime_error(message);};
+    auto test=importVariations(R"xml(<Music.KeySwitchList name="Demo">
+      <Attributes id="9" name="Same" pitch="13" activation="note85" color="FF4488FF"/>
+      <Attributes id="7" name="Same" pitch="14" activation="note87" color="FFAA3388" momentary="1" velocity="66" channel="3"/>
+      <Attributes id="3" name="Sequence" activation="note21;note22"/>
+      <Attributes id="4" name="Control" activation="cc11"/>
+      <Attributes id="5" name="Program" activation="note48" bank="1"/>
+      <Attributes id="6" name="Nested" activation="note42"><CC/></Attributes>
+      <Attributes x:id="score" defaultVariation="9"/>
+    </Music.KeySwitchList>)xml");
+    const auto& rows=test.map.rows;
+    check(rows.size()==2&&rows[0].pitch==85&&rows[1].pitch==87&&rows[0].rgb!=rows[1].rgb,"activation, duplicate names");
+    check(test.map.default_id=="9"&&rows[1].momentary&&rows[1].velocity==66&&rows[1].channel==2,"id, channel, velocity, mode");
+    check(rows[0].channel==-1&&rows[0].velocity==100&&test.report.contains("100*")&&test.report.contains("Track*"),"fallback preview");
+    for(auto name:{"Sequence","Control","Program","Nested"})check(test.report.contains(name),"unsupported commands");
+    auto file=juce::SystemStats::getEnvironmentVariable("MRS_LOCAL_KEYSWITCH",{});
+    if(file.isNotEmpty()){
+        test=importVariations(juce::File(file).loadFileAsString());
+        const auto count=juce::SystemStats::getEnvironmentVariable("MRS_LOCAL_VARIATIONS","24").getIntValue();
+        check(static_cast<int>(rows.size())==count&&test.map.default_id=="24","sample count/default");
+        auto row=[&](int n){return std::ranges::find(rows,n,&mrs::Articulation::pitch);};
+        check(row(24)!=rows.end()&&row(24)->name=="Sustain"&&row(24)->id=="24"&&!row(24)->momentary,"Sustain");
+        check(row(26)!=rows.end()&&row(26)->name=="Palm Mute"&&row(26)->momentary,"Palm Mute");
+        check(row(85)!=rows.end()&&row(87)!=rows.end()&&row(85)->name==row(87)->name&&row(85)->rgb!=row(87)->rgb,"repeats");
+        for(const auto& r:rows)check(r.velocity==100&&r.channel==-1,"sample fallback");
+    }
+    Desktop d(true);d.app.new_project(48000);
+    const auto track=d.app.add_instrument_track("Demo"),id=d.app.create_midi_clip(track,0,16*mrs::ppq);
+    d.app.set_articulation_map(track,test.map);
+    d.app.set_midi_notes(id,{{mrs::new_id(),0,mrs::ppq,60,92,0}});
+    d.app.set_articulations(id,{{0,mrs::ppq,rows[0].id},{3*mrs::ppq,2*mrs::ppq,rows[1].id},{6*mrs::ppq,mrs::ppq,rows[0].id}});
+    MidiClipPanel panel(d,id);panel.setSize(1100,680);
+    auto& lane=panel.artLane;
+    check(lane.getHeight()==62,"lane expanded");
+    const auto before=lane.getBounds();
+    panel.viewport.setViewPosition(0,420);
+    check(lane.getBounds()==before,"fixed lane");
+    auto* fold=dynamic_cast<juce::TextButton*>(lane.getChildComponent(0));
+    check(fold!=nullptr,"fold control");fold->onClick();check(lane.getHeight()==24,"collapse");fold->onClick();
+    const auto folder=juce::SystemStats::getEnvironmentVariable("MRS_ART_PREVIEW",{});
+    if(folder.isNotEmpty()){
+        auto capture=[&](juce::Component& c,const char* filename){
+            auto stream=juce::File(folder).getChildFile(filename).createOutputStream();
+            check(stream&&stream->setPosition(0)&&stream->truncate().wasOk()&&juce::PNGImageFormat().writeImageToStream(c.createComponentSnapshot(c.getLocalBounds()),*stream),"preview");
+        };
+        capture(panel,"lane.png");
+        ArticulationEditor editor(d,d.project()->tracks.front());editor.setLookAndFeel(&d.theme);
+        capture(editor,"map.png");editor.setLookAndFeel(nullptr);
+    }
+}
 void drumGridSmoke(){
     const auto check=[](bool ok,const char* message){if(!ok)throw std::runtime_error(message);};
     {

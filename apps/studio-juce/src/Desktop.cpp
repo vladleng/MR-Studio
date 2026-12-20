@@ -2,6 +2,7 @@
 #include "MusicalGrid.h"
 #include "MeterTrack.h"
 #include "Desktop.h"
+#include "ArticulationEditor.h"
 #include "ExportAudio.h"
 #include <mrs/recording.hpp>
 #if defined(MRS_DRUM_MAP_UI)
@@ -187,6 +188,9 @@ public:
         addSend.setButtonText("+ Send");addSend.setTooltip("Add a send from this channel");
         linkBus.setButtonText("Create and link Bus");linkBus.setTooltip("Create one Bus channel and route this folder into it");
         instrument.setButtonText("Instrument");instrument.setTooltip("Open this channel instrument");
+        addAndMakeVisible(artMap);
+        artMap.setComponentID("inspector-articulations");
+        artMap.onClick=[this]{if(targetTrack)openArticulationEditor(owner,*targetTrack);};
         arranger.setComponentID("inspector-smart-arranger");
         arranger.setTitle(label("MIDI-инструменты"));
         arranger.setTooltip(label("Добавить MIDI-инструмент или изменить существующий"));
@@ -238,6 +242,7 @@ public:
     void syncStretchAvailability(){
         const bool stopped=!owner.app.recording()&&owner.displayState().playback!=mrs::PlaybackState::playing;
         stretchMode.setEnabled(stopped);
+        artMap.setEnabled(stopped);
         arranger.setEnabled(stopped);arrangerRouting.setEnabled(stopped);
         arrangerRole.setEnabled(stopped);arrangerMode.setEnabled(stopped);
         bassRange.setEnabled(stopped);bassChromatic.setEnabled(stopped);bassTessitura.setEnabled(stopped);
@@ -279,6 +284,9 @@ public:
         area.removeFromTop(6);
         if(output.isVisible())output.setBounds(area.removeFromTop(24));
 
+        if(artMap.isVisible()){
+            area.removeFromTop(4);artMap.setBounds(area.removeFromTop(24));
+        }
         if(arranger.isVisible()){
             area.removeFromTop(4);midiHeading.setBounds(area.removeFromTop(18));
             arranger.setBounds(area.removeFromTop(24));
@@ -623,6 +631,8 @@ private:
     void syncArranger(const mrs::Project& project,const mrs::Track* track){
         const bool studio=!owner.standaloneLive&&owner.app.workspace()!=mrs::desktop::Workspace::live;
         const bool instrumentTrack=studio&&track&&track->kind==mrs::TrackKind::instrument&&!project.freeze_for(track->id);
+        artMap.setVisible(instrumentTrack);
+        if(instrumentTrack)artMap.setButtonText(track->articulations?label("Артикуляции · "+track->articulations->name):label("Артикуляции..."));
         const bool midiOwner=studio&&track&&(track->kind==mrs::TrackKind::instrument||track->kind==mrs::TrackKind::midi);
         arrangerOwner=studio&&targetFolder?targetFolder:midiOwner?targetTrack:std::nullopt;
         if(midiOwner&&!targetFolder&&!currentArranger()){
@@ -896,6 +906,7 @@ private:
     juce::ComboBox arrangerRole,arrangerMode,bassRange;
     juce::TextButton bassRecord,bassChromatic;
     juce::Slider bassTessitura;
+    juce::TextButton artMap;
     juce::TextButton arrangerRouting{"Parts / Setup"};
     Handle gain{false},pan{false};
     juce::TextButton mute{"M"},solo{"S"},output{"Out: Master"},instrument{"Instrument"},arranger{"Smart Arranger"},
