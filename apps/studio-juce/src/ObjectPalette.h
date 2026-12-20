@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cmath>
@@ -26,6 +27,14 @@ struct ObjectPalette {
         const auto strength=(velocity-1)/126.f;
         const juce::Colour low(0xff3797ef),middle(0xff36b9b7),high(0xffe2b44a);
         return strength<.5f?low.interpolatedWith(middle,strength*2):middle.interpolatedWith(high,(strength-.5f)*2);
+    }
+    static juce::Colour studioMidiVelocityColour(int velocity){
+        // Studio MIDI editors use one palette; standalone Live retains its own.
+        static constexpr std::array<unsigned,7> colours{0xffb76cf0u,0xff5578f5u,0xff36c5e9u,0xff52ce79u,0xffefd654u,0xfff49a45u,0xffef4545u};
+        const auto value=std::clamp(velocity,1,127)-1;
+        const auto index=std::min(5,value/21);
+        return juce::Colour(colours[static_cast<std::size_t>(index)]).interpolatedWith(
+            juce::Colour(colours[static_cast<std::size_t>(index+1)]),(value-index*21)/21.f);
     }
     static juce::Colour ink(std::uint32_t rgb,float alpha,juce::uint32 background){
         const auto fill=juce::Colour(background).overlaidWith(juce::Colour(0xff000000|rgb).withAlpha(alpha));

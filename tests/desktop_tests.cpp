@@ -874,12 +874,19 @@ void bass_project() {
     mode.type=SmartArrangerType::bass;
     app.set_smart_arranger(mode);
     const auto wet=app.engine()->stopped_graph().midi_notes;
-    CHECK(wet[0]==dry[0]&&!wet[0].empty()&&wet[1].size()==3);
-    CHECK(wet[1][0].pitch==32&&wet[1][1].pitch==37&&wet[1][2].pitch==33);
+    CHECK(wet[0]==dry[0]&&!wet[0].empty()&&wet[1].size()==5);
+    CHECK(wet[1][0].pitch==32&&wet[1][1].pitch==37&&wet[1][2].pitch==32&&
+          wet[1][3].pitch==33&&wet[1][4].pitch==42);
     CHECK(wet[1][0].velocity==97&&wet[1][0].channel==2&&wet[1][0].start==0&&
           wet[1][0].end==Timeline(original.time,48000).to_samples(ppq+120));
     CHECK(app.undo()&&app.engine()->stopped_graph().midi_notes==dry);
     CHECK(app.redo()&&app.engine()->stopped_graph().midi_notes==wet);
+    app.set_smart_arranger_bass_options(mode.id,false,-1);
+    const auto strict=app.engine()->stopped_graph().midi_notes;
+    CHECK(strict[0]==wet[0]&&strict[1].size()==3);
+    CHECK(strict[1][0]==wet[1][0]&&strict[1][1]==wet[1][1]&&strict[1][2]==wet[1][3]);
+    app.set_smart_arranger_bass_options(mode.id,true,-1);
+    CHECK(app.engine()->stopped_graph().midi_notes==wet);
     Directory dir;
     const auto file=dir.path/"Bass.mrsproject";
     app.save_project(file);
@@ -933,8 +940,9 @@ void bass_bake_chord_progression(){
     const std::vector<MidiNote> degrees{
         {new_id(),0,ppq+20,24,91,2}, // stays on its attack chord when held over a change
         {new_id(),ppq,ppq/2,24,83,2},
-        {new_id(),ppq+ppq/2,ppq/4,25,79,2}, // suppressed black key is not baked
-        {new_id(),2*ppq,ppq/2,24,101,2}
+        {new_id(),ppq+ppq/2,ppq/4,25,79,2}, // explicit b9 plays even with Chromatic OFF
+        {new_id(),2*ppq,ppq/2,24,101,2},
+        {new_id(),2*ppq+3*ppq/4,ppq/8,25,85,2} // unsupported key remains literal on Bake
     };
     app.set_midi_notes(clip,degrees);
     app.set_midi_notes(sibling,{{new_id(),0,ppq,24,91,2}});
@@ -945,8 +953,8 @@ void bass_bake_chord_progression(){
     CHECK(!baked.clips[0].smart_arranger_enabled);
     CHECK(baked.clips[1]==before.clips[1]);
     CHECK(baked.clips[0].midi->events==before.clips[0].midi->events);
-    auto expected=std::vector{degrees[0],degrees[1],degrees[3]};
-    expected[0].pitch=36; expected[1].pitch=40; expected[2].pitch=45;
+    auto expected=degrees;
+    expected[0].pitch=36; expected[1].pitch=40; expected[2].pitch=41; expected[3].pitch=45;
     CHECK(baked.clips[0].midi->notes==expected);
     app.set_clip_smart_arranger_enabled(clip,false);
     CHECK(app.undo()&&app.snapshot().project==before);
@@ -977,6 +985,18 @@ void bass_bake_chord_progression(){
     }
     app.set_clip_smart_arranger_enabled(clip,true);
     CHECK(app.snapshot().project.clips[0].midi->notes==degrees);
+
+    // Literal chromatic notes already entered in an ordinary clip must not
+    // disappear after trying the Bass interpretation and returning to MIDI.
+    const auto ordinary=app.create_midi_clip(bass,2*ppq,ppq);
+    app.set_clip_smart_arranger_enabled(ordinary,false);
+    const std::vector<MidiNote> authored{{new_id(),ppq/4,ppq/2,37,78,3}};
+    app.set_midi_notes(ordinary,authored);
+    app.set_clip_smart_arranger_enabled(ordinary,true);
+    app.set_clip_smart_arranger_enabled(ordinary,false);
+    const auto round_trip=app.snapshot().project;
+    CHECK(std::ranges::find(round_trip.clips,ordinary,&Clip::id)->midi->notes==authored);
+    CHECK(deserialize(serialize(round_trip))==round_trip);
 }
 
 void bass_range_and_clip_bypass() {
@@ -1249,6 +1269,12 @@ void multiple_live_arranger_routes() {
     };
     router.input(0,{0,Kind::note_on,2,37,93},0,altered);pump();expect(Kind::note_on,32);
     router.input(0,{0,Kind::note_off,2,37,0},0,harmony);pump();expect(Kind::note_off,32);
+    // Chromatic ON keeps the literal note through a gap and releases that
+    // same pitch when harmony changes while the key is held.
+    router.input(0,{0,Kind::note_on,2,42,93},0,{});pump();expect(Kind::note_on,42);
+    router.input(0,{0,Kind::note_off,2,42,0},0,altered);pump();expect(Kind::note_off,42);
+    bass.bass_chromatic=false;
+    router.configure(std::array{bass,backing});
     router.input(0,{0,Kind::note_on,2,42,93},0,{});pump();expect(Kind::note_on,-1);
     router.input(0,{0,Kind::note_off,2,42,0},0,altered);pump();expect(Kind::note_off,-1);
     router.input(0,{0,Kind::note_on,2,42,93},0,altered);pump();expect(Kind::note_on,37);

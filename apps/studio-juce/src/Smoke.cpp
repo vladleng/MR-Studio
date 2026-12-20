@@ -2224,9 +2224,10 @@ void chordTrackSmoke(){
     bassRange->setSelectedId(5,juce::sendNotificationSync);
     check(bassRoll.previewPitch(24,&fifth)==23,"Bass preview can play B0 with five strings");
     check(bassChromatic&&bassChromatic->isVisible()&&bassChromatic->getToggleState(),"Bass chromatic control");
+    check(bassRoll.previewPitch(39)==34,"Chromatic ON auditions unsupported black keys");
     bassChromatic->onClick();
-    check(!bassChromatic->getToggleState()&&bassRoll.previewPitch(37)<0&&
-          bassRoll.previewPitch(43,&fifth)==41,"Chromatic OFF suppresses only altered key preview");
+    check(!bassChromatic->getToggleState()&&bassRoll.previewPitch(37)==32&&bassRoll.previewPitch(39)<0&&
+          bassRoll.previewPitch(43,&fifth)==41,"Chromatic OFF retains explicit alterations only");
     bassChromatic->onClick();
     check(bassTessitura&&bassTessitura->isVisible()&&bassTessitura->getInterval()==1,"Bass tessitura uses semitone steps");
     bassTessitura->setValue(48,juce::sendNotificationSync);

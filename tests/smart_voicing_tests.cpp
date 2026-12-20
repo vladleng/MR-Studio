@@ -380,8 +380,9 @@ void bass_degrees() {
     project.chords={{{"unrelated-caption"},"C",0,ppq,{},parse_chord_harmony("G7(b9,#11)")}};
     const LiveVoicingTimeline timeline(project);
     check(bass_degree(timeline.at(0).chord,37).pitch==32,"G below C: structured notes override caption");
-    check(bass_degree(timeline.at(Timeline(project.time,project.sample_rate).to_samples(ppq)).chord,37).pitch<0,
-          "gap clears alterations");
+    const auto gap=timeline.at(Timeline(project.time,project.sample_rate).to_samples(ppq)).chord;
+    check(bass_degree(gap,37,{},-1,false).pitch<0&&bass_degree(gap,37).pitch==37,
+          "gap clears alterations but keeps free chromatic notes when enabled");
     check(bass_degree(parse_chord_harmony("Dm7"),69,c_major()).pitch==59,"key supplies natural sixth");
     check(bass_degree(parse_chord_harmony("B7"),127).pitch==126,"B below C in top octave");
     check(bass_degree(parse_chord_harmony("B7"),0).pitch==-1,"never emit negative MIDI");
@@ -392,7 +393,8 @@ void bass_degrees() {
     for(int root=0;root<12;++root)
         check(bass_degree(ChordHarmony{root},60).pitch==(root?48+root:60),"transpose root down from C");
     const auto altered = parse_chord_harmony("G7(b9,#11)");
-    check(bass_degree(altered,25,{},23,false,31).pitch==-1,"chromatic off blocks accidental");
+    check(bass_degree(altered,25,{},23,false,31).pitch==32,"chromatic off still plays explicit flat ninth");
+    check(bass_degree(altered,27,{},23,false,31).pitch==-1,"chromatic off blocks unspecified accidental");
     check(bass_degree(altered,25,{},23,true,31).pitch==32,"chromatic on plays supported accidental");
     check(bass_degree(altered,31,{},23,false,31).pitch==38,"chromatic off keeps diatonic degree");
     check(bass_degree(parse_chord_harmony("C"),24,{},23,true,30).pitch==24,"tessitura midpoint prefers lower root");
@@ -419,9 +421,14 @@ void bass_degrees() {
         }
         check(play("G7(b9,#11)",2).pitch==base-3 && play("G7(b9,#11)",5).pitch==base,"natural degrees");
         check(play("G7(b9,#11)",1).pitch==base-4 && play("G7(b9,#11)",6).pitch==base+1,"alterations");
-        check(play("G7",1).pitch<0 && play("G7",6).pitch<0 && play("",1).pitch<0,"inactive black keys");
+        for(int key : {1,3,6,8,10}){
+            const auto open=play("G7",key);
+            const auto strict=bass_degree(parse_chord_harmony("G7"),base+key,{},-1,false);
+            check(open.pitch==base-5+key&&open.role==BassRole::plain&&open.label[0]&&strict.pitch<0,
+                  "black keys sound in chromatic mode without misleading alteration colours");
+        }
         check(play("Bm7b5",7).pitch==base+5 && play("Bm7b5",7).role==BassRole::core &&
-              play("Bm7b5",6).pitch<0,"structural flat fifth");
+              play("Bm7b5",6).pitch==base+5&&play("Bm7b5",6).role==BassRole::plain,"structural flat fifth");
         check(play("G13(b9)",9).role==BassRole::extension && play("G13(b9)",1).role==BassRole::alteration &&
               play("G13(b9)",2).pitch==base-3 && play("C",11).role==BassRole::plain,"degree colours");
         check(play("C7(#9,b13)",3).pitch==base+3 && play("C7(#9,b13)",8).pitch==base+8 &&
