@@ -179,7 +179,10 @@ public:
             }
         }
         // Only legacy clip notes need interpretation. Keyboard input follows the track.
-        if(note?!clipUsesArranger(*project,sourceId):!owner.app.bass_record_degrees(bass->id))return pitch;
+        if(note){
+            if(!clipUsesArranger(*project,sourceId))return pitch;
+        }else if(drums||!owner.app.bass_record_degrees(bass->id)||
+                 (pitch>=0&&pitch<128&&owner.app.instrument_articulation_keys(track)[0][pitch]))return pitch;
         return mrs::audio::bass_degree(mrs::harmony_at(*project,tick),pitch,bass->settings.key,bass->bass_minimum_pitch(),bass->bass_chromatic,bass->bass_tessitura).pitch;
     }
     int auditionPitch() const{return sounding;}

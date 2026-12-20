@@ -78,6 +78,7 @@ void bass_take(const NativeInsert& fx){
     auto mode=app.snapshot().project.smart_arrangers.front();
     mode.type=SmartArrangerType::bass;
     mode.bass_strings=4;
+    mode.bass_tessitura=24; // C1 anchor keeps the progression in one register.
     app.set_smart_arranger(mode);
     app.add_chord("Cmaj7",0,ppq);
     app.add_chord("Dm7",ppq,2*ppq);
@@ -90,11 +91,15 @@ void bass_take(const NativeInsert& fx){
     app.connect(std::make_unique<Device>(),{0,48000,128,{}, {0,1}});
     app.start_recording({});
     const auto engine=app.engine();
+    std::array<float,256> out{};
+    const auto pump=[&]{allocations=0;probe=true;engine->process(nullptr,out.data(),128);probe=false;CHECK(!allocations);};
+    pump();
     const auto epoch=engine->midi_router_epoch();
     ArrangerMidiRouter router(*engine);
     ArrangerMidiInputRoute route{0,{},DirectMidiDistribution::top_down,mode.settings};
     route.bass=true;route.recording=true;route.destinations[0]={0};
-    route.bass_minimum_pitch=28;
+    route.bass_minimum_pitch=mode.bass_minimum_pitch();
+    route.bass_tessitura=mode.bass_tessitura;
     route.bass_record_degrees=app.bass_record_degrees(mode.id);
     route.articulation_keys=app.instrument_articulation_keys(track);
     CHECK(route.articulation_keys[0].count()==3&&route.articulation_keys[0][15]&&route.articulation_keys[1].none());
@@ -102,9 +107,6 @@ void bass_take(const NativeInsert& fx){
     const auto project=app.snapshot().project;
     const LiveVoicingTimeline harmony(project);
     const Timeline time(project.time,48000);
-    std::array<float,256> out{};
-    const auto pump=[&]{allocations=0;probe=true;engine->process(nullptr,out.data(),128);probe=false;CHECK(!allocations);};
-    pump();
     const auto toggle=[&](bool enabled){
         app.set_bass_record_degrees(mode.id,enabled);
         route.bass_record_degrees=app.bass_record_degrees(mode.id);
@@ -116,7 +118,9 @@ void bass_take(const NativeInsert& fx){
         const auto start=engine->state().sample;
         router.input(0,{0,MidiKind::note_on,0,key,95},0,harmony.at(start),start);
         pump();
-        CHECK(app.take_instrument_output_note(track)==pitch);
+        const int monitored=app.take_instrument_output_note(track);
+        std::cout<<"Bass sample="<<start<<" input="<<int(key)<<" monitor="<<monitored<<" expected="<<pitch<<'\n';
+        CHECK(monitored==pitch);
         if(change)toggle(false);
         const auto end=engine->state().sample;
         router.input(0,{0,MidiKind::note_off,0,key,0},0,harmony.at(end),end);
