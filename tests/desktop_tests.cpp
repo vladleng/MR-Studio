@@ -277,6 +277,13 @@ void articulations(){
     const auto assigned=app.snapshot().project;
     CHECK(app.undo()&&app.snapshot().project==before);
     CHECK(app.redo()&&app.snapshot().project==assigned);
+    app.set_articulations(clip,{{0,ppq,"a",0,111},{ppq,ppq,"b",0,17},{2*ppq,ppq,"b"}});
+    const auto dynamic=app.snapshot().project;
+    CHECK(serialize(dynamic).starts_with("MRS_CORE_SNAPSHOT 65")&&deserialize(serialize(dynamic))==dynamic);
+    const auto rendered=audio::compile_midi_clips(dynamic,std::array{a,b});
+    CHECK(rendered.front().size()==4&&rendered.front()[0].velocity==91&&rendered.front()[1].velocity==42&&
+          rendered.front()[2].velocity==17&&rendered.front()[3].velocity==73);
+    CHECK(app.undo()&&app.snapshot().project==assigned&&app.redo()&&app.snapshot().project==dynamic&&app.undo());
     app.set_articulations(clip,{{0,ppq,"b",1},{0,ppq,"a",0}},3);
     const auto layered=app.snapshot().project;
     CHECK(serialize(layered).starts_with("MRS_CORE_SNAPSHOT 64")&&deserialize(serialize(layered))==layered);

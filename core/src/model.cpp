@@ -384,7 +384,7 @@ void Project::validate() const {
             require(m.articulation_lanes>=1&&m.articulation_lanes<=max_articulation_lanes,"invalid articulation lanes");
             Tick previous_switch=-1;int previous_lane=-1;
             for(const auto& e:m.articulations){
-                require(e.lane>=0&&e.lane<m.articulation_lanes&&e.start>=0&&
+                require(e.velocity>=0&&e.velocity<=127&&e.lane>=0&&e.lane<m.articulation_lanes&&e.start>=0&&
                         (e.start>previous_switch||(e.start==previous_switch&&e.lane>previous_lane)) && e.start<=max_tick && e.length>0 && e.length<=max_tick-e.start
                         && !e.row.empty() && e.row.size()<=128,"invalid articulation event");
                 previous_switch=e.start;previous_lane=e.lane;

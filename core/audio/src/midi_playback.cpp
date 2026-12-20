@@ -46,13 +46,13 @@ std::vector<std::vector<PlaybackMidiNote>> compile_midi_clips(const Project& p,s
         auto& notes=result[static_cast<std::size_t>(at-tracks.begin())];
         const auto& map=*track.articulations;
         auto samples=[&](int ms){return static_cast<Sample>(ms*p.sample_rate/1000.0+0.5);};
-        auto add=[&](const std::string& id,Tick tick,Tick until,int channel,int lane){
+        auto add=[&](const std::string& id,Tick tick,Tick until,int channel,int lane,int velocity){
             auto row=std::ranges::find(map.rows,id,&Articulation::id);
             if(row==map.rows.end())return;
             const auto start=std::max<Sample>(0,time.to_samples(tick)-samples(map.lead_ms));
             const auto end=row->momentary?time.to_samples(until):start+samples(map.pulse_ms);
             if(end<=start)return;
-            notes.push_back({start,end,static_cast<std::uint8_t>(row->pitch),static_cast<std::uint8_t>(row->velocity),
+            notes.push_back({start,end,static_cast<std::uint8_t>(row->pitch),static_cast<std::uint8_t>(row->momentary&&velocity?velocity:row->velocity),
                 static_cast<std::uint8_t>(row->channel<0?channel:row->channel),false,
                 row->momentary?NoteRole::momentary:NoteRole::latch,lane});
         };
@@ -73,7 +73,7 @@ std::vector<std::vector<PlaybackMidiNote>> compile_midi_clips(const Project& p,s
                     if(row==map.rows.end()||row->momentary)continue;
                 }
                 const auto t=std::max(left,e.start);
-                add(e.row,m.start+(t-left),m.start+(std::min(right,e.start+e.length)-left),inherited(t),e.lane);
+                add(e.row,m.start+(t-left),m.start+(std::min(right,e.start+e.length)-left),inherited(t),e.lane,e.velocity);
             }
         }
         if(!map.default_id.empty()&&!notes.empty()){
@@ -82,7 +82,7 @@ std::vector<std::vector<PlaybackMidiNote>> compile_midi_clips(const Project& p,s
             const bool at_origin=std::any_of(notes.begin()+static_cast<std::ptrdiff_t>(first_switch),notes.end(),
                 [](const auto& n){return n.start==0&&n.role==NoteRole::latch&&n.lane==0;});
             if(!at_origin&&def!=map.rows.end()&&!def->momentary)
-                add(map.default_id,0,0,track.midi_output_channel<0?first->channel:track.midi_output_channel,0);
+                add(map.default_id,0,0,track.midi_output_channel<0?first->channel:track.midi_output_channel,0,0);
         }
     }
     for(const auto& notes:result){MidiPlayback prepared;prepared.prepare(notes);} // reject budgets before model commit
