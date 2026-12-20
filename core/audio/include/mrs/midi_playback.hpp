@@ -28,7 +28,7 @@ public:
     void swap_note_tables(MidiPlayback& prepared) noexcept {
         notes_.swap(prepared.notes_);
         events_.swap(prepared.events_);
-        switches_.swap(prepared.switches_);
+        std::swap(has_momentary_,prepared.has_momentary_);
         latches_.swap(prepared.latches_);
     }
     // Adopt prepared tables without losing already sounding keys.
@@ -40,7 +40,8 @@ private:
     struct Event {Sample sample{};processing::MidiEvent midi;};
     std::vector<PlaybackMidiNote> notes_;
     std::vector<Event> events_;
-    std::vector<PlaybackMidiNote> switches_,latches_;
+    std::vector<PlaybackMidiNote> latches_;
+    bool has_momentary_{};
     PlaybackMidiNote held_{};
     bool switch_down_{};
     std::size_t switch_cursor_{};

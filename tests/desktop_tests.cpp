@@ -300,10 +300,17 @@ void articulations(){
     render(beat/2);CHECK(log.size==2&&log.events[0].data1==85);
     render(beat-lead);CHECK(log.events[log.size-2].data1==87&&log.events[log.size-2].channel==2);
     render(beat+64);CHECK(log.events[log.size-2].data1==87&&log.events[log.size-2].data2==73);
-    render(0);CHECK(log.size==4&&log.events[1].kind==MidiKind::note_off&&log.events[2].data1==85);
+    render(0);CHECK(log.size==5&&log.events[2].kind==MidiKind::note_off&&log.events[3].data1==85);
     render(beat*2-64);render(beat*2);
     CHECK(log.size==1&&log.events[0].kind==MidiKind::note_off&&log.events[0].data1==87);
-    render(beat*2+64,false);CHECK(log.size==1&&log.events[0].kind==MidiKind::note_off);
+    render(beat*2+64,false);CHECK(log.size==2&&log.events[0].kind==MidiKind::note_off&&log.events[1].kind==MidiKind::note_off);
+    // A later latch cannot cut a momentary interval short.
+    player.prepare({{0,180,89,63,0,false,audio::NoteRole::momentary},
+                    {64,86,24,80,0,false,audio::NoteRole::latch},{0,190,52,93,0}});
+    render(0);CHECK(log.size==2&&log.events[0].data1==89);
+    render(64);CHECK(log.size==2&&log.events[0].data1==24&&log.events[1].data1==24&&log.events[1].offset==22);
+    render(128);CHECK(log.size==2&&log.events[0].data1==89&&log.events[0].offset==52);
+    render(192,false);CHECK(log.size==0);
 }
 void drum_maps() {
     Application app;
