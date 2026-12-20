@@ -1764,17 +1764,17 @@ void articulationSmoke(){
     mrs::processing::MidiBuffer midiLog{};
     check(player.render(0,128,true,midiLog)&&midiLog.size==2&&midiLog.events[0].data1==rows[0].pitch&&
         midiLog.events[1].data1==60&&midiLog.events[1].data2==92,"imported activation before musical note");
-    MidiClipPanel panel(d,id);panel.setSize(1100,680);
-    auto& lane=panel.artLane;
+    MidiClipPanel artEditor(d,id);artEditor.setSize(1100,680);
+    auto& lane=artEditor.artLane;
     check(lane.getHeight()==62,"lane expanded");
     const auto before=lane.getBounds();
-    panel.viewport.setViewPosition(0,420);
+    artEditor.viewport.setViewPosition(0,420);
     check(lane.getBounds()==before,"fixed lane");
     auto* fold=dynamic_cast<juce::TextButton*>(lane.getChildComponent(0));
     check(fold!=nullptr,"fold control");fold->onClick();check(lane.getHeight()==24,"collapse");fold->onClick();
     auto drag=[&](int from,int to){
         auto mouse=[&](int beat){
-            const auto pt=juce::Point<float>{panel.roll.timelineX(beat*mrs::ppq),40.f};
+            const auto pt=juce::Point<float>{artEditor.roll.timelineX(beat*mrs::ppq),40.f};
             return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),pt,
                 juce::ModifierKeys::leftButtonModifier,1,0,0,0,0,&lane,&lane,juce::Time::getCurrentTime(),pt,juce::Time::getCurrentTime(),1,true);
         };
@@ -1784,14 +1784,14 @@ void articulationSmoke(){
     check(d.project()->clips.front().midi->articulations.front().start==mrs::ppq,"drag latch");
     drag(5,4);
     check(d.project()->clips.front().midi->articulations[1].length==mrs::ppq,"resize momentary");
-    check(d.app.undo()&&d.app.undo(),"gesture undo");panel.roll.sync();
+    check(d.app.undo()&&d.app.undo(),"gesture undo");artEditor.roll.sync();
     const auto folder=juce::SystemStats::getEnvironmentVariable("MRS_ART_PREVIEW",{});
     if(folder.isNotEmpty()){
         auto capture=[&](juce::Component& c,const char* filename){
             auto stream=juce::File(folder).getChildFile(filename).createOutputStream();
             check(stream&&stream->setPosition(0)&&stream->truncate().wasOk()&&juce::PNGImageFormat().writeImageToStream(c.createComponentSnapshot(c.getLocalBounds()),*stream),"preview");
         };
-        capture(panel,"lane.png");
+        capture(artEditor,"lane.png");
         auto* window=openArticulationEditor(d,track);
         check(window&&window->isShowing()&&window->getContentComponent()->getWidth()>=626,"map window geometry");
         capture(*window,"map.png");
