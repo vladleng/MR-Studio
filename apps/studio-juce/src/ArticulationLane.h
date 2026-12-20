@@ -9,7 +9,7 @@ class ArticulationLane final : public juce::Component,public juce::SettableToolt
     PianoRoll& roll;
     juce::Viewport& view;
     mrs::Id& clipId;
-    juce::TextButton fold{"− Артикуляции"},assign{"Назначить выделенным нотам"};
+    juce::TextButton fold{juce::String::fromUTF8("− Артикуляции")},assign{juce::String::fromUTF8("Назначить выделенным нотам")};
     bool expanded{true},resizeEnd{};
     std::optional<Event> original,preview;
     std::shared_ptr<const mrs::Project> source;
@@ -45,9 +45,9 @@ class ArticulationLane final : public juce::Component,public juce::SettableToolt
         if(!map)return;
         juce::PopupMenu popup;
         int choice=0;
-        for(const auto& r:map->rows)popup.addColouredItem(++choice,juce::String(r.name)+"   ·   "+juce::String(r.pitch),
+        for(const auto& r:map->rows)popup.addColouredItem(++choice,juce::String(r.name)+juce::String::fromUTF8("   ·   ")+juce::String(r.pitch),
             juce::Colour(0xff000000u|r.rgb).brighter(.25f),true,old&&old->row==r.id);
-        if(old){popup.addSeparator();popup.addItem(1000,"Удалить");}
+        if(old){popup.addSeparator();popup.addItem(1000,juce::String::fromUTF8("Удалить"));}
         popup.showMenuAsync(options,[safe=juce::Component::SafePointer<ArticulationLane>(this),old,at,length,
             p=source,clip=clipId,map](int result){
             if(!safe||!result||safe->clipId!=clip||p!=safe->owner.project())return;
@@ -59,10 +59,10 @@ class ArticulationLane final : public juce::Component,public juce::SettableToolt
 public:
     ArticulationLane(Desktop& d,PianoRoll& r,juce::Viewport& v,mrs::Id& id):owner(d),roll(r),view(v),clipId(id){
         setComponentID("articulation-lane");
-        setTooltip("Щелчок — выбрать артикуляцию. Перетащите метку или правую границу удержания. ПКМ — заменить или удалить.");
+        setTooltip(juce::String::fromUTF8("Щелчок — выбрать артикуляцию. Перетащите метку или правую границу удержания. ПКМ — заменить или удалить."));
         addAndMakeVisible(fold);addAndMakeVisible(assign);
         fold.onClick=[this]{
-            expanded=!expanded;fold.setButtonText(expanded?"− Артикуляции":"+ Артикуляции");
+            expanded=!expanded;fold.setButtonText(expanded?juce::String::fromUTF8("− Артикуляции"):juce::String::fromUTF8("+ Артикуляции"));
             getParentComponent()->resized();
         };
         assign.onClick=[this]{
