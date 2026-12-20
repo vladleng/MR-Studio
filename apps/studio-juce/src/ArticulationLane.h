@@ -32,20 +32,34 @@ class ArticulationLane final : public juce::Component,public juce::SettableToolt
         original.reset();preview.reset();copying=false;initialVelocity=0;dial.setVisible(false);repaint();
     }
     static constexpr int rowH=30;
-    int visibleRows() const{return std::min(3,roll.clip.articulation_lanes);}
+    using Edit=mrs::desktop::Application::ArticulationEdit;
+    mrs::Id selectedClip,previewClip;
+    int laneCount() const{
+        int count=1;
+        for(const auto& item:roll.contextClips)count=std::max(count,item.midi->articulation_lanes);
+        return count;
+    }
+    bool occupied() const{
+        return std::ranges::any_of(roll.contextClips,[&](const auto& item){
+            return std::ranges::any_of(item.midi->articulations,[&](const Event& ev){return ev.lane==active;});
+        });
+    }
+    int visibleRows() const{return std::min(3,laneCount());}
     void focusLane(int lane){
-        active=std::clamp(lane,0,roll.clip.articulation_lanes-1);
-        firstLane=std::clamp(firstLane,std::max(0,active-visibleRows()+1),std::min(active,roll.clip.articulation_lanes-visibleRows()));
+        active=std::clamp(lane,0,laneCount()-1);
+        firstLane=std::clamp(firstLane,std::max(0,active-visibleRows()+1),std::min(active,laneCount()-visibleRows()));
     }
     void changeCount(int delta){
-        const auto& c=roll.clip;
-        if(!clipId.value.size()||c.articulation_lanes+delta<1||c.articulation_lanes+delta>mrs::max_articulation_lanes)return;
-        if(delta<0&&std::ranges::any_of(c.articulations,[&](const Event& ev){return ev.lane==active;}))return;
-        auto events=c.articulations;
-        if(delta<0)for(auto& ev:events)if(ev.lane>active)--ev.lane;
-        int count=c.articulation_lanes+delta;
+        const int count=laneCount()+delta;
+        if(clipId.value.empty()||count<1||count>mrs::max_articulation_lanes||(delta<0&&occupied()))return;
+        std::vector<Edit> edits;
+        if(delta<0)for(const auto& item:roll.contextClips){
+            auto events=item.midi->articulations;
+            for(auto& ev:events)if(ev.lane>active)--ev.lane;
+            edits.push_back({item.id,std::move(events)});
+        }
         owner.run([&]{
-            owner.app.set_articulations(clipId,std::move(events),count);
+            owner.app.edit_track_articulations(roll.trackId(),std::move(edits),count);
             expanded=true;fold.setButtonText(artText("− Артикуляции"));
             selection.reset();roll.sync();focusLane(delta>0?count-1:active);getParentComponent()->resized();update();
         });
@@ -59,24 +73,50 @@ class ArticulationLane final : public juce::Component,public juce::SettableToolt
         const auto track=std::ranges::find(p.tracks,roll.trackId(),&mrs::Track::id);
         return track!=p.tracks.end()&&track->articulations?&*track->articulations:nullptr;
     }
-    int x(Tick t) const{
-        return juce::roundToInt(roll.timelineX(t-roll.clip.source_offset+roll.clip.start))-view.getViewPositionX();
+    int timelineX(Tick t) const{
+        return juce::roundToInt(roll.timelineX(t))-view.getViewPositionX();
     }
-    Tick tick(int px,bool end=false) const{
-        const auto& c=roll.clip;
+    int x(const mrs::MidiClip& c,Tick t) const{return timelineX(c.start+t-c.source_offset);}
+    const mrs::MidiClip* midi(const mrs::Id& id) const{
+        const auto it=std::ranges::find(roll.contextClips,id,&mrs::Clip::id);
+        return it==roll.contextClips.end()?nullptr:&*it->midi;
+    }
+    const mrs::Clip* clipAt(int px) const{
+        for(auto it=roll.contextClips.rbegin();it!=roll.contextClips.rend();++it)
+            if(px>=timelineX(it->midi->start)&&px<timelineX(it->midi->start+it->midi->length))return &*it;
+        return nullptr;
+    }
+    Tick tick(const mrs::MidiClip& c,int px,bool end=false) const{
         auto raw=static_cast<Tick>(std::llround((px+view.getViewPositionX()-roll.railWidth())/roll.beatWidth*mrs::ppq));
         if(roll.snapGrid)raw=roll.gridSpec.snap(raw);
         return c.source_offset+std::clamp<Tick>(raw-c.start,0,c.length-(end?0:1));
     }
-    void submit(std::optional<Event> old,std::optional<Event> next){
+    void submit(std::optional<Event> old,std::optional<Event> next,mrs::Id dest={}){
         if(!source||source!=owner.project())return;
-        auto events=roll.clip.articulations;
-        if(old)std::erase(events,*old);
+        if(dest.value.empty())dest=selectedClip;
+        const auto* target=midi(dest);
+        if(!target)return;
+        std::vector<Edit> edits;
+        auto events=target->articulations;
+        if(old){
+            const auto* from=midi(selectedClip);
+            if(!from)return;
+            if(dest==selectedClip){if(!std::erase(events,*old))return;}
+            else{
+                auto previous=from->articulations;
+                if(!std::erase(previous,*old))return;
+                edits.push_back({selectedClip,std::move(previous)});
+            }
+        }
         if(next){
             if(std::ranges::any_of(events,[&](const Event& e){return e.lane==next->lane&&e.start==next->start;}))return;
             events.push_back(*next);
         }
-        owner.run([&]{owner.app.set_articulations(clipId,std::move(events));selection=next;roll.sync();});
+        edits.push_back({dest,std::move(events)});
+        owner.run([&]{
+            owner.app.edit_track_articulations(roll.trackId(),std::move(edits));
+            selectedClip=dest;selection=next;roll.sync();
+        });
     }
     void menu(juce::PopupMenu::Options options,std::optional<Event> old={}){
         source=owner.project();
@@ -92,8 +132,8 @@ class ArticulationLane final : public juce::Component,public juce::SettableToolt
         }
         if(old){popup.addSeparator();if(old->velocity)popup.addItem(1001,artText("Вернуть Velocity карты"));popup.addItem(1000,artText("Удалить блок"));}
         popup.showMenuAsync(options,[safe=juce::Component::SafePointer<ArticulationLane>(this),old,
-            p=source,clip=clipId,map](int result){
-            if(!safe||!result||safe->clipId!=clip||p!=safe->owner.project())return;
+            p=source,clip=clipId,target=selectedClip,map](int result){
+            if(!safe||!result||safe->clipId!=clip||safe->selectedClip!=target||p!=safe->owner.project())return;
             safe->source=p;
             if(result==1001&&old){auto changed=*old;changed.velocity=0;safe->submit(old,changed);return;}
             if(result==1000){safe->submit(old,{});return;}
@@ -102,8 +142,8 @@ class ArticulationLane final : public juce::Component,public juce::SettableToolt
             safe->update();
         });
     }
-    int laneAt(int y) const{return std::clamp(firstLane+(y-header)/rowH,0,roll.clip.articulation_lanes-1);}
-    int blockEnd(const Event& ev) const{return std::max(x(ev.start)+7,x(ev.start+ev.length));}
+    int laneAt(int y) const{return std::clamp(firstLane+(y-header)/rowH,0,laneCount()-1);}
+    int blockEnd(const mrs::MidiClip& c,const Event& ev) const{return std::min(timelineX(c.start+c.length),std::max(x(c,ev.start)+7,x(c,ev.start+ev.length)));}
 public:
     void install(juce::Component& side){
         side.addAndMakeVisible(picker);side.addAndMakeVisible(edit);side.addAndMakeVisible(variation);
@@ -118,8 +158,8 @@ public:
         variation.setBounds(6,y+28,width,24);
     }
     void mouseWheelMove(const juce::MouseEvent& e,const juce::MouseWheelDetails& w) override{
-        if(expanded&&roll.clip.articulation_lanes>visibleRows()&&w.deltaY!=0){
-            firstLane=std::clamp(firstLane+(w.deltaY<0?1:-1),0,roll.clip.articulation_lanes-visibleRows());
+        if(expanded&&laneCount()>visibleRows()&&w.deltaY!=0){
+            firstLane=std::clamp(firstLane+(w.deltaY<0?1:-1),0,laneCount()-visibleRows());
             active=std::clamp(active,firstLane,firstLane+visibleRows()-1);update();
         }else juce::Component::mouseWheelMove(e,w);
     }
@@ -127,6 +167,7 @@ public:
         setComponentID("articulation-lane");setWantsKeyboardFocus(true);
         setTooltip(artText("Щелчок — поставить блок, ПКМ — заменить или удалить. Края — длина, D — дубликат, Alt + перетаскивание — копия. Ctrl + Shift + ЛКМ вверх/вниз — Velocity Momentary."));
         addAndMakeVisible(fold);addAndMakeVisible(assign);addAndMakeVisible(plus);addAndMakeVisible(minus);
+        assign.setComponentID("art-assign");
         plus.setComponentID("art-add-lane");minus.setComponentID("art-remove-lane");
         plus.setTooltip(artText("Добавить ряд"));minus.setTooltip(artText("Удалить выбранный пустой ряд"));
         plus.onClick=[this]{changeCount(1);};minus.onClick=[this]{changeCount(-1);};
@@ -135,15 +176,24 @@ public:
             getParentComponent()->resized();
         };
         assign.onClick=[this]{
-            const auto& c=roll.clip;
-            Tick first=c.source_offset+c.length,last=c.source_offset;
-            for(const auto& n:c.notes)if(roll.selected.contains(n.id.value)&&roll.noteDisplayed(n)){
-                first=std::min(first,std::max(n.start,c.source_offset));
-                last=std::max(last,std::min(n.start+n.length,c.source_offset+c.length));
+            std::vector<Edit> edits;
+            for(const auto& item:roll.contextClips){
+                const auto& c=*item.midi;
+                Tick first=c.source_offset+c.length,last=c.source_offset;
+                for(const auto& n:c.notes)if(roll.selected.contains(n.id.value)&&roll.noteDisplayedIn(n,c)){
+                    first=std::min(first,std::max(n.start,c.source_offset));
+                    last=std::max(last,std::min(n.start+n.length,c.source_offset+c.length));
+                }
+                if(first>=last||choice.empty())continue;
+                auto events=c.articulations;
+                std::erase_if(events,[&](const Event& ev){return ev.start==first&&ev.lane==active;});
+                events.push_back({first,last-first,choice,active});
+                edits.push_back({item.id,std::move(events)});
             }
-            if(first<last&&!choice.empty()){
-                source=owner.project();submit({},Event{first,last-first,choice,active});
-            }
+            if(!edits.empty())owner.run([&]{
+                owner.app.edit_track_articulations(roll.trackId(),std::move(edits));
+                selection.reset();roll.sync();
+            });
         };
     }
     int height() const{return !owner.standaloneLive&&binding(*owner.project())&&!clipId.value.empty()?(expanded?header+visibleRows()*rowH:header):0;}
@@ -163,9 +213,13 @@ public:
         choice=current->id;
         variation.setButtonText(juce::String(current->name)+"  "+juce::String(current->pitch)+artText(" ▾"));
         variation.setColour(juce::TextButton::buttonColourId,juce::Colour(0xff000000u|current->rgb).darker(.6f));
-        plus.setEnabled(roll.clip.articulation_lanes<mrs::max_articulation_lanes);
-        minus.setEnabled(roll.clip.articulation_lanes>1&&!std::ranges::any_of(roll.clip.articulations,[&](const Event& ev){return ev.lane==active;}));
-        assign.setEnabled(!roll.selected.empty()&&std::ranges::any_of(roll.clip.notes,[&](const auto& n){return roll.selected.contains(n.id.value)&&roll.noteDisplayed(n);}));
+        plus.setEnabled(laneCount()<mrs::max_articulation_lanes);
+        minus.setEnabled(laneCount()>1&&!occupied());
+        assign.setEnabled(!roll.selected.empty()&&std::ranges::any_of(roll.contextClips,[&](const auto& item){
+            return std::ranges::any_of(item.midi->notes,[&](const auto& n){
+                return roll.selected.contains(n.id.value)&&roll.noteDisplayedIn(n,*item.midi);
+            });
+        }));
         repaint();
     }
     void resized() override{
@@ -178,7 +232,7 @@ public:
         if(!expanded||!map)return;
         const int left=roll.railWidth();
         g.setColour(juce::Colour(secondaryText));g.setFont(HomeDesign::projectPathFont(10.f));
-        if(getWidth()>460)g.drawText(juce::String(map->name)+"   "+juce::String(active+1)+" / "+juce::String(roll.clip.articulation_lanes),
+        if(getWidth()>460)g.drawText(juce::String(map->name)+"   "+juce::String(active+1)+" / "+juce::String(laneCount()),
             426,0,getWidth()-438,header,juce::Justification::centredRight);
         for(int i=0;i<visibleRows();++i){
             const int y=header+i*rowH;
@@ -192,28 +246,43 @@ public:
         for(int i=static_cast<int>(view.getViewPositionX()/step);i*step<view.getViewPositionX()+getWidth();i+=stride){
             const auto t=roll.gridSpec.position(i);
             g.setColour(juce::Colour(secondaryText).withAlpha(t%mrs::ppq==0?.32f:.12f));
-            g.drawVerticalLine(x(t+roll.clip.source_offset-roll.clip.start),static_cast<float>(header),static_cast<float>(getHeight()));
+            g.drawVerticalLine(timelineX(t),static_cast<float>(header),static_cast<float>(getHeight()));
         }
+        const auto lastLane=firstLane+visibleRows();
+        for(const auto& item:roll.contextClips){
+            const auto& c=*item.midi;
+            const int begin=timelineX(c.start),end=timelineX(c.start+c.length);
+            if(end<=left||begin>=getWidth())continue;
+            juce::Graphics::ScopedSaveState saved(g);
+            g.reduceClipRegion(begin,header,end-begin,getHeight()-header);
+            g.setColour(juce::Colour(secondaryText).withAlpha(.55f));
+            g.fillRect(begin,header,1,getHeight()-header);
+            g.fillRect(end-1,header,1,getHeight()-header);
+            paintClip(g,*map,item,left,end,lastLane);
+        }
+    }
+    void paintClip(juce::Graphics& g,const mrs::ArticulationMap& map,const mrs::Clip& item,int left,int end,int lastLane) const{
+        const auto& c=*item.midi;
         std::vector<Event> changed;
-        if(original&&preview){
-            auto& events=changed;
-            events=roll.clip.articulations;
-            if(!copying)std::erase(events,*original);
-            events.push_back(*preview);
-            std::ranges::sort(events,{},&Event::start);
+        const bool changing=original&&preview&&(selectedClip==item.id||previewClip==item.id);
+        if(changing){
+            changed=c.articulations;
+            if(!copying&&selectedClip==item.id)std::erase(changed,*original);
+            if(previewClip==item.id)changed.push_back(*preview);
+            std::ranges::sort(changed,{},&Event::start);
         }
-        const auto& events=preview?changed:roll.clip.articulations;
+        const auto& events=changing?changed:c.articulations;
         g.setFont(HomeDesign::projectPathFont(10.f));
         std::array<int,mrs::max_articulation_lanes> boundary;
-        boundary.fill(getWidth());
+        boundary.fill(end);
         for(auto it=events.rbegin();it!=events.rend();++it){
-            if(it->start>=roll.clip.source_offset+roll.clip.length||it->lane<firstLane||it->lane>=firstLane+visibleRows())continue;
-            const auto r=std::ranges::find(map->rows,it->row,&mrs::Articulation::id);
-            const bool known=r!=map->rows.end(),moment=known&&r->momentary;
+            if(it->start>=c.source_offset+c.length||it->lane<firstLane||it->lane>=lastLane)continue;
+            const auto r=std::ranges::find(map.rows,it->row,&mrs::Articulation::id);
+            const bool known=r!=map.rows.end(),moment=known&&r->momentary;
             const auto ink=juce::Colour(known?0xff000000u|r->rgb:secondaryText);
-            const int a=x(it->start),y=header+(it->lane-firstLane)*rowH;
+            const int a=x(c,it->start),y=header+(it->lane-firstLane)*rowH;
             const int next=std::exchange(boundary[static_cast<std::size_t>(it->lane)],a);
-            const int b=std::min(next,blockEnd(*it));
+            const int b=std::min(next,blockEnd(c,*it));
             if(a>getWidth()||next<left)continue;
             if(!moment){g.setColour(ink.withAlpha(.22f));g.fillRect(a,y,next-a,rowH-1);}
             if(b<=left||b<=a)continue;
@@ -225,32 +294,42 @@ public:
             g.drawText(known?juce::String(r->name):juce::String("? ")+juce::String(it->row),rect.reduced(5,0),juce::Justification::centredLeft);
             if(!moment)g.fillRect(a+2,y+5,2,rowH-11);
             if(b-a>14)g.fillRect(b-5,y+8,2,rowH-17);
-            if(selection==*it||preview==*it){g.setColour(juce::Colour(primaryText));g.drawRoundedRectangle(rect.toFloat(),3.f,1.5f);}
+            if((selectedClip==item.id&&selection==*it)||(previewClip==item.id&&preview==*it)){g.setColour(juce::Colour(primaryText));g.drawRoundedRectangle(rect.toFloat(),3.f,1.5f);}
         }
     }
-    const Event* hit(const juce::MouseEvent& e) const{
-        if(!expanded||e.y<header||e.x<roll.railWidth())return nullptr;
-        const auto& c=roll.clip;
-        for(auto it=c.articulations.rbegin();it!=c.articulations.rend();++it){
-            if(it->lane==laneAt(e.y)&&it->start<c.source_offset+c.length&&e.x>=x(it->start)&&e.x<=blockEnd(*it)+2)return &*it;
+    struct Hit {const mrs::Clip* item{};const Event* event{};};
+    Hit hit(const juce::MouseEvent& e) const{
+        if(!expanded||e.y<header||e.x<roll.railWidth())return {};
+        const auto lane=laneAt(e.y);
+        Hit result;
+        for(auto it=roll.contextClips.rbegin();it!=roll.contextClips.rend();++it){
+            const auto& c=*it->midi;
+            if(e.x<timelineX(c.start)||e.x>=timelineX(c.start+c.length))continue;
+            if(!result.item)result.item=&*it;
+            for(auto ev=c.articulations.rbegin();ev!=c.articulations.rend();++ev){
+                if(ev->lane==lane&&ev->start<c.source_offset+c.length&&ev->start+ev->length>c.source_offset&&
+                   e.x>=x(c,ev->start)&&e.x<=blockEnd(c,*ev)+2)return {&*it,&*ev};
+            }
         }
-        return nullptr;
+        return result;
     }
-    int edgeAt(const Event& ev,int px) const{
-        const int a=x(ev.start),b=blockEnd(ev),zone=std::min(5,(b-a)/3);
+    int edgeAt(const mrs::MidiClip& c,const Event& ev,int px) const{
+        const int a=x(c,ev.start),b=blockEnd(c,ev),zone=std::min(5,(b-a)/3);
         return px>=b-zone?1:px<=a+zone?-1:0;
     }
     void mouseMove(const juce::MouseEvent& e) override{
-        const auto* ev=hit(e);
+        const auto [item,ev]=hit(e);
         using Cursor=juce::MouseCursor;
         setMouseCursor(!ev?Cursor::NormalCursor:e.mods.isAltDown()?Cursor::CopyingCursor:
-            edgeAt(*ev,e.x)?Cursor::LeftRightResizeCursor:Cursor::DraggingHandCursor);
+            edgeAt(*item->midi,*ev,e.x)?Cursor::LeftRightResizeCursor:Cursor::DraggingHandCursor);
     }
     bool keyPressed(const juce::KeyPress& k) override{
         if(k.getKeyCode()==juce::KeyPress::escapeKey){cancel();selection.reset();return true;}
         if(original)return true;
         if(!k.getModifiers().isAnyModifierKeyDown()&&(k.isKeyCode('D')||k.isKeyCode(juce::KeyPress::deleteKey)||k.isKeyCode(juce::KeyPress::backspaceKey))){
-            const auto& c=roll.clip;
+            const auto* target=midi(selectedClip);
+            if(!target)return true;
+            const auto& c=*target;
             if(!selection||std::ranges::find(c.articulations,*selection)==c.articulations.end())return true;
             source=owner.project();
             if(!k.isKeyCode('D'))submit(selection,{});
@@ -269,9 +348,12 @@ public:
         if(isShowing())grabKeyboardFocus();
         active=laneAt(e.y);selection.reset();update();
         if(e.x<roll.railWidth())return;
-        const auto& c=roll.clip;
+        const auto [item,found]=hit(e);
+        if(!item)return;
+        selectedClip=previewClip=item->id;
+        const auto& c=*item->midi;
         const bool velocityGesture=e.mods.isCtrlDown()&&e.mods.isShiftDown()&&e.mods.isLeftButtonDown();
-        if(const auto* found=hit(e)){
+        if(found){
             const auto event=*found;
             selection=event;choice=event.row;update();
             if(e.mods.isPopupMenu()){menu(studioPopupOptions(this,e.getScreenPosition()),event);return;}
@@ -287,17 +369,20 @@ public:
                 dial.toFront(false);
             }
             copying=e.mods.isAltDown()&&!velocityGesture;
-            edge=copying?0:edgeAt(event,e.x);
-            original=event;grab=e.x-(edge>0?blockEnd(event):x(event.start));
+            edge=copying?0:edgeAt(c,event,e.x);
+            original=event;grab=e.x-(edge>0?blockEnd(c,event):x(c,event.start));
             return;
         }
         if(velocityGesture||e.mods.isAltDown())return;
-        if(e.x<x(c.source_offset)||e.x>=x(c.source_offset+c.length)||choice.empty()||e.mods.isPopupMenu())return;
-        const auto at=tick(e.x);
+        if(choice.empty()||e.mods.isPopupMenu())return;
+        const auto at=tick(c,e.x);
         submit({},Event{at,std::min<Tick>(mrs::ppq,c.source_offset+c.length-at),choice,active});
     }
     void mouseDrag(const juce::MouseEvent& e) override{
         if(!original||!e.mouseWasDraggedSinceMouseDown())return;
+        const auto* origin=midi(selectedClip);
+        if(!origin||source!=owner.project()){cancel();return;}
+        previewClip=selectedClip;
         preview=original;
         if(initialVelocity){
             const int v=std::clamp(initialVelocity-e.getDistanceFromDragStartY(),1,127);
@@ -305,10 +390,13 @@ public:
             if(v!=initialVelocity)preview->velocity=v;
         }else if(edge<0){
             const auto end=original->start+original->length;
-            preview->start=std::min(end-1,tick(e.x-grab));preview->length=end-preview->start;
-        }else if(edge>0)preview->length=std::max<Tick>(1,tick(e.x-grab,true)-original->start);
+            preview->start=std::min(end-1,tick(*origin,e.x-grab));preview->length=end-preview->start;
+        }else if(edge>0)preview->length=std::max<Tick>(1,tick(*origin,e.x-grab,true)-original->start);
         else{
-            preview->start=tick(e.x-grab);
+            const auto* target=clipAt(e.x-grab);
+            if(!target){preview.reset();repaint();return;}
+            previewClip=target->id;
+            preview->start=tick(*target->midi,e.x-grab);
             preview->lane=laneAt(e.y);
         }
         repaint();
@@ -316,7 +404,9 @@ public:
     void mouseUp(const juce::MouseEvent&) override{
         const auto old=original,next=preview;
         const bool copy=copying;cancel();
-        if(next&&next!=old){active=next->lane;submit(copy?std::nullopt:old,next);}
+        if(next&&(next!=old||selectedClip!=previewClip)){
+            active=next->lane;submit(copy?std::nullopt:old,next,previewClip);
+        }
     }
 };
 }

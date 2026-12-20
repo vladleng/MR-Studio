@@ -345,7 +345,7 @@ void articulations(){
     CHECK(shared.clips.front().midi->articulation_lanes==2&&shared.clips.back().midi->articulation_lanes==2);
     CHECK(shared.clips[1].midi->articulation_lanes==1&&deserialize(serialize(shared))==shared);
     CHECK(app.undo()&&app.redo()&&app.snapshot().project==shared);
-    player.prepare(audio::compile_midi_clips(shared,std::array{a})[0]);
+    player.prepare(audio::compile_midi_clips(shared,std::array{a,b})[0]);
     render(beat*4-32);CHECK(log.size==4&&std::ranges::count(log.view(),32u,&processing::MidiEvent::offset)==2);
     render(beat*5);CHECK(log.size==0);
     render(beat*6);CHECK(log.size==2&&log.events[0].data1==85&&log.events[1].data1==64);

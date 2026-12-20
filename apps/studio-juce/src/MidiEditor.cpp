@@ -1756,7 +1756,7 @@ void articulationSmoke(){
     }
     check(std::ranges::find(rows,true,&mrs::Articulation::momentary)!=rows.end(),"momentary required");
     Desktop d(true);d.app.new_project(48000);
-    const auto track=d.app.add_instrument_track("Demo"),id=d.app.create_midi_clip(track,0,16*mrs::ppq);
+    const auto track=d.app.add_instrument_track("Demo"),id=d.app.create_midi_clip(track,0,8*mrs::ppq);
     d.app.set_articulation_map(track,test.map);
     d.app.set_midi_notes(id,{{mrs::new_id(),0,mrs::ppq,60,92,0}});
     d.app.set_articulations(id,{{0,mrs::ppq,rows[0].id},{3*mrs::ppq,2*mrs::ppq,std::ranges::find(rows,true,&mrs::Articulation::momentary)->id},{6*mrs::ppq,mrs::ppq,rows[0].id}});
@@ -1850,14 +1850,37 @@ void articulationSmoke(){
     check(events().back().start==6*mrs::ppq&&events()[3].start==4*mrs::ppq&&events()[3].length==mrs::ppq,"left resize preserves end");
     for(int i=0;i<5;++i)check(d.app.undo(),"gesture undo step");
     artEditor.roll.sync();check(*d.project()==*baseline,"gesture undo restores events");
+    const auto adjacent=d.app.create_midi_clip(track,9*mrs::ppq,4*mrs::ppq);
+    const auto adjacentNote=mrs::new_id();
+    d.app.set_midi_notes(adjacent,{{adjacentNote,mrs::ppq,mrs::ppq,72,93,0}});
+    artEditor.setSize(1500,680);artEditor.roll.sync();lane.update();
+    auto otherMidi=[&]{const auto p=d.project();return *std::ranges::find(p->clips,adjacent,&mrs::Clip::id)->midi;};
+    check(otherMidi().articulation_lanes==2,"shared new clip lanes");
+    addLane->onClick();check(otherMidi().articulation_lanes==3&&lane.getHeight()==114,"add track lane");
+    click(9,2);lane.update();
+    check(otherMidi().articulations.size()==1&&!removeLane->isEnabled()&&artEditor.roll.clip.start==0,"edit unselected clip and protect occupied row");
+    click(8,0);check(otherMidi().articulations.size()==1&&events().size()==4,"gap rejects edits");
+    lane.mouseUp(gesture(3,7*96,0,0));
+    check(events().size()==3&&otherMidi().articulations.size()==2&&otherMidi().articulations.back().start==mrs::ppq,"move across clips");
+    check(d.app.undo()&&events().size()==4&&otherMidi().articulations.size()==1,"atomic cross clip undo");artEditor.roll.sync();
+    lane.mouseUp(gesture(3,7*96,0,juce::ModifierKeys::altModifier));
+    check(events().size()==4&&otherMidi().articulations.size()==2,"copy to unselected clip");
+    lane.mouseUp(gesture(10,0,127,mods));
+    check(otherMidi().articulations.back().velocity==1&&events()[2].velocity==0,"independent velocity in second clip");
+    check(lane.keyPressed(juce::KeyPress('D'))&&otherMidi().articulations.size()==3,"duplicate in second clip");
+    check(d.app.undo(),"undo duplicate");artEditor.roll.sync();
+    artEditor.roll.selected={adjacentNote.value};lane.update();
+    auto* assignButton=dynamic_cast<juce::TextButton*>(lane.findChildWithID("art-assign"));
+    check(assignButton&&assignButton->isEnabled(),"context note assignment available");
+    assignButton->onClick();
+    check(otherMidi().articulations.back().length==mrs::ppq&&artEditor.roll.clip.start==0,"assign to unselected clip notes");
     const auto folder=juce::SystemStats::getEnvironmentVariable("MRS_ART_PREVIEW",{});
     if(folder.isNotEmpty()){
         auto capture=[&](juce::Component& c,const char* filename){
             auto stream=juce::File(folder).getChildFile(filename).createOutputStream();
             check(stream&&stream->setPosition(0)&&stream->truncate().wasOk()&&juce::PNGImageFormat().writeImageToStream(c.createComponentSnapshot(c.getLocalBounds()),*stream),"preview");
         };
-        const auto wheel=gesture(3,0,47,mods);
-        capture(artEditor,"lane.png");lane.mouseUp(wheel);
+        capture(artEditor,"lane.png");
         auto* window=openArticulationEditor(d,track);
         check(window&&window->isShowing()&&window->getContentComponent()->getWidth()>=626,"map window geometry");
         auto* table=dynamic_cast<juce::ListBox*>(window->getContentComponent()->findChildWithID("art-map-table"));
