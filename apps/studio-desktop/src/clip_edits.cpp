@@ -37,7 +37,9 @@ std::vector<audio::Voice> Application::prepare_clip_voices(const Project& projec
     return voices;
 }
 bool Application::drum_playback_changed(const Project& before,const Project& after){
-    return !std::ranges::equal(before.tracks,after.tracks,{},&Track::midi_drum_mode,&Track::midi_drum_mode);
+    return !std::ranges::equal(before.tracks,after.tracks,[](const auto& a,const auto& b){
+        return a.midi_drum_mode==b.midi_drum_mode&&a.articulations==b.articulations;
+    });
 }
 bool Application::edit_clip_state(const Project& candidate,const ICommand* command,std::optional<bool> history){
     require_not_recording();

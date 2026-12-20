@@ -83,6 +83,8 @@ void trim_midi_source(MidiClip& m,Tick start,Tick end){
         const auto check_notes=[&](const auto& notes){
             for(const auto& n:notes)if(n.start>max_tick-n.length-prefix)throw std::invalid_argument("MIDI prefix exceeds note range");
         };
+        check_notes(m.articulations);
+        for(auto& e:m.articulations)e.start+=prefix;
         check_notes(m.notes);if(m.bass_degree_source)check_notes(*m.bass_degree_source);
         for(const auto& e:m.events)if(e.start>max_tick-prefix)throw std::invalid_argument("MIDI prefix exceeds event range");
         for(auto& n:m.notes){n.start+=prefix;}
@@ -113,6 +115,12 @@ void MergeMidiClips::apply(Project& p) const {
     for(const auto& c:sources){const auto& m=*c.midi;const auto offset=m.start-start;
         for(const auto& n:m.notes){const auto a=std::max(n.start,m.source_offset),b=std::min(n.start+n.length,m.source_offset+m.length);if(a>=b)continue;
             auto note=n;note.id=new_id();note.start=offset+a-m.source_offset;note.length=b-a;merged.notes.push_back(note);}
+        for(auto event:m.articulations){
+            if(event.start<m.source_offset||event.start>=m.source_offset+m.length)continue;
+            event.length=std::min(event.length,m.source_offset+m.length-event.start);
+            event.start+=offset-m.source_offset;
+            merged.articulations.push_back(std::move(event));
+        }
         // Materialize the same controller chase as playback of a trimmed clip.
         std::vector<MidiChannelEvent> chase;
         for(const auto& e:m.events)if(e.start<m.source_offset){auto at=std::find_if(chase.begin(),chase.end(),[&](const auto& v){return v.kind==e.kind&&v.channel==e.channel&&((e.kind!=2&&e.kind!=6)||v.data1==e.data1);});if(at==chase.end())chase.push_back(e);else if(e.start>=at->start)*at=e;}
@@ -123,6 +131,7 @@ void MergeMidiClips::apply(Project& p) const {
             if(sustain)controls.push_back({{new_id(),offset+m.length,2,channel,64,0},2U});
             if(bend)controls.push_back({{new_id(),offset+m.length,5,channel,0,64},2U});}
     }
+    std::ranges::sort(merged.articulations,{},&ArticulationEvent::start);
     std::stable_sort(merged.notes.begin(),merged.notes.end(),[](const auto& a,const auto& b){return a.start<b.start;});
     std::stable_sort(controls.begin(),controls.end(),[](const auto& a,const auto& b){return a.event.start!=b.event.start?a.event.start<b.event.start:a.order<b.order;});
     for(auto& e:controls)merged.events.push_back(std::move(e.event));

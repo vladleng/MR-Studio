@@ -206,6 +206,51 @@ void clip_render_plan() {
     rejects([&]{invalid.execute(CommitClipRender{selection,rendered,a.source});});
     CHECK(*invalid.state().project==project);
 }
+#ifdef MRS_HAS_VST3
+// Opt-in local probe. No vendor files or presets required by CTest.
+void upright_probe(const char* path){
+    using namespace processing;
+    const auto plugins=probe_vst3(path);
+    CHECK(!plugins.empty());
+    NodeState node;node.id=new_id();node.format=ProcessorFormat::vst3;
+    node.processor_id=plugins.front().path;node.plugin.class_id=plugins.front().class_id;
+    std::cout<<plugins.front().name<<std::endl;
+    Application app;app.new_project(48000);
+    std::array<Id,2> tracks;
+    std::array<std::unique_ptr<IProcessor>,2> processors;
+    for(int i=0;i<2;++i){
+        auto& proc=processors[i];
+        proc=vst3_instrument_factory(node);proc->prepare({48000,2,128,128,true});proc->warm();
+        tracks[i]=app.add_instrument_track("Bass");
+        const auto clip=app.create_midi_clip(tracks[i],0);
+        app.set_midi_notes(clip,{{new_id(),ppq,ppq,48,93,0}});
+        app.set_articulation_map(tracks[i],ArticulationMap{"Bass","",10,30,
+            {{"row",i?"Palm Mute":"Sustain",0x428acf,i?26:24,i?78:99,i,i!=0}}});
+        app.set_articulations(clip,{{ppq,ppq,"row"}});
+    }
+    const auto lanes=audio::compile_midi_clips(app.snapshot().project,tracks);
+    for(int i=0;i<2;++i){
+        audio::MidiPlayback player;player.prepare(lanes[i]);
+        std::array<float,256> samples{};
+        float peak=0;int messages=0;
+        for(Sample pos=0;pos<96000;pos+=128){
+            MidiBuffer input{},output{};
+            CHECK(player.render(pos,128,pos<72000,input));
+            for(auto e:input.view()){
+                std::cout<<i<<" "<<pos+e.offset<<" "<<(e.kind==MidiKind::note_on?"on ":"off ")<<int(e.channel)+1<<" "<<int(e.data1)<<" "<<int(e.data2)<<std::endl;
+                if(!messages)CHECK(e.data1==(i?26:24)&&e.channel==i&&e.data2==(i?78:99));
+                ++messages;
+            }
+            samples.fill(0);
+            processors[i]->process({samples,128,2,input.view(),{},output,pos,pos<72000});
+            CHECK(!processors[i]->failed());
+            for(float v:samples){CHECK(std::isfinite(v));peak=std::max(peak,std::abs(v));}
+        }
+        std::cout<<"peak "<<peak<<std::endl;
+        CHECK(messages==4&&peak>0);
+    }
+}
+#endif
 void articulations(){
     Application app;app.new_project();
     const auto a=app.add_instrument_track("Keys A"),b=app.add_instrument_track("Keys B");
@@ -218,6 +263,8 @@ void articulations(){
     map.rows.front().pitch=24;map.rows.front().channel=-1;
     app.set_articulation_map(b,map);
     const auto before=app.snapshot().project;
+    CHECK(app.undo()&&!app.snapshot().project.tracks.back().articulations);
+    CHECK(app.redo()&&app.snapshot().project==before);
     app.set_articulations(clip,{{0,ppq,"a"},{ppq,ppq,"b"}});
     const auto assigned=app.snapshot().project;
     CHECK(app.undo()&&app.snapshot().project==before);
@@ -3170,6 +3217,11 @@ void cab_ir(){
 int main(int argc, char** argv) {
     try {
 #ifdef MRS_HAS_VST3
+        if(argc==3&&std::string_view(argv[1])=="upright_probe"){
+            CHECK(SUCCEEDED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED)));
+            struct ComScope { ~ComScope(){CoUninitialize();} } scope;
+            upright_probe(argv[2]);return 0;
+        }
         if(argc==3&&std::string_view(argv[1])=="streaming_vst3"){
             CHECK(SUCCEEDED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED)));
             struct ComScope { ~ComScope(){CoUninitialize();} } scope;

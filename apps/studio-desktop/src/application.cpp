@@ -2098,8 +2098,8 @@ void Application::set_articulation_map(const Id& id,std::optional<ArticulationMa
     require_not_recording();
     auto candidate=*services_.projects->state().project;
     command.apply(candidate);candidate.validate();
-    if(candidate!=*services_.projects->state().project)
-        edit_timing(std::move(candidate),&command,{},true,true,true);
+    if(candidate==*services_.projects->state().project||edit_clip_state(candidate,&command))return;
+    edit_timing(std::move(candidate),&command,{},true,true,true);
 }
 void Application::set_articulations(const Id& id,std::vector<ArticulationEvent> events){
     struct Command final : ICommand {
