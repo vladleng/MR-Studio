@@ -69,6 +69,7 @@ public:
         for(auto* b:{&drumMode,&drumMap,&expand,&collapse})b->setVisible(false);
         addAndMakeVisible(controllerLane);controllerLane.setComponentID("embedded-controllers");controllerLane.setEmbedded();controllerLane.setVisible(owner.view.controllersOpen);
         addAndMakeVisible(artLane);
+        if(!owner.standaloneLive)artLane.install(sideBody);
         viewport.changed=[this]{alignControllers();velocity.repaint();};roll.selectionChanged=[this]{velocity.repaint();artLane.update();};roll.viewChanged=[this]{
             if(viewport.getWidth()>0 && (artLane.getHeight()!=artLane.height()||(roll.drums&&lastRollExtent!=juce::Point<int>{roll.getWidth(),roll.getHeight()})))
                 layoutEditorPanes(viewport.getX(),viewport.getWidth());
@@ -247,7 +248,8 @@ public:
         selector.setVisible(showDetails);for(auto& l:labels)l.setVisible(showDetails);
         for(auto& f:fields)f.setVisible(showDetails);
         for(auto* b:{&add,&apply,&remove})b->setVisible(showDetails);hint.setVisible(showDetails);
-        const int musicalTools=owner.standaloneLive?0:56;
+        const int musicalTools=owner.standaloneLive?0:112;
+        if(musicalTools)artLane.layoutSide(230+drumTools,w);
         if(musicalTools){showSections.setBounds(6,174+drumTools,half,24);showChords.setBounds(10+half,174+drumTools,half,24);}
         if(!owner.standaloneLive)pianoVelocity.setBounds(6,202+drumTools,w,24);
         int y=178+drumTools+musicalTools;selector.setBounds(6,y,w,24);y+=28;
@@ -1766,7 +1768,7 @@ void articulationSmoke(){
         midiLog.events[1].data1==60&&midiLog.events[1].data2==92,"imported activation before musical note");
     MidiClipPanel artEditor(d,id);artEditor.setSize(1100,680);
     auto& lane=artEditor.artLane;
-    check(lane.getHeight()==62,"lane expanded");
+    check(lane.getHeight()==54,"lane expanded");
     const auto before=lane.getBounds();
     artEditor.viewport.setViewPosition(0,420);
     check(lane.getBounds()==before,"fixed lane");
@@ -1785,6 +1787,25 @@ void articulationSmoke(){
     drag(5,4);
     check(d.project()->clips.front().midi->articulations[1].length==mrs::ppq,"resize momentary");
     check(d.app.undo()&&d.app.undo(),"gesture undo");artEditor.roll.sync();
+    auto* addLane=dynamic_cast<juce::TextButton*>(lane.findChildWithID("art-add-lane"));
+    auto* removeLane=dynamic_cast<juce::TextButton*>(lane.findChildWithID("art-remove-lane"));
+    check(addLane&&removeLane&&artEditor.sideBody.findChildWithID("piano-articulation-choice"),"lane controls");
+    addLane->onClick();check(lane.getHeight()==84,"second lane");
+    removeLane->onClick();check(lane.getHeight()==54,"remove empty lane");
+    addLane->onClick();
+    auto click=[&](int beat,int laneIndex){
+        const auto pt=juce::Point<float>{artEditor.roll.timelineX(beat*mrs::ppq),40.f+30.f*laneIndex};
+        auto ev=juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),pt,juce::ModifierKeys::leftButtonModifier,
+            1,0,0,0,0,&lane,&lane,juce::Time::getCurrentTime(),pt,juce::Time::getCurrentTime(),1,false);
+        lane.mouseDown(ev);lane.mouseUp(ev);
+    };
+    click(3,0);click(0,1);
+    check(d.project()->clips.front().midi->articulations.size()==4&&!removeLane->isEnabled(),"simultaneous events retained");
+    check(d.project()->clips.front().midi->articulations[1].lane==1,"new event on second lane");
+    auto tmp=juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile(juce::String(mrs::new_id().value));
+    const auto saved=storeArticulation(tmp,test.map);
+    check(loadArticulationFile(saved)==test.map,"saved map library round trip");
+    saved.deleteFile();tmp.deleteFile();
     const auto folder=juce::SystemStats::getEnvironmentVariable("MRS_ART_PREVIEW",{});
     if(folder.isNotEmpty()){
         auto capture=[&](juce::Component& c,const char* filename){
@@ -1794,6 +1815,9 @@ void articulationSmoke(){
         capture(artEditor,"lane.png");
         auto* window=openArticulationEditor(d,track);
         check(window&&window->isShowing()&&window->getContentComponent()->getWidth()>=626,"map window geometry");
+        auto* table=dynamic_cast<juce::ListBox*>(window->getContentComponent()->findChildWithID("art-map-table"));
+        check(table&&table->getModel()->getNumRows()==static_cast<int>(rows.size()),"all variations in table");
+        table->selectRow(1);check(table->getSelectedRow()==1,"select variation");
         capture(*window,"map.png");
         window->exitModalState(0);window->setLookAndFeel(nullptr);
     }
