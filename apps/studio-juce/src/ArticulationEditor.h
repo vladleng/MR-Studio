@@ -1,5 +1,5 @@
 #pragma once
-#include "Desktop.h"
+#include "PianoRoll.h"
 
 namespace ui {
 struct VariationPreview {
@@ -40,7 +40,7 @@ inline VariationPreview importVariations(const juce::String& xml){
         row.name=title.toStdString();
         String detail;
         try{
-            if(!simple||row.id.empty())throw std::invalid_argument("Unsupported command");
+            if(!simple||row.id.empty()||row.name.empty())throw std::invalid_argument("Unsupported command");
             row.pitch=articulationNumber(cmd.substring(4),0,127);
             row.momentary=articulationNumber(item->getStringAttribute("momentary","0"),0,1)!=0;
             if(item->hasAttribute("velocity"))row.velocity=articulationNumber(item->getStringAttribute("velocity"),1,127);
@@ -69,7 +69,7 @@ inline VariationPreview importVariations(const juce::String& xml){
 class ArticulationEditor final : public juce::Component {
     using String=juce::String;
     juce::Component::SafePointer<Desktop> desktop;
-    mrs::Id track;
+    mrs::Id track,projectId;
     mrs::ArticulationMap map;
     int index{};
     juce::ComboBox rows,type,channel;
@@ -90,6 +90,7 @@ class ArticulationEditor final : public juce::Component {
         name.setText(row.name,false);pitch.setText(String(row.pitch));velocity.setText(String(row.velocity),false);
         channel.setSelectedId(row.channel+2,juce::dontSendNotification);
         type.setSelectedId(row.momentary?2:1,juce::dontSendNotification);
+        initial.setEnabled(!row.momentary);
         color.setText(hex(row.rgb));initial.setToggleState(map.default_id==row.id,juce::dontSendNotification);
         remove.setEnabled(map.rows.size()>1);repaint();
     }
@@ -106,7 +107,7 @@ class ArticulationEditor final : public juce::Component {
         row.rgb=static_cast<std::uint32_t>(color.getText().getHexValue32());
         candidate.lead_ms=articulationNumber(lead.getText(),0,500);
         candidate.pulse_ms=articulationNumber(pulse.getText(),1,2000);
-        if(initial.getToggleState())candidate.default_id=row.id;
+        if(initial.getToggleState()&&!row.momentary)candidate.default_id=row.id;
         else if(candidate.default_id==row.id)candidate.default_id.clear();
         candidate.validate();map=std::move(candidate);
     }
@@ -129,7 +130,10 @@ class ArticulationEditor final : public juce::Component {
                     auto file=fc.getResult();
                     if(writing){
                         safe->commitRow();
-                        if(!file.hasFileExtension("mrart"))file=file.withFileExtension("mrart");
+                        if(!file.hasFileExtension("mrart")){
+                            file=file.withFileExtension("mrart");
+                            if(file.existsAsFile())throw std::runtime_error("Select the existing .mrart file to overwrite it");
+                        }
                         if(!file.replaceWithText(mrs::serialize_articulations(safe->map)))throw std::runtime_error("Cannot save map");
                         safe->report.setText("Saved "+file.getFileName());return;
                     }
@@ -146,16 +150,18 @@ class ArticulationEditor final : public juce::Component {
             });
     }
 public:
-    ArticulationEditor(Desktop& d,const mrs::Track& t):desktop(&d),track(t.id){
+    ArticulationEditor(Desktop& d,const mrs::Track& t):desktop(&d),track(t.id),projectId(d.project()->id){
         configureStudioDialogPanel(*this);configureStudioDialogPrimary(apply);
         for(auto* b:{&add,&remove,&save,&load,&importButton,&apply,&clear})addAndMakeVisible(*b);
         for(auto* e:{&title,&name,&pitch,&velocity,&color,&lead,&pulse,&report})addAndMakeVisible(*e);
         for(auto* e:{&pitch,&velocity,&lead,&pulse})e->setInputRestrictions(4,"0123456789");
         color.setInputRestrictions(6,"0123456789abcdefABCDEF");color.onTextChange=[this]{repaint();};
-        pitch.onTextChange=[this]{note.setText(juce::MidiMessage::getMidiNoteName(pitch.getText().getIntValue(),true,true,4),juce::dontSendNotification);};
+        pitch.onTextChange=[this]{note.setText(PianoRoll::noteName(std::clamp(pitch.getText().getIntValue(),0,127)),juce::dontSendNotification);};
         configureStudioDialogLabel(note);addAndMakeVisible(note);
         for(auto* box:{&rows,&type,&channel})addAndMakeVisible(*box);
         addAndMakeVisible(initial);
+        initial.setTooltip("Latch при запуске до первого события");
+        type.onChange=[this]{initial.setEnabled(type.getSelectedId()==1);if(!initial.isEnabled())initial.setToggleState(false,juce::dontSendNotification);};
         report.setMultiLine(true);report.setReadOnly(true);report.setScrollbarsShown(true);
         report.setText("Apply — назначить карту дорожке. Save map — сохранить отдельный пресет.");
         type.addItem("Latch",1);type.addItem("Momentary",2);channel.addItem("Track",1);
@@ -168,6 +174,7 @@ public:
         save.onClick=[this]{attempt([&]{choose(true,false);});};
         auto assign=[this](bool reset){attempt([&]{
             if(!desktop)return;
+            if(desktop->project()->id!=projectId)throw std::runtime_error("Project changed. Reopen this editor.");
             if(!reset)commitRow();
             desktop->app.set_articulation_map(track,reset?std::nullopt:std::optional{map});
             desktop->refresh(true);

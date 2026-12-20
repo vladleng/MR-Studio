@@ -1752,11 +1752,18 @@ void articulationSmoke(){
         check(row(85)!=rows.end()&&row(87)!=rows.end()&&row(85)->name==row(87)->name&&row(85)->rgb!=row(87)->rgb,"repeats");
         for(const auto& r:rows)check(r.velocity==100&&r.channel==-1,"sample fallback");
     }
+    check(std::ranges::find(rows,true,&mrs::Articulation::momentary)!=rows.end(),"momentary required");
     Desktop d(true);d.app.new_project(48000);
     const auto track=d.app.add_instrument_track("Demo"),id=d.app.create_midi_clip(track,0,16*mrs::ppq);
     d.app.set_articulation_map(track,test.map);
     d.app.set_midi_notes(id,{{mrs::new_id(),0,mrs::ppq,60,92,0}});
-    d.app.set_articulations(id,{{0,mrs::ppq,rows[0].id},{3*mrs::ppq,2*mrs::ppq,rows[1].id},{6*mrs::ppq,mrs::ppq,rows[0].id}});
+    d.app.set_articulations(id,{{0,mrs::ppq,rows[0].id},{3*mrs::ppq,2*mrs::ppq,std::ranges::find(rows,true,&mrs::Articulation::momentary)->id},{6*mrs::ppq,mrs::ppq,rows[0].id}});
+    check(mrs::deserialize(mrs::serialize(*d.project()))==*d.project(),"imported project round trip");
+    const auto notes=mrs::audio::compile_midi_clips(*d.project(),std::array{track});
+    mrs::audio::MidiPlayback player;player.prepare(notes.front());
+    mrs::processing::MidiBuffer midiLog{};
+    check(player.render(0,128,true,midiLog)&&midiLog.size==2&&midiLog.events[0].data1==rows[0].pitch&&
+        midiLog.events[1].data1==60&&midiLog.events[1].data2==92,"imported activation before musical note");
     MidiClipPanel panel(d,id);panel.setSize(1100,680);
     auto& lane=panel.artLane;
     check(lane.getHeight()==62,"lane expanded");
@@ -1765,6 +1772,19 @@ void articulationSmoke(){
     check(lane.getBounds()==before,"fixed lane");
     auto* fold=dynamic_cast<juce::TextButton*>(lane.getChildComponent(0));
     check(fold!=nullptr,"fold control");fold->onClick();check(lane.getHeight()==24,"collapse");fold->onClick();
+    auto drag=[&](int from,int to){
+        auto mouse=[&](int beat){
+            const auto pt=juce::Point<float>{panel.roll.timelineX(beat*mrs::ppq),40.f};
+            return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),pt,
+                juce::ModifierKeys::leftButtonModifier,1,0,0,0,0,&lane,&lane,juce::Time::getCurrentTime(),pt,juce::Time::getCurrentTime(),1,true);
+        };
+        lane.mouseDown(mouse(from));lane.mouseDrag(mouse(to));lane.mouseUp(mouse(to));
+    };
+    drag(0,1);
+    check(d.project()->clips.front().midi->articulations.front().start==mrs::ppq,"drag latch");
+    drag(5,4);
+    check(d.project()->clips.front().midi->articulations[1].length==mrs::ppq,"resize momentary");
+    check(d.app.undo()&&d.app.undo(),"gesture undo");panel.roll.sync();
     const auto folder=juce::SystemStats::getEnvironmentVariable("MRS_ART_PREVIEW",{});
     if(folder.isNotEmpty()){
         auto capture=[&](juce::Component& c,const char* filename){
