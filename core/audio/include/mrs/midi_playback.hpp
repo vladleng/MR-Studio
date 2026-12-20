@@ -1,10 +1,12 @@
 #pragma once
 #include <mrs/processing.hpp>
 namespace mrs::audio {
+enum class NoteRole { music, latch, momentary };
 struct PlaybackMidiNote {
     Sample start{},end{};
     std::uint8_t pitch{},velocity{100},channel{};
     bool smart_arranger_enabled{true}; // Originating clip; not part of emitted MIDI.
+    NoteRole role{NoteRole::music};
     bool operator==(const PlaybackMidiNote&) const = default;
 };
 struct PlaybackMidiEvent {
@@ -26,16 +28,23 @@ public:
     void swap_note_tables(MidiPlayback& prepared) noexcept {
         notes_.swap(prepared.notes_);
         events_.swap(prepared.events_);
+        switches_.swap(prepared.switches_);
+        latches_.swap(prepared.latches_);
     }
     // Adopt prepared tables without losing already sounding keys.
     void swap_schedule(MidiPlayback& prepared, bool notes_changed, bool controls_changed) noexcept;
     void invalidate() noexcept {expected_=-1;}
-    void forget() noexcept {active_count_=0;expected_=-1;was_playing_=false;}
+    void forget() noexcept {switch_down_=false;active_count_=0;expected_=-1;was_playing_=false;}
     bool render(Sample,std::uint32_t,bool,processing::MidiBuffer&) noexcept;
 private:
     struct Event {Sample sample{};processing::MidiEvent midi;};
     std::vector<PlaybackMidiNote> notes_;
     std::vector<Event> events_;
+    std::vector<PlaybackMidiNote> switches_,latches_;
+    PlaybackMidiNote held_{};
+    bool switch_down_{};
+    std::size_t switch_cursor_{};
+    bool render_switches(Sample,std::uint32_t,bool,bool,processing::MidiBuffer&) noexcept;
     std::vector<PlaybackMidiEvent> controls_;
     std::vector<std::uint16_t> control_keys_;
     std::vector<std::vector<PlaybackMidiEvent>> control_lanes_;

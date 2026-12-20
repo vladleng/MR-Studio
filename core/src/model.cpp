@@ -257,6 +257,10 @@ void Project::validate() const {
         require(track.midi_note_color_mode == MidiNoteColorMode::velocity ||
                 (track.kind == TrackKind::instrument && (track.midi_note_color_mode == MidiNoteColorMode::clip || track.midi_note_color_mode == MidiNoteColorMode::instrument)),
                 "invalid MIDI note color mode");
+        if(track.articulations){
+            require(track.kind==TrackKind::instrument,"instrument required for articulations");
+            track.articulations->validate();
+        }
         if (track.drum_map) {
             require(track.kind == TrackKind::instrument, "drum map requires an instrument track");
             track.drum_map->validate();
@@ -376,6 +380,13 @@ void Project::validate() const {
             require(!clip.pitch&&!clip.stretch&&clip.fade_in==0&&clip.fade_out==0&&clip.fade_curves==FadeCurves{}&&clip.start==0 && clip.length==1 && clip.source_offset==0 && clip.source.empty(),"MIDI clip sample fields must be defaults");
             require(m.start>=0 && m.start<=max_tick && m.length>0 && m.length<=max_tick-m.start,"invalid MIDI clip range");
             require(m.source_offset>=0 && m.source_offset<=max_tick-m.length,"invalid MIDI source offset");
+            require(m.articulations.size()<=8192,"too many articulation events");
+            Tick previous_switch=-1;
+            for(const auto& e:m.articulations){
+                require(e.start>previous_switch && e.start<=max_tick && e.length>0 && e.length<=max_tick-e.start
+                        && !e.row.empty() && e.row.size()<=128,"invalid articulation event");
+                previous_switch=e.start;
+            }
             midi_notes+=m.notes.size();
             require(m.notes.size()<=max_project_midi_notes && midi_notes<=max_project_midi_notes,"project supports up to 32768 MIDI notes");
             const auto validate_note=[](const MidiNote& n){

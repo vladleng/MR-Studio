@@ -206,6 +206,58 @@ void clip_render_plan() {
     rejects([&]{invalid.execute(CommitClipRender{selection,rendered,a.source});});
     CHECK(*invalid.state().project==project);
 }
+void articulations(){
+    Application app;app.new_project();
+    const auto a=app.add_instrument_track("Keys A"),b=app.add_instrument_track("Keys B");
+    const auto clip=app.create_midi_clip(a,0),other=app.create_midi_clip(b,0),note=new_id();
+    app.set_midi_notes(clip,{{note,0,3*ppq,60,91,2}});
+    app.set_midi_notes(other,{{new_id(),0,ppq,61,83,4}});
+    ArticulationMap map{"Strings","a",10,30,{{"a","Long",0x436784,85,42,3,false},{"b","Short",0x9a3487,87,73,-1,true}}};
+    CHECK(read_articulations(serialize_articulations(map))==map);
+    app.set_articulation_map(a,map);
+    map.rows.front().pitch=24;map.rows.front().channel=-1;
+    app.set_articulation_map(b,map);
+    const auto before=app.snapshot().project;
+    app.set_articulations(clip,{{0,ppq,"a"},{ppq,ppq,"b"}});
+    const auto assigned=app.snapshot().project;
+    CHECK(app.undo()&&app.snapshot().project==before);
+    CHECK(app.redo()&&app.snapshot().project==assigned);
+    NoteEdit edit;edit.kind=NoteEditKind::transpose;edit.value=12;
+    app.edit_midi_notes(clip,{note},edit);
+    const auto p=app.snapshot().project;
+    CHECK(p.clips.front().midi->notes.front().pitch==72);
+    CHECK(p.clips.front().midi->articulations==assigned.clips.front().midi->articulations);
+    Directory dir;
+    const auto file=dir.path/"art.mrsproject";
+    app.save_project(file);app.open_project(file);
+    CHECK(app.snapshot().project==p);
+    const auto lanes=audio::compile_midi_clips(p,std::array{a,b});
+    audio::MidiPlayback player;
+    using processing::MidiKind;
+    processing::MidiBuffer log{};
+    auto render=[&](Sample at,bool play=true){
+        log.size=0;CHECK(player.render(at,64,play,log));
+        for(std::size_t i=0;i<log.size;++i){
+            const auto& e=log.events[i];
+            std::cout<<at+e.offset<<" "<<(e.kind==MidiKind::note_on?"on ":"off ")<<int(e.channel)+1<<" "<<int(e.data1)<<" "<<int(e.data2)<<'\n';
+        }
+    };
+    player.prepare(lanes[1]);render(0);
+    CHECK(log.size==2&&log.events[0].data1==24&&log.events[0].channel==4);
+    player.prepare(lanes[0]);render(0);
+    CHECK(log.size==2&&log.events[0].data1==85&&log.events[0].channel==3&&log.events[0].data2==42);
+    CHECK(log.events[1].data1==72&&log.events[1].data2==91);
+    const Timeline timeline(p.time,p.sample_rate);
+    const auto beat=timeline.to_samples(ppq),lead=static_cast<Sample>(p.sample_rate/100);
+    render(64,false);CHECK(log.size==2&&log.events[0].kind==MidiKind::note_off&&log.events[1].kind==MidiKind::note_off);
+    render(beat/2);CHECK(log.size==2&&log.events[0].data1==85);
+    render(beat-lead);CHECK(log.events[log.size-2].data1==87&&log.events[log.size-2].channel==2);
+    render(beat+64);CHECK(log.events[log.size-2].data1==87&&log.events[log.size-2].data2==73);
+    render(0);CHECK(log.size==4&&log.events[1].kind==MidiKind::note_off&&log.events[2].data1==85);
+    render(beat*2-64);render(beat*2);
+    CHECK(log.size==1&&log.events[0].kind==MidiKind::note_off&&log.events[0].data1==87);
+    render(beat*2+64,false);CHECK(log.size==1&&log.events[0].kind==MidiKind::note_off);
+}
 void drum_maps() {
     Application app;
     app.new_project();
@@ -3136,6 +3188,7 @@ int main(int argc, char** argv) {
         std::string name = argv[1];
         if(name=="clip_capacity"){clip_capacity();return 0;}
         if(name=="processing_recovery"){studio_worker_timeout_recovery();std::cout<<"PASS desktop processing_recovery\n";return 0;}
+        if(name=="articulations"){articulations();return 0;}
         if(name=="drum_maps"){drum_maps();std::cout<<"PASS desktop drum_maps\n";return 0;}
         if(name=="track_folders"){track_folders();std::cout<<"PASS desktop track_folders\n";return 0;}
         if(name=="remove_tracks"){remove_tracks();std::cout<<"PASS desktop remove_tracks\n";return 0;}

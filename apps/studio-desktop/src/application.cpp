@@ -84,7 +84,7 @@ bool same_metadata(const Project& a,const Project& b){
 bool same_mix_only(const Project& a,const Project& b){
     const auto base=[](const Project& p){return std::tie(p.version,p.id,p.title,p.artist,p.sample_rate,p.time,p.folders,p.clips,p.markers,p.chords,p.sections,p.master_outputs,p.master_inserts,p.ara_bindings,p.separation_results,p.smart_arrangers);};
     if(base(a)!=base(b)||a.tracks.size()!=b.tracks.size())return false;
-    const auto track=[](const Track& t){return std::tie(t.id,t.name,t.kind,t.folder,t.output,t.sends,t.input,t.input_stereo,t.input_monitor,t.hardware_outputs,t.inserts,t.midi_input,t.midi_channel,t.midi_monitor,t.midi_output,t.midi_output_channel,t.stretch_backend,t.fx_channel,t.color,t.drum_map,t.midi_drum_mode,t.midi_note_color_mode,t.arranger_part);};
+    const auto track=[](const Track& t){return std::tie(t.id,t.name,t.kind,t.folder,t.output,t.sends,t.input,t.input_stereo,t.input_monitor,t.hardware_outputs,t.inserts,t.midi_input,t.midi_channel,t.midi_monitor,t.midi_output,t.midi_output_channel,t.stretch_backend,t.fx_channel,t.color,t.drum_map,t.midi_drum_mode,t.midi_note_color_mode,t.arranger_part,t.articulations);};
     for(std::size_t i=0;i<a.tracks.size();++i)if(track(a.tracks[i])!=track(b.tracks[i]))return false;
     return true;
 }
@@ -2083,6 +2083,39 @@ void Application::set_midi_input(const Id& id,std::string port,int channel,bool 
     publish_mix();publish_midi_routes();
 }
 void Application::set_midi_output(const Id& id,std::string port,int channel){edit(SetMidiOutput{id,std::move(port),channel},{},true);publish_midi_routes();}
+void Application::set_articulation_map(const Id& id,std::optional<ArticulationMap> map){
+    struct Command final : ICommand {
+        Id track;
+        std::optional<ArticulationMap> value;
+        std::string_view name() const override{return "Set articulation map";}
+        void apply(Project& p) const override{
+            auto it=std::ranges::find(p.tracks,track,&Track::id);
+            require(it!=p.tracks.end(),"Missing instrument");
+            it->articulations=value;
+        }
+    } command;
+    command.track=id;command.value=std::move(map);
+    require_not_recording();
+    auto candidate=*services_.projects->state().project;
+    command.apply(candidate);candidate.validate();
+    if(candidate!=*services_.projects->state().project)
+        edit_timing(std::move(candidate),&command,{},true,true,true);
+}
+void Application::set_articulations(const Id& id,std::vector<ArticulationEvent> events){
+    struct Command final : ICommand {
+        Id clip;
+        std::vector<ArticulationEvent> value;
+        std::string_view name() const override{return "Edit articulations";}
+        void apply(Project& p) const override{
+            auto it=std::ranges::find(p.clips,clip,&Clip::id);
+            require(it!=p.clips.end()&&it->midi,"Missing MIDI clip");
+            it->midi->articulations=value;
+        }
+    } command;
+    command.clip=id;command.value=std::move(events);
+    std::ranges::sort(command.value,{},&ArticulationEvent::start);
+    edit_clip_command(command);
+}
 void Application::set_track_drum_map(const Id& id, std::optional<DrumMapBinding> binding) {
     require_not_recording();
     // Display metadata only; do not prepare a graph or republish MIDI routes.

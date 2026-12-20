@@ -86,7 +86,7 @@ std::vector<NativeInsert> read_inserts(std::istream& in, std::uint32_t version) 
     }
     return result;
 }
-void write_clip(std::ostream& out,const Clip& clip,bool clip_mute,bool fade_curves,bool pitch_wire,bool drift_wire,bool strength_wire,bool contour_wire,bool drawn_wire,bool segment_wire,bool shift_wire,bool override_wire,bool timing_wire,bool curve_wire,bool arranger_clip_wire,bool bass_source_wire){
+void write_clip(std::ostream& out,const Clip& clip,bool clip_mute,bool fade_curves,bool pitch_wire,bool drift_wire,bool strength_wire,bool contour_wire,bool drawn_wire,bool segment_wire,bool shift_wire,bool override_wire,bool timing_wire,bool curve_wire,bool arranger_clip_wire,bool bass_source_wire,bool art_wire){
     out << std::quoted(clip.id.value) << ' ' << std::quoted(clip.track.value) << ' '
         << std::quoted(clip.name) << ' ' << clip.start << ' ' << clip.length << ' '
         << clip.source_offset << ' ' << std::quoted(clip.source) << '\n';
@@ -144,6 +144,10 @@ void write_clip(std::ostream& out,const Clip& clip,bool clip_mute,bool fade_curv
             out<<' '<<source->size()<<'\n';
             for(const auto& n:*source)out<<std::quoted(n.id.value)<<' '<<n.start<<' '<<n.length<<' '<<n.pitch<<' '<<n.velocity<<' '<<n.channel<<'\n';
         }else out<<'\n';
+    }
+    if(art_wire&&clip.midi){
+        out<<"ART_EVENTS "<<clip.midi->articulations.size()<<'\n';
+        for(const auto& e:clip.midi->articulations)out<<e.start<<' '<<e.length<<' '<<std::quoted(e.row)<<'\n';
     }
 }
 Clip read_clip(std::istream& in,unsigned input_version){
@@ -248,8 +252,57 @@ Clip read_clip(std::istream& in,unsigned input_version){
             }
         }
     }
+    if(input_version>=63&&clip.midi){
+        tag(in,"ART_EVENTS");
+        auto n=count(in);
+        if(n>8192)throw std::invalid_argument("too many articulation events");
+        while(n--){
+            auto& e=clip.midi->articulations.emplace_back();
+            in>>e.start>>e.length;e.row=quoted(in);
+        }
+    }
     return clip;
 }
+}
+void ArticulationMap::validate() const {
+    if(name.empty()||name.size()>512||lead_ms<0||lead_ms>500||pulse_ms<1||pulse_ms>2000||rows.empty()||rows.size()>512)
+        throw std::invalid_argument("Invalid articulation map or timing");
+    std::map<std::string,bool> ids;
+    for(const auto& r:rows)
+        if(r.id.empty()||r.id.size()>128||!ids.emplace(r.id,true).second||r.name.empty()||r.name.size()>512||
+           r.rgb>0xffffff||r.pitch<0||r.pitch>127||r.velocity<1||r.velocity>127||r.channel< -1||r.channel>15)
+            throw std::invalid_argument("Invalid or duplicate articulation");
+    if(!default_id.empty()&&!ids.contains(default_id))throw std::invalid_argument("Unknown default articulation");
+}
+std::string serialize_articulations(const ArticulationMap& map){
+    map.validate();
+    std::ostringstream out;
+    out<<"MR_ARTICULATIONS 1 "<<std::quoted(map.name)<<' '<<std::quoted(map.default_id)<<' '
+       <<map.lead_ms<<' '<<map.pulse_ms<<' '<<map.rows.size()<<'\n';
+    for(const auto& r:map.rows)
+        out<<"NOTE "<<std::quoted(r.id)<<' '<<std::quoted(r.name)<<' '<<r.rgb<<' '<<r.pitch<<' '
+           <<r.velocity<<' '<<r.channel<<' '<<r.momentary<<'\n';
+    return out.str();
+}
+ArticulationMap read_articulations(std::string_view bytes){
+    std::istringstream in{std::string(bytes)};
+    tag(in,"MR_ARTICULATIONS");tag(in,"1");
+    ArticulationMap map;
+    map.name=quoted(in);map.default_id=quoted(in);
+    in>>map.lead_ms>>map.pulse_ms;
+    auto size=count(in);
+    if(size>512)throw std::invalid_argument("Too many articulations");
+    while(size--){
+        tag(in,"NOTE");
+        auto& r=map.rows.emplace_back();
+        r.id=quoted(in);r.name=quoted(in);
+        in>>r.rgb>>r.pitch>>r.velocity>>r.channel>>r.momentary;
+        check_stream(in);
+    }
+    in>>std::ws;
+    if(!in.eof())throw std::invalid_argument("Unexpected articulation data");
+    map.validate();
+    return map;
 }
 std::string serialize(const Project& p) {
     p.validate();
@@ -300,7 +353,12 @@ std::string serialize(const Project& p) {
             return std::any_of(freeze.originals.begin(),freeze.originals.end(),curved);
         });
     const auto has_bass_source=[](const Clip& c){return c.midi&&c.midi->bass_degree_source.has_value();};
-    const bool bass_source_wire=std::ranges::any_of(p.clips,has_bass_source)||
+    const auto has_switches=[](const Clip& c){return c.midi&&!c.midi->articulations.empty();};
+    const bool art_wire=std::ranges::any_of(p.tracks,[](const Track& t){return t.articulations.has_value();})||
+        std::ranges::any_of(p.clips,has_switches)||std::ranges::any_of(p.instrument_freezes,[&](const auto& f){
+            return std::ranges::any_of(f.originals,has_switches);
+        });
+    const bool bass_source_wire=art_wire||std::ranges::any_of(p.clips,has_bass_source)||
         std::ranges::any_of(p.instrument_freezes,[&](const auto& f){return std::ranges::any_of(f.originals,has_bass_source);});
     const bool bass_options_wire = bass_source_wire || std::ranges::any_of(p.smart_arrangers, [](const SmartArranger& a){return !a.bass_chromatic||a.bass_tessitura!=-1;});
     const bool bass_range_wire = bass_options_wire || std::ranges::any_of(p.smart_arrangers, [](const SmartArranger& a){return a.bass_strings!=0;});
@@ -341,7 +399,7 @@ std::string serialize(const Project& p) {
     const bool pitch_wire=full_wire||std::any_of(p.clips.begin(),p.clips.end(),has_pitch)||
         std::any_of(p.instrument_freezes.begin(),p.instrument_freezes.end(),[&](const auto& f){return std::any_of(f.originals.begin(),f.originals.end(),has_pitch);});
     const bool wire40=fade_curves||has_freeze||pitch_wire;
-    out << "MRS_CORE_SNAPSHOT " << (bass_source_wire ? 62 : bass_options_wire ? 61 : bass_range_wire ? 60 : arranger_clip_wire ? 59 : curve_wire ? 58 : arranger_wire ? 57 : transition_wire ? 56 : timing_wire ? 55 : override_wire ? 54 : shift_wire ? 53 : segment_wire ? 52 : drawn_wire ? 51 : contour_wire ? 50 : strength_wire ? 49 : guided_wire ? 48 : drift_wire ? 47 : harmony_wire ? 46 : full_wire ? 45 : pitch_wire ? 44 : has_freeze ? (audio_freeze ? 43 : freeze_chain ? 42 : 41) : fade_curves ? 40 : clip_mute ? 39 : note_color_views ? 38 : drum_views ? 37 : drum_maps ? 36 : !p.transcription_results.empty()?35:p.separation_results.empty()?32:std::all_of(p.separation_results.begin(),p.separation_results.end(),legacy_separation)?33:34) << '\n';
+    out << "MRS_CORE_SNAPSHOT " << (art_wire ? 63 : bass_source_wire ? 62 : bass_options_wire ? 61 : bass_range_wire ? 60 : arranger_clip_wire ? 59 : curve_wire ? 58 : arranger_wire ? 57 : transition_wire ? 56 : timing_wire ? 55 : override_wire ? 54 : shift_wire ? 53 : segment_wire ? 52 : drawn_wire ? 51 : contour_wire ? 50 : strength_wire ? 49 : guided_wire ? 48 : drift_wire ? 47 : harmony_wire ? 46 : full_wire ? 45 : pitch_wire ? 44 : has_freeze ? (audio_freeze ? 43 : freeze_chain ? 42 : 41) : fade_curves ? 40 : clip_mute ? 39 : note_color_views ? 38 : drum_views ? 37 : drum_maps ? 36 : !p.transcription_results.empty()?35:p.separation_results.empty()?32:std::all_of(p.separation_results.begin(),p.separation_results.end(),legacy_separation)?33:34) << '\n';
     out << "PROJECT " << std::quoted(p.id.value) << ' ' << std::quoted(p.title) << ' '
         << std::quoted(p.artist) << ' ' << p.sample_rate << '\n';
     section(out, "TEMPOS", p.time.tempos);
@@ -371,7 +429,7 @@ std::string serialize(const Project& p) {
         out << "TRACKCOLOR " << (track.color?1:0) << ' ' << track.color.value_or(0) << '\n';
     }
     section(out, "CLIPS", p.clips);
-    for(const auto& clip:p.clips)write_clip(out,clip,clip_mute||wire40,wire40,pitch_wire,drift_wire,strength_wire,contour_wire,drawn_wire,segment_wire,shift_wire,override_wire,timing_wire,curve_wire||arranger_clip_wire,arranger_clip_wire,bass_source_wire);
+    for(const auto& clip:p.clips)write_clip(out,clip,clip_mute||wire40,wire40,pitch_wire,drift_wire,strength_wire,contour_wire,drawn_wire,segment_wire,shift_wire,override_wire,timing_wire,curve_wire||arranger_clip_wire,arranger_clip_wire,bass_source_wire,art_wire);
     section(out, "MARKERS", p.markers);
     for (const auto& marker : p.markers)
         out << std::quoted(marker.id.value) << ' ' << std::quoted(marker.name) << ' '
@@ -446,7 +504,7 @@ std::string serialize(const Project& p) {
             out<<'\n';
             write_inserts(out,f.inserts);
             section(out,f.originals.front().midi?"ORIGINAL_MIDI":"ORIGINAL_AUDIO",f.originals);
-            for(const auto& clip:f.originals)write_clip(out,clip,true,true,pitch_wire,drift_wire,strength_wire,contour_wire,drawn_wire,segment_wire,shift_wire,override_wire,timing_wire,curve_wire||arranger_clip_wire,arranger_clip_wire,bass_source_wire);
+            for(const auto& clip:f.originals)write_clip(out,clip,true,true,pitch_wire,drift_wire,strength_wire,contour_wire,drawn_wire,segment_wire,shift_wire,override_wire,timing_wire,curve_wire||arranger_clip_wire,arranger_clip_wire,bass_source_wire,art_wire);
         }
     }
     if (arranger_wire) {
@@ -469,6 +527,8 @@ std::string serialize(const Project& p) {
                 out << std::quoted(track.id.value) << ' ' << std::quoted(source->arranger.value)
                     << ' ' << std::quoted(source->part) << '\n';
     }
+    if(art_wire)for(const auto& track:p.tracks)if(track.articulations)
+        out<<"ART_MAP "<<std::quoted(track.id.value)<<' '<<std::quoted(serialize_articulations(*track.articulations))<<'\n';
     out << "END\n";
     auto result = out.str();
     if (result.size() > max_bytes) throw std::invalid_argument("snapshot byte limit exceeded");
@@ -776,6 +836,13 @@ Project deserialize(std::string_view bytes) {
         }
         in >> ending;
         check_stream(in);
+    }
+    while(input_version>=63&&ending=="ART_MAP"){
+        const auto id=quoted(in);
+        auto it=std::ranges::find(p.tracks,Id{id},&Track::id);
+        if(it==p.tracks.end()||it->articulations)throw std::invalid_argument("invalid articulation track");
+        it->articulations=read_articulations(quoted(in));
+        in>>ending;check_stream(in);
     }
     if(ending!="END")throw std::invalid_argument("invalid snapshot ending");
     in >> std::ws;

@@ -22,7 +22,7 @@ inline constexpr Tick ppq = 960;
 inline constexpr std::size_t max_project_midi_notes = 32768;
 inline constexpr Tick max_tick = 1'000'000'000'000;
 inline constexpr Sample max_sample = 4'503'599'627'370'496;
-inline constexpr std::uint32_t schema_version = 62;
+inline constexpr std::uint32_t schema_version = 63;
 struct Id {
     std::string value;
     bool operator==(const Id&) const = default;
@@ -224,6 +224,27 @@ struct ArrangerPartSource {
     std::string part;
     bool operator==(const ArrangerPartSource&) const = default;
 };
+struct Articulation {
+    std::string id, name;
+    std::uint32_t rgb{0x58aaca};
+    int pitch{24}, velocity{100}, channel{-1};
+    bool momentary{};
+    bool operator==(const Articulation&) const = default;
+};
+struct ArticulationMap {
+    std::string name, default_id;
+    int lead_ms{10}, pulse_ms{30};
+    std::vector<Articulation> rows;
+    void validate() const;
+    bool operator==(const ArticulationMap&) const = default;
+};
+std::string serialize_articulations(const ArticulationMap&);
+ArticulationMap read_articulations(std::string_view);
+struct ArticulationEvent {
+    Tick start{}, length{ppq};
+    std::string row;
+    bool operator==(const ArticulationEvent&) const = default;
+};
 struct Track {
     Id id;
     std::string name;
@@ -264,6 +285,7 @@ struct Track {
     MidiNoteColorMode midi_note_color_mode{MidiNoteColorMode::velocity}; // MIDI editor display only
     // Keep a missing source reference so the Inspector can show it as unassigned.
     std::optional<ArrangerPartSource> arranger_part{};
+    std::optional<ArticulationMap> articulations{};
     std::uint32_t default_clip_color() const noexcept { return color.value_or(default_channel_color); }
     bool operator==(const Track&) const = default;
 };
@@ -293,6 +315,7 @@ struct MidiClip {
     // Dormant degree notes while a Bass clip is in ordinary (baked) MIDI mode.
     // Not read by playback. Empty is distinct from a legacy bake with no source.
     std::optional<std::vector<MidiNote>> bass_degree_source{};
+    std::vector<ArticulationEvent> articulations{};
     bool operator==(const MidiClip&) const = default;
 };
 // A view into a non-destructive processed source span. Shared source-domain
