@@ -1816,7 +1816,7 @@ void articulationSmoke(){
         auto* window=openArticulationEditor(d,track);
         check(window&&window->isShowing()&&window->getContentComponent()->getWidth()>=626,"map window geometry");
         auto* table=dynamic_cast<juce::ListBox*>(window->getContentComponent()->findChildWithID("art-map-table"));
-        check(table&&table->getModel()->getNumRows()==static_cast<int>(rows.size()),"all variations in table");
+        check(table&&table->getListBoxModel()->getNumRows()==static_cast<int>(rows.size()),"all variations in table");
         table->selectRow(1);check(table->getSelectedRow()==1,"select variation");
         capture(*window,"map.png");
         window->exitModalState(0);window->setLookAndFeel(nullptr);
