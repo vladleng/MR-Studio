@@ -210,17 +210,24 @@ void clip_render_plan() {
 // Opt-in local probe. No vendor files or presets required by CTest.
 void upright_probe(const char* path){
     using namespace processing;
-    const auto plugins=probe_vst3(path);
+    // Mirror Studio: read mrs_vst3_scan output and load the module only once.
+    const auto plugins=load_vst3_cache(path);
     CHECK(!plugins.empty());
     NodeState node;node.id=new_id();node.format=ProcessorFormat::vst3;
     node.processor_id=plugins.front().path;node.plugin.class_id=plugins.front().class_id;
-    std::cout<<plugins.front().name<<std::endl;
+    std::cout<<plugins.front().name<<" "<<plugins.front().version<<std::endl;
     Application app;app.new_project(48000);
     std::array<Id,2> tracks;
     std::array<std::unique_ptr<IProcessor>,2> processors;
     for(int i=0;i<2;++i){
         auto& proc=processors[i];
-        proc=vst3_instrument_factory(node);proc->prepare({48000,2,128,128,true});proc->warm();
+        std::cout<<"instance "<<i<<" load"<<std::endl;
+        proc=vst3_instrument_factory(node);
+        std::cout<<"prepare"<<std::endl;
+        proc->prepare({48000,2,128,128,true});
+        std::cout<<"warm"<<std::endl;
+        proc->warm();
+        std::cout<<"ready"<<std::endl;
         tracks[i]=app.add_instrument_track("Bass");
         const auto clip=app.create_midi_clip(tracks[i],0);
         app.set_midi_notes(clip,{{new_id(),ppq,ppq,48,93,0}});
@@ -229,6 +236,7 @@ void upright_probe(const char* path){
         app.set_articulations(clip,{{ppq,ppq,"row"}});
     }
     const auto lanes=audio::compile_midi_clips(app.snapshot().project,tracks);
+    std::cout<<"begin process"<<std::endl;
     for(int i=0;i<2;++i){
         audio::MidiPlayback player;player.prepare(lanes[i]);
         std::array<float,256> samples{};
@@ -298,8 +306,8 @@ void articulations(){
     const auto beat=timeline.to_samples(ppq),lead=static_cast<Sample>(p.sample_rate/100);
     render(64,false);CHECK(log.size==2&&log.events[0].kind==MidiKind::note_off&&log.events[1].kind==MidiKind::note_off);
     render(beat/2);CHECK(log.size==2&&log.events[0].data1==85);
-    render(beat-lead);CHECK(log.events[log.size-2].data1==87&&log.events[log.size-2].channel==2);
-    render(beat+64);CHECK(log.events[log.size-2].data1==87&&log.events[log.size-2].data2==73);
+    render(beat-lead);CHECK(log.size>=2&&log.events[log.size-2].data1==87&&log.events[log.size-2].channel==2);
+    render(beat+64);CHECK(log.size>=2&&log.events[log.size-2].data1==87&&log.events[log.size-2].data2==73);
     render(0);CHECK(log.size==5&&log.events[2].kind==MidiKind::note_off&&log.events[3].data1==85);
     render(beat*2-64);render(beat*2);
     CHECK(log.size==1&&log.events[0].kind==MidiKind::note_off&&log.events[0].data1==87);
