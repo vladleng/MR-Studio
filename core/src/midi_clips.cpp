@@ -119,6 +119,7 @@ void MergeMidiClips::apply(Project& p) const {
             if(event.start<m.source_offset||event.start>=m.source_offset+m.length)continue;
             event.length=std::min(event.length,m.source_offset+m.length-event.start);
             event.start+=offset-m.source_offset;
+            merged.articulation_lanes=std::max(merged.articulation_lanes,m.articulation_lanes);
             merged.articulations.push_back(std::move(event));
         }
         // Materialize the same controller chase as playback of a trimmed clip.
@@ -131,7 +132,7 @@ void MergeMidiClips::apply(Project& p) const {
             if(sustain)controls.push_back({{new_id(),offset+m.length,2,channel,64,0},2U});
             if(bend)controls.push_back({{new_id(),offset+m.length,5,channel,0,64},2U});}
     }
-    std::ranges::sort(merged.articulations,{},&ArticulationEvent::start);
+    std::ranges::sort(merged.articulations,{},[](const auto& e){return std::pair{e.start,e.lane};});
     std::stable_sort(merged.notes.begin(),merged.notes.end(),[](const auto& a,const auto& b){return a.start<b.start;});
     std::stable_sort(controls.begin(),controls.end(),[](const auto& a,const auto& b){return a.event.start!=b.event.start?a.event.start<b.event.start:a.order<b.order;});
     for(auto& e:controls)merged.events.push_back(std::move(e.event));

@@ -22,7 +22,7 @@ inline constexpr Tick ppq = 960;
 inline constexpr std::size_t max_project_midi_notes = 32768;
 inline constexpr Tick max_tick = 1'000'000'000'000;
 inline constexpr Sample max_sample = 4'503'599'627'370'496;
-inline constexpr std::uint32_t schema_version = 63;
+inline constexpr std::uint32_t schema_version = 64;
 struct Id {
     std::string value;
     bool operator==(const Id&) const = default;
@@ -240,9 +240,11 @@ struct ArticulationMap {
 };
 std::string serialize_articulations(const ArticulationMap&);
 ArticulationMap read_articulations(std::string_view);
+inline constexpr int max_articulation_lanes=8;
 struct ArticulationEvent {
     Tick start{}, length{ppq};
     std::string row;
+    int lane{};
     bool operator==(const ArticulationEvent&) const = default;
 };
 struct Track {
@@ -316,6 +318,7 @@ struct MidiClip {
     // Not read by playback. Empty is distinct from a legacy bake with no source.
     std::optional<std::vector<MidiNote>> bass_degree_source{};
     std::vector<ArticulationEvent> articulations{};
+    int articulation_lanes{1};
     bool operator==(const MidiClip&) const = default;
 };
 // A view into a non-destructive processed source span. Shared source-domain

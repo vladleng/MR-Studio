@@ -2101,19 +2101,22 @@ void Application::set_articulation_map(const Id& id,std::optional<ArticulationMa
     if(candidate==*services_.projects->state().project||edit_clip_state(candidate,&command))return;
     edit_timing(std::move(candidate),&command,{},true,true,true);
 }
-void Application::set_articulations(const Id& id,std::vector<ArticulationEvent> events){
+void Application::set_articulations(const Id& id,std::vector<ArticulationEvent> events,int lanes){
     struct Command final : ICommand {
         Id clip;
         std::vector<ArticulationEvent> value;
+        int count{};
         std::string_view name() const override{return "Edit articulations";}
         void apply(Project& p) const override{
             auto it=std::ranges::find(p.clips,clip,&Clip::id);
             require(it!=p.clips.end()&&it->midi,"Missing MIDI clip");
             it->midi->articulations=value;
+            if(count)it->midi->articulation_lanes=count;
         }
     } command;
     command.clip=id;command.value=std::move(events);
-    std::ranges::sort(command.value,{},&ArticulationEvent::start);
+    command.count=lanes;
+    std::ranges::sort(command.value,{},[](const auto& e){return std::pair{e.start,e.lane};});
     edit_clip_command(command);
 }
 void Application::set_track_drum_map(const Id& id, std::optional<DrumMapBinding> binding) {

@@ -46,7 +46,7 @@ std::vector<std::vector<PlaybackMidiNote>> compile_midi_clips(const Project& p,s
         auto& notes=result[static_cast<std::size_t>(at-tracks.begin())];
         const auto& map=*track.articulations;
         auto samples=[&](int ms){return static_cast<Sample>(ms*p.sample_rate/1000.0+0.5);};
-        auto add=[&](const std::string& id,Tick tick,Tick until,int channel){
+        auto add=[&](const std::string& id,Tick tick,Tick until,int channel,int lane){
             auto row=std::ranges::find(map.rows,id,&Articulation::id);
             if(row==map.rows.end())return;
             const auto start=std::max<Sample>(0,time.to_samples(tick)-samples(map.lead_ms));
@@ -54,7 +54,7 @@ std::vector<std::vector<PlaybackMidiNote>> compile_midi_clips(const Project& p,s
             if(end<=start)return;
             notes.push_back({start,end,static_cast<std::uint8_t>(row->pitch),static_cast<std::uint8_t>(row->velocity),
                 static_cast<std::uint8_t>(row->channel<0?channel:row->channel),false,
-                row->momentary?NoteRole::momentary:NoteRole::latch});
+                row->momentary?NoteRole::momentary:NoteRole::latch,lane});
         };
         const auto first_switch=notes.size();
         for(const auto& c:p.clips)if(c.track==track.id&&c.midi&&!c.muted){
@@ -73,16 +73,16 @@ std::vector<std::vector<PlaybackMidiNote>> compile_midi_clips(const Project& p,s
                     if(row==map.rows.end()||row->momentary)continue;
                 }
                 const auto t=std::max(left,e.start);
-                add(e.row,m.start+(t-left),m.start+(std::min(right,e.start+e.length)-left),inherited(t));
+                add(e.row,m.start+(t-left),m.start+(std::min(right,e.start+e.length)-left),inherited(t),e.lane);
             }
         }
         if(!map.default_id.empty()&&!notes.empty()){
             const auto first=std::ranges::min_element(notes,{},&PlaybackMidiNote::start);
             const auto def=std::ranges::find(map.rows,map.default_id,&Articulation::id);
             const bool at_origin=std::any_of(notes.begin()+static_cast<std::ptrdiff_t>(first_switch),notes.end(),
-                [](const auto& n){return n.start==0&&n.role==NoteRole::latch;});
+                [](const auto& n){return n.start==0&&n.role==NoteRole::latch&&n.lane==0;});
             if(!at_origin&&def!=map.rows.end()&&!def->momentary)
-                add(map.default_id,0,0,track.midi_output_channel<0?first->channel:track.midi_output_channel);
+                add(map.default_id,0,0,track.midi_output_channel<0?first->channel:track.midi_output_channel,0);
         }
     }
     for(const auto& notes:result){MidiPlayback prepared;prepared.prepare(notes);} // reject budgets before model commit
@@ -148,22 +148,29 @@ std::vector<std::vector<PlaybackMidiEvent>> compile_midi_events(const Project& p
 void MidiPlayback::prepare(std::vector<PlaybackMidiNote> notes,std::vector<PlaybackMidiEvent> controls){
     if(notes.size()>max_project_midi_notes)throw std::invalid_argument("MIDI playback supports 32768 notes per track");
     for(const auto& n:notes)if(n.start<0||n.end<=n.start||n.end>max_sample||n.channel>15||n.pitch>127||n.velocity<1||n.velocity>127)throw std::invalid_argument("invalid playback MIDI note");
-    has_momentary_=false;latches_.clear();switch_down_=false;switch_cursor_=0;
+    has_momentary_=false;latches_.clear();
     for(const auto& n:notes){
-        if(n.role==NoteRole::latch)latches_.push_back(n);
+        if(n.role==NoteRole::latch){
+            if(n.lane<0||n.lane>=max_articulation_lanes)throw std::invalid_argument("invalid latch lane");
+            const auto idx=static_cast<std::size_t>(n.lane);
+            if(latches_.size()<=idx)latches_.resize(idx+1);
+            latches_[idx].push_back(n);
+        }
         else if(n.role==NoteRole::momentary)has_momentary_=true;
     }
     // Momentary notes keep their full interval even when another key is
     // triggered during the hold. The interval tree chases them on seeks.
     std::erase_if(notes,[](const auto& n){return n.role==NoteRole::latch;});
-    std::stable_sort(latches_.begin(),latches_.end(),[](const auto& a,const auto& b){return a.start<b.start;});
-    // Source trims and overlapping clips may yield multiple changes at one sample.
-    auto write=latches_.begin();
-    for(const auto& n:latches_){
-        if(write!=latches_.begin()&&(write-1)->start==n.start)--write;
-        *write++=n;
+    for(auto& lane:latches_){
+        std::stable_sort(lane.begin(),lane.end(),[](const auto& a,const auto& b){return a.start<b.start;});
+        // Source trims and overlapping clips may yield multiple changes at one sample.
+        auto write=lane.begin();
+        for(const auto& n:lane){
+            if(write!=lane.begin()&&(write-1)->start==n.start)--write;
+            *write++=n;
+        }
+        lane.erase(write,lane.end());
     }
-    latches_.erase(write,latches_.end());
     std::sort(notes.begin(),notes.end(),[](const auto& a,const auto& b){if(a.channel!=b.channel)return a.channel<b.channel;if(a.pitch!=b.pitch)return a.pitch<b.pitch;return a.start<b.start;});
     notes_.clear();events_.clear();
     for(const auto& n:notes){if(!notes_.empty()){auto& last=notes_.back();if(last.channel==n.channel&&last.pitch==n.pitch&&n.start<last.end){last.end=std::max(last.end,n.end);continue;}}notes_.push_back(n);}
@@ -241,32 +248,43 @@ void MidiPlayback::swap_schedule(MidiPlayback& prepared, bool notes_changed, boo
 // A new latch supersedes the previous latch. Its state survives
 // its short pulse. A discontinuity must chase it even after Note Off.
 bool MidiPlayback::render_switches(Sample pos,std::uint32_t frames,bool playing,bool reset,processing::MidiBuffer& out) noexcept {
-    auto release=[&](Sample at){
-        if(!switch_down_)return true;
-        if(!out.push({static_cast<std::uint32_t>(at-pos),MidiKind::note_off,held_.channel,held_.pitch,0}))return false;
-        switch_down_=false;
-        return true;
+    auto render_lane=[&](SwitchState& state,std::span<const PlaybackMidiNote> lane){
+        auto release=[&](Sample at){
+            if(!state.down)return true;
+            if(!out.push({static_cast<std::uint32_t>(at-pos),MidiKind::note_off,state.channel,state.pitch,0}))return false;
+            state.down=false;
+            return true;
+        };
+        auto press=[&](const PlaybackMidiNote& n,Sample at){
+            if(!release(at)||!out.push({static_cast<std::uint32_t>(at-pos),MidiKind::note_on,n.channel,n.pitch,n.velocity}))return false;
+            state.pitch=n.pitch;state.channel=n.channel;state.down=true;
+            state.end=at+(n.end-n.start);
+            return true;
+        };
+        if(reset){
+            if(!release(pos))return false;
+            const auto it=std::ranges::lower_bound(lane,pos,{},&PlaybackMidiNote::start);
+            state.cursor=static_cast<std::size_t>(it-lane.begin());
+            if(playing&&it!=lane.begin()&&(it==lane.end()||it->start!=pos))
+                if(!press(*(it-1),pos))return false;
+        }
+        if(!playing)return true;
+        while(state.cursor<lane.size()&&lane[state.cursor].start<pos+frames){
+            const auto& n=lane[state.cursor++];
+            if(state.down&&state.end<=n.start&&!release(state.end))return false;
+            if(!press(n,n.start))return false;
+        }
+        return !state.down||state.end>=pos+frames||release(state.end);
     };
-    auto press=[&](const PlaybackMidiNote& n,Sample at){
-        if(!release(at)||!out.push({static_cast<std::uint32_t>(at-pos),MidiKind::note_on,n.channel,n.pitch,n.velocity}))return false;
-        held_=n;switch_down_=true;
-        held_.end=at+(n.end-n.start);
-        return true;
-    };
-    if(reset){
-        if(!release(pos))return false;
-        const auto it=std::ranges::lower_bound(latches_,pos,{},&PlaybackMidiNote::start);
-        switch_cursor_=static_cast<std::size_t>(it-latches_.begin());
-        if(playing&&it!=latches_.begin()&&(it==latches_.end()||it->start!=pos))
-            if(!press(*(it-1),pos))return false;
+    // A schedule can shrink on Undo. Retire held keys on removed lanes too.
+    switch_count_=std::max(switch_count_,latches_.size());
+    for(std::size_t i=0;i<switch_count_;++i){
+        std::span<const PlaybackMidiNote> lane;
+        if(i<latches_.size())lane=latches_[i];
+        if(!render_lane(switches_[i],lane))return false;
     }
-    if(!playing)return true;
-    while(switch_cursor_<latches_.size()&&latches_[switch_cursor_].start<pos+frames){
-        const auto& n=latches_[switch_cursor_++];
-        if(switch_down_&&held_.end<=n.start&&!release(held_.end))return false;
-        if(!press(n,n.start))return false;
-    }
-    return !switch_down_||held_.end>=pos+frames||release(held_.end);
+    switch_count_=latches_.size();
+    return true;
 }
 bool MidiPlayback::render(Sample position,std::uint32_t frames,bool playing,processing::MidiBuffer& buffer) noexcept{
     const auto ingress=buffer.size;
@@ -332,7 +350,7 @@ bool MidiPlayback::render(Sample position,std::uint32_t frames,bool playing,proc
         }
         control_cursor_=static_cast<std::size_t>(std::lower_bound(controls_.begin(),controls_.end(),position,[](const auto& e,Sample s){return e.sample<s;})-controls_.begin());
     }
-    if(ok&&(!latches_.empty()||switch_down_))
+    if(ok&&(!latches_.empty()||switch_count_))
         ok=render_switches(position,frames,playing,discontinuity||notes_changed_,buffer);
     auto chase=[&](const PlaybackMidiNote& n){
         const auto key=static_cast<std::uint16_t>(n.channel*128+n.pitch);
@@ -390,7 +408,7 @@ bool MidiPlayback::render(Sample position,std::uint32_t frames,bool playing,proc
     // Merge timeline events with ingress by offset, preserving the driver order.
     for(std::size_t i=1;i<buffer.size;++i){const auto item=buffer.events[i];auto j=i;while(j&&buffer.events[j-1].offset>item.offset){buffer.events[j]=buffer.events[j-1];--j;}buffer.events[j]=item;}
     expected_=playing?position+frames:position;was_playing_=playing;
-    if(!ok){if(!latches_.empty()||switch_down_)expected_=-1;control_cursor_=static_cast<std::size_t>(std::lower_bound(controls_.begin(),controls_.end(),expected_,[](const auto& e,Sample s){return e.sample<s;})-controls_.begin());active_count_=0;cursor_=static_cast<std::size_t>(std::lower_bound(events_.begin(),events_.end(),expected_,[](const Event& e,Sample s){return e.sample<s;})-events_.begin());}
+    if(!ok){if(!latches_.empty()||switch_count_)expected_=-1;control_cursor_=static_cast<std::size_t>(std::lower_bound(controls_.begin(),controls_.end(),expected_,[](const auto& e,Sample s){return e.sample<s;})-controls_.begin());active_count_=0;cursor_=static_cast<std::size_t>(std::lower_bound(events_.begin(),events_.end(),expected_,[](const Event& e,Sample s){return e.sample<s;})-events_.begin());}
     return ok;
 }
 }

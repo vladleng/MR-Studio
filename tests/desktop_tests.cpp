@@ -277,6 +277,10 @@ void articulations(){
     const auto assigned=app.snapshot().project;
     CHECK(app.undo()&&app.snapshot().project==before);
     CHECK(app.redo()&&app.snapshot().project==assigned);
+    app.set_articulations(clip,{{0,ppq,"b",1},{0,ppq,"a",0}},3);
+    const auto layered=app.snapshot().project;
+    CHECK(serialize(layered).starts_with("MRS_CORE_SNAPSHOT 64")&&deserialize(serialize(layered))==layered);
+    CHECK(app.undo()&&app.snapshot().project==assigned&&app.redo()&&app.snapshot().project==layered&&app.undo());
     NoteEdit edit;edit.kind=NoteEditKind::transpose;edit.value=12;
     app.edit_midi_notes(clip,{note},edit);
     const auto p=app.snapshot().project;
@@ -319,6 +323,11 @@ void articulations(){
     render(64);CHECK(log.size==2&&log.events[0].data1==24&&log.events[1].data1==24&&log.events[1].offset==22);
     render(128);CHECK(log.size==2&&log.events[0].data1==89&&log.events[0].offset==52);
     render(192,false);CHECK(log.size==0);
+    player.prepare({{0,32,24,80,0,false,audio::NoteRole::latch,0},
+                    {0,32,26,60,0,false,audio::NoteRole::latch,1}});
+    render(0);CHECK(log.size==4&&log.events[0].data1==24&&log.events[1].data1==26);
+    render(512);CHECK(log.size==4&&log.events[0].data1==24&&log.events[1].data1==26);
+    render(576,false);CHECK(!log.size);
 }
 void drum_maps() {
     Application app;
