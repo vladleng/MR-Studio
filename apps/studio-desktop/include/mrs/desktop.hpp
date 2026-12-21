@@ -224,7 +224,8 @@ public:
     void set_midi_output(const Id&,std::string port,int channel=-1);
     void set_articulation_map(const Id&,std::optional<ArticulationMap>);
     struct ArticulationEdit { Id clip; std::vector<ArticulationEvent> events; };
-    void edit_track_articulations(const Id& track,std::vector<ArticulationEdit>,int lanes=0);
+    void edit_track_articulations(const Id& track,std::vector<ArticulationEdit>,int lanes=0,
+                                  std::optional<std::vector<std::string>> names=std::nullopt);
     void set_articulations(const Id&,std::vector<ArticulationEvent>,int lanes=0);
     void set_track_drum_map(const Id&, std::optional<DrumMapBinding>);
     void set_track_midi_drum_mode(const Id&, bool active);

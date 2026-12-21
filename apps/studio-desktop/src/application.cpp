@@ -2109,13 +2109,20 @@ void Application::set_articulations(const Id& id,std::vector<ArticulationEvent> 
     edits.push_back({id,std::move(events)});
     edit_track_articulations(it->track,std::move(edits),lanes);
 }
-void Application::edit_track_articulations(const Id& track,std::vector<ArticulationEdit> edits,int lanes){
+void Application::edit_track_articulations(const Id& track,std::vector<ArticulationEdit> edits,int lanes,
+                                            std::optional<std::vector<std::string>> names){
     struct Command final : ICommand {
         Id track;
         std::vector<ArticulationEdit> edits;
         int count{};
+        std::optional<std::vector<std::string>> labels;
         std::string_view name() const override{return "Edit articulations";}
         void apply(Project& p) const override{
+            if(labels){
+                auto it=std::ranges::find(p.tracks,track,&Track::id);
+                require(it!=p.tracks.end(),"Missing articulation track");
+                it->articulation_lane_names=*labels;
+            }
             int shared=1;
             for(const auto& c:p.clips)if(c.track==track&&c.midi)shared=std::max(shared,c.midi->articulation_lanes);
             for(auto& c:p.clips)if(c.track==track&&c.midi)c.midi->articulation_lanes=count?count:shared;
@@ -2126,7 +2133,7 @@ void Application::edit_track_articulations(const Id& track,std::vector<Articulat
             }
         }
     } command;
-    command.track=track;command.edits=std::move(edits);command.count=lanes;
+    command.track=track;command.edits=std::move(edits);command.count=lanes;command.labels=std::move(names);
     for(auto& change:command.edits)
         std::ranges::sort(change.events,{},[](const auto& e){return std::pair{e.start,e.lane};});
     edit_clip_command(command);

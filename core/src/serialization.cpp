@@ -366,7 +366,12 @@ std::string serialize(const Project& p) {
     const auto custom_velocity=[](const Clip& c){
         return c.midi&&std::ranges::any_of(c.midi->articulations,[](const auto& e){return e.velocity!=0;});
     };
-    const bool root_wire=std::ranges::any_of(p.smart_arrangers,&SmartArranger::bass_root_chromatic);
+    const auto wide=[](const Clip& c){return c.midi&&c.midi->articulation_lanes>8;};
+    const bool lane_wire=std::ranges::any_of(p.tracks,[](const Track& t){return !t.articulation_lane_names.empty();})||
+        std::ranges::any_of(p.clips,wide)||std::ranges::any_of(p.instrument_freezes,[&](const auto& f){
+            return std::ranges::any_of(f.originals,wide);
+        });
+    const bool root_wire=lane_wire||std::ranges::any_of(p.smart_arrangers,&SmartArranger::bass_root_chromatic);
     const bool velocity_wire=root_wire||std::ranges::any_of(p.clips,custom_velocity)||std::ranges::any_of(p.instrument_freezes,[&](const auto& f){
         return std::ranges::any_of(f.originals,custom_velocity);
     });
@@ -418,7 +423,7 @@ std::string serialize(const Project& p) {
     const bool pitch_wire=full_wire||std::any_of(p.clips.begin(),p.clips.end(),has_pitch)||
         std::any_of(p.instrument_freezes.begin(),p.instrument_freezes.end(),[&](const auto& f){return std::any_of(f.originals.begin(),f.originals.end(),has_pitch);});
     const bool wire40=fade_curves||has_freeze||pitch_wire;
-    out << "MRS_CORE_SNAPSHOT " << (root_wire ? 66 : velocity_wire ? 65 : multi ? 64 : art_wire ? 63 : bass_source_wire ? 62 : bass_options_wire ? 61 : bass_range_wire ? 60 : arranger_clip_wire ? 59 : curve_wire ? 58 : arranger_wire ? 57 : transition_wire ? 56 : timing_wire ? 55 : override_wire ? 54 : shift_wire ? 53 : segment_wire ? 52 : drawn_wire ? 51 : contour_wire ? 50 : strength_wire ? 49 : guided_wire ? 48 : drift_wire ? 47 : harmony_wire ? 46 : full_wire ? 45 : pitch_wire ? 44 : has_freeze ? (audio_freeze ? 43 : freeze_chain ? 42 : 41) : fade_curves ? 40 : clip_mute ? 39 : note_color_views ? 38 : drum_views ? 37 : drum_maps ? 36 : !p.transcription_results.empty()?35:p.separation_results.empty()?32:std::all_of(p.separation_results.begin(),p.separation_results.end(),legacy_separation)?33:34) << '\n';
+    out << "MRS_CORE_SNAPSHOT " << (lane_wire ? 67 : root_wire ? 66 : velocity_wire ? 65 : multi ? 64 : art_wire ? 63 : bass_source_wire ? 62 : bass_options_wire ? 61 : bass_range_wire ? 60 : arranger_clip_wire ? 59 : curve_wire ? 58 : arranger_wire ? 57 : transition_wire ? 56 : timing_wire ? 55 : override_wire ? 54 : shift_wire ? 53 : segment_wire ? 52 : drawn_wire ? 51 : contour_wire ? 50 : strength_wire ? 49 : guided_wire ? 48 : drift_wire ? 47 : harmony_wire ? 46 : full_wire ? 45 : pitch_wire ? 44 : has_freeze ? (audio_freeze ? 43 : freeze_chain ? 42 : 41) : fade_curves ? 40 : clip_mute ? 39 : note_color_views ? 38 : drum_views ? 37 : drum_maps ? 36 : !p.transcription_results.empty()?35:p.separation_results.empty()?32:std::all_of(p.separation_results.begin(),p.separation_results.end(),legacy_separation)?33:34) << '\n';
     out << "PROJECT " << std::quoted(p.id.value) << ' ' << std::quoted(p.title) << ' '
         << std::quoted(p.artist) << ' ' << p.sample_rate << '\n';
     section(out, "TEMPOS", p.time.tempos);
@@ -549,6 +554,11 @@ std::string serialize(const Project& p) {
     }
     if(art_wire)for(const auto& track:p.tracks)if(track.articulations)
         out<<"ART_MAP "<<std::quoted(track.id.value)<<' '<<std::quoted(serialize_articulations(*track.articulations))<<'\n';
+    for(const auto& track:p.tracks)if(!track.articulation_lane_names.empty()){
+        out<<"ART_NAMES "<<std::quoted(track.id.value)<<' '<<track.articulation_lane_names.size();
+        for(const auto& name:track.articulation_lane_names)out<<' '<<std::quoted(name);
+        out<<'\n';
+    }
     out << "END\n";
     auto result = out.str();
     if (result.size() > max_bytes) throw std::invalid_argument("snapshot byte limit exceeded");
@@ -863,6 +873,16 @@ Project deserialize(std::string_view bytes) {
         auto it=std::ranges::find(p.tracks,Id{id},&Track::id);
         if(it==p.tracks.end()||it->articulations)throw std::invalid_argument("invalid articulation track");
         it->articulations=read_articulations(quoted(in));
+        in>>ending;check_stream(in);
+    }
+    while(input_version>=67&&ending=="ART_NAMES"){
+        const auto id=quoted(in);
+        auto it=std::ranges::find(p.tracks,Id{id},&Track::id);
+        int count{};
+        in>>count;check_stream(in);
+        if(it==p.tracks.end()||!it->articulation_lane_names.empty()||count<1||count>max_articulation_lanes)
+            throw std::invalid_argument("invalid articulation names");
+        for(int i=0;i<count;++i)it->articulation_lane_names.push_back(quoted(in));
         in>>ending;check_stream(in);
     }
     if(ending!="END")throw std::invalid_argument("invalid snapshot ending");

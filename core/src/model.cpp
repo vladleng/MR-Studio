@@ -257,6 +257,8 @@ void Project::validate() const {
         require(track.midi_note_color_mode == MidiNoteColorMode::velocity ||
                 (track.kind == TrackKind::instrument && (track.midi_note_color_mode == MidiNoteColorMode::clip || track.midi_note_color_mode == MidiNoteColorMode::instrument)),
                 "invalid MIDI note color mode");
+        require(track.articulation_lane_names.size()<=max_articulation_lanes,"too many articulation lane names");
+        for(const auto& name:track.articulation_lane_names)require(name.size()<=256,"invalid articulation lane name");
         if(track.articulations){
             require(track.kind==TrackKind::instrument,"instrument required for articulations");
             track.articulations->validate();

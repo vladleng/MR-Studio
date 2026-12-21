@@ -330,11 +330,13 @@ void articulations(){
     render(64);CHECK(log.size==2&&log.events[0].data1==24&&log.events[1].data1==24&&log.events[1].offset==22);
     render(128);CHECK(log.size==2&&log.events[0].data1==89&&log.events[0].offset==52);
     render(192,false);CHECK(log.size==0);
-    player.prepare({{0,32,24,80,0,false,audio::NoteRole::latch,0},
-                    {0,32,26,60,0,false,audio::NoteRole::latch,1}});
-    render(0);CHECK(log.size==4&&log.events[0].data1==24&&log.events[1].data1==26);
-    render(512);CHECK(log.size==4&&log.events[0].data1==24&&log.events[1].data1==26);
-    render(576,false);CHECK(!log.size);
+    for(const int laneIndex:{1,max_articulation_lanes-1}){
+        player.prepare({{0,32,24,80,0,false,audio::NoteRole::latch,0},
+                        {0,32,26,60,0,false,audio::NoteRole::latch,laneIndex}});
+        render(0);CHECK(log.size==4&&log.events[0].data1==24&&log.events[1].data1==26);
+        render(512);CHECK(log.size==4&&log.events[0].data1==24&&log.events[1].data1==26);
+        render(576,false);CHECK(!log.size);
+    }
     const auto later=app.create_midi_clip(a,6*ppq,2*ppq);
     app.set_midi_notes(later,{{new_id(),0,ppq,64,92,2}});
     auto extended=*std::ranges::find(p.tracks,a,&Track::id)->articulations;
@@ -351,6 +353,15 @@ void articulations(){
     render(beat*6);CHECK(log.size==2&&log.events[0].data1==85&&log.events[1].data1==64);
     app.create_midi_clip(a,10*ppq);
     CHECK(app.snapshot().project.clips.back().midi->articulation_lanes==2);
+    const auto oldProject=app.snapshot().project;
+    const std::vector<std::string> labels{"Palm Mute","Sustain","","Part \"4\""};
+    app.edit_track_articulations(a,{{clip,{{0,ppq,"c",8}}}},9,labels);
+    const auto wide=app.snapshot().project;
+    CHECK(serialize(wide).starts_with("MRS_CORE_SNAPSHOT 67\n"));
+    CHECK(deserialize(serialize(wide))==wide);
+    CHECK(std::ranges::find(wide.tracks,a,&Track::id)->articulation_lane_names==labels);
+    CHECK(app.undo()&&app.snapshot().project==oldProject);
+    CHECK(app.redo()&&app.snapshot().project==wide);
 }
 void drum_maps() {
     Application app;

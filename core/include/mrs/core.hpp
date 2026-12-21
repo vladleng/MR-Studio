@@ -22,7 +22,7 @@ inline constexpr Tick ppq = 960;
 inline constexpr std::size_t max_project_midi_notes = 32768;
 inline constexpr Tick max_tick = 1'000'000'000'000;
 inline constexpr Sample max_sample = 4'503'599'627'370'496;
-inline constexpr std::uint32_t schema_version = 66;
+inline constexpr std::uint32_t schema_version = 67;
 struct Id {
     std::string value;
     bool operator==(const Id&) const = default;
@@ -240,7 +240,7 @@ struct ArticulationMap {
 };
 std::string serialize_articulations(const ArticulationMap&);
 ArticulationMap read_articulations(std::string_view);
-inline constexpr int max_articulation_lanes=8;
+inline constexpr int max_articulation_lanes=128;
 struct ArticulationEvent {
     Tick start{}, length{ppq};
     std::string row;
@@ -289,6 +289,7 @@ struct Track {
     // Keep a missing source reference so the Inspector can show it as unassigned.
     std::optional<ArrangerPartSource> arranger_part{};
     std::optional<ArticulationMap> articulations{};
+    std::vector<std::string> articulation_lane_names{};
     std::uint32_t default_clip_color() const noexcept { return color.value_or(default_channel_color); }
     bool operator==(const Track&) const = default;
 };

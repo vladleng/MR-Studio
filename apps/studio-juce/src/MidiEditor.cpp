@@ -1083,6 +1083,8 @@ private:
         divider.setVisible(showLane); blockDivider.setVisible(showVelocity);
         musicalLanes.setBounds(x,musicalHeaderTop(),width,musicalHeaderHeight());
         const int top=editorRollTop();juce::Rectangle<int> rollArea{x,top,width,juce::jmax(0,getHeight()-top)};
+        artLane.limitHeight(rollArea.getHeight()-PianoRoll::ruler-maxRowHeight-viewport.getScrollBarThickness()
+                            -(showVelocity?minVelocityHeight+dividerHeight:0)-(showLane?dividerHeight:0));
         const int capacity=blockCapacity();
         const int ccHeight=showLane?(showVelocity?std::min(laneHeight,std::max(0,capacity-minVelocityHeight)):clampLaneHeight(laneHeight)):0;
         if(showLane){
@@ -1857,7 +1859,7 @@ void articulationSmoke(){
         midiLog.events[1].data1==60&&midiLog.events[1].data2==92,"imported activation before musical note");
     MidiClipPanel artEditor(d,id);artEditor.setSize(1100,680);
     auto& lane=artEditor.artLane;
-    check(lane.getHeight()==54,"lane expanded");
+    check(lane.getHeight()==53,"lane expanded");
     const auto before=lane.getBounds();
     artEditor.viewport.setViewPosition(0,420);
     check(lane.getBounds()==before,"fixed lane");
@@ -1884,7 +1886,7 @@ void articulationSmoke(){
     drag(5,3.5f);
     check(d.project()->clips.front().midi->articulations[1].length==mrs::ppq/2,"resize momentary");
     auto click=[&](int beat,int laneIndex){
-        const auto pt=juce::Point<float>{artEditor.roll.timelineX(beat*mrs::ppq),40.f+30.f*laneIndex};
+        const auto pt=juce::Point<float>{artEditor.roll.timelineX(beat*mrs::ppq),40.f+24.f*laneIndex};
         auto ev=juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),pt,juce::ModifierKeys::leftButtonModifier,
             1,0,0,0,0,&lane,&lane,juce::Time::getCurrentTime(),pt,juce::Time::getCurrentTime(),1,false);
         lane.mouseDown(ev);lane.mouseUp(ev);
@@ -1903,8 +1905,8 @@ void articulationSmoke(){
     auto* addLane=dynamic_cast<juce::TextButton*>(lane.findChildWithID("art-add-lane"));
     auto* removeLane=dynamic_cast<juce::TextButton*>(lane.findChildWithID("art-remove-lane"));
     check(addLane&&removeLane&&artEditor.sideBody.findChildWithID("piano-articulation-choice"),"lane controls");
-    addLane->onClick();check(lane.getHeight()==84,"second lane");
-    removeLane->onClick();check(lane.getHeight()==54,"remove empty lane");
+    addLane->onClick();check(lane.getHeight()==77,"second lane");
+    removeLane->onClick();check(lane.getHeight()==53,"remove empty lane");
     addLane->onClick();
     click(3,0);click(0,1);
     check(d.project()->clips.front().midi->articulations.size()==4&&!removeLane->isEnabled(),"simultaneous events retained");
@@ -1963,7 +1965,7 @@ void articulationSmoke(){
     artEditor.setSize(1500,680);artEditor.roll.sync();lane.update();
     auto otherMidi=[&]{const auto p=d.project();return *std::ranges::find(p->clips,adjacent,&mrs::Clip::id)->midi;};
     check(otherMidi().articulation_lanes==2,"shared new clip lanes");
-    addLane->onClick();check(otherMidi().articulation_lanes==3&&lane.getHeight()==114,"add track lane");
+    addLane->onClick();check(otherMidi().articulation_lanes==3&&lane.getHeight()==101,"add track lane");
     click(9,2);lane.update();
     check(otherMidi().articulations.size()==1&&!removeLane->isEnabled()&&artEditor.roll.clip.start==0,"edit unselected clip and protect occupied row");
     click(8,0);check(otherMidi().articulations.size()==1&&events().size()==4,"gap rejects edits");
@@ -1992,7 +1994,54 @@ void articulationSmoke(){
             auto stream=juce::File(folder).getChildFile(filename).createOutputStream();
             check(stream&&stream->setPosition(0)&&stream->truncate().wasOk()&&juce::PNGImageFormat().writeImageToStream(c.createComponentSnapshot(c.getLocalBounds()),*stream),"preview");
         };
+        addLane->onClick();
+        check(otherMidi().articulation_lanes==4&&lane.getHeight()==101,"fourth row scrolls into view");
+        auto pointer=[&](float x,float y,bool moving=false){
+            const auto pt=juce::Point<float>{x,y};
+            return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),pt,juce::ModifierKeys::leftButtonModifier,
+                1,0,0,0,0,&lane,&lane,juce::Time::getCurrentTime(),pt,juce::Time::getCurrentTime(),1,moving);
+        };
+        const auto bottom=lane.getBottom();
+        lane.mouseDown(pointer(80,2));lane.mouseDrag(pointer(80,-22,true));lane.mouseUp(pointer(80,2));
+        check(lane.getHeight()==125&&lane.getBottom()==bottom,"expand four rows upwards");
+        for(int i=0;i<4;++i){
+            lane.mouseDoubleClick(pointer(8,40.f+i*24.f));
+            auto* field=dynamic_cast<juce::TextEditor*>(lane.findChildWithID("art-lane-name"));
+            check(field&&field->isVisible(),"inline lane name");
+            field->setText(juce::String("Part ")+juce::String(i+1));field->onReturnKey();
+        }
+        const auto decoded=mrs::deserialize(mrs::serialize(*d.project()));
+        check(decoded==*d.project()&&std::ranges::find(decoded.tracks,track,&mrs::Track::id)->articulation_lane_names==
+              std::vector<std::string>{"Part 1","Part 2","Part 3","Part 4"},"four names saved");
+        d.app.set_articulations(id,{},4);artEditor.roll.sync();lane.update();
+        lane.mouseDown(pointer(8,40));lane.chooseVariation(momentary);click(1,0);
+        lane.mouseDown(pointer(8,64));lane.chooseVariation(test.map.default_id);click(1,1);
+        click(1,3);
+        check(events().size()==3&&events()[0].length==mrs::ppq&&events()[1].length==mrs::ppq,"first three inserts");
+        check(lane.hit(pointer(artEditor.roll.timelineX(2*mrs::ppq),40)).event!=nullptr,"right edge stays a resize target");
+        click(3,0);click(3,1);click(3,2);
+        check(events().size()==6,"six inserts at empty positions");
+        drag(4,3.5f);
+        const auto marked=events();
+        check(marked.size()==6&&marked[0].row==momentary&&marked[1].row==test.map.default_id&&
+              marked[3].row==momentary&&marked[3].length==mrs::ppq/2&&marked[4].row==test.map.default_id,
+              "per-lane click choices survive switching");
+        const auto beforeBox=d.project();
+        artEditor.roll.selected={adjacentNote.value};
+        lane.mouseDown(pointer(artEditor.roll.timelineX(0),40));
+        lane.mouseDrag(pointer(artEditor.roll.timelineX(3*mrs::ppq)+2,113,true));
+        lane.mouseUp(pointer(artEditor.roll.timelineX(3*mrs::ppq)+2,113));
+        check(*d.project()==*beforeBox&&artEditor.roll.selected.size()==1,"marquee only selects articulations");
+        check(lane.keyPressed(juce::KeyPress('D'))&&events().size()==12,"duplicate six events across four rows");
+        auto copies=events();
+        for(std::size_t i=0;i<marked.size();++i){
+            auto expected=marked[i];expected.start+=3*mrs::ppq;
+            check(copies[i+marked.size()]==expected,"duplicate preserves lanes and timing");
+        }
+        check(otherMidi().notes.size()==1&&d.project()->clips.front().midi->notes.size()==1,"notes untouched");
         capture(artEditor,"lane.png");
+        check(d.app.undo()&&*d.project()==*beforeBox,"one Undo for entire selection");
+        artEditor.roll.sync();
         auto* window=openArticulationEditor(d,track);
         check(window&&window->isShowing()&&window->getContentComponent()->getWidth()>=626,"map window geometry");
         auto* table=dynamic_cast<juce::ListBox*>(window->getContentComponent()->findChildWithID("art-map-table"));
