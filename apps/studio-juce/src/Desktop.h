@@ -494,6 +494,7 @@ public:
     std::unique_ptr<juce::Component> dockedEditor;
     std::optional<mrs::Id> dockedClip;
     std::unique_ptr<juce::DocumentWindow> drumMapWindow;
+    std::vector<std::unique_ptr<juce::DialogWindow>> articulationWindows;
     void openDrumMaps(std::optional<mrs::Id> track);
     std::optional<mrs::Id> activeMidiEditorTrack() const;
     void syncMidiEditorModes();
@@ -1002,7 +1003,7 @@ private:
     bool assistantVisible{};
     juce::TextEditor folderPath;
     juce::TimeSliceThread fileThread{"MR Studio file browser"};
-    juce::WildcardFileFilter fileFilter{"*.wav;*.mid;*.midi","*","Audio and MIDI files"};
+    juce::WildcardFileFilter fileFilter{"*.wav;*.mp3;*.mid;*.midi","*","Audio and MIDI files"};
     juce::DirectoryContentsList directory{&fileFilter,fileThread};
     juce::FileTreeComponent fileTree{directory};
     bool filesVisible{};

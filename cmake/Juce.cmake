@@ -53,7 +53,7 @@ target_include_directories(MoonRiverStudioJuce PRIVATE "${CMAKE_CURRENT_BINARY_D
 target_sources(MoonRiverStudioJuce PRIVATE apps/studio-juce/src/TranscriptionView.cpp)
 target_compile_definitions(MoonRiverStudioJuce PRIVATE MRS_TRANSCRIPTION_UI=1 MRS_PROJECT_IMPORT_UI=1)
 target_sources(MoonRiverStudioJuce PRIVATE apps/studio-juce/src/ProjectImport.cpp apps/studio-juce/src/ProjectImportCommit.cpp apps/studio-juce/src/ProjectImportSmoke.cpp)
-target_link_libraries(MoonRiverStudioJuce PRIVATE xmllite shlwapi)
+target_link_libraries(MoonRiverStudioJuce PRIVATE xmllite shlwapi juce::juce_audio_formats)
 set_source_files_properties(apps/studio-juce/src/ProjectImport.cpp apps/studio-juce/src/ProjectImportSmoke.cpp PROPERTIES COMPILE_OPTIONS "/WX")
 if(BUILD_TESTING)
   file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/validation/dawproject-p1")

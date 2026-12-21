@@ -113,7 +113,17 @@ public:
             prelisten.rotary=true;
             prelisten.setComponentID("piano-prelisten");
             prelisten.setTitle("Pre-listen");
-            addChildComponent(prelisten);
+            sideBody.addChildComponent(prelisten);
+            sideBody.addChildComponent(prelistenBase);
+            sideBody.addChildComponent(prelistenLabel);
+            prelistenLabel.setText("Pre-roll",juce::dontSendNotification);
+            prelistenLabel.setFont(Theme::channelFont());
+            for(int division:{32,16,8,4})prelistenBase.addItem("1/"+juce::String(division),division);
+            prelistenBase.onChange=[this]{
+                const auto track=roll.trackId();
+                owner.run([&]{owner.app.set_track_prelisten(track,owner.app.track_prelisten(track),prelistenBase.getSelectedId());});
+                owner.syncMidiEditorTools();roll.repaint();
+            };
             prelisten.preview=[this](double value){showPrelisten(value);};
             prelisten.cancel=[this]{showPrelisten(prelisten.value);};
             prelisten.commit=[this](double value){
@@ -244,7 +254,15 @@ public:
         auto footerBounds=juce::Rectangle<int>{3,std::max(0,getHeight()-footer),sideWidth-6,footer}.reduced(0,3);
         for(auto* b:{&trackMute,&trackSolo,&trackRecord,&trackArm})b->setBounds(footerBounds.removeFromLeft((sideWidth-6)/4).reduced(1,0));
         const int width=sideWidth-14,w=width-12,half=(w-4)/2;
-        const int drumTools=drumMode.isVisible()?(roll.drums?84:28):0;
+        int drumTools=drumMode.isVisible()?(roll.drums?84:28):0;
+        if(prelisten.isVisible()){
+            const bool narrow=w<158;
+            prelistenLabel.setBounds(6,6+drumTools,narrow?w:w-110,narrow?18:26);
+            if(narrow)drumTools+=19;
+            prelistenBase.setBounds(6+(narrow?0:w-110),7+drumTools,narrow?w-30:80,24);
+            prelisten.setBounds(6+w-28,5+drumTools,28,28);
+            drumTools+=32;
+        }
         drumMode.setBounds(6,6,w,24);
         drumMap.setVisible(roll.drums);expand.setVisible(roll.drums);collapse.setVisible(roll.drums);
         drumMap.setBounds(6,34,w,24);expand.setBounds(6,62,half,24);collapse.setBounds(10+half,62,half,24);
@@ -932,6 +950,7 @@ private:
     static constexpr int rollTop=36,dividerHeight=22,maxRowHeight=48,quantizePanelHeight=104,musicalLaneHeight=22;
     juce::TextButton showSections{"Sections"},showChords{"Chords"},pianoVelocity{"Velocity"},harmonyGuide,clipArranger;
     Handle prelisten{false};
+    juce::ComboBox prelistenBase;juce::Label prelistenLabel;
     void showPrelisten(double value){
         prelisten.setTooltip("Pre-listen  "+juce::String(value*mrs::desktop::max_prelisten,2)+"%  (0–25%)");
     }
@@ -952,7 +971,8 @@ private:
         });
         const bool visibilityChanged=harmonyGuide.isVisible()!=valid||clipArranger.isVisible()!=(valid&&!bass);
         harmonyGuide.setVisible(valid);clipArranger.setVisible(valid&&!bass);
-        prelisten.setVisible(valid);
+        prelisten.setVisible(valid);prelistenBase.setVisible(valid);prelistenLabel.setVisible(valid);
+        if(valid)prelistenBase.setSelectedId(owner.app.prelisten_division(at->track),juce::dontSendNotification);
         if(valid&&!prelisten.dragging()){
             prelisten.value=owner.app.track_prelisten(at->track)/mrs::desktop::max_prelisten;
             showPrelisten(prelisten.value);prelisten.repaint();
@@ -1086,7 +1106,7 @@ private:
             clipArranger.setBounds(clipArranger.isVisible()?tools.removeFromLeft(iconWidth):juce::Rectangle<int>{});
             harmonyGuide.setBounds(tools.removeFromRight(iconWidth));
             clipArranger.toFront(false);harmonyGuide.toFront(false);
-            prelisten.setBounds(tools);prelisten.toFront(false);
+
         }
         if(viewport.getBounds()==rollArea)return;
         const bool atBottom=viewport.getViewPositionY()>0&&viewport.getViewArea().getBottom()>=roll.getHeight();
@@ -1284,10 +1304,8 @@ void midiEditorWorkflowSmoke(){
     d.app.set_midi_notes(id,{n});
     MidiClipPanel editor(d,id);editor.setSize(1000,800);editor.setVisible(true);
     const auto railHeader=editor.viewport.getBounds().withWidth(editor.roll.railWidth()).withHeight(PianoRoll::ruler);
-    check(railHeader.contains(editor.prelisten.getBounds())&&editor.prelisten.getWidth()>=15&&
-          !editor.prelisten.getBounds().intersects(editor.clipArranger.getBounds())&&
-          !editor.prelisten.getBounds().intersects(editor.harmonyGuide.getBounds())&&
-          editor.getComponentAt(editor.prelisten.getBounds().getCentre())==&editor.prelisten,"compact knob above keys");
+    check(editor.prelisten.getParentComponent()==&editor.sideBody&&editor.sideBody.getLocalBounds().contains(editor.prelisten.getBounds())&&
+          editor.prelistenBase.getSelectedId()==32&&!editor.prelisten.getBounds().intersects(editor.prelistenBase.getBounds()),"Pre-listen sidebar");
     check(railHeader.contains(editor.clipArranger.getBounds())&&railHeader.contains(editor.harmonyGuide.getBounds())&&
           editor.getComponentAt(editor.harmonyGuide.getBounds().getCentre())==&editor.harmonyGuide,
           "#572 arranger and Harmony Colors belong to the ruler header above the keys");
@@ -1488,6 +1506,30 @@ void noteGridSmoke(){
     check(roll.notes.size()==1&&roll.notes.front().start==swing.position(1),"swing double click snaps to the displaced eighth line");
     d.app.undo();roll.sync();
     editor.applyNoteGrid(NoteGridSpec{},true);
+    {
+        const float oldWidth=roll.beatWidth;roll.beatWidth=96.f;
+        const mrs::MidiNote a{mrs::new_id(),mrs::ppq+37,mrs::ppq+24,60,78,0};
+        auto b=a;b.id=mrs::new_id();b.start+=333;b.pitch=64;
+        d.app.set_midi_notes(clip,{a,b});roll.sync();
+        editor.viewport.setViewPosition(0,std::max(0,static_cast<int>(roll.noteRect(a).getY())-100));
+        for(int edge:{0,-1,1})for(int mode:{0,1,2}){
+            editor.applyNoteGrid(NoteGridSpec{},mode!=2);
+            roll.selected={a.id.value,b.id.value};
+            const auto r=roll.noteRect(a);
+            auto from=r.getCentre();if(edge)from.x=edge<0?r.getX()+1:r.getRight()-1;
+            const auto to=from.translated(24,0);
+            auto ev=[&](juce::Point<float> pt,int mods){return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),pt,juce::ModifierKeys(mods),1,0,0,0,0,&roll,&roll,juce::Time::getCurrentTime(),from,juce::Time::getCurrentTime(),1,true);};
+            const int mods=juce::ModifierKeys::leftButtonModifier|(mode==1?juce::ModifierKeys::shiftModifier:0);
+            roll.mouseDown(ev(from,mods));roll.mouseDrag(ev(to,mods));roll.mouseUp(ev(to,mods));
+            const auto anchor=a.start+(edge>0?a.length:0);
+            const auto change=mode?mrs::ppq/4:roll.gridSpec.snap(anchor+mrs::ppq/4)-anchor;
+            auto expected=std::vector<mrs::MidiNote>{a,b};
+            for(auto& n:expected){if(edge<=0)n.start+=change;n.length+=edge*change;}
+            check(roll.notes==expected,"off-grid group drag, trim, Shift and free editing");
+            check(d.app.undo(),"Undo off-grid gesture");roll.sync();
+        }
+        roll.beatWidth=oldWidth;d.app.set_midi_notes(clip,{});roll.sync();editor.applyNoteGrid(NoteGridSpec{},true);
+    }
     // Exercise the actual Q command with a disabled Snap switch and one Undo/Redo.
     {
         mrs::MidiNote a;a.id=mrs::new_id();a.start=mrs::ppq+30;a.length=100;a.velocity=72;a.channel=2;
@@ -1695,6 +1737,19 @@ void noteGridSmoke(){
         check(*d.project()==snapshot,"Cross-clip note move remains preview");roll.mouseUp(pointerEvent(movedPoint,anchorPoint,0));
         auto movedGroup=*d.project();for(auto& sourceClip:movedGroup.clips)if(sourceClip.midi)for(auto& n:sourceClip.midi->notes)if(n.id==a.id||n.id==neighbour.id){check(n.pitch==a.pitch+1,"Both selected clips move together");n.pitch=a.pitch;}
         check(movedGroup==snapshot&&d.app.services().projects->state().revision==selectionRevision+1&&d.app.undo()&&*d.project()==snapshot,"One Undo restores cross-clip note move");roll.sync();
+        for(bool copy:{false,true}){
+            roll.selected={a.id.value,b.id.value};
+            const auto target=anchorPoint.translated(roll.beatWidth*4,0);
+            const int mods=left|(copy?juce::ModifierKeys::altModifier:0);
+            roll.mouseDown(pointerEvent(anchorPoint,anchorPoint,mods));roll.mouseDrag(pointerEvent(target,anchorPoint,mods));
+            roll.mouseUp(pointerEvent(target,anchorPoint,0));
+            const auto after=d.project();
+            const auto& received=std::ranges::find(after->clips,next,&mrs::Clip::id)->midi->notes;
+            check(received.size()==3&&received[2].start-received[1].start==b.start-a.start&&
+                  received[1].velocity==a.velocity&&received[2].length==b.length&&
+                  (received[1].id==a.id)==!copy&&roll.notes.size()==(copy?3U:1U),"transfer selected group into adjacent clip");
+            check(d.app.undo()&&*d.project()==snapshot,"one Undo restores both clips");roll.sync();
+        }
         roll.keyPressed(juce::KeyPress('A',juce::ModifierKeys(juce::ModifierKeys::ctrlModifier),0));
         check(roll.selected.size()==original.size()&&!roll.selected.contains(neighbour.id.value),"Ctrl+A replaces selection with active clip notes");
         editor.pianoVelocity.onClick();
@@ -1931,8 +1986,9 @@ void articulationSmoke(){
     assignButton->onClick();
     check(otherMidi().articulations.back().length==mrs::ppq&&otherMidi().articulations.back().velocity==0&&artEditor.roll.clip.start==0,"assign to unselected clip notes");
     const auto folder=juce::SystemStats::getEnvironmentVariable("MRS_ART_PREVIEW",{});
-    if(folder.isNotEmpty()){
+    {
         auto capture=[&](juce::Component& c,const char* filename){
+            if(folder.isEmpty())return;
             auto stream=juce::File(folder).getChildFile(filename).createOutputStream();
             check(stream&&stream->setPosition(0)&&stream->truncate().wasOk()&&juce::PNGImageFormat().writeImageToStream(c.createComponentSnapshot(c.getLocalBounds()),*stream),"preview");
         };
@@ -1943,7 +1999,36 @@ void articulationSmoke(){
         check(table&&table->getListBoxModel()->getNumRows()==static_cast<int>(rows.size()),"all variations in table");
         table->selectRow(1);check(table->getSelectedRow()==1,"select variation");
         capture(*window,"map.png");
-        window->exitModalState(0);window->setLookAndFeel(nullptr);
+        check(!window->isCurrentlyModal()&&window->isAlwaysOnTop(),"nonmodal floating articulation editor");
+        check(articulationPitch("C2")==48&&articulationPitch("F#3")==66&&articulationPitch("Bb1")==46,"named notes");
+        for(int n=0;n<128;++n)check(articulationPitch(PianoRoll::noteName(n))==n,"MIDI label round trip");
+        auto* side=dynamic_cast<juce::TextEditor*>(window->getContentComponent()->findChildWithID("art-side-pitch"));
+        check(side!=nullptr,"sidebar MIDI field");
+        side->setText("Bb1",false);side->onTextChange();
+        auto& mapEditor=*dynamic_cast<ArticulationEditor*>(window->getContentComponent());
+        check(mapEditor.inlinePitch.getText()=="Bb1","sidebar updates table");
+        auto* hitCell=mapEditor.getComponentAt(mapEditor.getLocalPoint(&mapEditor.inlinePitch,mapEditor.inlinePitch.getLocalBounds().getCentre()));
+        check(hitCell==&mapEditor.inlinePitch||mapEditor.inlinePitch.isParentOf(hitCell),"table editors above row paint");
+        mapEditor.inlinePitch.setText("F#3",false);mapEditor.inlinePitch.onTextChange();
+        d.toFront(true);
+        check(openArticulationEditor(d,track)==window&&side->getText()=="F#3","switch focus retains draft");
+        mapEditor.commitRow();mapEditor.showRow();
+        check(std::ranges::is_sorted(mapEditor.map.rows,{},&mrs::Articulation::pitch),"pitch sorting");
+        auto dragRow=[&](int row,int mods){
+            const auto point=table->getRowPosition(row,true).getCentre().withX(22).toFloat();
+            return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),point,juce::ModifierKeys(mods),1,0,0,0,0,table,table,juce::Time::getCurrentTime(),point,juce::Time::getCurrentTime(),1,true);
+        };
+        auto expected=mapEditor.map;
+        std::swap(expected.rows[0],expected.rows[1]);
+        mapEditor.mouseDown(dragRow(0,juce::ModifierKeys::leftButtonModifier));mapEditor.mouseUp(dragRow(1,0));
+        check(mapEditor.map==expected,"row reorder keeps every assignment");
+        mapEditor.inlineName.setText("Edited",false);mapEditor.inlineName.onTextChange();mapEditor.commitRow();
+        expected.rows[1].name="Edited";
+        auto reopened=*std::ranges::find(d.project()->tracks,track,&mrs::Track::id);
+        reopened.articulations=mrs::read_articulations(mrs::serialize_articulations(mapEditor.map));
+        ArticulationEditor restored(d,reopened);
+        check(restored.map==expected,"manual row order survives edits and reopening");
+        window->setVisible(false);
     }
 }
 void drumGridSmoke(){
@@ -2104,7 +2189,31 @@ void drumGridSmoke(){
     }
     roll.selected={a.id.value};roll.erase();check(d.project()->clips.front().midi->notes==std::vector<mrs::MidiNote>{b,c,u},"delete selected folded instrument note");
     check(d.app.undo(),"undo folded delete");roll.sync();check(roll.notes==original&&roll.noteRect(a).isEmpty(),"undo retains fold");
+    const auto transferFolded=[&]{
+        const auto target=d.app.create_midi_clip(track,16*mrs::ppq,4*mrs::ppq);roll.sync();
+        const auto snapshot=*d.project();
+        for(bool copy:{false,true}){
+            roll.selected={a.id.value,b.id.value};
+            auto from=roll.displayedNoteRect(a).getCentre(),to=from.translated(17*roll.beatWidth,roll.rowHeight);
+            auto ev=[&](juce::Point<float> pt,int mods){return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),pt,juce::ModifierKeys(mods),1,0,0,0,0,&roll,&roll,juce::Time::getCurrentTime(),from,juce::Time::getCurrentTime(),1,true);};
+            const int mods=juce::ModifierKeys::leftButtonModifier|(copy?juce::ModifierKeys::altModifier:0);
+            roll.mouseDown(ev(from,mods));roll.mouseDrag(ev(to,mods));roll.mouseUp(ev(to,0));
+            const auto p=d.project();
+            const auto& received=std::ranges::find(p->clips,target,&mrs::Clip::id)->midi->notes;
+            check(received.size()==2&&roll.notes.size()==(copy?4U:2U),"folded group transfer");
+            auto expected=std::vector<mrs::MidiNote>{a,b};
+            for(size_t i=0;i<2;++i){
+                expected[i].start+=mrs::ppq;
+                if(copy)expected[i].id=received[i].id;
+            }
+            check(received==expected,"folded transfer preserves addresses, spacing and velocity");
+            check(d.app.undo()&&*d.project()==snapshot,"Undo folded group transfer");roll.sync();
+        }
+        check(d.app.undo(),"remove transfer fixture");roll.sync();
+    };
+    transferFolded();
     roll.toggleDrumGroup({"toms"});
+    transferFolded();
     {
         const auto& group=roll.drumLayout().rows[static_cast<std::size_t>(roll.drumLayout().summaryIndex(a.pitch,a.channel))];
         check(!group.instrumentHeader&&group.articulations.empty(),"Toms group has no direct articulation menu");
@@ -2528,7 +2637,7 @@ void pianoRoll214Smoke(){
     const auto drag=[&](juce::Point<float> from,juce::Point<float> to,int mods){const auto revision=rev();roll.mouseDown(mouse(from,from,mods));roll.mouseDrag(mouse(to,from,mods));check(rev()==revision,"Drag remains local preview");roll.mouseUp(mouse(to,from,0));};
     const int left=juce::ModifierKeys::leftButtonModifier,shift=juce::ModifierKeys::shiftModifier,ctrl=juce::ModifierKeys::ctrlModifier,alt=juce::ModifierKeys::altModifier;
     check(roll.clip.source_offset==2*mrs::ppq,"Trimmed-source fixture");
-    check(PianoRoll::noteName(60)=="C4"&&PianoRoll::noteName(61)=="C#4"&&PianoRoll::noteName(127)=="G9","Pitch labels use C4=60");
+    check(PianoRoll::noteName(60)=="C3"&&PianoRoll::noteName(61)=="C#3"&&PianoRoll::noteName(127)=="G8","Pitch labels use C3=60");
     auto sharp=base.front();sharp.pitch=61;
     const auto y=roll.noteRect(sharp).getCentreY();
     const auto originalScroll=vp.getViewPosition();

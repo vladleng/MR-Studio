@@ -1,5 +1,6 @@
 #include "arranger_control.hpp"
 #include <deque>
+#include <cmath>
 #include <mrs/musical.hpp>
 #include <mrs/midi_recording.hpp>
 #include <algorithm>
@@ -16,29 +17,29 @@
 namespace mrs::desktop {
 namespace {
 // Only contiguous, resolved changes can anticipate the next harmony.
-Tick prelisten_start(const Chord& current,const Chord& next,double percent){
+Tick prelisten_start(const Chord& current,const Chord& next,double advanceTicks){
     if(current.end!=next.start||!chord_harmony(current)||!chord_harmony(next))return current.end;
-    return current.end-static_cast<Tick>((current.end-current.start)*percent/100.);
+    return std::max(current.start,current.end-static_cast<Tick>(std::llround(advanceTicks)));
 }
 }
-std::optional<ChordHarmony> prelisten_harmony(const Project& project,Tick tick,double percent){
-    if(percent<=0.)return harmony_at(project,tick);
+std::optional<ChordHarmony> prelisten_harmony(const Project& project,Tick tick,double advanceTicks){
+    if(advanceTicks<=0.)return harmony_at(project,tick);
     const auto& chords=project.chords;
     const auto next=std::upper_bound(chords.begin(),chords.end(),tick,
         [](Tick t,const Chord& c){return t<c.start;});
     if(next==chords.begin())return {};
     const auto& current=*std::prev(next);
     if(tick>=current.end)return {};
-    if(next!=chords.end()&&tick>=prelisten_start(current,*next,percent))return chord_harmony(*next);
+    if(next!=chords.end()&&tick>=prelisten_start(current,*next,advanceTicks))return chord_harmony(*next);
     return chord_harmony(current);
 }
-void ArrangerMidiInputRoute::prepare_prelisten(const Project& project,double percent){
+void ArrangerMidiInputRoute::prepare_prelisten(const Project& project,double advanceTicks){
     prelisten_windows.clear();
-    if(percent<=0.)return;
+    if(advanceTicks<=0.)return;
     const Timeline timeline(project.time,project.sample_rate);
     for(std::size_t i=1;i<project.chords.size();++i){
         const auto& current=project.chords[i-1];
-        const auto begin=prelisten_start(current,project.chords[i],percent);
+        const auto begin=prelisten_start(current,project.chords[i],advanceTicks);
         if(begin<current.end){
             const auto future=i+1<project.chords.size()?chord_harmony(project.chords[i+1]):std::nullopt;
             prelisten_windows.push_back({timeline.to_samples(begin),timeline.to_samples(current.end),

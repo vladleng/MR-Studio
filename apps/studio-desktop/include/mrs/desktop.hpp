@@ -266,7 +266,8 @@ public:
     void reorder_track(const Id&, std::size_t index);
     void import_wavs(const std::vector<std::filesystem::path>&,std::optional<Id> target={},Sample start=0);
     // UI uses background preparation; command/model publication stays on poll().
-    void queue_wav_import(const std::vector<std::filesystem::path>&,std::optional<Id> target={},Sample start=0);
+    using AudioDecoder=void(*)(const std::filesystem::path&,const std::filesystem::path&,std::stop_token);
+    void queue_wav_import(const std::vector<std::filesystem::path>&,std::optional<Id> target={},Sample start=0,AudioDecoder decode=nullptr);
     void cancel_wav_import();
     struct WavImportStatus {bool busy{};float progress{};std::uint64_t revision{};std::string message;};
     WavImportStatus wav_import_status() const;
@@ -338,8 +339,10 @@ public:
     };
     void set_live_arranger_preview(std::optional<LiveArrangerPreview>);
     void set_smart_arranger(SmartArranger);
+    int prelisten_division(const Id&) const;
+    double prelisten_ticks(const Id&) const;
     double track_prelisten(const Id&) const;
-    void set_track_prelisten(const Id&,double percent);
+    void set_track_prelisten(const Id&,double percent,int division=0);
     bool bass_record_degrees(const Id&) const;
     void set_bass_record_degrees(const Id&,bool);
     void set_smart_arranger_bass_options(const Id&,bool chromatic,int tessitura);
@@ -625,6 +628,7 @@ private:
     std::set<std::string> bass_input_enabled_;
     std::weak_ptr<IProjectStore> prelisten_store_;
     std::map<std::string,double> track_prelisten_;
+    std::map<std::string,int> prelisten_divisions_;
     std::optional<LiveArrangerPreview> live_arranger_preview_;
     std::shared_ptr<const Project> live_arranger_harmony_source_;
     std::shared_ptr<const audio::LiveVoicingTimeline> live_arranger_harmony_;

@@ -1,6 +1,8 @@
 #include "MeterTrack.h"
+#include <mrs/wav_resample.hpp>
 #include "MusicalGrid.h"
 #include "PianoRoll.h"
+#include "ArticulationEditor.h"
 #include "ChordTrack.h"
 #include "SectionTrack.h"
 #include "TempoTrack.h"
@@ -770,6 +772,40 @@ void wavDrop263Smoke(){
     for(int i=0;i<1000&&d.app.wav_import_status().busy;++i){d.app.poll();juce::Thread::sleep(2);}
     check(!d.app.wav_import_status().busy&&d.project()->clips.size()==2,"WAV drop imports asynchronously");
     check(a.pendingWavDropRects().empty(),"Pending import hands over to real project clips");
+#if defined(MRS_PROJECT_IMPORT_UI)
+    {
+        const auto mp3=root.getChildFile("browser.MP3");
+        const auto result=mrs::audio::export_mp3(std::filesystem::path(mp3.getFullPathName().toWideCharPointer()),44100,44100,
+            [](const mrs::audio::OfflineRenderCallbacks& cb){
+                std::vector<float> signal(88200);
+                for(size_t i=0;i<signal.size();++i)signal[i]=.4f*static_cast<float>(std::sin((i/2)*.062));
+                cb.write_stereo(signal);
+                return mrs::audio::OfflineRenderResult{true,44100,.4f};
+            });
+        check(result.completed,"encode MP3 drop fixture");
+        d.refresh(true);
+        const auto before=*d.project();
+        const auto tick=a.sampleAt(static_cast<float>(x+73));
+        d.browser->navigate(root);
+        d.browser->directory.refresh();
+        for(int i=0;i<1000&&!d.browser->selectedSamples().contains(mp3.getFullPathName());++i){
+            MSG msg{};
+            while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){TranslateMessage(&msg);DispatchMessageW(&msg);}
+            d.browser->fileTree.setSelectedFile(mp3);juce::Thread::sleep(2);
+        }
+        juce::DragAndDropTarget::SourceDetails drop("mrs-sample-files",&d.browser->fileTree,{x+73,y});
+        check(d.browser->selectedSamples().contains(mp3.getFullPathName())&&a.isInterestedInDragSource(drop),"browser selects MP3");
+        a.fileDragMove(d.browser->selectedSamples(),x+73,y);
+        for(int i=0;i<1000&&a.wavDropRects().empty();++i)juce::Thread::sleep(2);
+        check(a.wavDropRects().size()==1,"MP3 drag preview");
+        a.itemDropped(drop);
+        for(int i=0;i<3000&&d.app.wav_import_status().busy;++i){d.app.poll();juce::Thread::sleep(2);}
+        check(d.project()->clips.size()==3&&d.project()->clips.back().start==tick&&
+              d.project()->clips.back().track==before.clips.front().track&&
+              d.project()->clips.back().length>before.sample_rate*9/10,"MP3 imported on target track at drop position");
+        check(d.app.undo()&&*d.project()==before,"MP3 drop Undo");
+    }
+#endif
     check(d.project()->clips.front().start==start&&d.project()->clips.front().length==d.project()->sample_rate,"WAV ghost matches imported start and SRC length");
     d.refresh(true);a.fileDragMove(files,x,y);waitGhost();ghosts=a.wavDropRects();
     check(ghosts[0].getY()==ghosts[1].getY()&&std::abs(ghosts[1].getX()-ghosts[0].getRight())<.01f,"Existing audio track previews sequential WAVs");
@@ -1082,6 +1118,22 @@ void pianoAuditionSmoke(const juce::File& fixture){
     check(render(75)>0,"Retrigger of the same pitch is not cut by previous release");
     roll.keyPressed(juce::KeyPress(juce::KeyPress::escapeKey));
     check(render(1)==0&&d.app.services().projects->state().revision==revision,"Escape releases held key and audition does not edit project");
+    d.setSize(1200,850);d.addToDesktop(0);d.setVisible(true);d.refresh(true);
+    auto* window=openArticulationEditor(d,track);
+    check(window&&window->isShowing()&&!window->isCurrentlyModal(),"modeless map");
+    auto* side=dynamic_cast<juce::TextEditor*>(window->getContentComponent()->findChildWithID("art-side-pitch"));
+    check(side!=nullptr,"articulation note field");
+    side->setText("F#3",false);side->onTextChange();
+    d.openInsert(track,synth.id);
+    if(!d.message.isEmpty())throw std::runtime_error(d.message.toStdString());
+    check(!d.windows.empty()&&d.windows.back()->isShowing(),"open VSTi next to the map");
+    d.windows.back()->toFront(true);
+    const auto pluginHwnd=static_cast<HWND>(d.windows.back()->getPeer()->getNativeHandle());
+    SetFocus(pluginHwnd);
+    check(GetFocus()==pluginHwnd||IsChild(pluginHwnd,GetFocus()),"native VSTi receives focus");
+    check(!d.windows.back()->isCurrentlyBlockedByAnotherModalComponent()&&window->isShowing()&&window->isAlwaysOnTop()
+          &&side->getText()=="F#3"&&d.app.services().projects->state().revision==revision,"VSTi accessible with intact unsaved map");
+    window->setVisible(false);d.closeEditors();
 }
 void midi4bSmoke(Desktop& d,const juce::File& fixture){
     auto check=[](bool b,const char* text){if(!b)throw std::runtime_error(text);};
@@ -2103,14 +2155,14 @@ void chordTrackSmoke(){
         auto midi=*source->clips.front().midi;
         midi.start=3*mrs::ppq;midi.source_offset=mrs::ppq;
         mrs::MidiNote e{mrs::new_id(),mrs::ppq,mrs::ppq,64,90,0};
-        check(PianoRoll::noteCaption(*source,midi,e,true)=="3"&&PianoRoll::noteCaption(*source,midi,e,false)=="E4","E over C and disabled guide");
+        check(PianoRoll::noteCaption(*source,midi,e,true)=="3"&&PianoRoll::noteCaption(*source,midi,e,false)=="E3","E over C and disabled guide");
         e.start+=3*mrs::ppq/4;
-        check(PianoRoll::noteCaption(*source,midi,e,true,25.)=="5"&&
-              PianoRoll::noteCaption(*source,midi,e,true,10.)=="3"&&
-              PianoRoll::noteCaption(*source,midi,e,false,25.)=="E4","syncopated E follows pre-listen");
+        check(PianoRoll::noteCaption(*source,midi,e,true,mrs::ppq/4.)=="5"&&
+              PianoRoll::noteCaption(*source,midi,e,true,mrs::ppq/8.)=="3"&&
+              PianoRoll::noteCaption(*source,midi,e,false,25.)=="E3","syncopated E follows pre-listen");
         check(!mrs::desktop::prelisten_harmony(*source,2*mrs::ppq-1,25.),"pre-listen preserves gaps");
         e.start+=mrs::ppq/4;check(PianoRoll::noteCaption(*source,midi,e,true)=="5","E over Am");
-        e.start+=mrs::ppq;check(PianoRoll::noteCaption(*source,midi,e,true)=="E4","note name outside chords");
+        e.start+=mrs::ppq;check(PianoRoll::noteCaption(*source,midi,e,true)=="E3","note name outside chords");
         for(int pitch=0;pitch<128;++pitch){
             const int y=PianoRoll::ruler+static_cast<int>((127-pitch+.5f)*roll.rowHeight);
             for(int beat=0;beat<3;++beat){

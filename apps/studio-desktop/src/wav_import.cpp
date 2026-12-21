@@ -44,41 +44,49 @@ struct Application::PreparedWavImport {
     ~PreparedWavImport(){if(!staging.empty()){std::error_code ignored;fs::remove_all(staging,ignored);}}
     static std::shared_ptr<PreparedWavImport> prepare(const std::vector<fs::path>& paths,
         std::uint32_t rate,const fs::path& root,std::size_t budget,std::stop_token stop,
-        std::atomic<float>* progress){
+        std::atomic<float>* progress,AudioDecoder decode=nullptr){
         auto result=std::make_shared<PreparedWavImport>();
-        std::vector<audio::WavFile> inspected;
-        for(const auto& path:paths){
-            if(stop.stop_requested())throw std::runtime_error("WAV import cancelled");
-            require_import(fs::is_regular_file(path),"WAV source is missing or not a regular file");
-            inspected.push_back(audio::inspect_wav(path));
-        }
+
+        auto staging=[&]{
+            if(result->staging.empty()){
+                const auto folder=(root.empty()?fs::temp_directory_path():root)/(".mrs-import-"+new_id().value);
+                if(!fs::create_directory(folder))throw std::runtime_error("Cannot create exclusive import staging directory");
+                result->staging=folder;
+            }
+            return result->staging;
+        };
         std::map<fs::path,Entry> prepared;
         for(std::size_t index=0;index<paths.size();++index){
             if(stop.stop_requested())throw std::runtime_error("WAV import cancelled");
+            require_import(fs::is_regular_file(paths[index]),"Audio source is missing or not a regular file");
             const auto original=fs::canonical(paths[index]);
             if(const auto at=prepared.find(original);at!=prepared.end()){
                 auto entry=at->second;entry.original=paths[index];result->entries.push_back(std::move(entry));continue;
             }
             const auto size=fs::file_size(original);const auto modified=fs::last_write_time(original);
-            const bool convert=inspected[index].sample_rate!=rate;
-            const bool staged=convert||(!root.empty()&&!in_media(original,root));
+            const auto ext=paths[index].extension().native();
+            const bool compressed=decode&&ext.size()==4&&ext[0]=='.'&&(ext[1]=='m'||ext[1]=='M')&&
+                                  (ext[2]=='p'||ext[2]=='P')&&ext[3]=='3';
+            auto input=original;
+            if(compressed){
+                input=staging()/("decoded-"+std::to_string(index)+".wav");
+                decode(original,input,stop);
+            }
+            const bool convert=audio::inspect_wav(input).sample_rate!=rate;
+            const bool staged=compressed||convert||(!root.empty()&&!in_media(original,root));
             const auto report=[progress,index,total=paths.size()](float fraction){
                 if(progress)progress->store((static_cast<float>(index)+fraction)/static_cast<float>(total),std::memory_order_relaxed);
             };
             auto file=original;
             if(staged){
-                if(result->staging.empty()){
-                    const auto folder=(root.empty()?fs::temp_directory_path():root)/(".mrs-import-"+new_id().value);
-                    if(!fs::create_directory(folder))throw std::runtime_error("Cannot create exclusive WAV staging directory");
-                    result->staging=folder;
-                }
-                file=result->staging/("item-"+std::to_string(index)+".wav");
-                if(convert)audio::resample_wav_file(original,file,rate,stop,report);
+                file=staging()/("item-"+std::to_string(index)+".wav");
+                if(convert)audio::resample_wav_file(input,file,rate,stop,report);
+                else if(compressed)file=input;
                 else copy_import(original,file,stop,report);
             }
             if(stop.stop_requested())throw std::runtime_error("WAV import cancelled");
             require_import(fs::file_size(original)==size&&fs::last_write_time(original)==modified,
-                "Source WAV changed during import; drop it again");
+                "Source audio changed during import; drop it again");
             auto data=std::make_shared<const audio::AudioData>(audio::open_wav(file,std::min<std::size_t>(8*1024*1024,budget)));
             require_import(data->sample_rate==rate,"Converted WAV rate mismatch");
             budget-=data->samples.size()*sizeof(float);
@@ -241,7 +249,9 @@ void Application::commit_wav_import(const std::shared_ptr<PreparedWavImport>& pr
         if(copies){
             if(const auto at=adopted.find(file);at!=adopted.end())file=at->second;
             else{
-                const auto destination=entry.staged?copies->adopt_import(file,entry.original.filename()):copies->media(file);
+                auto filename=entry.original.filename();
+                if(filename.extension()!=file.extension())filename.replace_extension(".wav");
+                const auto destination=entry.staged?copies->adopt_import(file,filename):copies->media(file);
                 adopted.emplace(file,destination);file=destination;
             }
         }
@@ -287,7 +297,7 @@ void Application::commit_wav_import(const std::shared_ptr<PreparedWavImport>& pr
         throw;
     }
 }
-void Application::queue_wav_import(const std::vector<fs::path>& paths,std::optional<Id> target,Sample start){
+void Application::queue_wav_import(const std::vector<fs::path>& paths,std::optional<Id> target,Sample start,AudioDecoder decode){
     require_import(!wav_import_job_,"Finish or cancel the current WAV import first");
     require_import(retired_imports_.size()<2,"Previous WAV import is still cancelling");
     validate_wav_import(paths.size(),target,start);
@@ -297,8 +307,8 @@ void Application::queue_wav_import(const std::vector<fs::path>& paths,std::optio
     job->project_path=path_;job->target=target;job->start=start;
     const auto root=path_.empty()?fs::path{}:asset_root_;const auto rate=services_.projects->state().project->sample_rate;
     // Worker captures no Application, GUI, device or mutable command/model state.
-    job->result=std::async(std::launch::async,[paths,rate,root,budget=512*1024*1024-used,
-        token=job->stop.get_token(),progress=&job->progress]{return PreparedWavImport::prepare(paths,rate,root,budget,token,progress);});
+    job->result=std::async(std::launch::async,[paths,rate,root,decode,budget=512*1024*1024-used,
+        token=job->stop.get_token(),progress=&job->progress]{return PreparedWavImport::prepare(paths,rate,root,budget,token,progress,decode);});
     wav_import_job_=std::move(job);wav_import_status_.busy=true;wav_import_status_.progress=0;
     wav_import_status_.message="Preparing WAV import (Esc to cancel)";++wav_import_status_.revision;
 }

@@ -1,4 +1,7 @@
 #include <thread>
+#if defined(MRS_PROJECT_IMPORT_UI)
+#include <juce_audio_formats/juce_audio_formats.h>
+#endif
 #include "MusicalGrid.h"
 #include "MeterTrack.h"
 #include "Desktop.h"
@@ -567,7 +570,7 @@ private:
         prelisten.rotary=true;
         prelisten.setComponentID("inspector-bass-prelisten");
         prelisten.setTitle("Pre-listen");
-        prelisten.setTooltip(label("Следующий аккорд для новых нот и подписей в конце текущего аккорда (0–25%)."));
+        prelisten.setTooltip(label("Дополнительное опережение от базовой длительности (0–25%)."));
         prelistenLabel.setFont(Theme::detailFont());
         addChildComponent(prelisten);addChildComponent(prelistenLabel);
         prelisten.preview=[this](double value){showPrelisten(value);};
@@ -1042,6 +1045,7 @@ Desktop::Desktop(bool test,bool startAtHome,bool liveApplication):standaloneLive
     home=std::make_unique<ProjectHome>(*this);addChildComponent(*home);if(!standaloneLive&&(!testing||startAtHome)){showProjectHome(true);if(!testing)home->rescan();}if(standaloneLive){liveDocument.emplace();prepareLiveInterface(true);showProjectHome(false);liveEmptyRevision=std::pair{app.services().projects->state().revision,app.graphs()->state().revision};}startTimerHz(30);
 }
 Desktop::~Desktop(){
+    articulationWindows.clear();
     preferencesWindow.reset();
     exportWindow.reset(); // joins offline worker before Application/theme retirement
 #if defined(MRS_PROJECT_IMPORT_UI)
@@ -3084,6 +3088,17 @@ int Arrangement::trackY(int index) const{
     if(index>=static_cast<int>(trackPositions.size()))return contentHeight+(index-static_cast<int>(trackPositions.size()))*trackHeight;
     const int y=trackPositions[static_cast<std::size_t>(index)];return y<0?-1000000:y;
 }
+#if defined(MRS_PROJECT_IMPORT_UI)
+static std::unique_ptr<juce::AudioFormatReader> openMp3(const juce::File& input){
+    juce::MP3AudioFormat format;
+    auto stream=input.createInputStream();
+    if(!stream)throw std::runtime_error("Cannot open MP3");
+    std::unique_ptr<juce::AudioFormatReader> reader(format.createReaderFor(stream.release(),true));
+    if(!reader||reader->lengthInSamples<=0||reader->numChannels<1||reader->numChannels>2)
+        throw std::runtime_error("Invalid MP3");
+    return reader;
+}
+#endif
 Arrangement::Arrangement(Desktop& d):owner(d),playhead([this]{const float x=static_cast<float>(left+owner.visualSample()/owner.project()->sample_rate*pixelsPerSecond-horizontal);return x>=left&&x<getWidth()?juce::Rectangle<float>{x,0.f,1.f,static_cast<float>(getHeight())}:juce::Rectangle<float>{};}){setWantsKeyboardFocus(true);addAndMakeVisible(rowsBody);rowsBody.setInterceptsMouseClicks(false,true);meters=std::make_unique<MeterTrack>(owner,*this);addAndMakeVisible(*meters);tempos=std::make_unique<TempoTrack>(owner,*this);addAndMakeVisible(*tempos);sections=std::make_unique<SectionTrack>(owner,*this);addAndMakeVisible(*sections);chords=std::make_unique<ChordTrack>(owner,*this);addAndMakeVisible(*chords);markers=std::make_unique<MarkerTrack>(owner,*this);addAndMakeVisible(*markers);addAndMakeVisible(playhead);
     const juce::Component::SafePointer<Arrangement> safe(this);
     dropWorker=std::jthread([this,safe](std::stop_token stop){
@@ -3095,6 +3110,13 @@ Arrangement::Arrangement(Desktop& d):owner(d),playhead([this]{const float x=stat
             std::vector<DropWave> waves;
             try{for(const auto& file:files){
                 {std::lock_guard lock(dropMutex);if(stop.stop_requested()||generation!=dropGeneration)break;}
+#if defined(MRS_PROJECT_IMPORT_UI)
+                if(juce::File(file).hasFileExtension("mp3")){
+                    const auto mp3=openMp3(juce::File(file));
+                    waves.push_back({static_cast<std::uint64_t>(mp3->lengthInSamples),static_cast<std::uint32_t>(mp3->sampleRate)});
+                    continue;
+                }
+#endif
                 const auto wav=mrs::audio::inspect_wav(path(juce::File(file)));
                 waves.push_back({static_cast<std::uint64_t>(wav.frame_count),wav.sample_rate});
             }}catch(...){waves.clear();}
@@ -3954,16 +3976,16 @@ void Arrangement::mouseDoubleClick(const juce::MouseEvent& e){
 }
 void Arrangement::zoom(double factor){const double anchor=juce::jmax(0.,(getWidth()-left)*.5);const auto before=(horizontal+anchor)/pixelsPerSecond;pixelsPerSecond=juce::jlimit(.1,2400.,pixelsPerSecond*factor);horizontal=juce::jmax(0.,before*pixelsPerSecond-anchor);resized();repaint();}
 void Arrangement::fit(){const auto p=owner.project();const mrs::Timeline t(p->time,p->sample_rate);mrs::Sample end=p->sample_rate*16;for(const auto& c:p->clips)end=juce::jmax(end,mrs::clip_end(c,t));horizontal=0;pixelsPerSecond=juce::jlimit(.1,2400.,(getWidth()-left)*static_cast<double>(p->sample_rate)/end);repaint();}
-bool Arrangement::isInterestedInFileDrag(const juce::StringArray& files){if(files.isEmpty())return false;bool midi=juce::File(files[0]).hasFileExtension("mid;midi");for(const auto& f:files)if(!juce::File(f).hasFileExtension(midi?"mid;midi":"wav"))return false;return true;}
+bool Arrangement::isInterestedInFileDrag(const juce::StringArray& files){if(files.isEmpty())return false;bool midi=juce::File(files[0]).hasFileExtension("mid;midi");for(const auto& f:files)if(!juce::File(f).hasFileExtension(midi?"mid;midi":owner.standaloneLive?"wav":"wav;mp3"))return false;return true;}
 std::optional<mrs::Id> Arrangement::midiDropTarget(int y) const {const int at=trackAt(static_cast<float>(y));const auto p=owner.project();if(y>=headerHeight()&&at>=0&&at<static_cast<int>(p->tracks.size())&&p->tracks[static_cast<std::size_t>(at)].kind==mrs::TrackKind::instrument)return p->tracks[static_cast<std::size_t>(at)].id;return {};}
 mrs::Tick Arrangement::midiDropTick(int x) const {const auto p=owner.project();return mrs::Timeline(p->time,p->sample_rate).to_ticks(x<left?0:sampleAt(static_cast<float>(x)));}
 void Arrangement::fileDragMove(const juce::StringArray& files,int x,int y){
     if(files!=dropFiles){dropFiles=files;dropParts.clear();
         {std::lock_guard lock(dropMutex);++dropGeneration;dropRequested=false;dropWaves.clear();pendingDropFiles.clear();
-            if(isInterestedInFileDrag(files)&&files.size()<=128&&juce::File(files[0]).hasFileExtension("wav")){pendingDropFiles=files;dropRequested=true;dropWake.notify_one();}}
+            if(isInterestedInFileDrag(files)&&files.size()<=128&&juce::File(files[0]).hasFileExtension("wav;mp3")){pendingDropFiles=files;dropRequested=true;dropWake.notify_one();}}
         if(isInterestedInFileDrag(files)&&juce::File(files[0]).hasFileExtension("mid;midi")){try{for(const auto& file:files){auto parts=mrs::load_midi_file(path(juce::File(file)));if(dropParts.size()+parts.size()>128)throw std::runtime_error("Too many MIDI parts");dropParts.insert(dropParts.end(),std::make_move_iterator(parts.begin()),std::make_move_iterator(parts.end()));}}catch(...){dropParts.clear();}}}
     dropPoint=y>=headerHeight()?std::optional<juce::Point<int>>{{x,y}}:std::nullopt;
-    playhead.setVisible(files.isEmpty()||!juce::File(files[0]).hasFileExtension("wav"));repaint();
+    playhead.setVisible(files.isEmpty()||!juce::File(files[0]).hasFileExtension("wav;mp3"));repaint();
 }
 void Arrangement::fileDragExit(const juce::StringArray&){{std::lock_guard lock(dropMutex);++dropGeneration;dropRequested=false;pendingDropFiles.clear();dropWaves.clear();}dropFiles.clear();dropParts.clear();dropPoint.reset();playhead.setVisible(true);playhead.update();repaint();}
 void Arrangement::itemDragMove(const SourceDetails& s){
@@ -3980,7 +4002,7 @@ std::vector<juce::Rectangle<float>> Arrangement::midiDropRects() const {
 }
 std::vector<juce::Rectangle<float>> Arrangement::wavDropRects() const {
     std::vector<juce::Rectangle<float>> result;
-    if(!dropPoint||dropFiles.isEmpty()||!juce::File(dropFiles[0]).hasFileExtension("wav"))return result;
+    if(!dropPoint||dropFiles.isEmpty()||!juce::File(dropFiles[0]).hasFileExtension("wav;mp3"))return result;
     const auto p=owner.project();const int at=trackAt(static_cast<float>(dropPoint->y));
     const bool target=at>=0&&at<static_cast<int>(p->tracks.size());
     if(target&&p->tracks[static_cast<std::size_t>(at)].kind!=mrs::TrackKind::audio)return result;
@@ -4020,17 +4042,37 @@ std::vector<juce::Rectangle<float>> Arrangement::pendingWavDropRects() const {
     }
     return result;
 }
+#if defined(MRS_PROJECT_IMPORT_UI)
+static void decodeMp3(const std::filesystem::path& input,const std::filesystem::path& output,std::stop_token stop){
+    auto reader=openMp3(juce::File(juce::String(input.wstring().c_str())));
+    std::unique_ptr<juce::OutputStream> out=juce::File(juce::String(output.wstring().c_str())).createOutputStream();
+    if(!out)throw std::runtime_error("Cannot create decoded audio");
+    auto writer=juce::WavAudioFormat{}.createWriterFor(out,juce::AudioFormatWriterOptions{}
+        .withSampleRate(reader->sampleRate).withNumChannels(static_cast<int>(reader->numChannels)).withBitsPerSample(24));
+    if(!writer)throw std::runtime_error("Cannot create WAV writer");
+    for(juce::int64 pos=0;pos<reader->lengthInSamples;pos+=32768){
+        if(stop.stop_requested())throw std::runtime_error("MP3 import cancelled");
+        const auto count=std::min<juce::int64>(32768,reader->lengthInSamples-pos);
+        if(!writer->writeFromAudioReader(*reader,pos,count))throw std::runtime_error("MP3 decode failed");
+    }
+    if(!writer->flush())throw std::runtime_error("Cannot finish decoded audio");
+}
+#endif
 void Arrangement::filesDropped(const juce::StringArray& files,int x,int y){
     std::vector<DropWave> waves;{std::lock_guard lock(dropMutex);if(files==dropFiles)waves=dropWaves;}
     fileDragExit(files);owner.run([&]{
-    if(!isInterestedInFileDrag(files)||y<headerHeight())throw std::runtime_error("Drop WAV or MIDI files below the ruler");
+    if(!isInterestedInFileDrag(files)||y<headerHeight())throw std::runtime_error("Drop WAV, MP3 or MIDI files below the ruler");
     if(juce::File(files[0]).hasFileExtension("mid;midi")){
         owner.importMidiFiles(files,midiDropTarget(y),midiDropTick(x));
         return;
     }
     std::vector<std::filesystem::path> paths;for(const auto& file:files)paths.push_back(path(juce::File(file)));
     {std::optional<mrs::Id> target;const int at=trackAt(static_cast<float>(y));if(at>=0&&at<static_cast<int>(owner.project()->tracks.size()))target=owner.project()->tracks[static_cast<std::size_t>(at)].id;
-        const auto start=x<left?0:sampleAt(static_cast<float>(x));owner.closeEditors();owner.app.queue_wav_import(paths,target,start);
+        const auto start=x<left?0:sampleAt(static_cast<float>(x));owner.closeEditors();owner.app.queue_wav_import(paths,target,start
+#if defined(MRS_PROJECT_IMPORT_UI)
+            ,decodeMp3
+#endif
+        );
         pendingWavDrop_=PendingWavDrop{owner.app.services().projects,owner.app.wav_import_status().revision,target,start,files,std::move(waves)};}
     owner.refresh(true);
 });}
@@ -4156,7 +4198,16 @@ void Browser::timerCallback(){
     const auto selected=selectedSamples();wantedFile=selected.isEmpty()?juce::File():juce::File(selected[0]);
     if(previewWorker.valid()){if(previewWorker.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;auto result=previewWorker.get();if(result.file==wantedFile){preview=std::move(result);repaint();}}
     if(wantedFile==juce::File()||preview.file==wantedFile)return;auto file=wantedFile;
-    previewWorker=std::async(std::launch::async,[file]{Preview result;result.file=file;try{if(file.hasFileExtension("mid;midi")){auto parts=mrs::load_midi_file(path(file));std::size_t notes{};mrs::Tick end{};for(const auto& part:parts){notes+=part.midi.notes.size();end=std::max(end,part.midi.length);}result.info="MIDI | "+juce::String(static_cast<int>(parts.size()))+" parts | "+juce::String(static_cast<int>(notes))+" notes\n"+juce::String(static_cast<double>(end)/mrs::ppq,2)+" beats | Project tempo";return result;}auto wav=mrs::audio::inspect_wav(path(file));result.info=juce::String(wav.sample_rate/1000.,1)+" kHz | "+juce::String(wav.bits)+" bit | "+(wav.channels==1?"Mono":wav.channels==2?"Stereo":juce::String(wav.channels)+" channels")+"\nWAV | "+juce::String(static_cast<double>(wav.frame_count)/wav.sample_rate/60,2)+" min | "+file.getLastModificationTime().formatted("%d.%m.%Y %H:%M");
+    previewWorker=std::async(std::launch::async,[file]{Preview result;result.file=file;try{if(file.hasFileExtension("mid;midi")){auto parts=mrs::load_midi_file(path(file));std::size_t notes{};mrs::Tick end{};for(const auto& part:parts){notes+=part.midi.notes.size();end=std::max(end,part.midi.length);}result.info="MIDI | "+juce::String(static_cast<int>(parts.size()))+" parts | "+juce::String(static_cast<int>(notes))+" notes\n"+juce::String(static_cast<double>(end)/mrs::ppq,2)+" beats | Project tempo";return result;}
+#if defined(MRS_PROJECT_IMPORT_UI)
+        if(file.hasFileExtension("mp3")){
+            const auto mp3=openMp3(file);
+            result.info="MP3 | "+juce::String(mp3->sampleRate/1000.,1)+" kHz | "+(mp3->numChannels==1?"Mono":"Stereo")+
+                "\n"+juce::String(mp3->lengthInSamples/mp3->sampleRate,2)+" s";
+            return result;
+        }
+#endif
+        auto wav=mrs::audio::inspect_wav(path(file));result.info=juce::String(wav.sample_rate/1000.,1)+" kHz | "+juce::String(wav.bits)+" bit | "+(wav.channels==1?"Mono":wav.channels==2?"Stereo":juce::String(wav.channels)+" channels")+"\nWAV | "+juce::String(static_cast<double>(wav.frame_count)/wav.sample_rate/60,2)+" min | "+file.getLastModificationTime().formatted("%d.%m.%Y %H:%M");
         for(std::size_t bin=0;bin<result.levels.size();++bin){const auto first=wav.frame_count*static_cast<mrs::Sample>(bin)/static_cast<mrs::Sample>(result.levels.size());const auto count=std::min<mrs::Sample>(128,wav.frame_count-first);if(count<=0)continue;std::vector<float> block(static_cast<std::size_t>(count)*wav.channels);wav.read(first,block);for(float value:block)if(std::isfinite(value))result.levels[bin]=std::max(result.levels[bin],std::abs(value));}
     }catch(const std::exception& e){result.info=label(e.what());}return result;});
 }
@@ -4169,7 +4220,7 @@ void Browser::showFiles(bool files){if(libraryVisible&&libraryPanel)libraryPanel
     libraryTab.setToggleState(false,juce::dontSendNotification);bookmarksButton.setVisible(files&&!owner.standaloneLive);locations.setVisible(files);breadcrumbView.setVisible(files);for(auto* component:{static_cast<juce::Component*>(&fileTree),static_cast<juce::Component*>(&folderPath),static_cast<juce::Component*>(&parentFolder),static_cast<juce::Component*>(&chooseFolder)})component->setVisible(files);
     assistantVisible=false;if(assistant)assistant->setVisible(false);aiTab.setToggleState(false,juce::dontSendNotification);
     tree.setVisible(!files);scanButton.setVisible(!files);search.setVisible(!files);vstTab.setToggleState(!files,juce::dontSendNotification);filesTab.setToggleState(files,juce::dontSendNotification);repaint();}
-juce::StringArray Browser::selectedSamples() const {juce::StringArray files;for(int i=0;i<fileTree.getNumSelectedFiles();++i){auto file=fileTree.getSelectedFile(i);if(file.existsAsFile()&&file.hasFileExtension("wav;mid;midi"))files.add(file.getFullPathName());}return files;}
+juce::StringArray Browser::selectedSamples() const {juce::StringArray files;for(int i=0;i<fileTree.getNumSelectedFiles();++i){auto file=fileTree.getSelectedFile(i);if(file.existsAsFile()&&file.hasFileExtension("wav;mp3;mid;midi"))files.add(file.getFullPathName());}return files;}
 juce::StringArray Browser::selectedLibrarySamples() const {
     return libraryPanel?libraryPanel->selectedLibrarySamples():juce::StringArray{};
 }

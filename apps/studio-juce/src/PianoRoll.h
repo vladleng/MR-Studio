@@ -177,7 +177,7 @@ public:
     }
     static juce::String noteCaption(const mrs::Project& project,const mrs::MidiClip& midi,const mrs::MidiNote& note,bool degrees,double prelisten=0.){
         if(!degrees)return noteName(note.pitch);
-        const auto tick=midi.start+std::max(mrs::Tick{},note.start-midi.source_offset);
+        const auto tick=midi.start+note.start-midi.source_offset;
         const auto chord=mrs::desktop::prelisten_harmony(project,tick,prelisten);
         if(!chord)return noteName(note.pitch);
         const int interval=(note.pitch+12-chord->root)%12;
@@ -198,7 +198,7 @@ public:
             for(const auto& source:contextClips){
                 const auto& midi=*source.midi;
                 if(std::ranges::find(midi.notes,note->id,&mrs::MidiNote::id)==midi.notes.end())continue;
-                tick=midi.start+std::max(mrs::Tick{},note->start-midi.source_offset);
+                tick=midi.start+note->start-midi.source_offset;
                 sourceId=source.id;
                 break;
             }
@@ -208,7 +208,7 @@ public:
             if(!clipUsesArranger(*project,sourceId))return pitch;
         }else if(drums||!owner.app.bass_record_degrees(bass->id)||
                  (pitch>=0&&pitch<128&&owner.app.instrument_articulation_keys(track)[0][pitch]))return pitch;
-        const auto chord=mrs::desktop::prelisten_harmony(*project,tick,note?0.:owner.app.track_prelisten(track));
+        const auto chord=mrs::desktop::prelisten_harmony(*project,tick,owner.app.prelisten_ticks(track));
         return mrs::audio::bass_degree(chord,pitch,bass->settings.key,bass->bass_minimum_pitch(),bass->bass_chromatic,bass->bass_tessitura,bass->bass_root_chromatic).pitch;
     }
     int auditionPitch() const{return sounding;}
@@ -248,7 +248,7 @@ public:
         if(drums){if(!drumHitTouchesClip(n,midi,x))return {};const float size=rowHeight;return {x-size*.5f,y+(rowHeight-size)*.5f,size,size};}
         return {x,y,static_cast<float>(static_cast<double>(n.length)/mrs::ppq)*beatWidth,rowHeight-1};
     }
-    static juce::String noteName(int pitch){static const std::array<const char*,12> names{"C","C#","D","D#","E","F","F#","G","G#","A","A#","B"};return juce::String(names[static_cast<std::size_t>(pitch%12)])+juce::String(pitch/12-1);}
+    static juce::String noteName(int pitch){static const std::array<const char*,12> names{"C","C#","D","D#","E","F","F#","G","G#","A","A#","B"};return juce::String(names[static_cast<std::size_t>(pitch%12)])+juce::String(pitch/12-2);}
     static juce::Colour pianoVelocityColour(int velocity){
         return ObjectPalette::studioMidiVelocityColour(velocity);
     }
@@ -294,7 +294,7 @@ public:
         for(int row=0;row<rowCount();++row){const int y=ruler+row*static_cast<int>(rowHeight);if(y+rowHeight<bounds.getY()||y>bounds.getBottom())continue;const bool black=drums?drumRows.rows[static_cast<std::size_t>(row)].header||row%2!=0:isBlackKey(127-row);
             for(const auto& c:contextClips){const bool active=c.id==id;const float x=xAt(c.midi->start),right=xAt(c.midi->start+c.midi->length);g.setColour(juce::Colour(active?(black?0xff25292e:0xff30363c):(black?0xff202429:0xff292e33)));g.fillRect(x,static_cast<float>(y),right-x,rowHeight);g.setColour(juce::Colour(active?0xff41474d:0xff343a40));g.drawHorizontalLine(y,x,right);}}
         const auto project=owner.project();
-        const double prelisten=!drums&&harmonyGuideEnabled()?owner.app.track_prelisten(track):0.;
+        const double prelisten=!drums&&harmonyGuideEnabled()?owner.app.prelisten_ticks(track):0.;
         if(!drums&&harmonyGuideEnabled()){
             const auto from=mrs::Tick{0};
             const auto to=timelineEnd;
@@ -478,7 +478,8 @@ public:
         }
         if(gesture&&gesture!=4&&!beforeContext.empty()){
             std::vector<BatchEdit> edits;
-            for(std::size_t i=0;i<beforeContext.size();++i)if(std::any_of(beforeContext[i].midi->notes.begin(),beforeContext[i].midi->notes.end(),[&](const auto& n){return initialSelection.contains(n.id.value);}))
+            for(std::size_t i=0;i<beforeContext.size();++i)if(beforeContext[i].midi->notes!=contextClips[i].midi->notes||
+                (copying&&std::ranges::any_of(beforeContext[i].midi->notes,[&](const auto& n){return initialSelection.contains(n.id.value);})))
                 edits.push_back({beforeContext[i],contextClips[i].midi->notes});
             contextClips=std::move(beforeContext);beforeContext.clear();notes=before;gesture=0;
             if(shiftRemove&&!dragged)selected.erase(dragNote.value);
@@ -751,11 +752,11 @@ private:
             if(additive){shiftRemove=selected.contains(n.id.value);selected.insert(n.id.value);}
             else if(!selected.contains(n.id.value))selected={n.id.value};
             dragNote=n.id;before=notes;beforeClip=clip;initialSelection=selected;
-            if(hasContextSelection())beforeContext=contextClips;
+            beforeContext=contextClips;
             const auto edge=drums?0:edgeAtRect(eventRect(n,midi),e.position);copying=e.mods.isAltDown()&&!e.mods.isCtrlDown();
-            gesture=velocityDrag?3:!noteTimeEditableIn(n,midi)?6:copying?1:edge<0?5:edge>0?2:1;
+            gesture=velocityDrag?3:!noteDisplayedIn(n,midi)?6:copying?1:edge<0?5:edge>0?2:1;
             for(const auto& source:contextClips)for(const auto& item:source.midi->notes)
-                if(((drums||gesture!=3)&&!noteDisplayedIn(item,*source.midi))||(gesture!=3&&!(gesture==1?noteTimeEditableIn(item,*source.midi):noteEditableIn(item,*source.midi))))initialSelection.erase(item.id.value);
+                if(((drums||gesture!=3)&&!noteDisplayedIn(item,*source.midi))||(gesture!=3&&!(gesture==1?noteDisplayedIn(item,*source.midi):noteEditableIn(item,*source.midi))))initialSelection.erase(item.id.value);
             audition(n.pitch,n.velocity,n.channel,&n);
         }else{
             // Empty neighbouring background may activate on a genuine click,
@@ -777,15 +778,59 @@ private:
     void dragPianoContext(const juce::MouseEvent& e){
         shiftRemove=false;contextClips=beforeContext;notes=before;
         const auto dt=static_cast<mrs::Tick>(std::llround((e.position.x-origin.x)/beatWidth*mrs::ppq));const bool useSnap=snapGrid&&!e.mods.isShiftDown();
-        auto snapped=useSnap?gridSpec.snap(dt):dt;
-        if(gesture==1){
-            if(!e.mods.isShiftDown()&&std::abs(e.position.x-origin.x)<12.f)snapped=0;
-            else if(useSnap)for(const auto& source:beforeContext){const auto& midi=*source.midi;
-                const auto anchor=std::find_if(midi.notes.begin(),midi.notes.end(),[&](const auto& n){return n.id==dragNote;});
-                if(anchor!=midi.notes.end()){const auto global=midi.start+anchor->start-midi.source_offset;snapped=gridSpec.snap(global+dt)-global;break;}
+        auto snapped=dt;
+        const mrs::Clip* anchorClip=nullptr;
+        for(const auto& source:beforeContext){
+            const auto& midi=*source.midi;
+            const auto anchor=std::ranges::find(midi.notes,dragNote,&mrs::MidiNote::id);
+            if(anchor==midi.notes.end())continue;
+            anchorClip=&source;
+            const auto edge=midi.start+anchor->start-midi.source_offset+(gesture==2?anchor->length:0);
+            if(useSnap)snapped=gridSpec.snap(edge+dt)-edge;
+            break;
+        }
+        mrs::MidiClip* destination=nullptr;
+        if(gesture==1&&anchorClip){
+            const auto tick=static_cast<mrs::Tick>(std::floor((e.position.x-railWidth())/beatWidth*mrs::ppq));
+            for(auto it=contextClips.rbegin();it!=contextClips.rend();++it){
+                auto& midi=*it->midi;
+                if(tick<midi.start||tick>=midi.start+midi.length)continue;
+                if(it->id!=anchorClip->id)destination=&midi;
+                break;
             }
         }
-        if(gesture==3){
+        if(destination){
+            // One timeline delta, independent of each clip's source trim.
+            mrs::Tick low=-mrs::max_tick,high=mrs::max_tick;
+            std::vector<mrs::MidiNote> incoming;
+            for(const auto& source:beforeContext){
+                const auto& midi=*source.midi;
+                for(auto n:midi.notes)if(initialSelection.contains(n.id.value)){
+                    n.start+=midi.start-midi.source_offset-destination->start+destination->source_offset;
+                    low=std::max(low,destination->source_offset-n.start);
+                    high=std::min(high,destination->source_offset+destination->length-n.start-n.length);
+                    incoming.push_back(n);
+                }
+            }
+            selected=initialSelection;
+            if(!incoming.empty()){
+                // A short target expands on commit instead of truncating the group.
+                const auto delta=std::clamp(snapped,low,std::max(low,high));
+                destination->length+=std::max(mrs::Tick{},delta-high);
+                if(!copying)for(auto& source:contextClips)
+                    std::erase_if(source.midi->notes,[&](const auto& n){return initialSelection.contains(n.id.value);});
+                selected.clear();
+                for(auto n:incoming){
+                    if(copying){
+                        if(!copyIds.contains(n.id.value))copyIds[n.id.value]=mrs::new_id();
+                        n.id=copyIds.at(n.id.value);
+                    }
+                    n.start+=delta;
+                    selected.insert(n.id.value);
+                    destination->notes.push_back(n);
+                }
+            }
+        }else if(gesture==3){
             const int dv=static_cast<int>(std::lround((origin.y-e.position.y)*.7f));
             for(auto& source:contextClips)for(auto& n:source.midi->notes)if(initialSelection.contains(n.id.value))n.velocity=juce::jlimit(1,127,n.velocity+dv);
         }else{

@@ -133,17 +133,23 @@ void bass_take(const NativeInsert& fx,int strings,bool chromatic){
     strike(36,36);
     if(!chromatic){
         CHECK(app.track_prelisten(track)==0.);
-        app.set_track_prelisten(track,25.);
-        route.prepare_prelisten(project,app.track_prelisten(track));
+        for(int division:{32,16,8,4}){
+            app.set_track_prelisten(track,0.,division);
+            CHECK(app.prelisten_ticks(track)==4.*ppq/division);
+            app.set_track_prelisten(track,25.);
+            CHECK(app.prelisten_ticks(track)==5.*ppq/division);
+        }
+        app.set_track_prelisten(track,25.,16);
+        route.prepare_prelisten(project,app.prelisten_ticks(track));
         CHECK(router.update_melody_settings(std::array{route}));
-        CHECK(prelisten_harmony(project,ppq*3/4-1,25.)->root==0);
-        CHECK(prelisten_harmony(project,ppq*3/4,25.)->root==2);
-        CHECK(prelisten_harmony(project,ppq*3/4,10.)->root==0);
+        CHECK(prelisten_harmony(project,ppq*3/4-1,ppq/4.)->root==0);
+        CHECK(prelisten_harmony(project,ppq*3/4,ppq/4.)->root==2);
+        CHECK(prelisten_harmony(project,ppq*3/4,ppq/8.)->root==0);
         for(int i=0;i<150;++i)pump();
         CHECK(engine->state().sample<time.to_samples(ppq));
         strike(36,38);
-        app.set_track_prelisten(track,0.);
-        route.prepare_prelisten(project,app.track_prelisten(track));
+        app.set_track_prelisten(track,0.,32);
+        route.prepare_prelisten(project,app.prelisten_ticks(track));
         CHECK(router.update_melody_settings(std::array{route}));
         strike(36,36);
         for(int i=0;i<29;++i)pump();
@@ -213,6 +219,44 @@ void application(const std::filesystem::path& fixture){
  app.connect(std::make_unique<Device>(),{0,48000,128,combined?std::vector<int>{0}:std::vector<int>{}, {0,1},4});if(monitor){app.play();std::array<float,256> beforeRecord{};app.engine()->process(combined?beforeRecord.data():nullptr,beforeRecord.data(),128);CHECK(app.engine()->state().playback==PlaybackState::playing);}app.start_recording(dir.path/("raw-"+std::to_string(monitor)+".wav"));CHECK(app.recording());rejects([&]{app.seek(0);});rejects([&]{app.undo();});
  std::array<float,256> out{};std::array<float,128> in;in.fill(.125f);app.engine()->process(combined?in.data():nullptr,out.data(),128);const auto generation=app.engine()->midi_generation();CHECK(app.engine()->enqueue_live_midi({generation,0,{0,MidiKind::note_on,0,60,127}}));CHECK(app.engine()->enqueue_live_midi({generation,0,{0,MidiKind::cc,0,64,127}}));CHECK(app.engine()->enqueue_live_midi({generation,0,{0,MidiKind::pitch_bend,0,0,75}}));probe=true;app.engine()->process(combined?in.data():nullptr,out.data(),128);probe=false;CHECK(allocations==0);if(monitor)CHECK(out.back()>.2f);else CHECK(std::abs(out.back())<.01f);
  const auto livePreview=app.midi_recording_preview();CHECK(livePreview.size()==1&&livePreview.front().track==track&&livePreview.front().midi->notes.size()==1&&livePreview.front().midi->notes.front().length>0);CHECK(app.services().projects->state().project->clips.empty());app.engine()->process(combined?in.data():nullptr,out.data(),128);CHECK(app.stop_recording());CHECK(app.midi_recording_preview().empty());CHECK(!app.recording());const auto project=app.services().projects->state().project;CHECK(project->clips.size()==(combined?2U:1U));const auto midi=std::find_if(project->clips.begin(),project->clips.end(),[](const auto& c){return c.midi.has_value();});CHECK(midi!=project->clips.end()&&midi->midi->notes.size()==1);CHECK(midi->midi->notes[0].velocity==127&&midi->midi->events.size()>=3);const auto expected=*project;CHECK(app.undo());CHECK(app.services().projects->state().project->clips.empty());CHECK(app.redo());CHECK(*app.services().projects->state().project==expected);
+ if(!combined&&!monitor){
+     const auto recordAt=[&](Sample position){
+         app.seek(position);app.engine()->process(nullptr,out.data(),128);
+         app.start_recording({});
+         app.engine()->process(nullptr,out.data(),128);
+         CHECK(app.engine()->enqueue_live_midi({app.engine()->midi_generation(),0,{0,MidiKind::note_on,0,66,92}}));
+         for(int block=0;block<12;++block)app.engine()->process(nullptr,out.data(),128);
+         CHECK(app.stop_recording());
+         return app.services().projects->state().project;
+     };
+     const auto overdub=recordAt(0);
+     CHECK(overdub->clips.size()==1&&overdub->clips.front().id==midi->id);
+     const auto& merged=*overdub->clips.front().midi;
+     CHECK(merged.notes.size()==2&&merged.notes.front()==midi->midi->notes.front());
+     CHECK(merged.notes.back().pitch==66&&merged.notes.back().velocity==92);
+     CHECK(merged.length>midi->midi->length&&merged.length==merged.notes.back().start+merged.notes.back().length);
+     CHECK(app.undo()&&*app.services().projects->state().project==expected);
+     CHECK(recordAt(48000)->clips.size()==2);
+     CHECK(app.undo()&&*app.services().projects->state().project==expected);
+     const auto second=app.create_midi_clip(track,36,32);
+     const auto beforePass=*app.services().projects->state().project;
+     app.seek(0);app.engine()->process(nullptr,out.data(),128);
+     app.start_recording({});
+     for(int block=0;block<12;++block){
+         if(block==1||block==5||block==9)
+             CHECK(app.engine()->enqueue_live_midi({app.engine()->midi_generation(),0,{0,MidiKind::note_on,0,70,90}}));
+         if(block==2||block==6||block==10)
+             CHECK(app.engine()->enqueue_live_midi({app.engine()->midi_generation(),0,{0,MidiKind::note_off,0,70,0}}));
+         app.engine()->process(nullptr,out.data(),128);
+     }
+     CHECK(app.stop_recording());
+     const auto pass=app.services().projects->state().project;
+     CHECK(pass->clips.size()==3&&pass->clips.front().midi->notes.size()==2);
+     CHECK(pass->clips[1].id==second&&pass->clips[1].midi->notes.size()==1);
+     CHECK(pass->clips[2].midi->notes.size()==1&&pass->clips[2].midi->start+pass->clips[2].midi->length==36);
+     CHECK(app.undo()&&*app.services().projects->state().project==beforePass);
+     CHECK(app.undo()&&*app.services().projects->state().project==expected);
+ }
  if(combined){const auto raw=open_wav(dir.path/("raw-"+std::to_string(monitor)+".wav"));CHECK(raw.frames()==384&&raw.samples[0]==.125f);}
  const auto file=dir.path/("song-"+std::to_string(combined)+std::to_string(monitor)+".mrsproject");app.save_project(file);const auto saved=persistence::load_project(file).project;app.open_project(file);CHECK(*app.services().projects->state().project==saved);const auto restored=app.services().projects->state().project;const auto restored_midi=std::find_if(restored->clips.begin(),restored->clips.end(),[](const auto& c){return c.midi.has_value();});CHECK(restored_midi->midi==midi->midi&&restored_midi->id==midi->id);app.connect(std::make_unique<Device>(),{0,48000,128,{}, {0,1},2});app.seek(128);app.engine()->process(nullptr,out.data(),128);app.play();app.engine()->process(nullptr,out.data(),128);CHECK(out.back()>.2f);app.stop();app.engine()->process(nullptr,out.data(),128);CHECK(std::abs(out.back())<.01f);app.disconnect();
  }

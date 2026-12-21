@@ -85,7 +85,23 @@ inline juce::File storeArticulation(const juce::File& root,const mrs::Articulati
     return file;
 }
 inline juce::String artText(const char* s){return juce::String::fromUTF8(s);}
+inline int articulationPitch(juce::String text){
+    text=text.trim().toUpperCase();
+    const int letter=juce::String("CDEFGAB").indexOfChar(text[0]);
+    if(letter<0)throw std::invalid_argument("Use a note name, e.g. C2, F#3 or Bb1");
+    constexpr int semitones[]{0,2,4,5,7,9,11};
+    int value=semitones[letter];
+    text=text.substring(1);
+    if(text.startsWithChar('#')){++value;text=text.substring(1);}
+    else if(text.startsWithChar('B')){--value;text=text.substring(1);}
+    if(text.isEmpty()||text.length()>2||juce::String(text.getIntValue())!=text)
+        throw std::invalid_argument("Expected octave -2 to 8");
+    value+=12*(text.getIntValue()+2);
+    if(value<0||value>127)throw std::invalid_argument("Note outside MIDI range");
+    return value;
+}
 class ArticulationEditor final : public juce::Component,private juce::ListBoxModel {
+    friend void articulationSmoke();
     using String=juce::String;
     juce::Component::SafePointer<Desktop> desktop;
     mrs::Id track,projectId;
@@ -129,11 +145,12 @@ class ArticulationEditor final : public juce::Component,private juce::ListBoxMod
         g.setColour(juce::Colour(0xff000000u|row.rgb));g.fillRoundedRectangle(5.f,3.f,10.f,static_cast<float>(h-6),2.f);
         g.setFont(HomeDesign::projectPathFont(10.f));g.setColour(juce::Colour(primaryText));
         auto cell=[&](String text,int x,int w){g.drawText(text,x,0,w,h,juce::Justification::centredLeft);};
-        cell(String(n+1),22,30);cell(String(row.name),54,174);
-        cell(String(row.pitch)+"  "+PianoRoll::noteName(row.pitch),232,78);
-        cell(row.channel<0?String("Track"):String(row.channel+1),315,50);
-        cell(String(row.velocity),371,45);cell(row.momentary?"Momentary":"Latch",420,92);
-        if(row.id==map.default_id)cell("Default",516,width-518);
+        cell(String(n+1),22,30);cell(String(row.name),53,130);
+        cell(PianoRoll::noteName(row.pitch),189,54);
+        cell(row.channel<0?String("Track"):String(row.channel+1),247,64);
+        cell(String(row.velocity),318,42);cell(row.momentary?"Momentary":"Latch",365,99);
+        cell(hex(row.rgb),467,76);
+        if(row.id==map.default_id)cell("D",547,width-549);
     }
     void refreshList(){
         syncing=true;filtered.clear();
@@ -141,22 +158,95 @@ class ArticulationEditor final : public juce::Component,private juce::ListBoxMod
         int selected=-1;
         for(int i=0;i<static_cast<int>(map.rows.size());++i){
             const auto& r=map.rows[static_cast<std::size_t>(i)];
-            if(query.isNotEmpty()&&!String(r.name).containsIgnoreCase(query)&&!String(r.pitch).contains(query))continue;
+            if(query.isNotEmpty()&&!String(r.name).containsIgnoreCase(query)&&!PianoRoll::noteName(r.pitch).containsIgnoreCase(query))continue;
             if(index==i)selected=getNumRows();
             filtered.push_back(i);
         }
         rows.updateContent();
         if(selected>=0)rows.selectRow(selected);else rows.deselectAllRows();
-        rows.repaint();syncing=false;
+        rows.repaint();syncing=false;layoutCells();
     }
     void selectedRowsChanged(int i) override{
         if(syncing||i<0||i>=getNumRows())return;
         const int next=filtered[static_cast<std::size_t>(i)];
         if(next==index)return;
-        attempt([&]{commitRow();index=next;showRow();});
+        attempt([&]{
+            const auto target=map.rows.at(next).id;
+            commitRow();
+            index=static_cast<int>(std::ranges::find(map.rows,target,&mrs::Articulation::id)-map.rows.begin());
+            showRow();
+        });
     }
     juce::TextEditor title,name,pitch,velocity,color,lead,pulse,report;
-    juce::Label note;
+    bool manualOrder{};
+    juce::TextEditor inlineName,inlinePitch,inlineVelocity,inlineColor;
+    juce::ComboBox inlineChannel,inlineType;
+    juce::ToggleButton inlineDefault;
+    juce::Component cells;
+    int dragFrom{-1};
+    void layoutCells(){
+        const auto it=std::ranges::find(filtered,index);
+        if(it==filtered.end()){cells.setVisible(false);return;}
+        auto rect=rows.getRowPosition(static_cast<int>(it-filtered.begin()),true).translated(rows.getX(),rows.getY());
+        rect.setX(rows.getX()+48);rect.setWidth(526);
+        cells.setBounds(rect);cells.toFront(false);
+        cells.setVisible(rows.getBounds().contains(rect));
+    }
+    void listWasScrolled() override{layoutCells();}
+    void syncCells(){
+        for(auto pair:{std::pair{&name,&inlineName},std::pair{&pitch,&inlinePitch},std::pair{&velocity,&inlineVelocity},std::pair{&color,&inlineColor}})
+            pair.second->setText(pair.first->getText(),false);
+        inlineChannel.setSelectedId(channel.getSelectedId(),juce::dontSendNotification);
+        inlineType.setSelectedId(type.getSelectedId(),juce::dontSendNotification);
+        inlineDefault.setToggleState(initial.getToggleState(),juce::dontSendNotification);
+        inlineDefault.setEnabled(initial.isEnabled());
+    }
+    void setupCells(){
+        addChildComponent(cells);
+        int x=0;
+        auto place=[&](juce::Component& c,int width){cells.addAndMakeVisible(c);c.setBounds(x,1,width-1,26);x+=width;};
+        place(inlineName,137);place(inlinePitch,58);place(inlineChannel,71);place(inlineVelocity,47);
+        place(inlineType,102);place(inlineColor,80);place(inlineDefault,30);
+        inlinePitch.setComponentID("art-inline-pitch");pitch.setComponentID("art-side-pitch");
+        inlineVelocity.setInputRestrictions(3,"0123456789");
+        inlineColor.setInputRestrictions(6,"0123456789abcdefABCDEF");
+        for(auto pair:{std::pair{&name,&inlineName},std::pair{&pitch,&inlinePitch},std::pair{&velocity,&inlineVelocity},std::pair{&color,&inlineColor}}){
+            auto* side=pair.first;auto* cell=pair.second;
+            const auto update=side->onTextChange;
+            side->onTextChange=[cell,side,update]{if(update)update();cell->setText(side->getText(),false);};
+            cell->onTextChange=[side,cell,update]{side->setText(cell->getText(),false);if(update)update();};
+            cell->onReturnKey=side->onReturnKey=[this]{attempt([&]{commitRow();showRow();});};
+        }
+        inlineChannel.addItem("Track",1);
+        for(int i=1;i<=16;++i)inlineChannel.addItem(String(i),i+1);
+        inlineType.addItem("Latch",1);inlineType.addItem("Momentary",2);
+        inlineChannel.onChange=[this]{channel.setSelectedId(inlineChannel.getSelectedId(),juce::dontSendNotification);};
+        channel.onChange=[this]{inlineChannel.setSelectedId(channel.getSelectedId(),juce::dontSendNotification);};
+        inlineType.onChange=[this]{type.setSelectedId(inlineType.getSelectedId(),juce::sendNotificationSync);};
+        initial.onClick=[this]{inlineDefault.setToggleState(initial.getToggleState(),juce::dontSendNotification);};
+        inlineDefault.onClick=[this]{initial.setToggleState(inlineDefault.getToggleState(),juce::dontSendNotification);};
+        rows.addMouseListener(this,true);
+    }
+    void mouseDown(const juce::MouseEvent& e) override{
+        const auto pt=e.getEventRelativeTo(&rows).getPosition();
+        dragFrom=pt.x>=0&&pt.x<48?rows.getRowContainingPosition(pt.x,pt.y):-1;
+    }
+    void mouseUp(const juce::MouseEvent& e) override{
+        const int from=std::exchange(dragFrom,-1);
+        const auto pt=e.getEventRelativeTo(&rows).getPosition();
+        const int to=rows.getRowContainingPosition(pt.x,pt.y);
+        if(from<0||from>=getNumRows()||to<0||to>=getNumRows()||from==to)return;
+        attempt([&]{
+            const auto source=map.rows.at(filtered[from]).id,target=map.rows.at(filtered[to]).id;
+            commitRow();
+            const auto a=std::ranges::find(map.rows,source,&mrs::Articulation::id)-map.rows.begin();
+            const auto b=std::ranges::find(map.rows,target,&mrs::Articulation::id)-map.rows.begin();
+            auto moved=map.rows.at(a);
+            map.rows.erase(map.rows.begin()+a);
+            map.rows.insert(map.rows.begin()+b,std::move(moved));
+            manualOrder=true;index=static_cast<int>(b);showRow();
+        });
+    }
     juce::ToggleButton initial{"Default"};
     juce::TextButton swatch,add{"+ Add"},remove{"Remove"},save{"Save map..."},load{"Open map..."},
         importButton{juce::String::fromUTF8("Импорт Sound Variations...")},apply{"Apply"},clear{"Unassign"};
@@ -166,19 +256,19 @@ class ArticulationEditor final : public juce::Component,private juce::ListBoxMod
         const auto& row=map.rows.at(static_cast<std::size_t>(index));
         refreshList();
         title.setText(map.name,false);lead.setText(String(map.lead_ms),false);pulse.setText(String(map.pulse_ms),false);
-        name.setText(row.name,false);pitch.setText(String(row.pitch),false);pitch.onTextChange();velocity.setText(String(row.velocity),false);
+        name.setText(row.name,false);pitch.setText(PianoRoll::noteName(row.pitch),false);velocity.setText(String(row.velocity),false);
         channel.setSelectedId(row.channel+2,juce::dontSendNotification);
         type.setSelectedId(row.momentary?2:1,juce::dontSendNotification);
         initial.setEnabled(!row.momentary);
         color.setText(hex(row.rgb),false);color.onTextChange();initial.setToggleState(map.default_id==row.id,juce::dontSendNotification);
-        remove.setEnabled(map.rows.size()>1);repaint();
+        remove.setEnabled(map.rows.size()>1);syncCells();repaint();
     }
     void commitRow(){
         auto candidate=map;
         auto& row=candidate.rows.at(static_cast<std::size_t>(index));
         candidate.name=title.getText().trim().toStdString();
         row.name=name.getText().trim().toStdString();
-        row.pitch=articulationNumber(pitch.getText(),0,127);
+        row.pitch=articulationPitch(pitch.getText());
         row.velocity=articulationNumber(velocity.getText(),1,127);
         row.channel=channel.getSelectedId()-2;
         row.momentary=type.getSelectedId()==2;
@@ -188,7 +278,13 @@ class ArticulationEditor final : public juce::Component,private juce::ListBoxMod
         candidate.pulse_ms=articulationNumber(pulse.getText(),1,2000);
         if(initial.getToggleState()&&!row.momentary)candidate.default_id=row.id;
         else if(candidate.default_id==row.id)candidate.default_id.clear();
-        candidate.validate();map=std::move(candidate);
+        candidate.validate();
+        if(!manualOrder){
+            const auto current=row.id;
+            std::ranges::stable_sort(candidate.rows,{},&mrs::Articulation::pitch);
+            index=static_cast<int>(std::ranges::find(candidate.rows,current,&mrs::Articulation::id)-candidate.rows.begin());
+        }
+        map=std::move(candidate);
     }
     template<class F> void attempt(F fn){
         try{fn();}catch(const std::exception& e){report.setText(String::fromUTF8(e.what()));refreshList();}
@@ -223,8 +319,9 @@ class ArticulationEditor final : public juce::Component,private juce::ListBoxMod
                         safe->report.moveCaretToTop(false);
                         if(preview.map.rows.empty())return;
                         safe->map=std::move(preview.map);
+                        std::ranges::stable_sort(safe->map.rows,{},&mrs::Articulation::pitch);
                     }else{safe->map=mrs::read_articulations(text.toStdString());safe->report.setText(file.getFileName());}
-                    safe->locatePatch();safe->search.clear();safe->index=0;safe->showRow();
+                    safe->manualOrder=!std::ranges::is_sorted(safe->map.rows,{},&mrs::Articulation::pitch);safe->locatePatch();safe->search.clear();safe->index=0;safe->showRow();
                 });
             });
     }
@@ -233,7 +330,7 @@ public:
         configureStudioDialogPanel(*this);configureStudioDialogPrimary(apply);
         for(auto* b:{&add,&remove,&save,&load,&importButton,&apply,&clear})addAndMakeVisible(*b);
         for(auto* e:{&title,&name,&pitch,&velocity,&color,&lead,&pulse,&report})addAndMakeVisible(*e);
-        for(auto* e:{&pitch,&velocity,&lead,&pulse})e->setInputRestrictions(4,"0123456789");
+        for(auto* e:{&velocity,&lead,&pulse})e->setInputRestrictions(4,"0123456789");
         addAndMakeVisible(swatch);swatch.setTooltip(juce::String::fromUTF8("Выбрать цвет артикуляции"));
         color.setInputRestrictions(6,"0123456789abcdefABCDEF");
         color.onTextChange=[this]{
@@ -251,9 +348,8 @@ public:
                 if(safe&&result==1)safe->color.setText(hex(*chosen));
             });
         };
-        pitch.onTextChange=[this]{note.setText(PianoRoll::noteName(std::clamp(pitch.getText().getIntValue(),0,127)),juce::dontSendNotification);};
-        configureStudioDialogLabel(note);addAndMakeVisible(note);
-        rows.setComponentID("art-map-table");rows.setModel(this);rows.setRowHeight(23);rows.setColour(juce::ListBox::backgroundColourId,juce::Colour(contentSurface));
+        setupCells();
+        rows.setComponentID("art-map-table");rows.setModel(this);rows.setRowHeight(28);rows.setColour(juce::ListBox::backgroundColourId,juce::Colour(contentSurface));
         addAndMakeVisible(rows);addAndMakeVisible(search);addAndMakeVisible(librarySave);
         search.setTextToShowWhenEmpty(artText("Поиск по имени или MIDI"),juce::Colour(secondaryText));
         search.onTextChange=[this]{refreshList();};
@@ -283,7 +379,7 @@ public:
         for(auto* box:{&type,&channel})addAndMakeVisible(*box);
         addAndMakeVisible(initial);
         initial.setTooltip(juce::String::fromUTF8("Latch при запуске до первого события"));
-        type.onChange=[this]{initial.setEnabled(type.getSelectedId()==1);if(!initial.isEnabled())initial.setToggleState(false,juce::dontSendNotification);};
+        type.onChange=[this]{initial.setEnabled(type.getSelectedId()==1);if(!initial.isEnabled())initial.setToggleState(false,juce::dontSendNotification);syncCells();};
         report.setMultiLine(true);report.setReadOnly(true);report.setScrollbarsShown(true);
         type.addItem("Latch",1);type.addItem("Momentary",2);channel.addItem("Track",1);
         for(int i=1;i<=16;++i)channel.addItem(String(i),i+1);
@@ -301,21 +397,22 @@ public:
             if(!reset)commitRow();
             desktop->app.set_articulation_map(track,reset?std::nullopt:std::optional{map});
             desktop->refresh(true);
-            if(auto* w=findParentComponentOfClass<juce::DialogWindow>())w->exitModalState(0);
+            if(auto* w=findParentComponentOfClass<juce::DialogWindow>())w->setVisible(false);
         });};
         apply.onClick=[assign]{assign(false);};clear.onClick=[assign]{assign(true);};
-        if(t.articulations){map=*t.articulations;showRow();}else{map.name=t.name;append();}
+        if(t.articulations){map=*t.articulations;manualOrder=!std::ranges::is_sorted(map.rows,{},&mrs::Articulation::pitch);showRow();}else{map.name=t.name;append();}
         locatePatch();setSize(934,684);
     }
-    ~ArticulationEditor() override{rows.setModel(nullptr);}
+    ~ArticulationEditor() override{rows.removeMouseListener(this);rows.setModel(nullptr);}
     void paint(juce::Graphics& g) override{
         g.fillAll(juce::Colour(studioDialogBackground));drawStudioDialogSection(g,{624,90,298,306});
         g.setColour(juce::Colour(secondaryText));g.setFont(HomeDesign::projectPathFont(10.f));
         auto caption=[&](String text,int x,int y,int w){g.drawText(text,x,y,w,20,juce::Justification::centredLeft);};
         caption(artText("Карта / патч"),14,6,300);caption(artText("Опережение, мс"),638,6,136);caption(artText("Импульс, мс"),786,6,130);
-        caption("#",36,90,30);caption(artText("Артикуляция"),68,90,164);caption("MIDI",246,90,72);
-        caption(artText("Канал"),329,90,52);caption("Vel.",385,90,42);caption(artText("Тип"),434,90,78);
-        caption(artText("Имя"),638,103,244);caption(artText("MIDI 0–127"),638,162,112);caption(artText("Канал"),786,162,120);
+        caption("#",36,90,30);caption(artText("Артикуляция"),68,90,130);caption("MIDI",203,90,54);
+        caption(artText("Канал"),261,90,64);caption("Vel.",332,90,42);caption(artText("Тип"),379,90,95);
+        caption("RGB",481,90,70);caption("D",561,90,23);
+        caption(artText("Имя"),638,103,244);caption(artText("MIDI"),638,162,112);caption(artText("Канал"),786,162,120);
         caption(artText("Velocity 1–127"),638,221,125);caption("RGB",786,221,120);caption(artText("Тип"),638,280,130);
         caption(artText("Активная строка"),638,357,134);caption(String(index+1)+" / "+String(static_cast<int>(map.rows.size())),786,357,120);
     }
@@ -329,7 +426,7 @@ public:
         importButton.setBounds(14,60,220,26);load.setBounds(242,60,112,26);save.setBounds(362,60,112,26);
         add.setBounds(482,60,60,26);remove.setBounds(546,60,64,26);
         rows.setBounds(14,112,596,552);
-        name.setBounds(638,124,270,28);pitch.setBounds(638,183,70,28);note.setBounds(710,183,60,28);
+        name.setBounds(638,124,270,28);pitch.setBounds(638,183,132,28);layoutCells();
         channel.setBounds(786,183,122,28);velocity.setBounds(638,242,132,28);
         color.setBounds(786,242,86,28);swatch.setBounds(880,242,28,28);
         type.setBounds(638,301,132,28);initial.setBounds(786,301,122,28);
@@ -341,13 +438,23 @@ inline juce::DialogWindow* openArticulationEditor(Desktop& desktop,const mrs::Id
     auto p=desktop.project();
     auto t=std::ranges::find(p->tracks,id,&mrs::Track::id);
     if(t==p->tracks.end()||t->kind!=mrs::TrackKind::instrument||desktop.standaloneLive)return nullptr;
-    juce::DialogWindow::LaunchOptions options;
-    options.dialogTitle=juce::String::fromUTF8("Артикуляции · ")+juce::String(t->name);
-    options.dialogBackgroundColour=juce::Colour(studioDialogBackground);
-    options.content.setOwned(new ArticulationEditor(desktop,*t));
-    options.componentToCentreAround=&desktop;options.resizable=false;options.useNativeTitleBar=true;
-    auto* window=options.launchAsync();
+    struct MapWindow final:juce::DialogWindow {
+        explicit MapWindow(juce::String title):DialogWindow(title,juce::Colour(studioDialogBackground),true){}
+        void closeButtonPressed() override{setVisible(false);}
+    };
+    auto& windows=desktop.articulationWindows;
+    std::erase_if(windows,[](const auto& w){return !w->isVisible();});
+    const auto key=juce::String(p->id.value+"/"+id.value);
+    for(auto& existing:windows)if(existing->getComponentID()==key){existing->toFront(false);return existing.get();}
+    auto* window=new MapWindow(artText("Артикуляции · ")+juce::String(t->name));
+    windows.emplace_back(window);
+    window->setComponentID(key);
     window->setLookAndFeel(&desktop.theme);
+    window->setUsingNativeTitleBar(true);
+    window->setContentOwned(new ArticulationEditor(desktop,*t),true);
+    window->centreAroundComponent(&desktop,window->getWidth(),window->getHeight());
+    window->setAlwaysOnTop(true);
+    window->setVisible(true);
     return window;
 }
 

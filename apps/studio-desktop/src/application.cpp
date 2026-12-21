@@ -2212,7 +2212,7 @@ void Application::publish_midi_routes(){
                 arranger.type==SmartArrangerType::bass,arranger.bass_minimum_pitch(),
                 arranger.bass_chromatic,arranger.bass_root_chromatic,arranger.bass_tessitura});
             if(arrangers.back().melody)
-                arrangers.back().prepare_prelisten(*snapshot.project,track_prelisten(*arranger.lead));
+                arrangers.back().prepare_prelisten(*snapshot.project,prelisten_ticks(*arranger.lead));
             if(arrangers.back().bass){
                 auto& route=arrangers.back();
                 route.bass_record_degrees=bass_record_degrees(arranger.id);
@@ -2296,17 +2296,26 @@ double Application::track_prelisten(const Id& id) const {
     const auto at=track_prelisten_.find(id.value);
     return at==track_prelisten_.end()?0.:at->second;
 }
-void Application::set_track_prelisten(const Id& id,double percent){
+int Application::prelisten_division(const Id& id) const {
+    const auto at=prelisten_divisions_.find(id.value);
+    return prelisten_store_.lock()==services_.projects&&at!=prelisten_divisions_.end()?at->second:32;
+}
+double Application::prelisten_ticks(const Id& id) const {
+    return workspace_==Workspace::live?0.:4.*ppq/prelisten_division(id)*(1.+track_prelisten(id)/100.);
+}
+void Application::set_track_prelisten(const Id& id,double percent,int division){
     require(workspace_!=Workspace::live&&!performance_plan_,"Pre-listen is Studio-only");
     const auto project=services_.projects->state().project;
     require(std::ranges::find(project->tracks,id,&Track::id)!=project->tracks.end(),"Unknown pre-listen track");
     require(percent>=0.&&percent<=max_prelisten,"Invalid pre-listen percentage");
-    if(track_prelisten(id)==percent)return;
+    if(!division)division=prelisten_division(id);
+    require(division==32||division==16||division==8||division==4,"Invalid pre-listen division");
+    if(track_prelisten(id)==percent&&division==prelisten_division(id))return;
     if(prelisten_store_.lock()!=services_.projects){
-        track_prelisten_.clear();
+        track_prelisten_.clear();prelisten_divisions_.clear();
         prelisten_store_=services_.projects;
     }
-    track_prelisten_[id.value]=percent;
+    track_prelisten_[id.value]=percent;prelisten_divisions_[id.value]=division;
     midi_route_revision_=~std::uint64_t{};
     publish_midi_routes();
 }
@@ -3051,7 +3060,16 @@ void Application::set_midi_notes_batch(std::vector<MidiNoteBatchEdit> edits){
                 const auto at=std::find_if(p.clips.begin(),p.clips.end(),[&](const auto& c){return c.id==item.before.id;});
                 require(at!=p.clips.end()&&*at==item.before,"MIDI clip changed; retry note edit");
             }
-            for(const auto& item:edits)SetMidiNotes{item.before.id,item.notes}.apply(p);
+            for(const auto& item:edits){
+                SetMidiNotes{item.before.id,item.notes}.apply(p);
+                // Only newly inserted notes can grow a short destination. Existing
+                // trimmed notes must not reveal their hidden tails on velocity edits.
+                auto& dest=*std::ranges::find(p.clips,item.before.id,&Clip::id)->midi;
+                std::set<std::string> original;
+                for(const auto& n:item.before.midi->notes)original.insert(n.id.value);
+                for(const auto& n:item.notes)if(!original.contains(n.id.value))
+                    dest.length=std::max(dest.length,n.start+n.length-dest.source_offset);
+            }
         }
     } command;
     command.edits=std::move(edits);
@@ -4888,7 +4906,74 @@ bool Application::stop_recording() {
     struct AddTakes final : ICommand {
         std::vector<Clip> clips;
         std::string_view name() const override { return "Add recorded takes"; }
-        void apply(Project& p) const override { for (const auto& clip : clips) {if(clip.midi)AddMidiClip{clip}.apply(p);else AddRecordedClip{clip}.apply(p);} }
+        std::vector<Clip> overdubs;
+        void addMidi(const Project& project,Clip clip){
+            const auto& take=*clip.midi;
+            const auto sourceZero=take.start-take.source_offset;
+            const auto takeEnd=take.start+take.length;
+            std::vector<const Clip*> existing;
+            for(const auto& c:project.clips)
+                if(c.track==clip.track&&c.midi&&c.midi->start<takeEnd&&c.midi->start+c.midi->length>take.start)
+                    existing.push_back(&c);
+            if(existing.empty()){clips.push_back(std::move(clip));return;}
+
+            // Split a pass by onset, before extending any right edges. A sustained
+            // note stays intact even if its release lands in a different clip.
+            std::map<Tick,Clip> gaps;
+            std::map<std::string,Clip> changed;
+            auto destination=[&](Tick tick)->MidiClip&{
+                Tick begin=take.start,end=takeEnd;
+                for(auto it=existing.rbegin();it!=existing.rend();++it){
+                    const auto& midi=*(*it)->midi;
+                    if(midi.start>tick)end=std::min(end,midi.start);
+                    else if(midi.start+midi.length<=tick)begin=std::max(begin,midi.start+midi.length);
+                    else return *changed.try_emplace((*it)->id.value,**it).first->second.midi;
+                }
+                auto [it,created]=gaps.try_emplace(begin);
+                if(created){
+                    auto& part=it->second;
+                    part.id=new_id();part.track=clip.track;part.name=clip.name;
+                    part.smart_arranger_enabled=clip.smart_arranger_enabled;
+                    auto& midi=part.midi.emplace();
+                    midi.start=begin;midi.length=end-begin;
+                }
+                return *it->second.midi;
+            };
+            for(auto n:take.notes){
+                const auto onset=std::max(take.start,sourceZero+n.start);
+                const auto end=sourceZero+n.start+n.length;
+                if(end<=onset)continue;
+                auto& dest=destination(onset);
+                n.start=onset-dest.start+dest.source_offset;n.length=end-onset;
+                dest.length=std::max(dest.length,end-dest.start);
+                dest.notes.push_back(n);
+                dest.bass_degree_source.reset();
+            }
+            for(auto e:take.events){
+                const auto tick=std::clamp(sourceZero+e.start,take.start,takeEnd-1);
+                auto& dest=destination(tick);
+                e.start=tick-dest.start+dest.source_offset;
+                dest.events.push_back(e);
+            }
+            for(auto& entry:changed){
+                auto& dest=entry.second;
+                std::ranges::stable_sort(dest.midi->events,{},&MidiChannelEvent::start);
+                overdubs.push_back(std::move(dest));
+            }
+            for(auto& entry:gaps)clips.push_back(std::move(entry.second));
+        }
+        bool empty()const{return clips.empty()&&overdubs.empty();}
+        void apply(Project& p) const override {
+            for(const auto& replacement:overdubs){
+                auto at=std::ranges::find(p.clips,replacement.id,&Clip::id);
+                require(at!=p.clips.end(),"Recording target changed");
+                *at=replacement;
+            }
+            for(const auto& clip:clips){
+                if(clip.midi)AddMidiClip{clip}.apply(p);
+                else AddRecordedClip{clip}.apply(p);
+            }
+        }
     } command;
     std::string failure;
     try {
@@ -4920,13 +5005,13 @@ bool Application::stop_recording() {
             } catch (const std::exception& e) { failure=e.what(); }
         }
         const auto project=services_.projects->state().project;const Timeline time(project->time,project->sample_rate);
-        for(const auto& capture:midi_sessions){if(capture.recorder->end()<=recording_visible_start_)continue;auto data=capture.recorder->finish(time);if(capture.recorder->fault())recording_error_="MIDI recording interrupted (input/queue/capacity); captured prefix retained";if(data.notes.empty()&&data.events.empty())continue;const auto visible=time.to_ticks(recording_visible_start_);data.source_offset=visible-data.start;data.length=std::max(Tick{1},data.length-data.source_offset);data.start=visible;Clip clip;clip.id=new_id();clip.track=capture.track;clip.name=capture.recorder->loop()?"MIDI recording":"MIDI take";clip.smart_arranger_enabled=use_clip_arranger(*project,capture.track);clip.midi=std::move(data);command.clips.push_back(std::move(clip));}
+        for(const auto& capture:midi_sessions){if(capture.recorder->end()<=recording_visible_start_)continue;auto data=capture.recorder->finish(time);if(capture.recorder->fault())recording_error_="MIDI recording interrupted (input/queue/capacity); captured prefix retained";if(data.notes.empty()&&data.events.empty())continue;const auto visible=time.to_ticks(recording_visible_start_);data.source_offset=visible-data.start;data.length=std::max(Tick{1},data.length-data.source_offset);data.start=visible;Clip clip;clip.id=new_id();clip.track=capture.track;clip.name=capture.recorder->loop()?"MIDI recording":"MIDI take";clip.smart_arranger_enabled=use_clip_arranger(*project,capture.track);clip.midi=std::move(data);command.addMidi(*project,std::move(clip));}
         // Capture sinks have been detached by preparing an empty render graph.
         // A voice-only transition cannot restore that graph's mixer, inserts or MIDI.
         // Rebuild the complete graph while retaining the existing insert runtimes.
-        if (!command.clips.empty()) edit(command,{},true,true); else rebuild_audio(true);
+        if (!command.empty()) edit(command,{},true,true); else rebuild_audio(true);
         if (!failure.empty()) throw std::runtime_error(failure);
-        return !command.clips.empty();
+        return !command.empty();
     } catch (const std::exception& e) {
         recording_error_=e.what(); if (!last_take_.empty()) recording_error_+="; retained file: "+utf8(last_take_);
         if (device_ && device_config_) try { rebuild_audio(); } catch (...) { disconnect(); }
