@@ -1983,9 +1983,14 @@ void articulationSmoke(){
           otherMidi().articulations.back().start==2*mrs::ppq,"duplicate in second clip");
     check(d.app.undo(),"undo duplicate");artEditor.roll.sync();
     artEditor.roll.selected={adjacentNote.value};lane.update();
-    auto* assignButton=dynamic_cast<juce::TextButton*>(lane.findChildWithID("art-assign"));
-    check(assignButton&&assignButton->isEnabled(),"context note assignment available");
-    assignButton->onClick();
+    check(!lane.findChildWithID("art-assign"),"old assignment button removed");
+    const int momentId=ArticulationLane::rowBase+1+static_cast<int>(std::ranges::find(rows,momentary,&mrs::Articulation::id)-rows.begin());
+    juce::PopupMenu notePopup;
+    auto assignNote=artEditor.roll.populateNoteMenu(notePopup,true);
+    juce::PopupMenu::MenuItemIterator firstItem(notePopup);
+    check(assignNote&&firstItem.next()&&firstItem.getItem().subMenu&&
+          firstItem.getItem().subMenu->getNumItems()==static_cast<int>(rows.size()),"articulation submenu first");
+    assignNote(momentId);
     check(otherMidi().articulations.back().length==mrs::ppq&&otherMidi().articulations.back().velocity==0&&artEditor.roll.clip.start==0,"assign to unselected clip notes");
     const auto folder=juce::SystemStats::getEnvironmentVariable("MRS_ART_PREVIEW",{});
     {
@@ -2042,6 +2047,41 @@ void articulationSmoke(){
         capture(artEditor,"lane.png");
         check(d.app.undo()&&*d.project()==*beforeBox,"one Undo for entire selection");
         artEditor.roll.sync();
+        const auto block=pointer(artEditor.roll.timelineX(mrs::ppq)+12,112);
+        lane.mouseDown(block);lane.mouseUp(block);lane.mouseDoubleClick(block);
+        const auto afterDelete=events();
+        check(afterDelete.size()+1==marked.size()&&std::ranges::find(afterDelete,marked[2])==afterDelete.end(),
+              "double click deletes only the hit block on lane four");
+        check(d.app.undo()&&*d.project()==*beforeBox,"undo double click");artEditor.roll.sync();
+        const auto& c=*d.project()->clips.front().midi;
+        const int px=juce::roundToInt(artEditor.roll.timelineX(5*mrs::ppq))-4;
+        artEditor.roll.snapGrid=false;
+        const auto at=lane.tick(c,px,false,false,true);
+        check(at==5*mrs::ppq,"popup snaps to closest subdivision");
+        juce::PopupMenu fieldPopup;
+        auto insert=lane.laneMenu(fieldPopup,{},at);
+        check(insert&&fieldPopup.getNumItems()==static_cast<int>(rows.size()),"empty lane menu");
+        insert(0);check(*d.project()==*beforeBox,"cancel leaves field untouched");
+        insert(momentId);
+        check(events().size()==7&&events().back().lane==3&&events().back().start==at&&events().back().row==momentary,
+              "popup inserts on captured lane and grid position");
+        check(d.app.undo()&&*d.project()==*beforeBox,"undo popup");artEditor.roll.sync();
+        artEditor.roll.snapGrid=true;
+        const auto one=mrs::new_id(),two=mrs::new_id();
+        d.app.set_midi_notes(id,{{one,2*mrs::ppq,mrs::ppq,60,90,0},{two,4*mrs::ppq,mrs::ppq/2,67,80,0}});
+        artEditor.roll.sync();artEditor.roll.selected={one.value,two.value,adjacentNote.value};
+        lane.mouseDown(pointer(8,88));
+        const auto beforeAssign=d.project();
+        juce::PopupMenu groupPopup;
+        auto assignGroup=artEditor.roll.populateNoteMenu(groupPopup,true);
+        check(bool(assignGroup),"group note menu");
+        assignGroup(momentId);
+        const auto assigned=events();
+        check(std::ranges::any_of(assigned,[&](const auto& ev){
+            return ev.lane==2&&ev.start==2*mrs::ppq&&ev.length==5*mrs::ppq/2&&ev.row==momentary;
+        })&&otherMidi().articulations.back().lane==2&&otherMidi().articulations.back().row==momentary&&
+           d.project()->clips.front().midi->notes==beforeAssign->clips.front().midi->notes,"assign group across clips on chosen lane");
+        check(d.app.undo()&&*d.project()==*beforeAssign,"undo group assignment");artEditor.roll.sync();
         auto* window=openArticulationEditor(d,track);
         check(window&&window->isShowing()&&window->getContentComponent()->getWidth()>=626,"map window geometry");
         auto* table=dynamic_cast<juce::ListBox*>(window->getContentComponent()->findChildWithID("art-map-table"));

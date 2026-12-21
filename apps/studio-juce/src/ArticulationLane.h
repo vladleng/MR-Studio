@@ -10,7 +10,7 @@ class ArticulationLane final : public juce::Component,public juce::SettableToolt
     PianoRoll& roll;
     juce::Viewport& view;
     mrs::Id& clipId;
-    juce::TextButton fold{juce::String::fromUTF8("− Артикуляции")},assign{juce::String::fromUTF8("Назначить выделенным нотам")};
+    juce::TextButton fold{juce::String::fromUTF8("− Артикуляции")};
     ArticulationPicker picker{owner};
     juce::TextButton edit{"..."},variation,plus{"+"},minus{"-"};
     int active{},firstLane{};
@@ -133,9 +133,9 @@ class ArticulationLane final : public juce::Component,public juce::SettableToolt
             if(px>=timelineX(it->midi->start)&&px<timelineX(it->midi->start+it->midi->length))return &*it;
         return nullptr;
     }
-    Tick tick(const mrs::MidiClip& c,int px,bool end=false,bool freeResize=false) const{
+    Tick tick(const mrs::MidiClip& c,int px,bool end=false,bool freeResize=false,bool forceSnap=false) const{
         auto raw=static_cast<Tick>(std::llround((px+view.getViewPositionX()-roll.railWidth())/roll.beatWidth*mrs::ppq));
-        if(roll.snapGrid&&!freeResize)raw=roll.gridSpec.snap(raw);
+        if(forceSnap||(roll.snapGrid&&!freeResize))raw=roll.gridSpec.snap(raw);
         return c.source_offset+std::clamp<Tick>(raw-c.start,0,c.length-(end?0:1));
     }
     void submit(std::optional<Event> old,std::optional<Event> next,mrs::Id dest={}){
@@ -179,32 +179,83 @@ class ArticulationLane final : public juce::Component,public juce::SettableToolt
         }
         update();
     }
-    void menu(juce::PopupMenu::Options options,std::optional<Event> old={}){
-        source=owner.project();
-        const auto* map=binding(*source);
-        if(!map)return;
-        juce::PopupMenu popup;popup.setLookAndFeel(&owner.theme);
-        int n=0;
-        for(const auto& r:map->rows){
+    void assignNotes(const std::string& row){
+        std::vector<Edit> edits;
+        for(const auto& item:roll.contextClips){
+            const auto& c=*item.midi;
+            Tick first=c.source_offset+c.length,last=c.source_offset;
+            for(const auto& n:c.notes)if(roll.selected.contains(n.id.value)&&roll.noteDisplayedIn(n,c)){
+                first=std::min(first,std::max(n.start,c.source_offset));
+                last=std::max(last,std::min(n.start+n.length,c.source_offset+c.length));
+            }
+            if(first>=last)continue;
+            auto events=c.articulations;
+            std::erase_if(events,[&](const Event& ev){return ev.start==first&&ev.lane==active;});
+            events.push_back({first,last-first,row,active});
+            edits.push_back({item.id,std::move(events)});
+        }
+        if(!edits.empty())owner.run([&]{
+            owner.app.edit_track_articulations(roll.trackId(),std::move(edits));
+            choice()=row;group.clear();selection.reset();roll.sync();update();
+        });
+    }
+    void insertAt(const mrs::Id& dest,Tick at,const std::string& row){
+        const auto* c=midi(dest);
+        if(!c||row.empty()||at<c->source_offset||at>=c->source_offset+c->length)return;
+        const auto length=lengths.contains(row)?lengths.at(row):mrs::ppq;
+        submit({},Event{at,std::min<Tick>(length,c->source_offset+c->length-at),row,active},dest);
+    }
+    static constexpr int rowBase=100;
+    void addRows(juce::PopupMenu& popup,const mrs::ArticulationMap& map,const std::string& current){
+        int n=rowBase;
+        for(const auto& r:map.rows){
             const auto ink=juce::Colour(0xff000000u|r.rgb);
             juce::Image icon(juce::Image::ARGB,14,14,true);
             juce::Graphics g(icon);g.setColour(ink);g.fillRoundedRectangle(1.f,1.f,12.f,12.f,2.f);
-            popup.addItem(++n,juce::String(r.name)+artText("  ·  ")+juce::String(r.pitch),true,(old?old->row:choice())==r.id,icon);
+            popup.addItem(++n,juce::String(r.name)+artText("  ·  ")+juce::String(r.pitch),true,current==r.id,icon);
         }
+    }
+    PianoRoll::MenuHandler noteMenu(juce::PopupMenu& parent){
+        const auto p=owner.project();
+        const auto* map=binding(*p);
+        if(!map||roll.selected.empty()||clipId.value.empty())return {};
+        juce::PopupMenu sub;sub.setLookAndFeel(&owner.theme);
+        addRows(sub,*map,choice());
+        parent.addSubMenu(artText("Артикуляции"),sub);
+        parent.addSeparator();
+        return [safe=juce::Component::SafePointer<ArticulationLane>(this),p,map,clip=clipId,lane=active,notes=roll.selected](int result){
+            if(!safe||safe->owner.project()!=p||safe->clipId!=clip||safe->active!=lane||safe->roll.selected!=notes)return;
+            if(result>rowBase&&result<=rowBase+static_cast<int>(map->rows.size()))
+                safe->assignNotes(map->rows[static_cast<std::size_t>(result-rowBase-1)].id);
+        };
+    }
+    PianoRoll::MenuHandler laneMenu(juce::PopupMenu& popup,std::optional<Event> old,std::optional<Tick> at){
+        source=owner.project();
+        const auto* map=binding(*source);
+        if(!map)return {};
+        addRows(popup,*map,old?old->row:choice());
         if(old){popup.addSeparator();if(old->velocity)popup.addItem(1001,artText("Вернуть Velocity карты"));popup.addItem(1000,artText("Удалить блок"));}
-        popup.showMenuAsync(options,[safe=juce::Component::SafePointer<ArticulationLane>(this),old,
+        return [safe=juce::Component::SafePointer<ArticulationLane>(this),old,at,
             p=source,clip=clipId,target=selectedClip,map,lane=active](int result){
             if(!safe||!result||safe->active!=lane||safe->clipId!=clip||safe->selectedClip!=target||p!=safe->owner.project())return;
             safe->source=p;
             if(result==1001&&old){auto changed=*old;changed.velocity=0;safe->submit(old,changed);return;}
             if(result==1000){safe->submit(old,{});return;}
-            safe->chooseVariation(map->rows.at(static_cast<std::size_t>(result-1)).id,old);
-        });
+            if(result<=rowBase||result>rowBase+static_cast<int>(map->rows.size()))return;
+            const auto& row=map->rows[static_cast<std::size_t>(result-rowBase-1)].id;
+            if(at)safe->insertAt(target,*at,row);
+            else safe->chooseVariation(row,old);
+        };
+    }
+    void menu(juce::PopupMenu::Options options,std::optional<Event> old={},std::optional<Tick> at={}){
+        juce::PopupMenu popup;popup.setLookAndFeel(&owner.theme);
+        if(auto handle=laneMenu(popup,old,at))popup.showMenuAsync(options,std::move(handle));
     }
     int laneAt(int y) const{return std::clamp(firstLane+(y-header)/rowH,0,laneCount()-1);}
     int blockEnd(const mrs::MidiClip& c,const Event& ev) const{return std::min(timelineX(c.start+c.length),std::max(x(c,ev.start)+7,x(c,ev.start+ev.length)));}
 public:
     void install(juce::Component& side){
+        roll.addArticulationMenu=[this](juce::PopupMenu& parent){return noteMenu(parent);};
         side.addAndMakeVisible(picker);side.addAndMakeVisible(edit);side.addAndMakeVisible(variation);
         picker.setComponentID("piano-articulation-map");variation.setComponentID("piano-articulation-choice");
         edit.setTooltip(artText("Редактор карт артикуляций"));
@@ -228,40 +279,19 @@ public:
     }
     ArticulationLane(Desktop& d,PianoRoll& r,juce::Viewport& v,mrs::Id& id):owner(d),roll(r),view(v),clipId(id){
         setComponentID("articulation-lane");setWantsKeyboardFocus(true);
-        setTooltip(artText("Щелчок — поставить блок, ПКМ — заменить или удалить. Края — длина, Shift — без привязки, D — дубликат, Alt + перетаскивание — копия. Ctrl + Shift + ЛКМ вверх/вниз — Velocity Momentary."));
-        addAndMakeVisible(fold);addAndMakeVisible(assign);addAndMakeVisible(plus);addAndMakeVisible(minus);
+        setTooltip(artText("Щелчок — поставить блок, Двойной щелчок — удалить, ПКМ — выбрать артикуляцию. Края — длина, Shift — без привязки, D — дубликат, Alt + перетаскивание — копия. Ctrl + Shift + ЛКМ вверх/вниз — Velocity Momentary."));
+        addAndMakeVisible(fold);addAndMakeVisible(plus);addAndMakeVisible(minus);
         addChildComponent(label);label.setComponentID("art-lane-name");
         label.setInputRestrictions(64);
         label.onReturnKey=[this]{finishName(true);if(isShowing())grabKeyboardFocus();};
         label.onEscapeKey=[this]{finishName(false);if(isShowing())grabKeyboardFocus();};
         label.onFocusLost=[this]{finishName(true);};
-        assign.setComponentID("art-assign");
         plus.setComponentID("art-add-lane");minus.setComponentID("art-remove-lane");
         plus.setTooltip(artText("Добавить ряд"));minus.setTooltip(artText("Удалить выбранный пустой ряд"));
         plus.onClick=[this]{changeCount(1);};minus.onClick=[this]{changeCount(-1);};
         fold.onClick=[this]{
             expanded=!expanded;fold.setButtonText(expanded?juce::String::fromUTF8("− Артикуляции"):juce::String::fromUTF8("+ Артикуляции"));
             getParentComponent()->resized();
-        };
-        assign.onClick=[this]{
-            std::vector<Edit> edits;
-            for(const auto& item:roll.contextClips){
-                const auto& c=*item.midi;
-                Tick first=c.source_offset+c.length,last=c.source_offset;
-                for(const auto& n:c.notes)if(roll.selected.contains(n.id.value)&&roll.noteDisplayedIn(n,c)){
-                    first=std::min(first,std::max(n.start,c.source_offset));
-                    last=std::max(last,std::min(n.start+n.length,c.source_offset+c.length));
-                }
-                if(first>=last||choice().empty())continue;
-                auto events=c.articulations;
-                std::erase_if(events,[&](const Event& ev){return ev.start==first&&ev.lane==active;});
-                events.push_back({first,last-first,choice(),active});
-                edits.push_back({item.id,std::move(events)});
-            }
-            if(!edits.empty())owner.run([&]{
-                owner.app.edit_track_articulations(roll.trackId(),std::move(edits));
-                group.clear();selection.reset();roll.sync();
-            });
         };
     }
     void limitHeight(int pixels){
@@ -301,17 +331,12 @@ public:
         variation.setColour(juce::TextButton::buttonColourId,juce::Colour(0xff000000u|current->rgb).darker(.6f));
         plus.setEnabled(laneCount()<mrs::max_articulation_lanes);
         minus.setEnabled(laneCount()>1&&!occupied());
-        assign.setEnabled(!roll.selected.empty()&&std::ranges::any_of(roll.contextClips,[&](const auto& item){
-            return std::ranges::any_of(item.midi->notes,[&](const auto& n){
-                return roll.selected.contains(n.id.value)&&roll.noteDisplayedIn(n,*item.midi);
-            });
-        }));
         repaint();
     }
     void resized() override{
         const int top=expanded?grip:0;
         fold.setBounds(0,top,144,24);plus.setBounds(148,top,26,24);minus.setBounds(176,top,26,24);
-        assign.setBounds(206,top,214,24);assign.setVisible(expanded);minus.setVisible(expanded);
+        minus.setVisible(expanded);
     }
     void paint(juce::Graphics& g) override{
         g.fillAll(juce::Colour(studioDialogBackground));
@@ -322,8 +347,8 @@ public:
         const auto labels=names();
         const int left=roll.railWidth();
         g.setColour(juce::Colour(secondaryText));g.setFont(HomeDesign::projectPathFont(10.f));
-        if(getWidth()>460)g.drawText(juce::String(map->name)+"   "+juce::String(active+1)+" / "+juce::String(laneCount()),
-            426,0,getWidth()-438,header,juce::Justification::centredRight);
+        if(getWidth()>300)g.drawText(juce::String(map->name)+"   "+juce::String(active+1)+" / "+juce::String(laneCount()),
+            208,grip,getWidth()-220,24,juce::Justification::centredRight);
         for(int i=0;i<visibleRows();++i){
             const int y=header+i*rowH;
             g.setColour(juce::Colour(i+firstLane==active?raised:contentSurface));g.fillRect(0,y,getWidth(),rowH-1);
@@ -481,7 +506,14 @@ public:
         return false;
     }
     void mouseDoubleClick(const juce::MouseEvent& e) override{
-        if(!expanded||e.y<header||e.x>=roll.railWidth()||e.mods.isPopupMenu())return;
+        if(!expanded||e.y<header||e.mods.isPopupMenu())return;
+        if(e.x>=roll.railWidth()){
+            const auto [item,found]=hit(e);
+            if(!found)return;
+            cancel();source=owner.project();selectedClip=item->id;
+            submit(*found,{});
+            return;
+        }
         editing=laneAt(e.y);
         const auto labels=names();
         label.setText(editing<static_cast<int>(labels.size())?juce::String::fromUTF8(labels[editing].c_str()):juce::String(),false);
@@ -506,6 +538,10 @@ public:
         if(!item)return;
         selectedClip=previewClip=item->id;
         const auto& c=*item->midi;
+        if(!found&&e.mods.isPopupMenu()){
+            menu(studioPopupOptions(this,e.getScreenPosition()),{},tick(c,e.x,false,false,true));
+            return;
+        }
         const bool velocityGesture=e.mods.isCtrlDown()&&e.mods.isShiftDown()&&e.mods.isLeftButtonDown();
         if(found){
             const auto event=*found;
@@ -565,12 +601,7 @@ public:
             const bool insert=!boxing&&source==owner.project();
             cancel();
             const auto* item=clipAt(point.x);
-            if(insert&&item&&!choice().empty()){
-                const auto& c=*item->midi;
-                const auto at=tick(c,point.x);
-                const auto length=lengths.contains(choice())?lengths.at(choice()):mrs::ppq;
-                submit({},Event{at,std::min<Tick>(length,c.source_offset+c.length-at),choice(),active},item->id);
-            }
+            if(insert&&item)insertAt(item->id,tick(*item->midi,point.x),choice());
             return;
         }
         const auto old=original,next=preview;

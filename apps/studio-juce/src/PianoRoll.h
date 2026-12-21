@@ -17,6 +17,8 @@ public:
     void resized() override{playhead.update();}
     ~PianoRoll() override{releaseNote();}
     std::function<void()> changed,viewChanged,selectionChanged,applyRememberedGroove;
+    using MenuHandler=std::function<void(int)>;
+    std::function<MenuHandler(juce::PopupMenu&)> addArticulationMenu;
     bool contextualSelection() const{return !owner.standaloneLive;}
     void repaintSelection(){repaint();if(selectionChanged)selectionChanged();}
     bool noteDisplayedIn(const mrs::MidiNote& n,const mrs::MidiClip& midi) const{
@@ -658,6 +660,7 @@ private:
     }
     friend void stateBusySmoke();
     friend void pianoRoll214Smoke();
+    friend void articulationSmoke();
     friend void drumGridSmoke();
     Desktop& owner;mrs::Id id,track,dragNote;int gesture{};juce::Point<float> origin;juce::Rectangle<float> box;std::set<std::string> initialSelection;std::vector<mrs::MidiNote> before;mrs::MidiClip beforeClip;
     bool copying{},dragged{},shiftRemove{};
@@ -1051,19 +1054,56 @@ private:
                 safe->applyFoldedArticulation(source,noteId,start,choices[static_cast<std::size_t>(action-1)]);
             });
     }
+    MenuHandler populateNoteMenu(juce::PopupMenu& menu,bool onNote){
+        MenuHandler assign;
+        if(onNote&&addArticulationMenu)assign=addArticulationMenu(menu);
+        const bool has=!selected.empty();
+        menu.addItem(1,"Copy notes (Ctrl+C)",has);
+        menu.addItem(2,"Paste notes (Ctrl+V)",!owner.noteClipboard.empty());
+        menu.addItem(3,"Duplicate notes (D)",has);
+        menu.addItem(4,"Split selected notes (S)",has);
+        menu.addItem(5,"Delete selected notes",has);
+        menu.addItem(6,"Select all notes (Ctrl+A)");
+        return assign;
+    }
     void showNoteMenu(const juce::MouseEvent& e){
         cancel();sync();
-        if(drums&&contextualSelection())if(const auto hit=contextHit(e.position);hit.note){
-            if(!selected.contains(hit.note->id.value))selected={hit.note->id.value};
-            const int summary=drumRows.summaryIndex(hit.note->pitch,hit.note->channel);
-            if(summary>=0){const auto& row=drumRows.rows[static_cast<std::size_t>(summary)];
-                if(row.instrumentHeader){repaintSelection();showFoldedArticulationMenu(e,row,hit.source->id,hit.note->id,hit.note->start);return;}
+        bool onNote=false;
+        if(contextualSelection()){
+            if(const auto hit=contextHit(e.position);hit.note){
+                onNote=true;
+                if(!selected.contains(hit.note->id.value))selected={hit.note->id.value};
+                if(drums){
+                    const int summary=drumRows.summaryIndex(hit.note->pitch,hit.note->channel);
+                    if(summary>=0){
+                        const auto& row=drumRows.rows[static_cast<std::size_t>(summary)];
+                        if(row.instrumentHeader){repaintSelection();showFoldedArticulationMenu(e,row,hit.source->id,hit.note->id,hit.note->start);return;}
+                    }
+                }
             }
+        }else if(const auto hit=hitNote(e.position);hit>=0){
+            onNote=true;
+            const auto& key=notes[static_cast<std::size_t>(hit)].id.value;
+            if(!selected.contains(key))selected={key};
         }
-        const auto hit=hitNote(e.position);if(hit>=0&&!selected.contains(notes[static_cast<std::size_t>(hit)].id.value))selected={notes[static_cast<std::size_t>(hit)].id.value};cursor=position(e.position.x);
+        cursor=position(e.position.x);
         const auto store=owner.app.services().projects;const auto expected=clip;const auto clipId=id;const auto cut=cursor;juce::PopupMenu menu;menu.setLookAndFeel(&owner.theme);
-        const bool has=!selected.empty();menu.addItem(1,"Copy notes (Ctrl+C)",has);menu.addItem(2,"Paste notes (Ctrl+V)",!owner.noteClipboard.empty());menu.addItem(3,"Duplicate notes (D)",has);menu.addItem(4,"Split selected notes (S)",has);menu.addItem(5,"Delete selected notes",has);menu.addItem(6,"Select all notes (Ctrl+A)");
-        juce::Component::SafePointer<PianoRoll> safe(this);menu.showMenuAsync(juce::PopupMenu::Options().withTargetScreenArea({e.getScreenX(),e.getScreenY(),1,1}),[safe,store,expected,clipId,cut](int action){if(!safe||!action||safe->id!=clipId||safe->owner.app.services().projects!=store)return;const auto p=safe->owner.project();const auto at=std::find_if(p->clips.begin(),p->clips.end(),[&](const auto& c){return c.id==clipId;});if(at==p->clips.end()||!at->midi||*at->midi!=expected)return;if(action==1)safe->copy();else if(action==2)safe->paste();else if(action==3)safe->duplicate();else if(action==4)safe->splitAt(cut);else if(action==5)safe->erase();else safe->keyPressed(juce::KeyPress('A',juce::ModifierKeys(juce::ModifierKeys::ctrlModifier),0));});repaint();
+        auto assign=populateNoteMenu(menu,onNote);
+        juce::Component::SafePointer<PianoRoll> safe(this);
+        menu.showMenuAsync(studioPopupOptions(this,e.getScreenPosition()),[safe,store,expected,clipId,cut,assign](int action){
+            if(!safe||!action||safe->id!=clipId||safe->owner.app.services().projects!=store)return;
+            const auto p=safe->owner.project();
+            const auto at=std::ranges::find(p->clips,clipId,&mrs::Clip::id);
+            if(at==p->clips.end()||!at->midi||*at->midi!=expected)return;
+            if(action==1)safe->copy();
+            else if(action==2)safe->paste();
+            else if(action==3)safe->duplicate();
+            else if(action==4)safe->splitAt(cut);
+            else if(action==5)safe->erase();
+            else if(action==6)safe->keyPressed(juce::KeyPress('A',juce::ModifierKeys(juce::ModifierKeys::ctrlModifier),0));
+            else if(assign)assign(action);
+        });
+        repaintSelection();
     }
     int sounding{-1},soundChannel{},outputPitch{};
     PlayheadLine playhead;
