@@ -922,7 +922,7 @@ private:
             g.setColour(dark.darker(.55f));g.fillRect(tip);
             if(rowHeight>=11){
                 g.setFont(owner.theme.font(10));g.setColour(juce::Colours::white);
-                g.drawText(noteName(pitch),key,juce::Justification::centred);
+                g.drawFittedText(noteName(pitch),key,juce::Justification::centred,1,.65f);
             }
         }
         g.setColour(juce::Colour(0xff181d21));g.fillRect(keyboard.withWidth(1));g.fillRect(keyboard.withLeft(keyboard.getRight()-1));
