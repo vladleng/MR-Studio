@@ -1,6 +1,7 @@
 #pragma once
 #include "Desktop.h"
 #include "HomeDesign.h"
+#include <BinaryData.h>
 #include <mrs/version.hpp>
 namespace ui {
 struct HomeProject {juce::File file;juce::String relative;std::int64_t modified{};};
@@ -186,6 +187,7 @@ public:
         // header
         g.setFont(HomeDesign::display(34.f));g.setColour(HomeDesign::text());g.drawText(juce::String::fromUTF8("Проекты"),pad,headY-6,300,44,juce::Justification::centredLeft,false);
         g.setFont(HomeDesign::ui(13.f));g.setColour(HomeDesign::muted());g.drawText(summaryLine(),pad,headY+38,width-380,18,juce::Justification::centredLeft,false);
+        paintStudioWordmark(g,headY,actionsY);
         // segmented control background
         const auto seg=juce::Rectangle<int>(pad+width-180,headY,180,36).toFloat();
         g.setColour(HomeDesign::surface());g.fillRoundedRectangle(seg,18.f);
@@ -257,6 +259,24 @@ private:
         NameRow(){setInterceptsMouseClicks(false,true);addAndMakeVisible(name);}
         void resized() override {const int w=juce::GlyphArrangement::getStringWidthInt(HomeDesign::uiSemibold(15.f),name.label.isEmpty()?name.getButtonText():name.label);name.setBounds(16,10,juce::jmax(0,juce::jmin(getWidth()-32,w+2)),22);}
     };
+    void paintStudioWordmark(juce::Graphics& g,int headY,int actionsY)const{
+        if(live||owner.standaloneLive)return;
+        // Keep the mark centred in the window, not in the project list beside its sidebar.
+        const int rightEdge=resume.isVisible()?resume.getX():studioTab.getX();
+        const int halfWidth=juce::jmin(210,juce::jmin(getWidth()/2-340,rightEdge-getWidth()/2-16));
+        if(halfWidth<64)return;
+        static const auto wordmark=[]{
+            const auto original=juce::ImageCache::getFromMemory(BinaryData::mrstudiowordmark_png,BinaryData::mrstudiowordmark_pngSize);
+            // Remove the transparent canvas so the lettering, not the PNG margins, is centred.
+            return original.isValid()?original.getClippedImage({192,325,1286,251}):juce::Image{};
+        }();
+        if(!wordmark.isValid())return;
+        const juce::Graphics::ScopedSaveState saved(g);
+        g.setOpacity(1.f);
+        g.setImageResamplingQuality(juce::Graphics::highResamplingQuality);
+        const auto bounds=juce::Rectangle<int>{getWidth()/2-halfWidth,headY-16,2*halfWidth,actionsY-headY+4};
+        g.drawImage(wordmark,bounds.toFloat(),juce::RectanglePlacement::centred);
+    }
     void paintPanel(juce::Graphics& g,const juce::Rectangle<int>& area)const{
         g.setColour(HomeDesign::surface());g.fillRoundedRectangle(area.toFloat(),10.f);
         g.setColour(HomeDesign::line());g.drawRoundedRectangle(area.toFloat().reduced(.5f),10.f,1.f);
