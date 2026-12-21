@@ -32,10 +32,11 @@ def version_track_header_entry(lab: Path, revision: str) -> None:
     # Pages and browsers can cache HTML and modules independently. Bind the
     # entry point and its imports to the same snapshot on every publication.
     modules = re.compile(r"""(?P<quote>['"])(?P<path>\./[\w./-]+\.m?js)(?P=quote)""")
-    entry = lab / "app.js"
-    entry.write_text(modules.sub(
-        lambda m: f"{m['quote']}{m['path']}?v={revision}{m['quote']}",
-        entry.read_text(encoding="utf-8")), encoding="utf-8")
+    for name in ("app.js", "layout-package.mjs"):
+        entry = lab / name
+        entry.write_text(modules.sub(
+            lambda m: f"{m['quote']}{m['path']}?v={revision}{m['quote']}",
+            entry.read_text(encoding="utf-8")), encoding="utf-8")
     page = lab / "index.html"
     html = page.read_text(encoding="utf-8")
     for path in ("app.js", "styles.css"):

@@ -1,8 +1,9 @@
 // MR Design Lab v1 — standalone static browser editor. No JUCE or DSP coupling.
-// Assets are referenced from ../../assets/ui/mr-uds; never copied or inlined.
+// The MR UDS catalog stays canonical; portable exports include only referenced icons.
 const ROOT = new URL('../../assets/ui/mr-uds/', import.meta.url);
 import {normalizeLayout,baselineKey,oldEditorBaseline,previousVariantBaseline,validAssetPath,minElementWidth,normalizeFaderVisual,FADER_NUMBERS,FADER_COLORS,groupMode,isGroupFolder,exampleTracks,groupRows,groupRemove,groupGeometry} from './layout-model.mjs';
 import {DEFAULT_THEME,DEFAULT_PALETTE,HEX,defaults,normalizeColors,moveSwatch,contrastInk,partsFor,inherited,resolvePart,channelBackground,channelBackgroundRole} from './color-model.mjs';
+import {MAX_PACKAGE_BYTES, normalizeGroup, makePackage, readLayoutExport, serializePackage, iconImageUrl} from './layout-package.mjs';
 const COLOR_STORE='mr-design-lab.colors.v1';
 let colorDoc=defaults(),paletteIndex=8,appearanceState='normal';
 try{const saved=localStorage.getItem(COLOR_STORE);if(saved)colorDoc=normalizeColors(JSON.parse(saved));}catch(e){console.warn('Color draft ignored',e);}
@@ -42,6 +43,7 @@ try {
   throw error;
 }
 const initial=()=>deepCopy(baseline);
+let embeddedIcons=new Map(),catalogAssets=[],savedGroup=null;
 let doc=loadDraft();
 let mode = 'medium';
 let trackType = 'audio';
@@ -66,6 +68,8 @@ function clamp(v,a,b){return Math.max(a,Math.min(b,v));}
 function snap(v){return $('snap-toggle').checked?Math.round(v/4)*4:Math.round(v);}
 function safeNumber(v,def=0){const n=Number(v);return Number.isFinite(n)?n:def;}
 function assetUrl(id){
+  const embedded=embeddedIcons.get(id);
+  if(embedded!==undefined)return iconImageUrl(embedded);
   const found=assetMap.get(id);
   if(!found||!validAssetPath(found.file))return null;
   return new URL(found.file,ROOT).href;
@@ -88,7 +92,12 @@ function loadDraft(){
       return initial();
     }
     const record=JSON.parse(saved);
-    return record.baseline===JSON.stringify(baseline)?validateImport(record.layout):initial();
+    if(record.baseline!==JSON.stringify(baseline))return initial();
+    const layout=validateImport(record.layout);
+    if(Array.isArray(record.icons))
+      embeddedIcons=new Map(record.icons.filter(icon=>icon&&typeof icon.id==='string'&&typeof icon.svg==='string').map(icon=>[icon.id,icon.svg]));
+    if(record.group)try{savedGroup=normalizeGroup(record.group);}catch(error){console.warn('Group draft ignored',error);}
+    return layout;
   }catch(error){console.warn('Draft ignored:',error);return initial();}
 }
 function refreshRecovery(){
@@ -113,7 +122,7 @@ function queueSave(){
   $('save-status').textContent='Есть изменения';
   clearTimeout(saveTimer);
   saveTimer=setTimeout(()=>{
-    try{localStorage.setItem(STORE,JSON.stringify({baseline:JSON.stringify(baseline),layout:doc}));$('save-status').textContent='Сохранено в браузере';}
+    try{localStorage.setItem(STORE,JSON.stringify({baseline:JSON.stringify(baseline),layout:doc,icons:[...embeddedIcons].map(([id,svg])=>({id,svg})),group:currentGroup()}));$('save-status').textContent='Сохранено в браузере';}
     catch(error){$('save-status').textContent='Экспортируй JSON';console.warn(error);}
   },250);
 }
@@ -130,8 +139,8 @@ async function loadAssets(){
     if(!manifestResponse.ok)throw Error('HTTP '+manifestResponse.status);
     const manifest=await manifestResponse.json();
     if(!Array.isArray(manifest.assets))throw Error('В manifest нет массива assets');
-    assetList=manifest.assets.filter(a=>a && typeof a.id==='string' && validAssetPath(a.file));
-    assetMap=new Map(assetList.map(a=>[a.id,a]));
+    catalogAssets=manifest.assets.filter(a=>a && typeof a.id==='string' && validAssetPath(a.file));
+    rebuildAssetList();
     $('asset-source').textContent='Подключено: assets/ui/mr-uds';
     $('asset-count').textContent=String(assetList.length);
     if(tokenResponse.ok){
@@ -141,9 +150,16 @@ async function loadAssets(){
     renderLibrary();renderAssetSelect();renderStage();
   }catch(err){
     $('asset-source').textContent='Каталог недоступен';
-    $('asset-grid').replaceChildren(messageNode('Не удалось прочитать MR UDS. Для предпросмотра откройте проект через HTTP или GitHub Pages; file:// блокирует fetch. '+err.message));
-    toast('Макет работает, но SVG пока не загружены');
+    rebuildAssetList();
+    if(embeddedIcons.size){renderLibrary();renderAssetSelect();renderStage();}
+    else $('asset-grid').replaceChildren(messageNode('Не удалось прочитать MR UDS. Для предпросмотра откройте проект через HTTP или GitHub Pages; file:// блокирует fetch. '+err.message));
   }
+}
+function rebuildAssetList(){
+  assetMap=new Map(catalogAssets.map(asset=>[asset.id,asset]));
+  for(const id of embeddedIcons.keys())if(!assetMap.has(id))assetMap.set(id,{id,file:''});
+  assetList=[...assetMap.values()];
+  $('asset-count').textContent=String(assetList.length);
 }
 function messageNode(message){const box=document.createElement('div');box.className='empty-library';box.textContent=message;return box;}
 function setCategory(next){
@@ -440,7 +456,7 @@ function groupTarget(){
 function selectGroupTrack(id){
   groupSelected=id;
   const row=groupTarget();
-  renderGroup(isGroupFolder(row?.type)?row.id:row?.parent??'');
+  renderGroup(isGroupFolder(row?.type)?row.id:row?.parent??'');queueSave();
 }
 function renderGroup(parentChoice=$('group-parent').value){
   if(!groupPreview)return;
@@ -475,7 +491,7 @@ function renderGroup(parentChoice=$('group-parent').value){
       if(toggle){
         node.type='button';node.textContent=row.collapsed?'▸':'▾';
         node.setAttribute('aria-expanded',String(!row.collapsed));node.setAttribute('aria-label',(row.collapsed?'Раскрыть ':'Свернуть ')+row.name);
-        node.addEventListener('click',e=>{e.stopPropagation();const target=groupTracks.find(t=>t.id===row.id);target.collapsed=!target.collapsed;groupSelected=row.id;renderGroup(row.id);});
+        node.addEventListener('click',e=>{e.stopPropagation();const target=groupTracks.find(t=>t.id===row.id);target.collapsed=!target.collapsed;groupSelected=row.id;renderGroup(row.id);queueSave();});
       }
       panel.append(node);
     }
@@ -485,6 +501,15 @@ function renderGroup(parentChoice=$('group-parent').value){
   $('group-count').textContent=rows.length+' / '+groupTracks.length+' треков';
   $('group-edit').disabled=!groupTarget();$('group-remove').disabled=!groupTarget();
   $('group-add').disabled=groupTracks.length>=64;
+}
+function currentGroup(){
+  return {active:groupPreview,tracks:groupTracks,selected:groupSelected,height:Number($('group-height').value),indent:Number($('group-indent').value)};
+}
+function restoreGroup(group){
+  groupTracks=group.tracks;groupSelected=group.selected;
+  groupNextId=1+Math.max(0,...groupTracks.map(track=>Number(track.id.slice(1))));
+  $('group-height').value=group.height;$('group-indent').value=group.indent;
+  setPreview(group.active?'group':'single');
 }
 function setPreview(next){
   groupPreview=next==='group';
@@ -496,18 +521,19 @@ function setPreview(next){
   for(const sidebar of document.querySelectorAll('.workspace > .sidebar'))sidebar.inert=groupPreview;
   if(groupPreview)renderGroup(groupTarget()&&isGroupFolder(groupTarget().type)?groupSelected:groupTarget()?.parent??'');
   else {groupStack.replaceChildren();renderStage();renderProperties();applyFit();}
+  queueSave();
 }
 function zoomGroup(next,anchor=null){
   const input=$('group-height'),previous=Number(input.value),height=clamp(Math.round(next),40,360);
   if(previous===height)return;
   const top=groupViewport.scrollTop;
-  input.value=height;renderGroup();
+  input.value=height;renderGroup();queueSave();
   if(anchor!==null)groupViewport.scrollTop=(top+anchor)*height/previous-anchor;
 }
 $('preview-single').addEventListener('click',()=>setPreview('single'));
 $('preview-group').addEventListener('click',()=>setPreview('group'));
-$('group-height').addEventListener('input',()=>renderGroup());
-$('group-indent').addEventListener('input',()=>renderGroup());
+$('group-height').addEventListener('input',()=>{renderGroup();queueSave();});
+$('group-indent').addEventListener('input',()=>{renderGroup();queueSave();});
 document.querySelectorAll('[data-group-height]').forEach(b=>b.addEventListener('click',()=>zoomGroup(Number(b.dataset.groupHeight))));
 groupViewport.addEventListener('wheel',e=>{
   if(!e.ctrlKey)return;e.preventDefault();
@@ -519,19 +545,19 @@ $('group-add').addEventListener('click',()=>{
   const id='t'+groupNextId++;
   if(parent){let p=groupTracks.find(t=>t.id===parent);while(p){p.collapsed=false;p=groupTracks.find(t=>t.id===p.parent);}}
   const row={id,type,name:trackLabels[type]+' '+id.slice(1),parent,collapsed:false};
-  groupTracks.push(row);groupSelected=id;renderGroup(isGroupFolder(type)?id:parent||'');
+  groupTracks.push(row);groupSelected=id;renderGroup(isGroupFolder(type)?id:parent||'');queueSave();
   groupStack.querySelector('[data-track-id="'+id+'"]').scrollIntoView({block:'nearest'});
 });
 $('group-remove').addEventListener('click',()=>{
   const row=groupTarget();if(!row)return;
-  groupTracks=groupRemove(groupTracks,row.id);groupSelected=row.parent||groupRows(groupTracks)[0]?.id||null;renderGroup(groupTarget()?.parent||'');
+  groupTracks=groupRemove(groupTracks,row.id);groupSelected=row.parent||groupRows(groupTracks)[0]?.id||null;renderGroup(groupTarget()?.parent||'');queueSave();
 });
 $('group-edit').addEventListener('click',()=>{
   const row=groupTarget();if(!row)return;
   trackType=row.type;$('track-type').value=trackType;setPreview('single');setMode(groupMode(Number($('group-height').value)));
 });
 $('group-reset').addEventListener('click',()=>{
-  groupTracks=exampleTracks();groupNextId=8;groupSelected='t1';$('group-height').value=112;$('group-indent').value=12;renderGroup('t1');groupViewport.scrollTop=0;
+  groupTracks=exampleTracks();groupNextId=8;groupSelected='t1';$('group-height').value=112;$('group-indent').value=12;renderGroup('t1');groupViewport.scrollTop=0;queueSave();
 });
 function applyFit(){
   // Keep the resized stage inside the canvas via a separate flow-space frame.
@@ -602,20 +628,41 @@ $('save-design-btn').addEventListener('click',async()=>{
     lastSavedDesign=JSON.stringify(next);toast('Файл сохранён. Для релиза требуется commit/merge.');
   }catch(err){if(err.name!=='AbortError')toast('Ошибка сохранения: '+err.message);}
 });
-$('export-btn').addEventListener('click',()=>{
+$('export-btn').addEventListener('click',async()=>{
+  const button=$('export-btn');button.disabled=true;
   try{
-    const json=JSON.stringify(validateImport(doc),null,2)+'\n';
-    const blob=new Blob([json],{type:'application/json;charset=utf-8'});
-    const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download='mr-track-panel-layout-v1.json';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
-    toast('JSON-макет экспортирован');
+    await catalogReady;
+    const icons=new Map(embeddedIcons),assets=new Map(assetMap);
+    const bundle=await makePackage({layout:doc,colors:colorDoc,group:currentGroup()},async id=>{
+      if(icons.has(id))return icons.get(id);
+      const asset=assets.get(id);
+      if(!asset||!validAssetPath(asset.file))throw Error('SVG отсутствует в каталоге: '+id);
+      const response=await fetch(new URL(asset.file,ROOT));
+      if(!response.ok)throw Error('Не удалось загрузить SVG: '+id);
+      return response.text();
+    });
+    const blob=new Blob([serializePackage(bundle)],{type:'application/json;charset=utf-8'});
+    const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download='mr-design-lab-layout-v1.json';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+    toast('Макет, цвета и SVG экспортированы в один JSON');
   }catch(err){toast('Ошибка экспорта: '+err.message);}
+  finally{button.disabled=false;}
 });
 $('import-btn').addEventListener('click',()=>$('import-file').click());
 $('import-file').addEventListener('change',async event=>{
   const file=event.target.files[0];event.target.value='';if(!file)return;
-  if(file.size>1024*1024){toast('Файл должен быть меньше 1 МБ');return;}
-  try{const next=validateImport(JSON.parse(await file.text()));doc=next;chosen=null;queueSave();setMode('medium');toast('Макеты Track Header импортированы');}
-  catch(err){toast('Импорт не выполнен: '+err.message);}
+  try{
+    if(file.size>MAX_PACKAGE_BYTES)throw Error('Файл больше 8 МБ');
+    const next=readLayoutExport(await file.text(),file.size);
+    doc=next.layout;chosen=null;
+    embeddedIcons=new Map((next.icons??[]).map(({id,svg})=>[id,svg]));rebuildAssetList();
+    if(next.colors){
+      colorDoc=next.colors;paletteIndex=Math.min(8,colorDoc.palette.length-1);
+      refreshColors();renderTheme();renderPalette();renderAppearance();
+    }
+    renderLibrary();renderAssetSelect();setMode('medium');
+    if(next.group)restoreGroup(next.group);
+    queueSave();toast(next.colors?'Полный макет импортирован':'Макеты Track Header импортированы');
+  }catch(err){toast('Импорт не выполнен: '+err.message);}
 });
 // Color state is intentionally independent of the approved geometry JSON.
 function selectedObjectColor(){return colorDoc.palette[Math.min(paletteIndex,colorDoc.palette.length-1)].hex;}
@@ -738,7 +785,9 @@ $('colors-export').addEventListener('click',()=>{const url=URL.createObjectURL(n
 $('colors-import').addEventListener('click',()=>$('colors-file').click());
 $('colors-file').addEventListener('change',async e=>{const file=e.target.files[0];e.target.value='';if(!file)return;try{if(file.size>1024*1024)throw Error('Файл больше 1 МБ');colorDoc=normalizeColors(JSON.parse(await file.text()));paletteIndex=Math.min(8,colorDoc.palette.length-1);refreshColors();renderTheme();renderPalette();renderAppearance();toast('Цвета импортированы');}catch(err){toast('Импорт цветов отклонён: '+err.message);}});
 themeVars();renderTheme();renderPalette();
+rebuildAssetList();
 setMode('medium');
+if(savedGroup)restoreGroup(savedGroup);
 refreshRecovery();
-loadAssets();
+const catalogReady=loadAssets();
 fetch('./revision.json',{cache:'no-cache'}).then(async response=>{if(!response.ok)return;const value=await response.json();if(/^[a-f0-9]{40}$/.test(value.commit||''))$('baseline-status').textContent+=' · '+value.commit.slice(0,8);}).catch(()=>{});
