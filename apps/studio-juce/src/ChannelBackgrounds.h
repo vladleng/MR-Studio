@@ -40,8 +40,9 @@ struct ChannelBackgrounds {
         if(!read(theme.getProperty("channel", {}),result.ordinary))return std::nullopt;
         result.folder = result.bus = result.fx = result.ordinary;
         for(const auto& item : overrides.getDynamicObject()->getProperties()){
-            auto* fill = item.name=="folder" ? &result.folder : item.name=="bus" ? &result.bus
-                       : item.name=="fx" ? &result.fx : nullptr;
+            const auto& role = item.name.toString();
+            auto* fill = role=="folder" ? &result.folder : role=="bus" ? &result.bus
+                       : role=="fx" ? &result.fx : nullptr;
             if(!fill || !read(item.value,*fill))return std::nullopt;
         }
         return result;
