@@ -1,5 +1,6 @@
 #include "Desktop.h"
 #include "AssetDesign.h"
+#include "ChannelBackgrounds.h"
 #include <MRTrackHeaderAssets.h>
 
 namespace ui {
@@ -279,6 +280,11 @@ void assetDesignSmoke(){
     {
         using Type=TrackHeaderLayout::Type;
         const std::array<std::pair<mrs::Id,Type>,5> fixtures{{{audio,Type::audio},{keys,Type::instrument},{bus,Type::bus},{fx,Type::fx},{linkedBus,Type::folderBus}}};
+        const auto colors=ChannelBackgrounds::bundled();
+        require(colors.has_value(),"Bundled channel backgrounds");
+        const auto legacy=ChannelBackgrounds::parse(R"({"schemaVersion":1,"theme":{"channel":"#123456"}})");
+        require(legacy&&legacy->forType(Type::folderBus)==juce::Colour(0xff123456),"Legacy colors inherit ordinary fill");
+        require(!ChannelBackgrounds::parse(R"({"schemaVersion":1,"theme":{"channel":"#123456"},"channelBackgrounds":{"fx":"bad"}})"),"Reject invalid channel fill");
         const auto checkControl=[&](Strip& row,const char* role,juce::Component& component){
             const auto* layout=d.trackLayout();const auto type=row.headerType();
             const auto* item=layout->find(row.getHeight(),role,type);
@@ -307,11 +313,27 @@ void assetDesignSmoke(){
             auto* header=d.arrangement->rowsBody.findChildWithID("track-folder-"+juce::String(plain.value));
             require(header!=nullptr,"Unlinked native folder header");
             require(header->getX()==0&&header->getWidth()==244,"Root folder geometry");
-            saveImage(d.arrangement->rowsBody.createComponentSnapshot({0,0,244,height*6}),"track-group-"+juce::String(height));
+            const auto groupImage=d.arrangement->rowsBody.createComponentSnapshot({0,0,244,height*6});
+            saveImage(groupImage,"track-group-"+juce::String(height));
+            if(height==62){
+                require(groupImage.getPixelAt(240,header->getY()+45)==colors->folder,"Arrange folder background");
+                for(const auto& row:d.arrangement->rows)
+                    require(groupImage.getPixelAt(240,row->getY()+45)==colors->forType(row->headerType()),"Arrange channel background");
+            }
             auto* disabledGain=header->findChildWithID("folder-gain");
             require(disabledGain&&disabledGain->isVisible()&&!disabledGain->isEnabled(),"Unlinked Folder gain is visible but disabled");
             require(d.arrangement->rowsBody.findChildWithID("track-folder-"+juce::String(linked.value))==nullptr,"Folder Bus has no duplicate header");
         }
+        d.setWorkspace(mrs::desktop::Workspace::mix);
+        const auto mixerImage=d.mixerBody.createComponentSnapshot({0,0,6*88,d.mixerBody.getHeight()});
+        saveImage(mixerImage,"track-group-mixer");
+        require(d.mixerFolders.size()==1&&mixerImage.getPixelAt(d.mixerFolders.front()->getX()+3,32)==colors->folder,"Mixer folder background");
+        for(const auto& [fixtureId,type]:fixtures){
+            const auto at=std::find_if(d.mixer.begin(),d.mixer.end(),[&](const auto& channel){return channel->target==fixtureId;});
+            require(at!=d.mixer.end()&&(*at)->headerType()==type,"Mixer channel type");
+            require(mixerImage.getPixelAt((*at)->getX()+3,32)==colors->forType(type),"Mixer channel background");
+        }
+        d.setWorkspace(mrs::desktop::Workspace::arrange);
         // Verify a real host change and Undo feed the displayed value, not the sample JSON label.
         auto busRow=std::find_if(d.arrangement->rows.begin(),d.arrangement->rows.end(),[&](const auto& row){return row->target==bus;});
         const auto busBefore=*d.project();

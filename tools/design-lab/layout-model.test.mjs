@@ -148,6 +148,13 @@ test('color drafts validate, preserve exact hex and reject invalid inputs',()=>{
 });
 
 import {channelBackground,channelBackgroundRole} from './color-model.mjs';
+test('bundled channel colors roundtrip for Arrange and Mixer',()=>{
+  const source=JSON.parse(readFileSync(new URL('tokens/mr-design-colors-v1.json',root),'utf8'));
+  const doc=normalizeColors(source);
+  assert.deepEqual(doc,source);
+  for(const [type,role] of Object.entries({audio:'ordinary',instrument:'ordinary',folder:'folder','folder-bus':'folder',fx:'fx',bus:'bus'}))
+    assert.equal(channelBackground(doc,type),source.channelBackgrounds[role]??source.theme.channel);
+});
 test('channel backgrounds preserve old v1 draft and resolve both views from one role',()=>{
   const old=defaults();delete old.channelBackgrounds;old.theme.channel='#234567';
   const d=normalizeColors(old);

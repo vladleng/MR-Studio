@@ -5,6 +5,11 @@ import {normalizeLayout,baselineKey,oldEditorBaseline,previousVariantBaseline,va
 import {DEFAULT_THEME,DEFAULT_PALETTE,HEX,defaults,normalizeColors,moveSwatch,contrastInk,partsFor,inherited,resolvePart,channelBackground,channelBackgroundRole} from './color-model.mjs';
 const COLOR_STORE='mr-design-lab.colors.v1';
 let colorDoc=defaults(),paletteIndex=8,appearanceState='normal';
+try {
+  const response=await fetch(new URL('tokens/mr-design-colors-v1.json',ROOT),{cache:'no-cache'});
+  if(!response.ok)throw Error('HTTP '+response.status);
+  colorDoc=normalizeColors(await response.json());
+} catch(error){console.warn('Bundled colors unavailable',error);}
 try{const saved=localStorage.getItem(COLOR_STORE);if(saved)colorDoc=normalizeColors(JSON.parse(saved));}catch(e){console.warn('Color draft ignored',e);}
 const LEGACY_STORE = 'mr-design-lab.track-panel.v1';
 const MODES = ['compact', 'medium', 'expanded'];

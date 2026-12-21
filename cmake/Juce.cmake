@@ -75,7 +75,10 @@ endif()
 juce_add_binary_data(mrs_track_header_layout
   NAMESPACE MRTrackHeaderAssets HEADER_NAME MRTrackHeaderAssets.h
   SOURCES "${PROJECT_SOURCE_DIR}/assets/ui/mr-uds/layouts/mr-track-panel-layout-v1.json")
-target_link_libraries(MoonRiverStudioJuce PRIVATE mrs_track_header_layout)
+juce_add_binary_data(mrs_design_colors
+  NAMESPACE MRDesignColors HEADER_NAME MRDesignColors.h
+  SOURCES "${PROJECT_SOURCE_DIR}/assets/ui/mr-uds/tokens/mr-design-colors-v1.json")
+target_link_libraries(MoonRiverStudioJuce PRIVATE mrs_track_header_layout mrs_design_colors)
 juce_add_binary_data(mrs_live_layout
   NAMESPACE MRLiveAssets HEADER_NAME MRLiveAssets.h
   SOURCES "${PROJECT_SOURCE_DIR}/assets/ui/mr-uds/layouts/mr-live-layout-v5.json"

@@ -1,0 +1,173 @@
+{
+  "schemaVersion": 1,
+  "theme": {
+    "canvas": "#1A1E24",
+    "window": "#2C323A",
+    "panel": "#22272E",
+    "raised": "#2C323A",
+    "text": "#EEF2F7",
+    "muted": "#A3AEBC",
+    "border": "#46505C",
+    "separator": "#353C46",
+    "focus": "#6FA9FF",
+    "on": "#5FC29A",
+    "error": "#E27A66",
+    "warning": "#E7B964",
+    "channel": "#2F3841",
+    "channelButton": "#39434E",
+    "channelText": "#F5F5F5",
+    "channelSelection": "#91BBEE",
+    "controlRail": "#111720",
+    "controlFill": "#00B8EF",
+    "controlThumb": "#2D394E",
+    "controlStroke": "#A9BFDC",
+    "controlScale": "#7188AB",
+    "meterOff": "#192333",
+    "meterLow": "#00B8EF",
+    "meterMid": "#24D67C",
+    "meterHigh": "#E2B44A",
+    "meterPeak": "#F04459",
+    "muteActive": "#D94747",
+    "soloActive": "#D5B63E",
+    "recordActive": "#D94747",
+    "monitorActive": "#6FA9FF",
+    "activeText": "#212830",
+    "freeze": "#8FD8FF"
+  },
+  "palette": [
+    {
+      "name": "Cyan",
+      "hex": "#00B8EF"
+    },
+    {
+      "name": "Pale Blue",
+      "hex": "#91BBEE"
+    },
+    {
+      "name": "Purple",
+      "hex": "#B45DF0"
+    },
+    {
+      "name": "Rose",
+      "hex": "#FF001E"
+    },
+    {
+      "name": "Amber",
+      "hex": "#E2B44A"
+    },
+    {
+      "name": "Yellow",
+      "hex": "#F0D447"
+    },
+    {
+      "name": "Green",
+      "hex": "#00B359"
+    },
+    {
+      "name": "Graphite",
+      "hex": "#616161"
+    },
+    {
+      "name": "Azure",
+      "hex": "#3797EF"
+    },
+    {
+      "name": "Indigo",
+      "hex": "#777DE8"
+    },
+    {
+      "name": "Lavender",
+      "hex": "#C58EE9"
+    },
+    {
+      "name": "Pink",
+      "hex": "#EC83B8"
+    },
+    {
+      "name": "Orange",
+      "hex": "#B1703E"
+    },
+    {
+      "name": "Lemon",
+      "hex": "#D7E46A"
+    },
+    {
+      "name": "Lime",
+      "hex": "#96D75E"
+    },
+    {
+      "name": "Mint",
+      "hex": "#77D6AF"
+    },
+    {
+      "name": "Teal",
+      "hex": "#36B9B7"
+    },
+    {
+      "name": "Ice",
+      "hex": "#8FD5DF"
+    },
+    {
+      "name": "Periwinkle",
+      "hex": "#A3B0EC"
+    },
+    {
+      "name": "Mauve",
+      "hex": "#C578B4"
+    },
+    {
+      "name": "Coral",
+      "hex": "#EF8274"
+    },
+    {
+      "name": "Sand",
+      "hex": "#DAC290"
+    },
+    {
+      "name": "Olive",
+      "hex": "#9CB877"
+    },
+    {
+      "name": "Slate",
+      "hex": "#8295AD"
+    },
+    {
+      "name": "Deep Blue",
+      "hex": "#385AA8"
+    },
+    {
+      "name": "Deep Violet",
+      "hex": "#6900E0"
+    },
+    {
+      "name": "Plum",
+      "hex": "#954D7D"
+    },
+    {
+      "name": "Brick",
+      "hex": "#FF7B00"
+    },
+    {
+      "name": "Ochre",
+      "hex": "#AF8745"
+    },
+    {
+      "name": "Forest",
+      "hex": "#47885F"
+    },
+    {
+      "name": "Ocean",
+      "hex": "#397F91"
+    },
+    {
+      "name": "Silver",
+      "hex": "#B8C4D1"
+    }
+  ],
+  "overrides": {},
+  "channelBackgrounds": {
+    "bus": "#252A31",
+    "fx": "#202327",
+    "folder": "#252A31"
+  }
+}

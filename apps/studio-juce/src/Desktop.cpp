@@ -20,6 +20,7 @@
 #endif
 #include "LibraryFoundationPanel.h"
 #include <MRTrackHeaderAssets.h>
+#include "ChannelBackgrounds.h"
 #include "MRControlBinding.h"
 #include "ChordTrack.h"
 #include "SectionTrack.h"
@@ -41,6 +42,10 @@ namespace ui {
 namespace {
 constexpr int arrangeTop=70;
 constexpr int mixerNameExtra=18;
+const ChannelBackgrounds& studioBackgrounds(){
+    static const auto colors=ChannelBackgrounds::bundled().value_or(ChannelBackgrounds{});
+    return colors;
+}
 class StudioAlertWindow : public juce::AlertWindow {
 public:
     StudioAlertWindow(Desktop& owner,const juce::String& title,const juce::String& message,juce::MessageBoxIconType icon)
@@ -978,6 +983,7 @@ private:
 };
 
 Desktop::Desktop(bool test,bool startAtHome,bool liveApplication):standaloneLive(liveApplication),theme(!liveApplication),testing(test){
+    if(!standaloneLive)(void)studioBackgrounds();
 #ifdef MRS_HAS_ARA
     juce::Component::SafePointer<Desktop> araOwner(this);
     app.set_ai_ara_editor_handler([araOwner](mrs::Id id){if(!araOwner)throw std::runtime_error("Editor owner closed");const auto p=araOwner->project();const auto c=std::find_if(p->clips.begin(),p->clips.end(),[&](const auto& clip){return clip.id==id;});if(c==p->clips.end())throw std::runtime_error("ARA target changed");araOwner->selectedClip=id;araOwner->selectedTrack=c->track;araOwner->openAra(id);araOwner->refresh();},[araOwner](mrs::Id id){if(araOwner){const auto p=araOwner->project();const auto c=std::find_if(p->clips.begin(),p->clips.end(),[&](const auto& clip){return clip.id==id;});if(c!=p->clips.end())araOwner->closeAra(c->source);}});
@@ -2722,8 +2728,10 @@ void Strip::resized(){const int w=getWidth(),h=getHeight()-(mini?0:mixerNameExtr
 }
 void Strip::paint(juce::Graphics& g){const int footerBase=getHeight()-(mini?0:mixerNameExtra);const bool selected=target&&(owner.selectedTrack==target||owner.selectedTracks.contains(target->value));
     const auto* trackDesign = (mini && target) ? owner.trackLayout() : nullptr;
-    const auto type=trackDesign?headerType():TrackHeaderLayout::Type::audio;
-    const auto* skin=owner.assetSkin();const auto base=juce::Colour(skin?ConceptSkin::channel:panel);
+    const auto* skin=owner.assetSkin();
+    const bool styledChannel=skin&&!owner.standaloneLive&&(target||folder);
+    const auto type=(trackDesign||styledChannel)?headerType():TrackHeaderLayout::Type::audio;
+    const auto base=styledChannel?studioBackgrounds().forType(type):juce::Colour(skin?ConceptSkin::channel:panel);
     drawCard(g,getLocalBounds().toFloat(),base);if(selected){g.setColour(owner.selectionColour());g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(.5f),cornerRadius,borderWidth);}
     if(!mini){g.setColour(skin?base.interpolatedWith(owner.selectionColour(),selected?.08f:0.f):juce::Colour(selected?raised:panel));g.fillRoundedRectangle(juce::Rectangle<float>(1,1,static_cast<float>(getWidth()-2),22),cornerRadius);
         g.setColour(juce::Colour(separatorColour));g.fillRect(0,24,getWidth(),1);
@@ -2967,7 +2975,8 @@ public:
         apply("gain",gain);apply("pan",pan);apply("mute",mute);apply("solo",solo);
     }
     void paint(juce::Graphics& g) override{
-        g.fillAll(juce::Colour(panel));g.setColour(juce::Colour(outline));g.drawHorizontalLine(getHeight()-1,0.f,static_cast<float>(getWidth()));
+        g.fillAll(owner.assetSkin()&&!owner.standaloneLive?studioBackgrounds().forType(Type::folder):juce::Colour(panel));
+        g.setColour(juce::Colour(outline));g.drawHorizontalLine(getHeight()-1,0.f,static_cast<float>(getWidth()));
         g.setColour(juce::Colour(primaryText));g.setFont(Theme::stripFont());
         if(const auto* layout=design()){
             const auto paintText=[&](const char* role,const juce::String& text,juce::Justification justification){

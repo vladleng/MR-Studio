@@ -19,6 +19,7 @@
         "Track icon",
         "Freeze / Unfreeze",
         "Frozen indicator",
+        "Channel background (shared with Mixer)",
         "Track color",
         "Gain value (dB)",
         "Instrument editor",
@@ -77,6 +78,7 @@
         "Inserts",
         "Sends",
         "Output",
+        "Channel background (shared with Track Header)",
         "Master"
       ]
     },
