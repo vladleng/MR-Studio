@@ -113,8 +113,8 @@ public:
             harmonyGuide.getProperties().set("mrHostIcon","harmony_colours");
             clipArranger.getProperties().set("mrHostIcon","arranger");
             harmonyGuide.setComponentID("piano-harmony-guide");
-            harmonyGuide.setTitle("Piano Roll harmony colours");
-            harmonyGuide.setTooltip("Visual only: blue chord tones, green extensions, red altered extensions. Does not change MIDI notes.");
+            harmonyGuide.setTitle("Piano Roll harmony colours and note degrees");
+            harmonyGuide.setTooltip("Show chord degrees on notes and highlight root (blue), third (yellow), fifth (green), seventh (purple), extensions (orange) and alterations (red). Visual only.");
             harmonyGuide.onClick=[this]{
                 owner.view.midiShowHarmonyGuide=!owner.view.midiShowHarmonyGuide;
                 syncArrangerTools();roll.repaint();owner.syncMidiEditorTools();owner.saveSettings();
@@ -728,6 +728,12 @@ private:
 #endif
     struct VelocityPane final:juce::Component {
         MidiClipPanel& panel;
+        void mouseWheelMove(const juce::MouseEvent& e,const juce::MouseWheelDetails& w) override{
+            if(e.mods.isCtrlDown()&&e.mods.isShiftDown()){
+                cancel();panel.roll.mouseWheelMove(e.getEventRelativeTo(&panel.roll),w);return;
+            }
+            juce::Component::mouseWheelMove(e,w);
+        }
         std::optional<mrs::MidiNote> grabbed;
         std::shared_ptr<mrs::IProjectStore> store;
         mrs::Id clipId;
@@ -1385,6 +1391,7 @@ static void midiGrooveEditSmoke(){
 }
 void midiGrooveUiSmoke();
 void noteGridSmoke(){
+    controllerScrollSmoke();
     midiEditorWorkflowSmoke();
     midiGrooveEditSmoke();
     midiGrooveUiSmoke();
@@ -1774,9 +1781,9 @@ void articulationSmoke(){
     check(lane.getBounds()==before,"fixed lane");
     auto* fold=dynamic_cast<juce::TextButton*>(lane.getChildComponent(0));
     check(fold!=nullptr,"fold control");fold->onClick();check(lane.getHeight()==24,"collapse");fold->onClick();
-    auto drag=[&](int from,int to){
-        auto mouse=[&](int beat){
-            const auto pt=juce::Point<float>{artEditor.roll.timelineX(beat*mrs::ppq)+(from==0?12.f:0.f),40.f};
+    auto drag=[&](float from,float to){
+        auto mouse=[&](float beat){
+            const auto pt=juce::Point<float>{artEditor.roll.timelineX(static_cast<mrs::Tick>(beat*mrs::ppq))+(from==0?12.f:0.f),40.f};
             return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),pt,
                 juce::ModifierKeys::leftButtonModifier,1,0,0,0,0,&lane,&lane,juce::Time::getCurrentTime(),pt,juce::Time::getCurrentTime(),1,true);
         };
@@ -1784,8 +1791,24 @@ void articulationSmoke(){
     };
     drag(0,1);
     check(d.project()->clips.front().midi->articulations.front().start==mrs::ppq,"drag latch");
-    drag(5,4);
-    check(d.project()->clips.front().midi->articulations[1].length==mrs::ppq,"resize momentary");
+    drag(5,3.5f);
+    check(d.project()->clips.front().midi->articulations[1].length==mrs::ppq/2,"resize momentary");
+    auto click=[&](int beat,int laneIndex){
+        const auto pt=juce::Point<float>{artEditor.roll.timelineX(beat*mrs::ppq),40.f+30.f*laneIndex};
+        auto ev=juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),pt,juce::ModifierKeys::leftButtonModifier,
+            1,0,0,0,0,&lane,&lane,juce::Time::getCurrentTime(),pt,juce::Time::getCurrentTime(),1,false);
+        lane.mouseDown(ev);lane.mouseUp(ev);
+    };
+    const auto momentary=std::ranges::find(rows,true,&mrs::Articulation::momentary)->id;
+    for(int beat:{4,5}){
+        click(beat,0);
+        const auto p=d.project();
+        const auto& events=p->clips.front().midi->articulations;
+        check(std::ranges::any_of(events,[&](const auto& ev){
+            return ev.start==beat*mrs::ppq&&ev.row==momentary&&ev.length==mrs::ppq/2;
+        }),"click remembers resized row");
+    }
+    check(d.app.undo()&&d.app.undo(),"undo click inserts");
     check(d.app.undo()&&d.app.undo(),"gesture undo");artEditor.roll.sync();
     auto* addLane=dynamic_cast<juce::TextButton*>(lane.findChildWithID("art-add-lane"));
     auto* removeLane=dynamic_cast<juce::TextButton*>(lane.findChildWithID("art-remove-lane"));
@@ -1793,12 +1816,6 @@ void articulationSmoke(){
     addLane->onClick();check(lane.getHeight()==84,"second lane");
     removeLane->onClick();check(lane.getHeight()==54,"remove empty lane");
     addLane->onClick();
-    auto click=[&](int beat,int laneIndex){
-        const auto pt=juce::Point<float>{artEditor.roll.timelineX(beat*mrs::ppq),40.f+30.f*laneIndex};
-        auto ev=juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),pt,juce::ModifierKeys::leftButtonModifier,
-            1,0,0,0,0,&lane,&lane,juce::Time::getCurrentTime(),pt,juce::Time::getCurrentTime(),1,false);
-        lane.mouseDown(ev);lane.mouseUp(ev);
-    };
     click(3,0);click(0,1);
     check(d.project()->clips.front().midi->articulations.size()==4&&!removeLane->isEnabled(),"simultaneous events retained");
     check(d.project()->clips.front().midi->articulations[1].lane==1,"new event on second lane");
@@ -2213,6 +2230,12 @@ void controllerScrollSmoke(){
     aligned();const int x=viewport.getViewPositionX(),y=viewport.getViewPositionY();scroll(0,-.5f,juce::ModifierKeys::shiftModifier);check(viewport.getViewPositionX()==x+80&&viewport.getViewPositionY()==y,"lane Shift-wheel pans shared time");aligned();
     scroll(0,.5f,juce::ModifierKeys::shiftModifier);check(viewport.getViewPositionX()==x,"lane wheel pans both directions");scroll(-.5f,0,0);check(viewport.getViewPositionX()==x+80,"native horizontal wheel pans shared time");aligned();
     const float timeScale=roll.beatWidth;const double anchor=lane.viewFirst+lane.viewLength*.5;scroll(0,.25f,juce::ModifierKeys::ctrlModifier|juce::ModifierKeys::shiftModifier);check(roll.beatWidth>timeScale,"lane Ctrl-Shift-wheel time zoom");check(std::abs(anchor-lane.viewFirst-lane.viewLength*.5)<=mrs::ppq/roll.beatWidth,"time zoom keeps pointer anchor");aligned();
+    for(juce::Component* pane:std::array<juce::Component*,2>{&editor.artLane,&editor.velocity}){
+        juce::MouseWheelDetails w{};w.deltaY=.25f;
+        const auto scale=roll.beatWidth;
+        pane->mouseWheelMove(mouse(*pane,{300,40},juce::ModifierKeys::ctrlModifier|juce::ModifierKeys::shiftModifier),w);
+        check(roll.beatWidth>scale,"bottom pane Ctrl Shift zoom");aligned();
+    }
     const int oldY=viewport.getViewPositionY(),oldX=viewport.getViewPositionX();scroll(0,-.25f,0);check(viewport.getViewPositionX()==oldX&&viewport.getViewPositionY()>oldY,"plain lane wheel keeps vertical scroll");
     const float rows=roll.rowHeight;scroll(0,.25f,juce::ModifierKeys::ctrlModifier);check(roll.rowHeight>rows,"lane Ctrl-wheel keeps vertical zoom");aligned();
     scroll(0,1000,juce::ModifierKeys::shiftModifier);check(viewport.getViewPositionX()==0,"left scroll boundary");scroll(0,-1000,juce::ModifierKeys::shiftModifier);check(viewport.getViewPositionX()<=roll.getWidth()-viewport.getViewWidth(),"right scroll boundary");aligned();
@@ -2527,7 +2550,7 @@ void pianoRoll214Smoke(){
     editor.noteColors.setSelectedId(1,juce::sendNotificationSync);const auto visualRevision=rev();const auto p=d.project();const auto source=std::find_if(p->clips.begin(),p->clips.end(),[&](const auto& c){return c.id==clipId;});check(roll.noteColour(base[0],*source)!=roll.noteColour(base[1],*source),"Velocity color gradation");
     editor.noteColors.setSelectedId(2,juce::sendNotificationSync);check(editor.currentTrack(*d.project())->midi_note_color_mode==mrs::MidiNoteColorMode::clip&&roll.noteColour(base[0],*source)==roll.noteColour(base[1],*source)&&rev()==visualRevision+1,"Clip color mode changes only track metadata");check(mrs::deserialize(mrs::serialize(*d.project()))==*d.project(),"Note color preference project roundtrip");
     check(roll.noteColour(base[0],*source)==juce::Colour(0xffb45df0),"Exact clip RGB mode");roll.selected.clear();
-    {juce::Image image(juce::Image::ARGB,240,40,true,juce::SoftwareImageType{});{juce::Graphics g(image);auto n=base[0];n.velocity=64;roll.drawNote(g,n,*source,{10,6,200,24},true);}auto opacityOut=folder.getChildFile("piano214-opacity.png").createOutputStream();check(opacityOut!=nullptr,"Opacity preview");opacityOut->setPosition(0);opacityOut->truncate();juce::PNGImageFormat().writeImageToStream(image,*opacityOut);auto n=base[0];n.velocity=64;const int alpha=roll.displayedNoteColour(n,*source,true).getAlpha();check(std::abs(int(image.getPixelAt(70,26).getAlpha())-alpha)<=1&&std::abs(int(image.getPixelAt(190,26).getAlpha())-alpha)<=1,"Uniform note body follows velocity opacity");}
+    {juce::Image image(juce::Image::ARGB,240,40,true,juce::SoftwareImageType{});{juce::Graphics g(image);auto n=base[0];n.velocity=64;roll.drawNote(g,*d.project(),n,*source,{10,6,200,24},true);}auto opacityOut=folder.getChildFile("piano214-opacity.png").createOutputStream();check(opacityOut!=nullptr,"Opacity preview");opacityOut->setPosition(0);opacityOut->truncate();juce::PNGImageFormat().writeImageToStream(image,*opacityOut);auto n=base[0];n.velocity=64;const int alpha=roll.displayedNoteColour(n,*source,true).getAlpha();check(std::abs(int(image.getPixelAt(70,26).getAlpha())-alpha)<=1&&std::abs(int(image.getPixelAt(190,26).getAlpha())-alpha)<=1,"Uniform note body follows velocity opacity");}
     std::vector<mrs::MidiNote> gallery;for(int i=0;i<5;++i){auto n=base[0];n.id=mrs::new_id();n.start=(4+i)*mrs::ppq;n.length=4*mrs::ppq;n.pitch=68-i*2;n.velocity=std::array{1,32,64,96,127}[static_cast<std::size_t>(i)];gallery.push_back(n);}d.app.set_midi_notes(clipId,gallery);roll.sync();roll.selected={gallery[2].id.value};editor.setSize(1000,700);editor.resized();vp.setViewPosition(static_cast<int>(6*roll.beatWidth),static_cast<int>(roll.noteRect(gallery.front()).getY())-60);
     const auto save=[&](juce::String name){for(float scale:{1.f,1.25f,1.5f,2.f}){auto out=folder.getChildFile(name+"-"+juce::String(juce::roundToInt(scale*100))+".png").createOutputStream();check(out!=nullptr,"Piano preview file");out->setPosition(0);out->truncate();check(juce::PNGImageFormat().writeImageToStream(editor.createComponentSnapshot(editor.getLocalBounds(),true,scale,juce::SoftwareImageType{}),*out),"Piano preview PNG");}};
     editor.noteColors.setSelectedId(1,juce::sendNotificationSync);save("piano214-velocity");editor.noteColors.setSelectedId(2,juce::sendNotificationSync);save("piano214-clip");

@@ -30,10 +30,13 @@ private:
             (info.hwndCaret==focus||IsChild(focus,info.hwndCaret));
     }
     bool intercept(MSG& msg){
+        if(msg.message!=WM_KEYDOWN&&msg.message!=WM_KEYUP)return false;
         if(!window.isShowing()||!window.getPeer())return false;
         const auto peerRoot=static_cast<HWND>(window.getPeer()->getNativeHandle());
         const auto root=scope?scope:peerRoot;
         auto* focused=juce::Component::getCurrentlyFocusedComponent();const bool ownFocus=focused&&(focused==&window||window.isParentOf(focused));
+        // A docked inspector shares the main peer with unrelated controls.
+        if(!scope&&!window.isOnDesktop()&&!ownFocus)return false;
         if(msg.hwnd!=root&&!IsChild(root,msg.hwnd)&&!(scope&&ownFocus&&msg.hwnd==peerRoot))return false;
         if(fullScreen&&msg.wParam==VK_F11){
             if(msg.message==WM_KEYUP){const bool consumed=fullHeld;fullHeld=false;return consumed;}
@@ -47,8 +50,7 @@ private:
         const auto focus=GetFocus();if(focus!=root&&!IsChild(root,focus)&&!(scope&&ownFocus&&focus==peerRoot))return false;
         if(auto* c=focused;c&&(c==&window||window.isParentOf(c)))
             for(;c;c=c->getParentComponent())
-                if(dynamic_cast<juce::TextEditor*>(c)||dynamic_cast<juce::ComboBox*>(c)||
-                   dynamic_cast<juce::Button*>(c))return false;
+                if(dynamic_cast<juce::TextEditor*>(c)||dynamic_cast<juce::ComboBox*>(c))return false;
         if(textFocus(focus))return false;
         toggle();held=true;return true;
     }

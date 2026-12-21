@@ -14,6 +14,9 @@ class ArticulationLane final : public juce::Component,public juce::SettableToolt
     juce::TextButton edit{"..."},variation,plus{"+"},minus{"-"};
     int active{},firstLane{};
     std::string choice;
+    std::unordered_map<std::string,Tick> lengths;
+    mrs::Id choiceTrack;
+    std::string choiceMap;
     mrs::Id boundClip;
     std::optional<Event> selection;
     bool expanded{true},copying{};
@@ -115,6 +118,8 @@ class ArticulationLane final : public juce::Component,public juce::SettableToolt
         edits.push_back({dest,std::move(events)});
         owner.run([&]{
             owner.app.edit_track_articulations(roll.trackId(),std::move(edits));
+            if(old&&next&&(old->length!=next->length||old->row!=next->row))
+                lengths[next->row]=next->length;
             selectedClip=dest;selection=next;roll.sync();
         });
     }
@@ -158,6 +163,9 @@ public:
         variation.setBounds(6,y+28,width,24);
     }
     void mouseWheelMove(const juce::MouseEvent& e,const juce::MouseWheelDetails& w) override{
+        if(e.mods.isCtrlDown()&&e.mods.isShiftDown()){
+            cancel();roll.mouseWheelMove(e.getEventRelativeTo(&roll),w);return;
+        }
         if(expanded&&laneCount()>visibleRows()&&w.deltaY!=0){
             firstLane=std::clamp(firstLane+(w.deltaY<0?1:-1),0,laneCount()-visibleRows());
             active=std::clamp(active,firstLane,firstLane+visibleRows()-1);update();
@@ -204,7 +212,11 @@ public:
         const bool available=track!=p->tracks.end()&&track->kind==mrs::TrackKind::instrument&&!p->freeze_for(track->id);
         picker.bind(available?&*track:nullptr);picker.setEnabled(available&&!owner.app.recording());
         edit.setEnabled(picker.isEnabled());variation.setEnabled(map!=nullptr);
-        if(boundClip!=clipId){cancel();boundClip=clipId;active=firstLane=0;selection.reset();choice.clear();}
+        if(boundClip!=clipId){cancel();boundClip=clipId;active=firstLane=0;selection.reset();}
+        if(choiceTrack!=roll.trackId()||!map||choiceMap!=map->name){
+            choiceTrack=roll.trackId();choiceMap=map?map->name:"";
+            choice.clear();lengths.clear();
+        }
         if(!map){variation.setButtonText(artText("Выберите карту"));variation.removeColour(juce::TextButton::buttonColourId);return;}
         focusLane(active);
         auto current=std::ranges::find(map->rows,choice,&mrs::Articulation::id);
@@ -355,7 +367,7 @@ public:
         const bool velocityGesture=e.mods.isCtrlDown()&&e.mods.isShiftDown()&&e.mods.isLeftButtonDown();
         if(found){
             const auto event=*found;
-            selection=event;choice=event.row;update();
+            selection=event;choice=event.row;lengths[choice]=event.length;update();
             if(e.mods.isPopupMenu()){menu(studioPopupOptions(this,e.getScreenPosition()),event);return;}
             if(velocityGesture){
                 const auto row=std::ranges::find(map->rows,event.row,&mrs::Articulation::id);
@@ -376,7 +388,7 @@ public:
         if(velocityGesture||e.mods.isAltDown())return;
         if(choice.empty()||e.mods.isPopupMenu())return;
         const auto at=tick(c,e.x);
-        submit({},Event{at,std::min<Tick>(mrs::ppq,c.source_offset+c.length-at),choice,active});
+        submit({},Event{at,std::min<Tick>(lengths.contains(choice)?lengths.at(choice):mrs::ppq,c.source_offset+c.length-at),choice,active});
     }
     void mouseDrag(const juce::MouseEvent& e) override{
         if(!original||!e.mouseWasDraggedSinceMouseDown())return;

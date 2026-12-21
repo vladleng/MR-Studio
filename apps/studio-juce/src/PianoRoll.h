@@ -161,6 +161,31 @@ public:
         if(!(chord.intervals&(1u<<compound)))return Role::plain;
         return compound==13||compound==15||compound==18||compound==20?Role::alteration:Role::extension;
     }
+    static juce::Colour guideColour(const mrs::ChordHarmony& chord,int pitch){
+        const int interval=(pitch+12-chord.root)%12;
+        if(harmonicGuideRole(chord,pitch)==mrs::audio::BassRole::plain)return juce::Colours::transparentBlack;
+        if(!(chord.intervals&(1u<<interval))&&(chord.intervals&(1u<<(interval+12))))
+            return juce::Colour(interval==2||interval==5||interval==9?0x18ff922e:0x18ff4242);
+        switch(interval){
+            case 0:return juce::Colour(0x185bc6ff);
+            case 3:case 4:return juce::Colour(0x18ffda38);
+            case 7:return juce::Colour(0x184cde91);
+            case 10:case 11:return juce::Colour(0x18b477ff);
+            case 1:case 6:case 8:return juce::Colour(0x18ff4242);
+            default:return juce::Colour(0x18ff922e);
+        }
+    }
+    static juce::String noteCaption(const mrs::Project& project,const mrs::MidiClip& midi,const mrs::MidiNote& note,bool degrees){
+        if(!degrees)return noteName(note.pitch);
+        const auto tick=midi.start+std::max(mrs::Tick{},note.start-midi.source_offset);
+        const auto chord=mrs::harmony_at(project,tick);
+        if(!chord)return noteName(note.pitch);
+        const int interval=(note.pitch+12-chord->root)%12;
+        constexpr const char* names[]{"1","b2","2","3","3","4","b5","5","#5","6","7","7"};
+        constexpr const char* extensions[]{"1","b9","9","#9","3","11","#11","5","b13","13","7","7"};
+        const bool compound=!(chord->intervals&(1u<<interval))&&(chord->intervals&(1u<<(interval+12)));
+        return compound?extensions[interval]:names[interval];
+    }
     int previewPitch(int pitch,const mrs::MidiNote* note=nullptr) const{
         const auto project=owner.project();
         const auto* bass=owner.standaloneLive?nullptr:mrs::audio::bass_arranger(*project,track);
@@ -268,7 +293,7 @@ public:
         for(int row=0;row<rowCount();++row){const int y=ruler+row*static_cast<int>(rowHeight);if(y+rowHeight<bounds.getY()||y>bounds.getBottom())continue;const bool black=drums?drumRows.rows[static_cast<std::size_t>(row)].header||row%2!=0:isBlackKey(127-row);
             for(const auto& c:contextClips){const bool active=c.id==id;const float x=xAt(c.midi->start),right=xAt(c.midi->start+c.midi->length);g.setColour(juce::Colour(active?(black?0xff25292e:0xff30363c):(black?0xff202429:0xff292e33)));g.fillRect(x,static_cast<float>(y),right-x,rowHeight);g.setColour(juce::Colour(active?0xff41474d:0xff343a40));g.drawHorizontalLine(y,x,right);}}
         const auto project=owner.project();
-        if(const auto* bass=!drums?activeBass(*project):nullptr;!drums&&harmonyGuideEnabled()){
+        if(!drums&&harmonyGuideEnabled()){
             const auto from=mrs::Tick{0};
             const auto to=timelineEnd;
             const auto first=std::ranges::lower_bound(project->chords,std::max(static_cast<float>(bounds.getX()),xAt(from)),{},[&](const auto& c){return xAt(c.end);});
@@ -280,17 +305,9 @@ public:
                 for(int row=0;row<128;++row){
                     const auto y=ruler+row*rowHeight;
                     if(y+rowHeight<bounds.getY()||y>bounds.getBottom())continue;
-                    using Role=mrs::audio::BassRole;
-                    const auto role=bass?mrs::audio::bass_degree(harmony,127-row,bass->settings.key,
-                        bass->bass_minimum_pitch(),bass->bass_chromatic,bass->bass_tessitura,bass->bass_root_chromatic).role:
-                        harmonicGuideRole(*harmony,127-row);
-                    if((127-row)%12==harmony->root)g.setColour(juce::Colour(0x66ffb6d2));
-                    else switch(role){
-                        case Role::core:g.setColour(juce::Colour(0x205bc6ff));break;
-                        case Role::extension:g.setColour(juce::Colour(0x204cde91));break;
-                        case Role::alteration:g.setColour(juce::Colour(0x24ff7777));break;
-                        default:continue;
-                    }
+                    const auto colour=guideColour(*harmony,127-row);
+                    if(colour.isTransparent())continue;
+                    g.setColour(colour);
                     g.fillRect(left,static_cast<float>(y),width,rowHeight);
                 }
             }
@@ -311,12 +328,12 @@ public:
             juce::Graphics::ScopedSaveState ghostState(g);
             g.reduceClipRegion(juce::Rectangle<float>{left,static_cast<float>(ruler),right-left,static_cast<float>(getHeight()-ruler)}.toNearestInt());
             const bool hit=ghostIsDrum(c);
-            for(const auto& n:midi.notes){auto rect=ghostRect(n,midi,hit);if(rect.intersects(bounds.toFloat()))drawNote(g,n,c,rect,false,.55f,hit);}
+            for(const auto& n:midi.notes){auto rect=ghostRect(n,midi,hit);if(rect.intersects(bounds.toFloat()))drawNote(g,*project,n,c,rect,false,.55f,hit);}
         }
         for(const auto& c:contextClips){
             const auto& midi=*c.midi;const bool active=c.id==id;const auto& visibleNotes=active?notes:midi.notes;
             g.saveState();g.reduceClipRegion(juce::Rectangle<float>{xAt(midi.start),static_cast<float>(ruler),xAt(midi.start+midi.length)-xAt(midi.start),static_cast<float>(getHeight()-ruler)}.toNearestInt());
-            for(const auto& n:visibleNotes){const auto rect=displayedRect(n,midi);if(rect.intersects(bounds.toFloat()))drawNote(g,n,c,rect,active);}
+            for(const auto& n:visibleNotes){const auto rect=displayedRect(n,midi);if(rect.intersects(bounds.toFloat()))drawNote(g,*project,n,c,rect,active);}
              g.restoreState();
         }
         if(gesture==4){g.setColour(juce::Colours::skyblue.withAlpha(.15f));g.fillRect(box);g.setColour(juce::Colours::skyblue);g.drawRect(box,1);}
@@ -878,14 +895,6 @@ private:
         const juce::Graphics::ScopedSaveState state(g);
         const juce::Rectangle<int> keyboard{x,top,keys,getHeight()-top};
         if(keyboard.isEmpty()||!g.reduceClipRegion(keyboard))return;
-        const auto project=owner.project();
-        const auto* bass=owner.standaloneLive?nullptr:mrs::audio::bass_arranger(*project,track);
-        if(bass&&!owner.app.bass_record_degrees(bass->id)&&!clipUsesArranger(*project,id))bass=nullptr;
-        const auto chord=bass?mrs::harmony_at(*project,playheadTick()):std::nullopt;
-        const auto degreeLabel=[&](int pitch){
-            return bassDegreeLabel(pitch,mrs::audio::bass_degree(chord,pitch,bass->settings.key,
-                bass->bass_minimum_pitch(),bass->bass_chromatic,bass->bass_tessitura,bass->bass_root_chromatic));
-        };
         const auto pale=juce::Colour(0xffedf0f1);
         g.setGradientFill({juce::Colour(0xff949a9f),static_cast<float>(x),0.f,pale,static_cast<float>(x+14),0.f,false});
         g.fillRect(keyboard);
@@ -895,9 +904,9 @@ private:
             if(!g.clipRegionIntersects(key))continue;
             if((pitch==sounding||(liveKey>=0&&pitch==liveKey%128))){g.setColour(pale.interpolatedWith(juce::Colour(accent),.45f));g.fillRect(key);}
             g.setColour(juce::Colour(0xffa4aab0));g.fillRect(key.withHeight(1));
-            if(bass||pitch%12==0){
+            if(rowHeight>=11||pitch%12==0){
                 g.setFont(owner.theme.font(10));g.setColour(juce::Colour(0xff192026));
-                g.drawText(bass?degreeLabel(pitch):noteName(pitch),key.reduced(4,0),juce::Justification::centredRight);
+                g.drawText(noteName(pitch),key.reduced(4,0),juce::Justification::centredRight);
             }
         }
         for(int pitch=0;pitch<128;++pitch){
@@ -911,9 +920,9 @@ private:
             g.setGradientFill({dark.darker(.26f),static_cast<float>(key.getX()),0.f,dark,static_cast<float>(key.getRight()),0.f,false});
             g.fillRect(key);
             g.setColour(dark.darker(.55f));g.fillRect(tip);
-            if(bass){
+            if(rowHeight>=11){
                 g.setFont(owner.theme.font(10));g.setColour(juce::Colours::white);
-                g.drawText(degreeLabel(pitch),key,juce::Justification::centred);
+                g.drawText(noteName(pitch),key,juce::Justification::centred);
             }
         }
         g.setColour(juce::Colour(0xff181d21));g.fillRect(keyboard.withWidth(1));g.fillRect(keyboard.withLeft(keyboard.getRight()-1));
@@ -939,7 +948,7 @@ private:
         const float alphaRange=.286f*(expandedContrast?1.1f:1.f);
         return base.withMultipliedBrightness(.76f+.24f*unit).withAlpha((active?1.f:.55f)*(1.f-alphaRange*(1.f-unit)));
     }
-    void drawNote(juce::Graphics& g,const mrs::MidiNote& n,const mrs::Clip& c,juce::Rectangle<float> rect,bool active,float opacity=1.f,std::optional<bool> shapeOverride=std::nullopt){
+    void drawNote(juce::Graphics& g,const mrs::Project& project,const mrs::MidiNote& n,const mrs::Clip& c,juce::Rectangle<float> rect,bool active,float opacity=1.f,std::optional<bool> shapeOverride=std::nullopt){
         juce::Graphics::ScopedSaveState noteState(g);
         const auto color=noteColour(n,c);
         const auto shaded=displayedNoteColour(n,c,active).withMultipliedAlpha(opacity);
@@ -956,8 +965,9 @@ private:
         if(rect.getWidth()>=34&&rect.getHeight()>=15){
             const auto ink=ObjectPalette::ink(color.getARGB()&0xffffff,.8f,surface);g.setFont(owner.theme.font(std::min(12.f,rect.getHeight()-3)));
             g.setColour(ink==juce::Colour(0xff111720)?juce::Colours::white.withAlpha(.4f*opacity):juce::Colours::black.withAlpha(.65f*opacity));
-            g.drawText(noteName(n.pitch),rect.reduced(3,0).translated(.5f,.5f),juce::Justification::centredLeft);
-            g.setColour(ink.withMultipliedAlpha((active?1.f:.6f)*opacity));g.drawText(noteName(n.pitch),rect.reduced(3,0),juce::Justification::centredLeft);
+            const auto caption=noteCaption(project,*c.midi,n,!drums&&harmonyGuideEnabled());
+            g.drawText(caption,rect.reduced(3,0).translated(.5f,.5f),juce::Justification::centredLeft);
+            g.setColour(ink.withMultipliedAlpha((active?1.f:.6f)*opacity));g.drawText(caption,rect.reduced(3,0),juce::Justification::centredLeft);
         }
     }
     // Both folded-row actions use the same validated MIDI command. Capture the

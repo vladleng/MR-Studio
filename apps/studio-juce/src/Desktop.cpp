@@ -163,9 +163,13 @@ void EditorWindow::fitNativeEditor(int width,int height,int minimumContentWidth,
 // Persistent channel inspector. Every control calls the existing Application
 // command for the selected channel, so the panel owns no project state: it is a
 // wider, always-available view of the same mix/inserts/sends data as the strip.
+class NativeEditorSpace;
+std::shared_ptr<NativeEditorSpace> makeInspectorSpace(Desktop&,juce::Component&);
+
 class ChannelInspector final : public juce::Component {
 public:
     explicit ChannelInspector(Desktop& d):owner(d){
+        if(!owner.standaloneLive)spaceBridge=makeInspectorSpace(owner,*this);
         setComponentID("channel-inspector");setTitle("Channel inspector");
         heading.setFont(ui::Theme::browserFont());heading.setInterceptsMouseClicks(false,false);
         detail.setFont(ui::Theme::detailFont());detail.setColour(juce::Label::textColourId,juce::Colour(secondaryText));detail.setInterceptsMouseClicks(false,false);
@@ -912,6 +916,7 @@ private:
         addSend.setEnabled(destinations.size()<8);
     }
     Desktop& owner;
+    std::shared_ptr<NativeEditorSpace> spaceBridge;
     std::optional<mrs::Id> targetTrack,targetFolder;
     juce::Label heading,detail,insertsLabel,sendsLabel,stretchLabel;
     juce::ComboBox stretchMode;
@@ -3898,6 +3903,15 @@ void Arrangement::mouseDoubleClick(const juce::MouseEvent& e){
     if(stretchDrag||owner.knifeMode||!e.mods.isLeftButtonDown())return;
     drag.reset();dragTrack.reset();dragGroup.clear();
     owner.run([&]{const auto p=owner.project();for(const auto& c:p->clips)if(clipRect(c).contains(e.position)){
+        if(rangeZone(c,e)){
+            selectingAudioRange=false;selectedAudioRange.reset();
+            const auto cut=sampleAt(e.position.x);
+            const mrs::Timeline time(p->time,p->sample_rate);
+            if(cut<=mrs::clip_start(c,time)||cut>=mrs::clip_end(c,time))return;
+            if(c.midi&&(time.to_ticks(cut)<=c.midi->start||time.to_ticks(cut)>=c.midi->start+c.midi->length))return;
+            const auto right=owner.app.split_clips({c.id},cut).front();
+            owner.activateClip(right);owner.selectedClips={right.value};return;
+        }
         owner.selectedClip=c.id;
 #ifdef MRS_HAS_ARA
         if(!c.midi&&owner.app.ara_status(c.source)!="unbound"){

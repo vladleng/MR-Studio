@@ -1236,6 +1236,55 @@ void midi4aSmoke(Desktop& d,const juce::File& fixture){
     stage("passed");
     if(addedPeer)d.removeFromDesktop();
 }
+void transportFocusSmoke(){
+    const auto check=[](bool ok,const char* text){if(!ok)throw std::runtime_error(text);};
+    Desktop d(true);d.setSize(1400,900);
+    d.app.connect(std::make_unique<ManualDevice>(),{0,48000,128,{}, {0,1}});
+    const auto track=d.project()->tracks.front().id;
+    std::array<float,256> audio{};
+    auto render=[&]{d.app.engine()->process(nullptr,audio.data(),128);d.app.poll();};
+    auto pump=[] {for(int i=0;i<10;++i){MSG msg{};while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){TranslateMessage(&msg);DispatchMessageW(&msg);}juce::Thread::sleep(1);}};
+    {
+        d.addToDesktop(0);
+        d.setVisible(true);d.toFront(true);d.app.stop();render();
+        d.selectTrack(track,{});d.inspectorVisible=true;d.resized();d.refresh();
+        auto* inspector=d.findChildWithID("channel-inspector");
+        auto* button=inspector?inspector->findChildWithID("inspector-mute"):nullptr;
+        check(button&&button->isShowing(),"inspector mute shown");
+        const auto root=static_cast<HWND>(d.getPeer()->getNativeHandle());
+        SetFocus(root);button->grabKeyboardFocus();
+        check(button->hasKeyboardFocus(true),"inspector mute focus");
+        for(auto state:{mrs::PlaybackState::playing,mrs::PlaybackState::stopped}){
+            PostMessageW(root,WM_KEYDOWN,VK_SPACE,1);PostMessageW(root,WM_KEYUP,VK_SPACE,LPARAM{1}<<31);pump();render();
+            check(d.app.engine()->state().playback==state,"inspector button Space transport");
+        }
+        d.inspectorVisible=false;d.resized();
+    }
+    mrs::NativeInsert effect;effect.id=mrs::new_id();effect.kind=mrs::InsertKind::eq;
+    d.applyChain(track,{effect});d.openInsert(track,effect.id);
+    check(!d.windows.empty(),"effect window opens");
+    auto* window=d.windows.back().get();
+    auto* editor=window->getContentComponent();
+    auto* value=dynamic_cast<juce::TextEditor*>(editor->findChildWithID("native-gain"));
+    auto* apply=editor->findChildWithID("apply-native");
+    check(value&&apply,"effect controls");
+    window->toFront(true);
+    const auto root=static_cast<HWND>(window->getPeer()->getNativeHandle());
+    SetFocus(root);apply->grabKeyboardFocus();
+    check(apply->hasKeyboardFocus(true),"effect button focus");
+    for(auto state:{mrs::PlaybackState::playing,mrs::PlaybackState::stopped}){
+        PostMessageW(root,WM_KEYDOWN,VK_SPACE,1);
+        PostMessageW(root,WM_KEYDOWN,VK_SPACE,LPARAM{1}<<30);
+        PostMessageW(root,WM_KEYUP,VK_SPACE,LPARAM{1}<<31);pump();render();
+        check(d.app.engine()->state().playback==state,"effect button Space toggles once");
+    }
+    value->grabKeyboardFocus();
+    PostMessageW(root,WM_KEYDOWN,VK_SPACE,1);PostMessageW(root,WM_CHAR,L' ',1);
+    PostMessageW(root,WM_KEYUP,VK_SPACE,LPARAM{1}<<31);pump();render();
+    check(value->getText().containsChar(' ')&&d.app.engine()->state().playback==mrs::PlaybackState::stopped,"effect text Space preserved");
+    d.closeEditors();
+}
+
 void j2Smoke(Desktop& d,const juce::File& fixture){
     auto check=[](bool b,const char* text){if(!b)throw std::runtime_error(text);};
     d.app.connect(std::make_unique<ManualDevice>(),{0,48000,128,{}, {0,1}});
@@ -1701,6 +1750,14 @@ void clipRangeSmoke(){
         const auto lo=a.sampleAt(first.x),hi=a.sampleAt(last.x);
         a.mouseMove(mouse(first,0));
         check(a.getMouseCursor()==juce::MouseCursor::CrosshairCursor,"Upper half range cursor");
+        const auto cut=first.translated(29.f,0);
+        const auto expected=a.sampleAt(cut.x);
+        a.mouseDown(mouse(cut,left));a.mouseUp(mouse(cut,0));
+        check(d.project()->clips.size()==count,"single click preserves clip");
+        a.mouseDoubleClick(mouse(cut,left));
+        check(d.project()->clips.size()==count+1&&std::abs(mrs::clip_end(stored(id),time)-expected)<=time.to_samples(1),"upper double click splits at snapped position");
+        check(d.app.undo()&&stored(id)==original&&d.project()->clips.size()==count,"single undo restores split");
+        d.refresh(true);
         a.mouseDown(mouse(last,left));a.mouseDrag(mouse(first,left));a.mouseUp(mouse(first,0));
         const auto range=a.transcriptionRange(id);
         check(range.range_offset==lo-start&&range.range_length==hi-lo&&hi>lo,"Reverse range selection respects snap");
@@ -2035,6 +2092,20 @@ void chordTrackSmoke(){
             return image;
         };
         const auto off=render(false),on=render(true);
+        const auto palette=mrs::parse_chord_harmony("C7(9,#11)");
+        check(palette.has_value(),"guide palette chord");
+        for(auto [pitch,argb]:std::array<std::pair<int,juce::uint32>,6>{{
+            {60,0x185bc6ff},{64,0x18ffda38},{67,0x184cde91},{70,0x18b477ff},{74,0x18ff922e},{78,0x18ff4242}}})
+            check(PianoRoll::guideColour(*palette,pitch).getARGB()==argb,"six subtle chord colours");
+        guide.app.add_chord("C",3*mrs::ppq,4*mrs::ppq);
+        guide.app.add_chord("Am",4*mrs::ppq,5*mrs::ppq);
+        const auto source=guide.project();
+        auto midi=*source->clips.front().midi;
+        midi.start=3*mrs::ppq;midi.source_offset=mrs::ppq;
+        mrs::MidiNote e{mrs::new_id(),mrs::ppq,mrs::ppq,64,90,0};
+        check(PianoRoll::noteCaption(*source,midi,e,true)=="3"&&PianoRoll::noteCaption(*source,midi,e,false)=="E4","E over C and disabled guide");
+        e.start+=mrs::ppq;check(PianoRoll::noteCaption(*source,midi,e,true)=="5","E over Am");
+        e.start+=mrs::ppq;check(PianoRoll::noteCaption(*source,midi,e,true)=="E4","note name outside chords");
         for(int pitch=0;pitch<128;++pitch){
             const int y=PianoRoll::ruler+static_cast<int>((127-pitch+.5f)*roll.rowHeight);
             for(int beat=0;beat<3;++beat){
@@ -2042,8 +2113,8 @@ void chordTrackSmoke(){
                 const auto color=on.getPixelAt(x,y);
                 if(beat==1)check(color==off.getPixelAt(x,y),"No harmony overlay in gap");
                 else if(pitch%12==(beat?4:2))
-                    check(color.getRed()>color.getBlue()&&color.getBlue()>color.getGreen()&&color!=off.getPixelAt(x,y),
-                          "Pink tonic in each octave");
+                    check(color.getBlue()>color.getGreen()&&color.getGreen()>color.getRed()&&color!=off.getPixelAt(x,y),
+                          "Light blue tonic in each octave");
             }
         }
     }

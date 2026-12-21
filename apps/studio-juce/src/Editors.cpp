@@ -21,6 +21,17 @@
 #include <windows.h>
 
 namespace ui {
+std::shared_ptr<NativeEditorSpace> makeInspectorSpace(Desktop& owner,juce::Component& inspector){
+    juce::Component::SafePointer<Desktop> safe(&owner);
+    return std::make_shared<NativeEditorSpace>(inspector,[safe]{
+        juce::MessageManager::callAsync([safe]{
+            if(safe&&!safe->projectHomeVisible()&&safe->inspectorPanelVisible()){
+                safe->spaceKey(false);safe->spaceKey(true);safe->spaceKey(false);
+            }
+        });
+    });
+}
+
 kit::MRNativeParameterHost& Desktop::parameterHost(){
     if(!controlHost){juce::Component::SafePointer<Desktop> safe(this);controlHost=std::make_unique<kit::MRNativeParameterHost>([safe]{return safe?&safe->app:nullptr;});}
     return *controlHost;
@@ -759,7 +770,9 @@ void Desktop::openInsert(std::optional<mrs::Id> target,mrs::Id slot){run([&]{aut
     content->attachSpace(*windows.back());windows.back()->setVisible(true);
 });}
 
+void transportFocusSmoke();
 void nativeEditorSmoke(){
+    transportFocusSmoke();
     const auto check=[](bool ok,const char* why){if(!ok)throw std::runtime_error(why);};
     Desktop owner(true);owner.setSize(1200,700);owner.addToDesktop(0);owner.setVisible(true);const auto track=owner.project()->tracks.front().id;
     {
