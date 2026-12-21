@@ -2104,7 +2104,12 @@ void chordTrackSmoke(){
         midi.start=3*mrs::ppq;midi.source_offset=mrs::ppq;
         mrs::MidiNote e{mrs::new_id(),mrs::ppq,mrs::ppq,64,90,0};
         check(PianoRoll::noteCaption(*source,midi,e,true)=="3"&&PianoRoll::noteCaption(*source,midi,e,false)=="E4","E over C and disabled guide");
-        e.start+=mrs::ppq;check(PianoRoll::noteCaption(*source,midi,e,true)=="5","E over Am");
+        e.start+=3*mrs::ppq/4;
+        check(PianoRoll::noteCaption(*source,midi,e,true,25.)=="5"&&
+              PianoRoll::noteCaption(*source,midi,e,true,10.)=="3"&&
+              PianoRoll::noteCaption(*source,midi,e,false,25.)=="E4","syncopated E follows pre-listen");
+        check(!mrs::desktop::bass_input_harmony(*source,2*mrs::ppq-1,25.),"pre-listen preserves gaps");
+        e.start+=mrs::ppq/4;check(PianoRoll::noteCaption(*source,midi,e,true)=="5","E over Am");
         e.start+=mrs::ppq;check(PianoRoll::noteCaption(*source,midi,e,true)=="E4","note name outside chords");
         for(int pitch=0;pitch<128;++pitch){
             const int y=PianoRoll::ruler+static_cast<int>((127-pitch+.5f)*roll.rowHeight);
@@ -2202,7 +2207,17 @@ void chordTrackSmoke(){
     const bool showInspector=d.inspectorVisible;
     d.inspectorVisible=true;d.resized();d.refresh();
     check(d.inspectorPanelVisible()&&mode->isShowing()&&mode->getWidth()>80&&mode->getHeight()>0,"Bass mode layout");
+    auto* timing=dynamic_cast<Handle*>(control("inspector-bass-prelisten"));
+    check(timing&&!timing->isVisible()&&bassRecord,"pre-listen hidden before degree recording");
+    const auto instanceId=d.project()->smart_arrangers.back().id;
+    const auto beforeTiming=d.project();
+    bassRecord->onClick();
+    check(timing->isShowing()&&timing->rotary&&timing->getWidth()>=28&&timing->value==0.,"pre-listen knob defaults to zero");
+    timing->value=1.;timing->commit(1.);
+    check(d.app.bass_prelisten(instanceId)==25.&&d.app.bass_prelisten(first)==0.&&d.project()==beforeTiming,"per-instance input timing without project edits");
     referencePreview(*mode->getParentComponent(),"bass-inspector");
+    bassRecord->onClick();
+    check(!timing->isVisible()&&d.app.bass_prelisten(instanceId)==0.,"disabled degree input uses original chord");
     d.inspectorVisible=showInspector;d.resized();
     d.selectedTrack=track;d.refresh(true);
     advanced->onClick();

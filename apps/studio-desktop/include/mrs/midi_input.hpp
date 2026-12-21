@@ -10,6 +10,8 @@
 namespace mrs::desktop {
 struct MidiInputPort {std::string id,name;unsigned index{};bool operator==(const MidiInputPort&)const=default;};
 struct MidiInputRoute {std::string port;std::size_t track{};int channel{-1};bool operator==(const MidiInputRoute&)const=default;};
+inline constexpr double max_bass_prelisten=25.;
+std::optional<ChordHarmony> bass_input_harmony(const Project&,Tick,double percent);
 struct ArrangerMidiInputRoute {
     std::size_t source{};
     audio::ArrangerDestinations destinations;
@@ -29,6 +31,8 @@ struct ArrangerMidiInputRoute {
     std::vector<std::pair<Sample,Sample>> arranger_off{}, arranger_on{};
     bool bass_record_degrees{};
     processing::ArticulationKeys articulation_keys{};
+    std::vector<std::pair<Sample,Sample>> prelisten_windows{};
+    void prepare_prelisten(const Project&,double percent);
     bool operator==(const ArrangerMidiInputRoute&) const = default;
 };
 // Owned by the non-RT MIDI bridge. Each route keeps its own held notes and sustain.

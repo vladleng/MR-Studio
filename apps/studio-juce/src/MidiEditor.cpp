@@ -670,7 +670,7 @@ private:
         if(velocityChanged)velocity.cancel();
         updateVelocityVisibility();
         if(velocityChanged)resized();
-        syncNoteColors();syncArrangerTools();
+        syncNoteColors();syncArrangerTools();roll.repaint();
         const auto spec=noteGridFromView();const bool enabled=gridSnapEnabled();
         if(roll.gridSpec!=spec||roll.snapGrid!=enabled){
             controllerLane.cancelGesture();velocity.cancel();roll.setNoteGrid(spec,enabled);
@@ -1781,16 +1781,24 @@ void articulationSmoke(){
     check(lane.getBounds()==before,"fixed lane");
     auto* fold=dynamic_cast<juce::TextButton*>(lane.getChildComponent(0));
     check(fold!=nullptr,"fold control");fold->onClick();check(lane.getHeight()==24,"collapse");fold->onClick();
-    auto drag=[&](float from,float to){
+    auto drag=[&](float from,float to,bool freeResize=false){
         auto mouse=[&](float beat){
             const auto pt=juce::Point<float>{artEditor.roll.timelineX(static_cast<mrs::Tick>(beat*mrs::ppq))+(from==0?12.f:0.f),40.f};
             return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),pt,
-                juce::ModifierKeys::leftButtonModifier,1,0,0,0,0,&lane,&lane,juce::Time::getCurrentTime(),pt,juce::Time::getCurrentTime(),1,true);
+                juce::ModifierKeys::leftButtonModifier|(freeResize?juce::ModifierKeys::shiftModifier:0),1,0,0,0,0,&lane,&lane,juce::Time::getCurrentTime(),pt,juce::Time::getCurrentTime(),1,true);
         };
         lane.mouseDown(mouse(from));lane.mouseDrag(mouse(to));lane.mouseUp(mouse(to));
     };
     drag(0,1);
     check(d.project()->clips.front().midi->articulations.front().start==mrs::ppq,"drag latch");
+    artEditor.roll.snapGrid=true;
+    for(bool leftEdge:{false,true}){
+        drag(leftEdge?3.f:5.f,3.37f,true);
+        const auto resized=d.project()->clips.front().midi->articulations[1];
+        const auto edge=leftEdge?resized.start:resized.start+resized.length;
+        check(edge>3*mrs::ppq&&edge<4*mrs::ppq&&artEditor.roll.gridSpec.snap(edge)!=edge,"Shift bypasses snap at either edge");
+        check(d.app.undo(),"free resize undo");artEditor.roll.sync();
+    }
     drag(5,3.5f);
     check(d.project()->clips.front().midi->articulations[1].length==mrs::ppq/2,"resize momentary");
     auto click=[&](int beat,int laneIndex){

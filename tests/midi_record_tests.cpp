@@ -131,7 +131,23 @@ void bass_take(const NativeInsert& fx,int strings,bool chromatic){
         expected.push_back({new_id(),time.to_ticks(start),time.to_ticks(end)-time.to_ticks(start),pitch,95,0});
     };
     strike(36,36);
-    for(int i=0;i<185;++i)pump();
+    if(!chromatic){
+        CHECK(app.bass_prelisten(mode.id)==0.);
+        app.set_bass_prelisten(mode.id,25.);
+        route.prepare_prelisten(project,app.bass_prelisten(mode.id));
+        CHECK(router.update_melody_settings(std::array{route}));
+        CHECK(bass_input_harmony(project,ppq*3/4-1,25.)->root==0);
+        CHECK(bass_input_harmony(project,ppq*3/4,25.)->root==2);
+        CHECK(bass_input_harmony(project,ppq*3/4,10.)->root==0);
+        for(int i=0;i<150;++i)pump();
+        CHECK(engine->state().sample<time.to_samples(ppq));
+        strike(36,38);
+        app.set_bass_prelisten(mode.id,0.);
+        route.prepare_prelisten(project,app.bass_prelisten(mode.id));
+        CHECK(router.update_melody_settings(std::array{route}));
+        strike(36,36);
+        for(int i=0;i<29;++i)pump();
+    }else for(int i=0;i<185;++i)pump();
     if(chromatic){
         const int root=strings==4?38:26;
         for(int i=0;i<12;++i)strike(static_cast<std::uint8_t>(24+i),root+i);

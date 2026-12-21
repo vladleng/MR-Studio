@@ -1,5 +1,6 @@
 #include "arranger_control.hpp"
 #include <deque>
+#include <mrs/musical.hpp>
 #include <mrs/midi_recording.hpp>
 #include <algorithm>
 #include <chrono>
@@ -13,6 +14,34 @@
 #include <mmsystem.h>
 #endif
 namespace mrs::desktop {
+namespace {
+// Only contiguous, resolved changes can anticipate the next harmony.
+Tick prelisten_start(const Chord& current,const Chord& next,double percent){
+    if(current.end!=next.start||!chord_harmony(current)||!chord_harmony(next))return current.end;
+    return current.end-static_cast<Tick>((current.end-current.start)*percent/100.);
+}
+}
+std::optional<ChordHarmony> bass_input_harmony(const Project& project,Tick tick,double percent){
+    if(percent<=0.)return harmony_at(project,tick);
+    const auto& chords=project.chords;
+    const auto next=std::upper_bound(chords.begin(),chords.end(),tick,
+        [](Tick t,const Chord& c){return t<c.start;});
+    if(next==chords.begin())return {};
+    const auto& current=*std::prev(next);
+    if(tick>=current.end)return {};
+    if(next!=chords.end()&&tick>=prelisten_start(current,*next,percent))return chord_harmony(*next);
+    return chord_harmony(current);
+}
+void ArrangerMidiInputRoute::prepare_prelisten(const Project& project,double percent){
+    prelisten_windows.clear();
+    if(percent<=0.)return;
+    const Timeline timeline(project.time,project.sample_rate);
+    for(std::size_t i=1;i<project.chords.size();++i){
+        const auto& current=project.chords[i-1];
+        const auto begin=prelisten_start(current,project.chords[i],percent);
+        if(begin<current.end)prelisten_windows.emplace_back(timeline.to_samples(begin),timeline.to_samples(current.end));
+    }
+}
 bool decode_midi_short(std::uint32_t raw,processing::MidiEvent& e) noexcept {
     using K=processing::MidiKind;
     const auto status=raw&255U;const auto type=status>>4;
@@ -131,6 +160,7 @@ bool ArrangerMidiRouter::update_melody_settings(std::span<const ArrangerMidiInpu
         auto& current=arrangers_[i];
         // Input-only changes affect the next attack. Retain the FIFO for held notes.
         current.route.bass_record_degrees=routes[i].bass_record_degrees;
+        current.route.prelisten_windows=routes[i].prelisten_windows;
         current.route.articulation_keys=routes[i].articulation_keys;
         if(current.route.melody==routes[i].melody)continue;
         current.melody->set_settings(*routes[i].melody,current.routed);
@@ -184,7 +214,14 @@ void ArrangerMidiRouter::input(std::size_t source, processing::MidiEvent event, 
         }
         if(keyswitch||(playing_&&!route.bass&&route.clip_playback&&!route.recording))continue;
         if(route.bass){
-            arranger.bass_input(event,harmony);
+            auto inputHarmony=harmony;
+            if(route.bass_record_degrees&&event.kind==Kind::note_on&&event.data2&&!route.prelisten_windows.empty()){
+                const auto& windows=route.prelisten_windows;
+                const auto at=std::upper_bound(windows.begin(),windows.end(),position,
+                    [](Sample sample,const auto& window){return sample<window.first;});
+                if(at!=windows.begin()&&position<std::prev(at)->second)inputHarmony.chord=harmony.next;
+            }
+            arranger.bass_input(event,inputHarmony);
             arranger.forward(engine_,generation_,epoch_,timestamp);
         }else if (arranger.melody) {
             const bool note=event.kind==Kind::note_on||event.kind==Kind::note_off;

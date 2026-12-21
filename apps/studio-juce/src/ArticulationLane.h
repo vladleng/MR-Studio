@@ -89,9 +89,9 @@ class ArticulationLane final : public juce::Component,public juce::SettableToolt
             if(px>=timelineX(it->midi->start)&&px<timelineX(it->midi->start+it->midi->length))return &*it;
         return nullptr;
     }
-    Tick tick(const mrs::MidiClip& c,int px,bool end=false) const{
+    Tick tick(const mrs::MidiClip& c,int px,bool end=false,bool freeResize=false) const{
         auto raw=static_cast<Tick>(std::llround((px+view.getViewPositionX()-roll.railWidth())/roll.beatWidth*mrs::ppq));
-        if(roll.snapGrid)raw=roll.gridSpec.snap(raw);
+        if(roll.snapGrid&&!freeResize)raw=roll.gridSpec.snap(raw);
         return c.source_offset+std::clamp<Tick>(raw-c.start,0,c.length-(end?0:1));
     }
     void submit(std::optional<Event> old,std::optional<Event> next,mrs::Id dest={}){
@@ -173,7 +173,7 @@ public:
     }
     ArticulationLane(Desktop& d,PianoRoll& r,juce::Viewport& v,mrs::Id& id):owner(d),roll(r),view(v),clipId(id){
         setComponentID("articulation-lane");setWantsKeyboardFocus(true);
-        setTooltip(artText("Щелчок — поставить блок, ПКМ — заменить или удалить. Края — длина, D — дубликат, Alt + перетаскивание — копия. Ctrl + Shift + ЛКМ вверх/вниз — Velocity Momentary."));
+        setTooltip(artText("Щелчок — поставить блок, ПКМ — заменить или удалить. Края — длина, Shift — без привязки, D — дубликат, Alt + перетаскивание — копия. Ctrl + Shift + ЛКМ вверх/вниз — Velocity Momentary."));
         addAndMakeVisible(fold);addAndMakeVisible(assign);addAndMakeVisible(plus);addAndMakeVisible(minus);
         assign.setComponentID("art-assign");
         plus.setComponentID("art-add-lane");minus.setComponentID("art-remove-lane");
@@ -402,8 +402,8 @@ public:
             if(v!=initialVelocity)preview->velocity=v;
         }else if(edge<0){
             const auto end=original->start+original->length;
-            preview->start=std::min(end-1,tick(*origin,e.x-grab));preview->length=end-preview->start;
-        }else if(edge>0)preview->length=std::max<Tick>(1,tick(*origin,e.x-grab,true)-original->start);
+            preview->start=std::min(end-1,tick(*origin,e.x-grab,false,e.mods.isShiftDown()));preview->length=end-preview->start;
+        }else if(edge>0)preview->length=std::max<Tick>(1,tick(*origin,e.x-grab,true,e.mods.isShiftDown())-original->start);
         else{
             const auto* target=clipAt(e.x-grab);
             if(!target){preview.reset();repaint();return;}

@@ -2214,6 +2214,7 @@ void Application::publish_midi_routes(){
             if(arrangers.back().bass){
                 auto& route=arrangers.back();
                 route.bass_record_degrees=bass_record_degrees(arranger.id);
+                if(route.bass_record_degrees)route.prepare_prelisten(*snapshot.project,bass_prelisten(arranger.id));
                 route.articulation_keys=instrument_articulation_keys(lead->id);
             }else if(automatic){
                 auto& route=arrangers.back();
@@ -2289,6 +2290,19 @@ void Application::set_smart_arranger(SmartArranger arranger){
 bool Application::bass_record_degrees(const Id& id) const {
     return bass_input_store_.lock()==services_.projects&&bass_input_enabled_.contains(id.value);
 }
+double Application::bass_prelisten(const Id& id) const {
+    if(!bass_record_degrees(id))return 0.;
+    const auto at=bass_prelisten_.find(id.value);
+    return at==bass_prelisten_.end()?0.:at->second;
+}
+void Application::set_bass_prelisten(const Id& id,double percent){
+    require(bass_record_degrees(id)&&workspace_!=Workspace::live&&!performance_plan_,"Enable Bass degree recording");
+    require(percent>=0.&&percent<=max_bass_prelisten,"Invalid pre-listen percentage");
+    if(bass_prelisten(id)==percent)return;
+    bass_prelisten_[id.value]=percent;
+    midi_route_revision_=~std::uint64_t{};
+    publish_midi_routes();
+}
 void Application::set_bass_record_degrees(const Id& id,bool enabled){
     require(workspace_!=Workspace::live&&!performance_plan_,"Bass recording is Studio-only");
     const auto p=services_.projects->state().project;
@@ -2296,7 +2310,7 @@ void Application::set_bass_record_degrees(const Id& id,bool enabled){
     require(at!=p->smart_arrangers.end()&&at->type==SmartArrangerType::bass,"Choose a Bass arranger");
     if(bass_record_degrees(id)==enabled)return;
     if(bass_input_store_.lock()!=services_.projects){
-        bass_input_enabled_.clear();
+        bass_input_enabled_.clear();bass_prelisten_.clear();
         bass_input_store_=services_.projects;
     }
     if(enabled)bass_input_enabled_.insert(id.value);

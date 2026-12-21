@@ -175,10 +175,10 @@ public:
             default:return juce::Colour(0x18ff922e);
         }
     }
-    static juce::String noteCaption(const mrs::Project& project,const mrs::MidiClip& midi,const mrs::MidiNote& note,bool degrees){
+    static juce::String noteCaption(const mrs::Project& project,const mrs::MidiClip& midi,const mrs::MidiNote& note,bool degrees,double prelisten=0.){
         if(!degrees)return noteName(note.pitch);
         const auto tick=midi.start+std::max(mrs::Tick{},note.start-midi.source_offset);
-        const auto chord=mrs::harmony_at(project,tick);
+        const auto chord=mrs::desktop::bass_input_harmony(project,tick,prelisten);
         if(!chord)return noteName(note.pitch);
         const int interval=(note.pitch+12-chord->root)%12;
         constexpr const char* names[]{"1","b2","2","3","3","4","b5","5","#5","6","7","7"};
@@ -208,7 +208,8 @@ public:
             if(!clipUsesArranger(*project,sourceId))return pitch;
         }else if(drums||!owner.app.bass_record_degrees(bass->id)||
                  (pitch>=0&&pitch<128&&owner.app.instrument_articulation_keys(track)[0][pitch]))return pitch;
-        return mrs::audio::bass_degree(mrs::harmony_at(*project,tick),pitch,bass->settings.key,bass->bass_minimum_pitch(),bass->bass_chromatic,bass->bass_tessitura,bass->bass_root_chromatic).pitch;
+        const auto chord=mrs::desktop::bass_input_harmony(*project,tick,note?0.:owner.app.bass_prelisten(bass->id));
+        return mrs::audio::bass_degree(chord,pitch,bass->settings.key,bass->bass_minimum_pitch(),bass->bass_chromatic,bass->bass_tessitura,bass->bass_root_chromatic).pitch;
     }
     int auditionPitch() const{return sounding;}
     mrs::Tick playheadTick() const{const auto p=owner.project();return mrs::Timeline(p->time,p->sample_rate).to_ticks(owner.displayState().sample);}
@@ -293,6 +294,8 @@ public:
         for(int row=0;row<rowCount();++row){const int y=ruler+row*static_cast<int>(rowHeight);if(y+rowHeight<bounds.getY()||y>bounds.getBottom())continue;const bool black=drums?drumRows.rows[static_cast<std::size_t>(row)].header||row%2!=0:isBlackKey(127-row);
             for(const auto& c:contextClips){const bool active=c.id==id;const float x=xAt(c.midi->start),right=xAt(c.midi->start+c.midi->length);g.setColour(juce::Colour(active?(black?0xff25292e:0xff30363c):(black?0xff202429:0xff292e33)));g.fillRect(x,static_cast<float>(y),right-x,rowHeight);g.setColour(juce::Colour(active?0xff41474d:0xff343a40));g.drawHorizontalLine(y,x,right);}}
         const auto project=owner.project();
+        const auto* inputBass=!drums&&harmonyGuideEnabled()?mrs::audio::bass_arranger(*project,track):nullptr;
+        const double prelisten=inputBass?owner.app.bass_prelisten(inputBass->id):0.;
         if(!drums&&harmonyGuideEnabled()){
             const auto from=mrs::Tick{0};
             const auto to=timelineEnd;
@@ -328,12 +331,12 @@ public:
             juce::Graphics::ScopedSaveState ghostState(g);
             g.reduceClipRegion(juce::Rectangle<float>{left,static_cast<float>(ruler),right-left,static_cast<float>(getHeight()-ruler)}.toNearestInt());
             const bool hit=ghostIsDrum(c);
-            for(const auto& n:midi.notes){auto rect=ghostRect(n,midi,hit);if(rect.intersects(bounds.toFloat()))drawNote(g,*project,n,c,rect,false,.55f,hit);}
+            for(const auto& n:midi.notes){auto rect=ghostRect(n,midi,hit);if(rect.intersects(bounds.toFloat()))drawNote(g,*project,n,c,rect,false,.55f,hit,prelisten);}
         }
         for(const auto& c:contextClips){
             const auto& midi=*c.midi;const bool active=c.id==id;const auto& visibleNotes=active?notes:midi.notes;
             g.saveState();g.reduceClipRegion(juce::Rectangle<float>{xAt(midi.start),static_cast<float>(ruler),xAt(midi.start+midi.length)-xAt(midi.start),static_cast<float>(getHeight()-ruler)}.toNearestInt());
-            for(const auto& n:visibleNotes){const auto rect=displayedRect(n,midi);if(rect.intersects(bounds.toFloat()))drawNote(g,*project,n,c,rect,active);}
+            for(const auto& n:visibleNotes){const auto rect=displayedRect(n,midi);if(rect.intersects(bounds.toFloat()))drawNote(g,*project,n,c,rect,active,1.f,std::nullopt,prelisten);}
              g.restoreState();
         }
         if(gesture==4){g.setColour(juce::Colours::skyblue.withAlpha(.15f));g.fillRect(box);g.setColour(juce::Colours::skyblue);g.drawRect(box,1);}
@@ -904,7 +907,7 @@ private:
             if(!g.clipRegionIntersects(key))continue;
             if((pitch==sounding||(liveKey>=0&&pitch==liveKey%128))){g.setColour(pale.interpolatedWith(juce::Colour(accent),.45f));g.fillRect(key);}
             g.setColour(juce::Colour(0xffa4aab0));g.fillRect(key.withHeight(1));
-            if(rowHeight>=11||pitch%12==0){
+            if(pitch%12==0){
                 g.setFont(owner.theme.font(10));g.setColour(juce::Colour(0xff192026));
                 g.drawText(noteName(pitch),key.reduced(4,0),juce::Justification::centredRight);
             }
@@ -920,10 +923,7 @@ private:
             g.setGradientFill({dark.darker(.26f),static_cast<float>(key.getX()),0.f,dark,static_cast<float>(key.getRight()),0.f,false});
             g.fillRect(key);
             g.setColour(dark.darker(.55f));g.fillRect(tip);
-            if(rowHeight>=11){
-                g.setFont(owner.theme.font(10));g.setColour(juce::Colours::white);
-                g.drawFittedText(noteName(pitch),key,juce::Justification::centred,1,.65f);
-            }
+
         }
         g.setColour(juce::Colour(0xff181d21));g.fillRect(keyboard.withWidth(1));g.fillRect(keyboard.withLeft(keyboard.getRight()-1));
     }
@@ -948,7 +948,7 @@ private:
         const float alphaRange=.286f*(expandedContrast?1.1f:1.f);
         return base.withMultipliedBrightness(.76f+.24f*unit).withAlpha((active?1.f:.55f)*(1.f-alphaRange*(1.f-unit)));
     }
-    void drawNote(juce::Graphics& g,const mrs::Project& project,const mrs::MidiNote& n,const mrs::Clip& c,juce::Rectangle<float> rect,bool active,float opacity=1.f,std::optional<bool> shapeOverride=std::nullopt){
+    void drawNote(juce::Graphics& g,const mrs::Project& project,const mrs::MidiNote& n,const mrs::Clip& c,juce::Rectangle<float> rect,bool active,float opacity=1.f,std::optional<bool> shapeOverride=std::nullopt,double prelisten=0.){
         juce::Graphics::ScopedSaveState noteState(g);
         const auto color=noteColour(n,c);
         const auto shaded=displayedNoteColour(n,c,active).withMultipliedAlpha(opacity);
@@ -965,7 +965,7 @@ private:
         if(rect.getWidth()>=34&&rect.getHeight()>=15){
             const auto ink=ObjectPalette::ink(color.getARGB()&0xffffff,.8f,surface);g.setFont(owner.theme.font(std::min(12.f,rect.getHeight()-3)));
             g.setColour(ink==juce::Colour(0xff111720)?juce::Colours::white.withAlpha(.4f*opacity):juce::Colours::black.withAlpha(.65f*opacity));
-            const auto caption=noteCaption(project,*c.midi,n,!drums&&harmonyGuideEnabled());
+            const auto caption=noteCaption(project,*c.midi,n,!drums&&harmonyGuideEnabled(),prelisten);
             g.drawText(caption,rect.reduced(3,0).translated(.5f,.5f),juce::Justification::centredLeft);
             g.setColour(ink.withMultipliedAlpha((active?1.f:.6f)*opacity));g.drawText(caption,rect.reduced(3,0),juce::Justification::centredLeft);
         }

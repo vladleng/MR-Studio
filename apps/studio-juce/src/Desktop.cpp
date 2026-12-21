@@ -310,6 +310,11 @@ public:
             area.removeFromTop(4);
             const auto detailRow=area.removeFromTop(24);
             advanced.setBounds(detailRow);bassRecord.setBounds(detailRow);
+            if(prelisten.isVisible()){
+                auto row=area.removeFromTop(32);
+                prelisten.setBounds(row.removeFromRight(32));
+                prelistenLabel.setBounds(row);
+            }
             if(bassRange.isVisible()){
                 bassRange.setBounds(area.removeFromTop(24));
                 area.removeFromTop(4);
@@ -559,11 +564,25 @@ private:
         bassRecord.setTooltip(label("Применять аккорд к входным нотам. В MIDI записывается звучащая высота."));
         bassRecord.getProperties().set("stripFont",true);
         addChildComponent(bassRecord);
+        prelisten.rotary=true;
+        prelisten.setComponentID("inspector-bass-prelisten");
+        prelisten.setTitle("Pre-listen");
+        prelisten.setTooltip(label("Следующий аккорд для новых нот и подписей в конце текущего аккорда (0–25%)."));
+        prelistenLabel.setFont(Theme::detailFont());
+        addChildComponent(prelisten);addChildComponent(prelistenLabel);
+        prelisten.preview=[this](double value){showPrelisten(value);};
+        prelisten.cancel=[this]{showPrelisten(prelisten.value);};
+        prelisten.commit=[this](double value){
+            const auto next=currentArranger();
+            if(!next||!owner.app.bass_record_degrees(next->id))return;
+            owner.run([&]{owner.app.set_bass_prelisten(next->id,value*mrs::desktop::max_bass_prelisten);});
+            showPrelisten(prelisten.value);owner.syncMidiEditorTools();
+        };
         bassRecord.onClick=[this]{
             const auto next=currentArranger();
             if(!next||next->type!=mrs::SmartArrangerType::bass)return;
             owner.run([&]{owner.app.set_bass_record_degrees(next->id,!owner.app.bass_record_degrees(next->id));});
-            sync();
+            sync();owner.syncMidiEditorTools();
         };
         arrangerMode.onChange=[this]{
             auto next=currentArranger();
@@ -674,6 +693,12 @@ private:
         arrangerMode.setVisible(current.has_value());
         modeHeading.setVisible(current.has_value());
         bassRecord.setVisible(bass);
+        const bool showTiming=bass&&current->enabled&&current->lead.has_value()&&owner.app.bass_record_degrees(current->id);
+        prelisten.setVisible(showTiming);prelistenLabel.setVisible(showTiming);
+        if(showTiming&&!prelisten.dragging()){
+            prelisten.value=owner.app.bass_prelisten(current->id)/mrs::desktop::max_bass_prelisten;
+            showPrelisten(prelisten.value);prelisten.repaint();
+        }
         bassRange.setVisible(bass);
         bassRange.setSelectedId(bass?current->bass_strings:0,juce::dontSendNotification);
         bassLayout.setVisible(bass);
@@ -929,6 +954,11 @@ private:
     Choices choices;
     juce::ComboBox arrangerRole,arrangerMode,bassRange,bassLayout;
     juce::TextButton bassRecord,bassChromatic;
+    Handle prelisten{false};
+    juce::Label prelistenLabel;
+    void showPrelisten(double value){
+        prelistenLabel.setText("Pre-listen   "+juce::String(value*mrs::desktop::max_bass_prelisten,2)+"%",juce::dontSendNotification);
+    }
     juce::Slider bassTessitura;
     ArticulationPicker artMap{owner};
     juce::TextButton artEdit;
