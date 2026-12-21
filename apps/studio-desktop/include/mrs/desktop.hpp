@@ -338,8 +338,8 @@ public:
     };
     void set_live_arranger_preview(std::optional<LiveArrangerPreview>);
     void set_smart_arranger(SmartArranger);
-    double bass_prelisten(const Id&) const;
-    void set_bass_prelisten(const Id&,double percent);
+    double track_prelisten(const Id&) const;
+    void set_track_prelisten(const Id&,double percent);
     bool bass_record_degrees(const Id&) const;
     void set_bass_record_degrees(const Id&,bool);
     void set_smart_arranger_bass_options(const Id&,bool chromatic,int tessitura);
@@ -623,7 +623,8 @@ private:
     std::weak_ptr<IProjectStore> live_arranger_store_;
     std::weak_ptr<IProjectStore> bass_input_store_;
     std::set<std::string> bass_input_enabled_;
-    std::map<std::string,double> bass_prelisten_;
+    std::weak_ptr<IProjectStore> prelisten_store_;
+    std::map<std::string,double> track_prelisten_;
     std::optional<LiveArrangerPreview> live_arranger_preview_;
     std::shared_ptr<const Project> live_arranger_harmony_source_;
     std::shared_ptr<const audio::LiveVoicingTimeline> live_arranger_harmony_;

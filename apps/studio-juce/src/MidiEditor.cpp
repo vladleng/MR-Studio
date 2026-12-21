@@ -110,6 +110,18 @@ public:
                 addChildComponent(*b);
                 b->getProperties().set("mrSmallToolbarIcon",true);
             }
+            prelisten.rotary=true;
+            prelisten.setComponentID("piano-prelisten");
+            prelisten.setTitle("Pre-listen");
+            addChildComponent(prelisten);
+            prelisten.preview=[this](double value){showPrelisten(value);};
+            prelisten.cancel=[this]{showPrelisten(prelisten.value);};
+            prelisten.commit=[this](double value){
+                const auto track=roll.trackId();
+                owner.run([&]{owner.app.set_track_prelisten(track,value*mrs::desktop::max_prelisten);});
+                owner.syncInspector(true);owner.syncMidiEditorTools();
+                showPrelisten(value);roll.repaint();
+            };
             harmonyGuide.getProperties().set("mrHostIcon","harmony_colours");
             clipArranger.getProperties().set("mrHostIcon","arranger");
             harmonyGuide.setComponentID("piano-harmony-guide");
@@ -919,6 +931,10 @@ private:
     // Outer and inner padding (8 px each), 20 px label, 28 px value and 40 px dial.
     static constexpr int rollTop=36,dividerHeight=22,maxRowHeight=48,quantizePanelHeight=104,musicalLaneHeight=22;
     juce::TextButton showSections{"Sections"},showChords{"Chords"},pianoVelocity{"Velocity"},harmonyGuide,clipArranger;
+    Handle prelisten{false};
+    void showPrelisten(double value){
+        prelisten.setTooltip("Pre-listen  "+juce::String(value*mrs::desktop::max_prelisten,2)+"%  (0–25%)");
+    }
     bool trackHasArranger{};
     void syncClipArrangerAvailability(){
         clipArranger.setEnabled(trackHasArranger&&!owner.app.recording()&&owner.displayState().playback!=mrs::PlaybackState::playing);
@@ -936,6 +952,11 @@ private:
         });
         const bool visibilityChanged=harmonyGuide.isVisible()!=valid||clipArranger.isVisible()!=(valid&&!bass);
         harmonyGuide.setVisible(valid);clipArranger.setVisible(valid&&!bass);
+        prelisten.setVisible(valid);
+        if(valid&&!prelisten.dragging()){
+            prelisten.value=owner.app.track_prelisten(at->track)/mrs::desktop::max_prelisten;
+            showPrelisten(prelisten.value);prelisten.repaint();
+        }
         harmonyGuide.setToggleState(owner.view.midiShowHarmonyGuide,juce::dontSendNotification);
         syncClipArrangerAvailability();
         if(valid){
@@ -1060,10 +1081,12 @@ private:
         if(!owner.standaloneLive){
             artLane.setBounds(rollArea.removeFromBottom(artLane.height()));
             const auto gutter=rollArea.withWidth(roll.railWidth()).withHeight(PianoRoll::ruler);
-            const int iconWidth=std::min(20,gutter.getWidth()/2);
-            clipArranger.setBounds(gutter.getX()+1,gutter.getY(),iconWidth,gutter.getHeight());
-            harmonyGuide.setBounds(gutter.getX()+1+iconWidth,gutter.getY(),iconWidth,gutter.getHeight());
+            auto tools=gutter;
+            const int iconWidth=clipArranger.isVisible()?14:20;
+            clipArranger.setBounds(clipArranger.isVisible()?tools.removeFromLeft(iconWidth):juce::Rectangle<int>{});
+            harmonyGuide.setBounds(tools.removeFromRight(iconWidth));
             clipArranger.toFront(false);harmonyGuide.toFront(false);
+            prelisten.setBounds(tools);prelisten.toFront(false);
         }
         if(viewport.getBounds()==rollArea)return;
         const bool atBottom=viewport.getViewPositionY()>0&&viewport.getViewArea().getBottom()>=roll.getHeight();
@@ -1261,6 +1284,10 @@ void midiEditorWorkflowSmoke(){
     d.app.set_midi_notes(id,{n});
     MidiClipPanel editor(d,id);editor.setSize(1000,800);editor.setVisible(true);
     const auto railHeader=editor.viewport.getBounds().withWidth(editor.roll.railWidth()).withHeight(PianoRoll::ruler);
+    check(railHeader.contains(editor.prelisten.getBounds())&&editor.prelisten.getWidth()>=15&&
+          !editor.prelisten.getBounds().intersects(editor.clipArranger.getBounds())&&
+          !editor.prelisten.getBounds().intersects(editor.harmonyGuide.getBounds())&&
+          editor.getComponentAt(editor.prelisten.getBounds().getCentre())==&editor.prelisten,"compact knob above keys");
     check(railHeader.contains(editor.clipArranger.getBounds())&&railHeader.contains(editor.harmonyGuide.getBounds())&&
           editor.getComponentAt(editor.harmonyGuide.getBounds().getCentre())==&editor.harmonyGuide,
           "#572 arranger and Harmony Colors belong to the ruler header above the keys");

@@ -2108,7 +2108,7 @@ void chordTrackSmoke(){
         check(PianoRoll::noteCaption(*source,midi,e,true,25.)=="5"&&
               PianoRoll::noteCaption(*source,midi,e,true,10.)=="3"&&
               PianoRoll::noteCaption(*source,midi,e,false,25.)=="E4","syncopated E follows pre-listen");
-        check(!mrs::desktop::bass_input_harmony(*source,2*mrs::ppq-1,25.),"pre-listen preserves gaps");
+        check(!mrs::desktop::prelisten_harmony(*source,2*mrs::ppq-1,25.),"pre-listen preserves gaps");
         e.start+=mrs::ppq/4;check(PianoRoll::noteCaption(*source,midi,e,true)=="5","E over Am");
         e.start+=mrs::ppq;check(PianoRoll::noteCaption(*source,midi,e,true)=="E4","note name outside chords");
         for(int pitch=0;pitch<128;++pitch){
@@ -2143,6 +2143,42 @@ void chordTrackSmoke(){
         return nullptr;
     };
     const auto control=[&](const char* id){return findControl(findControl,d,id);};
+    {
+        Desktop host(true);host.app.new_project();
+        const auto lead=host.app.add_instrument_track("Pre-listen");
+        const auto clip=host.app.create_midi_clip(lead,0,4*mrs::ppq);
+        host.app.add_chord("C",0,mrs::ppq);host.app.add_chord("Am",mrs::ppq,4*mrs::ppq);
+        host.app.set_midi_notes(clip,{{mrs::new_id(),3*mrs::ppq/4,mrs::ppq,64,90,0}});
+        host.setSize(1280,920);host.setVisible(true);host.selectedTrack=lead;
+        host.view.editorAttached=true;host.view.midiShowHarmonyGuide=true;host.inspectorVisible=true;
+        host.setWorkspace(mrs::desktop::Workspace::arrange);host.refresh(true);host.openClipEditor(clip,true);
+        const auto knob=[&](const char* key){
+            auto* result=dynamic_cast<Handle*>(findControl(findControl,host,key));
+            check(result&&result->isVisible()&&result->rotary,"visible linked Pre-listen knob");
+            return result;
+        };
+        auto* compact=knob("piano-prelisten");
+        const auto before=host.project();
+        compact->value=.8;compact->commit(.8);
+        check(host.app.track_prelisten(lead)==20.&&host.project()==before,"Piano Roll timing without arranger");
+        host.app.select_smart_voicing_main(lead,lead);host.refresh(true);
+        auto* inspector=knob("inspector-bass-prelisten");
+        check(host.dockedEditor!=nullptr,"docked Smart Voicing editor");
+        referencePreview(*host.dockedEditor,"prelisten-voicing");
+        check(inspector->value==.8,"Smart Voicing inherits Piano Roll timing");
+        inspector->value=1.;inspector->commit(1.);
+        check(knob("piano-prelisten")->value==1.,"inspector updates compact knob");
+        auto modeValue=host.project()->smart_arrangers.front();
+        modeValue.enabled=false;host.app.set_smart_arranger(modeValue);host.refresh(true);
+        compact=knob("piano-prelisten");compact->value=.6;compact->commit(.6);
+        check(knob("inspector-bass-prelisten")->value==.6,"Piano Roll updates bypassed inspector");
+        modeValue.enabled=true;modeValue.type=mrs::SmartArrangerType::bass;modeValue.bass_strings=4;
+        host.app.set_smart_arranger(modeValue);host.refresh(true);
+        check(knob("inspector-bass-prelisten")->value==.6&&knob("piano-prelisten")->value==.6,"Bass inherits lead timing");
+        check(host.dockedEditor!=nullptr,"docked pre-listen editor");
+        referencePreview(*host.dockedEditor,"prelisten-piano");
+        host.closeEditors();
+    }
     auto* arranger=dynamic_cast<juce::TextButton*>(control("inspector-smart-arranger"));
     auto* mode=dynamic_cast<juce::ComboBox*>(control("inspector-arranger-mode"));
     auto* bassRange=dynamic_cast<juce::ComboBox*>(control("inspector-bass-range"));
@@ -2208,16 +2244,16 @@ void chordTrackSmoke(){
     d.inspectorVisible=true;d.resized();d.refresh();
     check(d.inspectorPanelVisible()&&mode->isShowing()&&mode->getWidth()>80&&mode->getHeight()>0,"Bass mode layout");
     auto* timing=dynamic_cast<Handle*>(control("inspector-bass-prelisten"));
-    check(timing&&!timing->isVisible()&&bassRecord,"pre-listen hidden before degree recording");
-    const auto instanceId=d.project()->smart_arrangers.back().id;
+    check(timing&&timing->isVisible()&&bassRecord,"pre-listen available before degree recording");
+    const auto timingTrack=*d.project()->smart_arrangers.back().lead;
     const auto beforeTiming=d.project();
     bassRecord->onClick();
     check(timing->isShowing()&&timing->rotary&&timing->getWidth()>=28&&timing->value==0.,"pre-listen knob defaults to zero");
     timing->value=1.;timing->commit(1.);
-    check(d.app.bass_prelisten(instanceId)==25.&&d.app.bass_prelisten(first)==0.&&d.project()==beforeTiming,"per-instance input timing without project edits");
+    check(d.app.track_prelisten(timingTrack)==25.&&d.app.track_prelisten(track)==0.&&d.project()==beforeTiming,"per-instance input timing without project edits");
     referencePreview(*mode->getParentComponent(),"bass-inspector");
     bassRecord->onClick();
-    check(!timing->isVisible()&&d.app.bass_prelisten(instanceId)==0.,"disabled degree input uses original chord");
+    check(timing->isVisible()&&d.app.track_prelisten(timingTrack)==25.,"degree switch preserves timing");
     d.inspectorVisible=showInspector;d.resized();
     d.selectedTrack=track;d.refresh(true);
     advanced->onClick();

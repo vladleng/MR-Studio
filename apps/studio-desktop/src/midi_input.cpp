@@ -21,7 +21,7 @@ Tick prelisten_start(const Chord& current,const Chord& next,double percent){
     return current.end-static_cast<Tick>((current.end-current.start)*percent/100.);
 }
 }
-std::optional<ChordHarmony> bass_input_harmony(const Project& project,Tick tick,double percent){
+std::optional<ChordHarmony> prelisten_harmony(const Project& project,Tick tick,double percent){
     if(percent<=0.)return harmony_at(project,tick);
     const auto& chords=project.chords;
     const auto next=std::upper_bound(chords.begin(),chords.end(),tick,
@@ -39,7 +39,11 @@ void ArrangerMidiInputRoute::prepare_prelisten(const Project& project,double per
     for(std::size_t i=1;i<project.chords.size();++i){
         const auto& current=project.chords[i-1];
         const auto begin=prelisten_start(current,project.chords[i],percent);
-        if(begin<current.end)prelisten_windows.emplace_back(timeline.to_samples(begin),timeline.to_samples(current.end));
+        if(begin<current.end){
+            const auto future=i+1<project.chords.size()?chord_harmony(project.chords[i+1]):std::nullopt;
+            prelisten_windows.push_back({timeline.to_samples(begin),timeline.to_samples(current.end),
+                                         {chord_harmony(project.chords[i]),future}});
+        }
     }
 }
 bool decode_midi_short(std::uint32_t raw,processing::MidiEvent& e) noexcept {
@@ -69,6 +73,20 @@ struct ArrangerMidiRouter::State {
     std::vector<processing::MidiEvent> group;
     std::vector<audio::DirectMidiEvent> routed;
     std::uint64_t timestamp{};
+    std::optional<ArrangerMidiInputRoute::PrelistenWindow> anticipation;
+
+    // Latch only on attack. A held melody must not reharmonize merely because
+    // the playhead entered the window, or jump back on the next MIDI poll.
+    void attack(Sample position){
+        anticipation.reset();
+        const auto& windows=route.prelisten_windows;
+        const auto at=std::upper_bound(windows.begin(),windows.end(),position,
+            [](Sample sample,const auto& window){return sample<window.begin;});
+        if(at!=windows.begin()&&position<std::prev(at)->end)anticipation=*std::prev(at);
+    }
+    const audio::LiveVoicingTimeline::Harmony& effective(const audio::LiveVoicingTimeline::Harmony& current) const {
+        return anticipation?anticipation->upcoming:current;
+    }
 
     // The bridge owns these queues. Pair by source key even for overlapping
     // strikes and silent alterations, independently of later chord changes.
@@ -115,6 +133,7 @@ struct ArrangerMidiRouter::State {
           melody(!config.bass&&config.melody ? std::make_unique<audio::LiveMelodyVoicing>(*config.melody) : nullptr) {}
     void reset() {
         router.reset();
+        anticipation.reset();
         bass_notes.clear();
         bypass_notes.clear();
         bypass_sustain.reset();
@@ -131,7 +150,7 @@ struct ArrangerMidiRouter::State {
     }
     void flush_group(const audio::LiveVoicingTimeline::Harmony& harmony) {
         if (group.empty()) return;
-        melody->notes(group, harmony, routed);
+        melody->notes(group, effective(harmony), routed);
         group.clear();
     }
 };
@@ -213,15 +232,10 @@ void ArrangerMidiRouter::input(std::size_t source, processing::MidiEvent event, 
             }
         }
         if(keyswitch||(playing_&&!route.bass&&route.clip_playback&&!route.recording))continue;
+        const bool attack=event.kind==Kind::note_on&&event.data2;
         if(route.bass){
-            auto inputHarmony=harmony;
-            if(route.bass_record_degrees&&event.kind==Kind::note_on&&event.data2&&!route.prelisten_windows.empty()){
-                const auto& windows=route.prelisten_windows;
-                const auto at=std::upper_bound(windows.begin(),windows.end(),position,
-                    [](Sample sample,const auto& window){return sample<window.first;});
-                if(at!=windows.begin()&&position<std::prev(at)->second)inputHarmony.chord=harmony.next;
-            }
-            arranger.bass_input(event,inputHarmony);
+            if(attack)arranger.attack(position);
+            arranger.bass_input(event,arranger.effective(harmony));
             arranger.forward(engine_,generation_,epoch_,timestamp);
         }else if (arranger.melody) {
             const bool note=event.kind==Kind::note_on||event.kind==Kind::note_off;
@@ -229,7 +243,10 @@ void ArrangerMidiRouter::input(std::size_t source, processing::MidiEvent event, 
                 arranger.flush_group(harmony);
                 arranger.forward(engine_,generation_,epoch_,arranger.timestamp);
             }
-            if (note) arranger.group.push_back(event);
+            if (note) {
+                if(attack)arranger.attack(position);
+                arranger.group.push_back(event);
+            }
             else {
                 arranger.melody->input(event,harmony,arranger.routed);
                 arranger.forward(engine_,generation_,epoch_,timestamp);
@@ -241,13 +258,15 @@ void ArrangerMidiRouter::input(std::size_t source, processing::MidiEvent event, 
         arranger.timestamp=timestamp;
     }
 }
-void ArrangerMidiRouter::flush(const audio::LiveVoicingTimeline::Harmony& harmony) {
+void ArrangerMidiRouter::flush(const audio::LiveVoicingTimeline::Harmony& harmony,Sample position) {
     for (auto& arranger : arrangers_) {
         if(arranger.route.bass)continue;
         if (arranger.melody) {
             arranger.flush_group(harmony);
             arranger.forward(engine_,generation_,epoch_,arranger.timestamp);
-            arranger.melody->refresh(harmony,arranger.routed);
+            auto& early=arranger.anticipation;
+            if(early&&(position<early->begin||position>=early->end))early.reset();
+            arranger.melody->refresh(arranger.effective(harmony),arranger.routed);
             arranger.forward(engine_,generation_,epoch_,audio::midi_clock_ns());
         } else {
             arranger.router.flush(arranger.routed);
@@ -384,7 +403,7 @@ struct MidiInputs::Impl {
                         arranger_router.input(route.track,event,message.timestamp,harmony,position.sample);
                     }
                 }
-                arranger_router.flush(harmony);
+                arranger_router.flush(harmony,position.sample);
 #endif
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
             }

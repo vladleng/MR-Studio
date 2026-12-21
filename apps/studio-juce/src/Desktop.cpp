@@ -574,8 +574,8 @@ private:
         prelisten.cancel=[this]{showPrelisten(prelisten.value);};
         prelisten.commit=[this](double value){
             const auto next=currentArranger();
-            if(!next||!owner.app.bass_record_degrees(next->id))return;
-            owner.run([&]{owner.app.set_bass_prelisten(next->id,value*mrs::desktop::max_bass_prelisten);});
+            if(!next||!next->lead)return;
+            owner.run([&]{owner.app.set_track_prelisten(*next->lead,value*mrs::desktop::max_prelisten);});
             showPrelisten(prelisten.value);owner.syncMidiEditorTools();
         };
         bassRecord.onClick=[this]{
@@ -693,10 +693,10 @@ private:
         arrangerMode.setVisible(current.has_value());
         modeHeading.setVisible(current.has_value());
         bassRecord.setVisible(bass);
-        const bool showTiming=bass&&current->enabled&&current->lead.has_value()&&owner.app.bass_record_degrees(current->id);
+        const bool showTiming=current&&current->lead.has_value();
         prelisten.setVisible(showTiming);prelistenLabel.setVisible(showTiming);
         if(showTiming&&!prelisten.dragging()){
-            prelisten.value=owner.app.bass_prelisten(current->id)/mrs::desktop::max_bass_prelisten;
+            prelisten.value=owner.app.track_prelisten(*current->lead)/mrs::desktop::max_prelisten;
             showPrelisten(prelisten.value);prelisten.repaint();
         }
         bassRange.setVisible(bass);
@@ -957,7 +957,7 @@ private:
     Handle prelisten{false};
     juce::Label prelistenLabel;
     void showPrelisten(double value){
-        prelistenLabel.setText("Pre-listen   "+juce::String(value*mrs::desktop::max_bass_prelisten,2)+"%",juce::dontSendNotification);
+        prelistenLabel.setText("Pre-listen   "+juce::String(value*mrs::desktop::max_prelisten,2)+"%",juce::dontSendNotification);
     }
     juce::Slider bassTessitura;
     ArticulationPicker artMap{owner};

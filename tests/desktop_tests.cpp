@@ -1389,6 +1389,36 @@ void multiple_live_arranger_routes() {
     const std::array reassigned{0,0,0,1,0};
     CHECK(count(Kind::note_on)==reassigned);
 
+    // Compare the same Smart Voicing attack before and after the chord change.
+    project.chords.push_back({{"next"},"Fm7",ppq,2*ppq});
+    const audio::LiveVoicingTimeline changes(project);
+    const Timeline timing(project.time,project.sample_rate);
+    const auto attackVoice=[&](Tick tick,double percent){
+        backing.prepare_prelisten(project,percent);
+        router.configure(std::array{backing});
+        const auto sample=timing.to_samples(tick);
+        const auto context=changes.at(sample);
+        router.input(1,{0,Kind::note_on,0,71,76},0,context,sample);
+        router.flush(context,sample);pump();
+        audio::ExternalMidiQueue::Packet packet;
+        int voice=-1;
+        while(external->pop(packet))if(packet.event.kind==Kind::note_on&&packet.track==4){
+            CHECK(voice==-1);voice=packet.event.data1;
+        }
+        CHECK(voice>=0);
+        router.flush(context,sample+1);pump();
+        CHECK(count(Kind::note_on)==none);
+        router.input(1,{0,Kind::note_off,0,71,0},0,context,sample+1);
+        router.flush(context,sample+1);pump();
+        CHECK(count(Kind::note_off)==backing_only);
+        return voice;
+    };
+    const auto originalVoice=attackVoice(ppq-1,0.);
+    const auto nextVoice=attackVoice(ppq,0.);
+    CHECK(originalVoice!=nextVoice);
+    CHECK(attackVoice(3*ppq/4-1,25.)==originalVoice);
+    CHECK(attackVoice(3*ppq/4,25.)==nextVoice);
+    backing.prepare_prelisten(project,0.);
     backing.clip_playback=true;
     router.configure(std::array{backing});
     router.set_playing(true);

@@ -178,7 +178,7 @@ public:
     static juce::String noteCaption(const mrs::Project& project,const mrs::MidiClip& midi,const mrs::MidiNote& note,bool degrees,double prelisten=0.){
         if(!degrees)return noteName(note.pitch);
         const auto tick=midi.start+std::max(mrs::Tick{},note.start-midi.source_offset);
-        const auto chord=mrs::desktop::bass_input_harmony(project,tick,prelisten);
+        const auto chord=mrs::desktop::prelisten_harmony(project,tick,prelisten);
         if(!chord)return noteName(note.pitch);
         const int interval=(note.pitch+12-chord->root)%12;
         constexpr const char* names[]{"1","b2","2","3","3","4","b5","5","#5","6","7","7"};
@@ -208,7 +208,7 @@ public:
             if(!clipUsesArranger(*project,sourceId))return pitch;
         }else if(drums||!owner.app.bass_record_degrees(bass->id)||
                  (pitch>=0&&pitch<128&&owner.app.instrument_articulation_keys(track)[0][pitch]))return pitch;
-        const auto chord=mrs::desktop::bass_input_harmony(*project,tick,note?0.:owner.app.bass_prelisten(bass->id));
+        const auto chord=mrs::desktop::prelisten_harmony(*project,tick,note?0.:owner.app.track_prelisten(track));
         return mrs::audio::bass_degree(chord,pitch,bass->settings.key,bass->bass_minimum_pitch(),bass->bass_chromatic,bass->bass_tessitura,bass->bass_root_chromatic).pitch;
     }
     int auditionPitch() const{return sounding;}
@@ -294,8 +294,7 @@ public:
         for(int row=0;row<rowCount();++row){const int y=ruler+row*static_cast<int>(rowHeight);if(y+rowHeight<bounds.getY()||y>bounds.getBottom())continue;const bool black=drums?drumRows.rows[static_cast<std::size_t>(row)].header||row%2!=0:isBlackKey(127-row);
             for(const auto& c:contextClips){const bool active=c.id==id;const float x=xAt(c.midi->start),right=xAt(c.midi->start+c.midi->length);g.setColour(juce::Colour(active?(black?0xff25292e:0xff30363c):(black?0xff202429:0xff292e33)));g.fillRect(x,static_cast<float>(y),right-x,rowHeight);g.setColour(juce::Colour(active?0xff41474d:0xff343a40));g.drawHorizontalLine(y,x,right);}}
         const auto project=owner.project();
-        const auto* inputBass=!drums&&harmonyGuideEnabled()?mrs::audio::bass_arranger(*project,track):nullptr;
-        const double prelisten=inputBass?owner.app.bass_prelisten(inputBass->id):0.;
+        const double prelisten=!drums&&harmonyGuideEnabled()?owner.app.track_prelisten(track):0.;
         if(!drums&&harmonyGuideEnabled()){
             const auto from=mrs::Tick{0};
             const auto to=timelineEnd;

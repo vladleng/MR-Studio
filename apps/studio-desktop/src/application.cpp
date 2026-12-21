@@ -2211,10 +2211,11 @@ void Application::publish_midi_routes(){
                 false,arranger.id,automatic,recording,!automatic||recording||lead->midi_monitor||track_armed(lead->id),
                 arranger.type==SmartArrangerType::bass,arranger.bass_minimum_pitch(),
                 arranger.bass_chromatic,arranger.bass_root_chromatic,arranger.bass_tessitura});
+            if(arrangers.back().melody)
+                arrangers.back().prepare_prelisten(*snapshot.project,track_prelisten(*arranger.lead));
             if(arrangers.back().bass){
                 auto& route=arrangers.back();
                 route.bass_record_degrees=bass_record_degrees(arranger.id);
-                if(route.bass_record_degrees)route.prepare_prelisten(*snapshot.project,bass_prelisten(arranger.id));
                 route.articulation_keys=instrument_articulation_keys(lead->id);
             }else if(automatic){
                 auto& route=arrangers.back();
@@ -2290,16 +2291,22 @@ void Application::set_smart_arranger(SmartArranger arranger){
 bool Application::bass_record_degrees(const Id& id) const {
     return bass_input_store_.lock()==services_.projects&&bass_input_enabled_.contains(id.value);
 }
-double Application::bass_prelisten(const Id& id) const {
-    if(!bass_record_degrees(id))return 0.;
-    const auto at=bass_prelisten_.find(id.value);
-    return at==bass_prelisten_.end()?0.:at->second;
+double Application::track_prelisten(const Id& id) const {
+    if(prelisten_store_.lock()!=services_.projects)return 0.;
+    const auto at=track_prelisten_.find(id.value);
+    return at==track_prelisten_.end()?0.:at->second;
 }
-void Application::set_bass_prelisten(const Id& id,double percent){
-    require(bass_record_degrees(id)&&workspace_!=Workspace::live&&!performance_plan_,"Enable Bass degree recording");
-    require(percent>=0.&&percent<=max_bass_prelisten,"Invalid pre-listen percentage");
-    if(bass_prelisten(id)==percent)return;
-    bass_prelisten_[id.value]=percent;
+void Application::set_track_prelisten(const Id& id,double percent){
+    require(workspace_!=Workspace::live&&!performance_plan_,"Pre-listen is Studio-only");
+    const auto project=services_.projects->state().project;
+    require(std::ranges::find(project->tracks,id,&Track::id)!=project->tracks.end(),"Unknown pre-listen track");
+    require(percent>=0.&&percent<=max_prelisten,"Invalid pre-listen percentage");
+    if(track_prelisten(id)==percent)return;
+    if(prelisten_store_.lock()!=services_.projects){
+        track_prelisten_.clear();
+        prelisten_store_=services_.projects;
+    }
+    track_prelisten_[id.value]=percent;
     midi_route_revision_=~std::uint64_t{};
     publish_midi_routes();
 }
@@ -2310,7 +2317,7 @@ void Application::set_bass_record_degrees(const Id& id,bool enabled){
     require(at!=p->smart_arrangers.end()&&at->type==SmartArrangerType::bass,"Choose a Bass arranger");
     if(bass_record_degrees(id)==enabled)return;
     if(bass_input_store_.lock()!=services_.projects){
-        bass_input_enabled_.clear();bass_prelisten_.clear();
+        bass_input_enabled_.clear();
         bass_input_store_=services_.projects;
     }
     if(enabled)bass_input_enabled_.insert(id.value);

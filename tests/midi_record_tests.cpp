@@ -132,18 +132,18 @@ void bass_take(const NativeInsert& fx,int strings,bool chromatic){
     };
     strike(36,36);
     if(!chromatic){
-        CHECK(app.bass_prelisten(mode.id)==0.);
-        app.set_bass_prelisten(mode.id,25.);
-        route.prepare_prelisten(project,app.bass_prelisten(mode.id));
+        CHECK(app.track_prelisten(track)==0.);
+        app.set_track_prelisten(track,25.);
+        route.prepare_prelisten(project,app.track_prelisten(track));
         CHECK(router.update_melody_settings(std::array{route}));
-        CHECK(bass_input_harmony(project,ppq*3/4-1,25.)->root==0);
-        CHECK(bass_input_harmony(project,ppq*3/4,25.)->root==2);
-        CHECK(bass_input_harmony(project,ppq*3/4,10.)->root==0);
+        CHECK(prelisten_harmony(project,ppq*3/4-1,25.)->root==0);
+        CHECK(prelisten_harmony(project,ppq*3/4,25.)->root==2);
+        CHECK(prelisten_harmony(project,ppq*3/4,10.)->root==0);
         for(int i=0;i<150;++i)pump();
         CHECK(engine->state().sample<time.to_samples(ppq));
         strike(36,38);
-        app.set_bass_prelisten(mode.id,0.);
-        route.prepare_prelisten(project,app.bass_prelisten(mode.id));
+        app.set_track_prelisten(track,0.);
+        route.prepare_prelisten(project,app.track_prelisten(track));
         CHECK(router.update_melody_settings(std::array{route}));
         strike(36,36);
         for(int i=0;i<29;++i)pump();
