@@ -202,6 +202,17 @@ void assetDesignSmoke(){
                 require(layout->rectangle(referenceProfile.referenceHeight,280,*color,"color",type).getX()==color->bounds.getX(),"Left color strip stays left");
             }
         }
+        juce::String geometry;
+        for(const auto type:TrackHeaderLayout::types)for(const int rowHeight:{40,62,64,85,86,112,125,126,160,168,360}){
+            const auto* layout=d.trackLayout();
+            for(const int inset:{0,12,24,72})for(const auto& item:layout->profile(rowHeight-2,type).elements){
+                const auto role=item.id.fromFirstOccurrenceOf("-",false,false);
+                const auto bounds=layout->rectangle(rowHeight-2,244-inset,item,role.toRawUTF8(),type);
+                geometry<<TrackHeaderLayout::typeNames[static_cast<std::size_t>(type)]<<","<<rowHeight<<","<<inset<<","
+                        <<item.id<<","<<bounds.getX()<<","<<bounds.getY()<<","<<bounds.getWidth()<<","<<bounds.getHeight()<<"\n";
+            }
+        }
+        require(juce::File::getCurrentWorkingDirectory().getChildFile("track-group.csv").replaceWithText(geometry),"Export group geometry");
         int bytes{};
         const auto* data=MRTrackHeaderAssets::getNamedResource(MRTrackHeaderAssets::namedResourceList[0],bytes);
         require(data&&bytes>0,"Bundled Track Header bytes");
@@ -280,7 +291,11 @@ void assetDesignSmoke(){
                 auto at=std::find_if(d.arrangement->rows.begin(),d.arrangement->rows.end(),[&](const auto& row){return row->target==fixtureId;});
                 require(at!=d.arrangement->rows.end(),"Native typed row exists");
                 auto& row=**at;require(row.headerType()==type,"Correct native type including FX and Folder Bus");
+                const int inset=(fixtureId==audio||fixtureId==keys)?12:0;
+                require(row.getX()==inset&&row.getRight()==244&&row.getHeight()==height-2,"Design Lab group row bounds");
                 checkControl(row,"gain",row.gain);checkControl(row,"mute",row.mute);
+                checkControl(row,"solo",row.solo);
+                if(height>=86)checkControl(row,"pan",row.pan);
                 checkControl(row,"color",row.colorField);require(row.gain.trackHeaderVisual.has_value(),"Resolved v5 fader");
                 const auto* valueRole=d.trackLayout()->find(row.getHeight(),"gain-value",type);
                 require(valueRole!=nullptr&&valueRole->visible==(height!=62),"Independent gain-value visibility");
@@ -291,6 +306,8 @@ void assetDesignSmoke(){
             }
             auto* header=d.arrangement->rowsBody.findChildWithID("track-folder-"+juce::String(plain.value));
             require(header!=nullptr,"Unlinked native folder header");
+            require(header->getX()==0&&header->getWidth()==244,"Root folder geometry");
+            saveImage(d.arrangement->rowsBody.createComponentSnapshot({0,0,244,height*6}),"track-group-"+juce::String(height));
             auto* disabledGain=header->findChildWithID("folder-gain");
             require(disabledGain&&disabledGain->isVisible()&&!disabledGain->isEnabled(),"Unlinked Folder gain is visible but disabled");
             require(d.arrangement->rowsBody.findChildWithID("track-folder-"+juce::String(linked.value))==nullptr,"Folder Bus has no duplicate header");

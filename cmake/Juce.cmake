@@ -43,6 +43,7 @@ list(APPEND concept_controls "${PROJECT_SOURCE_DIR}/assets/ui/icons/transport/me
 # Octicons north-star marks Instrument Freeze in the track header (MIT, see octicons-lock.json).
 list(APPEND concept_controls "${PROJECT_SOURCE_DIR}/assets/ui/mr-uds/svg/octicons/north-star-16.svg"
   "${PROJECT_SOURCE_DIR}/assets/ui/mr-uds/svg/octicons/file-directory-open-fill-16.svg"
+  "${PROJECT_SOURCE_DIR}/assets/ui/mr-uds/svg/octicons/git-branch-16.svg"
   "${PROJECT_SOURCE_DIR}/assets/ui/mr-uds/svg/octicons/workflow-16.svg"
   "${PROJECT_SOURCE_DIR}/assets/ui/mr-uds/svg/octicons/paintbrush-16.svg")
 juce_add_binary_data(mrs_concept_assets NAMESPACE MRConceptAssets HEADER_NAME MRConceptAssets.h SOURCES ${concept_icons} ${concept_controls})

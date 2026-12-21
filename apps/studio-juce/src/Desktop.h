@@ -865,7 +865,7 @@ public:
     std::vector<FolderRow> folderRows;
     std::vector<std::vector<std::size_t>> folderMembers;
     std::vector<std::unique_ptr<TrackFolderHeader>> folderHeaders;
-    std::vector<int> trackPositions;
+    std::vector<int> trackPositions, trackDepths;
     std::vector<juce::Range<int>> collapsedClipBands;
     void syncFolderChannels();
     int contentHeight{},layoutTrackHeight{};

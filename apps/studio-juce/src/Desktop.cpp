@@ -2935,17 +2935,7 @@ class TrackFolderHeader final:public juce::Component {
         return layout&&layout->hasVariant(Type::folder)?layout:nullptr;
     }
     juce::Rectangle<int> roleBounds(const TrackHeaderLayout& layout,const TrackHeaderLayout::Element& item,const char* role)const{
-        auto bounds=layout.rectangle(getHeight(),getWidth(),item,role,Type::folder);
-        const juce::String name(role);
-        if(name=="folder-toggle"||name=="icon"||name=="name"){
-            // Keep nested-folder hierarchy visible without covering channel actions.
-            const auto* action=layout.find(getHeight(),"mute",Type::folder);
-            const int limit=action?layout.rectangle(getHeight(),getWidth(),*action,"mute",Type::folder).getX()-2:getWidth();
-            const int delta=juce::jmin(depth*12,juce::jmax(0,limit-bounds.getX()-8));
-            bounds.translate(delta,0);
-            bounds.setWidth(juce::jmax(0,juce::jmin(bounds.getWidth(),limit-bounds.getX())));
-        }
-        return bounds;
+        return layout.rectangle(getHeight(),getWidth(),item,role,Type::folder);
     }
 public:
     TrackFolderHeader(Arrangement& a,Desktop& d,const Arrangement::FolderRow& row):arrangement(a),owner(d),folder(row.folder),depth(row.depth),icon(juce::Drawable::createFromImageData(MRConceptAssets::folder_svg,MRConceptAssets::folder_svgSize)){
@@ -3013,7 +3003,7 @@ public:
     bool keyPressed(const juce::KeyPress& k) override{if(k==juce::KeyPress::returnKey||k==juce::KeyPress::spaceKey){toggle();return true;}return false;}
 };
 void Arrangement::rebuildFolderLayout(){
-    const auto p=owner.project();trackPositions.assign(p->tracks.size(),-1);collapsedClipBands.assign(p->tracks.size(),{});folderRows.clear();folderHeaders.clear();folderMembers.clear();contentHeight=0;layoutTrackHeight=trackHeight;
+    const auto p=owner.project();trackPositions.assign(p->tracks.size(),-1);trackDepths.assign(p->tracks.size(),0);collapsedClipBands.assign(p->tracks.size(),{});folderRows.clear();folderHeaders.clear();folderMembers.clear();contentHeight=0;layoutTrackHeight=trackHeight;
     // A Bus linked to a folder is that folder's channel, so it never becomes a
     // second row at the end of the track list.
     std::set<std::string> linked;
@@ -3027,11 +3017,11 @@ void Arrangement::rebuildFolderLayout(){
             if(child&&emitted.insert(child->value).second)result.push_back({child,-1,depth});}
         for(const auto& folder:p->folders)if(folder.parent==parent&&emitted.insert(folder.id.value).second)result.push_back({folder.id,-1,depth});return result;};
     auto roots=children({},0);std::vector<Task> tasks(roots.rbegin(),roots.rend());
-    while(!tasks.empty()){const auto task=tasks.back();tasks.pop_back();if(task.track>=0){trackPositions[static_cast<std::size_t>(task.track)]=contentHeight;contentHeight+=trackHeight;continue;}
+    while(!tasks.empty()){const auto task=tasks.back();tasks.pop_back();if(task.track>=0){trackDepths[static_cast<std::size_t>(task.track)]=task.depth;trackPositions[static_cast<std::size_t>(task.track)]=contentHeight;contentHeight+=trackHeight;continue;}
         const auto f=std::find_if(p->folders.begin(),p->folders.end(),[&](const auto& v){return task.folder==v.id;});if(f==p->folders.end())continue;
         FolderRow row;row.folder=*f;row.y=contentHeight;row.depth=task.depth;row.height=owner.trackLayout()&&owner.trackLayout()->hasVariant(TrackHeaderLayout::Type::folder)?trackHeight:36;
         if(f->bus){const auto at=std::find_if(p->tracks.begin(),p->tracks.end(),[&](const auto& t){return t.id==*f->bus&&t.kind==mrs::TrackKind::bus;});
-            if(at!=p->tracks.end()){row.channel=static_cast<int>(at-p->tracks.begin());row.height=trackHeight;trackPositions[static_cast<std::size_t>(row.channel)]=contentHeight;}}
+            if(at!=p->tracks.end()){row.channel=static_cast<int>(at-p->tracks.begin());row.height=trackHeight;trackDepths[static_cast<std::size_t>(row.channel)]=row.depth;trackPositions[static_cast<std::size_t>(row.channel)]=contentHeight;}}
         auto& members=folderMembers.emplace_back();
         for(std::size_t t=0;t<p->tracks.size();++t){
             auto parent=p->tracks[t].folder;
@@ -3136,8 +3126,23 @@ void Arrangement::resized(){if(layoutTrackHeight!=trackHeight)rebuildFolderLayou
     constexpr std::array<int,5> heights{24,33,24,32,32};int laneY=20;
     for(int i=0;i<5;++i){const bool visible=laneVisible(i);lanes[i]->setVisible(visible);lanes[i]->setBounds(0,laneY,getWidth(),visible?heights[i]:0);if(visible)laneY+=heights[i];laneButtons[i]->setBounds(112+i*26,0,24,20);laneButtons[i]->setToggleState(visible,juce::dontSendNotification);}
     rowsBody.setBounds(0,headerHeight(),left-6,juce::jmax(0,getHeight()-headerHeight()));
-    for(std::size_t i=0;i<rows.size();++i){const int y=trackY(static_cast<int>(i))-static_cast<int>(vertical);rows[i]->setBounds(0,y,left-6,trackHeight-2);rows[i]->setVisible(y+trackHeight>0 && y<rowsBody.getHeight());}
-    for(std::size_t i=0;i<folderRows.size();++i){if(folderRows[i].header<0)continue;auto& folderHeader=folderHeaders[static_cast<std::size_t>(folderRows[i].header)];const int y=folderRows[i].y-static_cast<int>(vertical);const bool typed=owner.trackLayout()&&owner.trackLayout()->hasVariant(TrackHeaderLayout::Type::folder);folderHeader->setBounds(0,y,left-6,folderRows[i].height-(typed?2:1));folderHeader->setVisible(y+folderRows[i].height>0&&y<rowsBody.getHeight());}playhead.update();}
+    const bool typed=owner.trackLayout()&&owner.trackLayout()->hasVariant(TrackHeaderLayout::Type::folder);
+    // Design Lab groupGeometry: indent the whole header, keeping its right edge fixed.
+    const auto offset=[typed](int depth){return typed?juce::jmin(6,depth)*12:0;};
+    for(std::size_t i=0;i<rows.size();++i){
+        const int y=trackY(static_cast<int>(i))-static_cast<int>(vertical);
+        const int x=offset(i<trackDepths.size()?trackDepths[i]:0);
+        rows[i]->setBounds(x,y,rowsBody.getWidth()-x,trackHeight-2);
+        rows[i]->setVisible(y+trackHeight>0 && y<rowsBody.getHeight());
+    }
+    for(const auto& row:folderRows){
+        if(row.header<0)continue;
+        auto& folderHeader=folderHeaders[static_cast<std::size_t>(row.header)];
+        const int y=row.y-static_cast<int>(vertical),x=offset(row.depth);
+        folderHeader->setBounds(x,y,rowsBody.getWidth()-x,row.height-(typed?2:1));
+        folderHeader->setVisible(y+row.height>0&&y<rowsBody.getHeight());
+    }
+    playhead.update();}
 int Arrangement::trackAt(float y) const{const float local=y-headerHeight()+vertical;if(local<0)return -1;for(std::size_t i=0;i<trackPositions.size();++i)if(trackPositions[i]>=0&&local>=trackPositions[i]&&local<trackPositions[i]+trackHeight)return static_cast<int>(i);return local>=contentHeight?static_cast<int>(trackPositions.size()):-1;}
 namespace {
 juce::MouseCursor bracketCursor(bool right,bool stretch=false){

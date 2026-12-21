@@ -6,7 +6,7 @@
   "width": 244,
   "profiles": {
     "compact": {
-      "height": 81,
+      "height": 78,
       "elements": [
         {
           "id": "compact-icon",
@@ -135,7 +135,7 @@
           "x": 0,
           "y": 0,
           "w": 12,
-          "h": 81,
+          "h": 78,
           "label": "Track color",
           "visible": true,
           "style": "slide",
@@ -156,7 +156,7 @@
       ]
     },
     "medium": {
-      "height": 105,
+      "height": 89,
       "elements": [
         {
           "id": "medium-icon",
@@ -321,7 +321,7 @@
           "x": 0,
           "y": 0,
           "w": 12,
-          "h": 104,
+          "h": 88,
           "label": "Track color",
           "visible": true,
           "style": "slide",
@@ -657,7 +657,7 @@
             "label": "Bus 01",
             "visible": true,
             "style": "slide",
-            "assetId": "icons/concept_pack/bus"
+            "assetId": "icons/octicons/git-branch-16"
           },
           {
             "id": "medium-name",

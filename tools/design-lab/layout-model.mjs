@@ -190,8 +190,7 @@ export function groupGeometry(layout,type,rowHeight,depth=0,indent=12){
   const offset=Math.min(72,Math.max(0,depth*indent)),width=layout.width-offset;
   const difference=width-layout.width;
   const clamp=(n,lo,hi)=>Math.max(lo,Math.min(hi,n));
-  // Mirror the existing native resolver for responsive controls. Group indentation
-  // is an explicit browser-only experiment, not a change to native geometry.
+  // Arrangement uses the default 12 px step. Other steps are preview-only.
   const elements=p.elements.map(el=>{
     const role=el.id.slice(mode.length+1);let {x,y,w,h}=el;
     if(['mute','solo','record','monitor','pan','freeze','frozen','folder-menu'].includes(role)||

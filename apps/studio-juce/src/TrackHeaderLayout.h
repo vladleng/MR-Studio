@@ -196,10 +196,10 @@ public:
         // saved reference height, responsive between profile boundaries.
         if (name == "color") h += height - reference.referenceHeight;
         else if (y >= 25 && reference.referenceHeight > 24) {
-            const float scale = static_cast<float>(juce::jmax(1, height - 24))
-                              / static_cast<float>(reference.referenceHeight - 24);
-            y = 24 + juce::roundToInt(static_cast<float>(y - 24) * scale);
-            h = juce::jmax(8, juce::roundToInt(static_cast<float>(h) * scale));
+            // Match groupGeometry's Math.round, including positive half pixels.
+            const double scale = static_cast<double>(juce::jmax(1, height - 24)) / (reference.referenceHeight - 24);
+            y = 24 + static_cast<int>(std::round((y - 24) * scale));
+            h = juce::jmax(8, static_cast<int>(std::round(h * scale)));
         }
         const int minimumWidth = name == "color" ? 6 : 8;
         x = juce::jlimit(0, juce::jmax(0, width - minimumWidth), x);
