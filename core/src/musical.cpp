@@ -5,6 +5,16 @@
 #include <utility>
 
 namespace mrs {
+void SetKeyMap::apply(Project& p) const {
+    if(p.keys!=expected_)throw std::invalid_argument("Key map changed; reopen the editor");
+    p.keys=values_;
+    std::ranges::sort(p.keys,{},&KeyPoint::bar);
+}
+const KeyPoint& key_at_bar(const Project& p,std::int64_t bar){
+    const auto next=std::upper_bound(p.keys.begin(),p.keys.end(),bar,
+        [](auto value,const auto& point){return value<point.bar;});
+    return next==p.keys.begin()?p.keys.front():*std::prev(next);
+}
 void UpdateMeterMap::apply(Project& p)const{if(p.time!=expected_)throw std::invalid_argument("Time map changed; reopen the meter editor");p.time.meters=value_;std::sort(p.time.meters.begin(),p.time.meters.end(),[](const auto& a,const auto& b){return a.bar<b.bar;});}
 void UpdateTempoMap::apply(Project& p)const{if(p.time!=expected_)throw std::invalid_argument("Time map changed; reopen the tempo editor");p.time.tempos=value_;std::sort(p.time.tempos.begin(),p.time.tempos.end(),[](const auto& a,const auto& b){return a.tick<b.tick;});}
 void EditSectionGroup::apply(Project& p)const{
@@ -148,11 +158,15 @@ void MusicalTimeline::refresh() {
         next.transport = services_.transport->state();
         next.tick = timeline_->to_ticks(next.transport.sample);
         next.transport.musical = timeline_->musical_position(next.tick);
-        next.key = next.project->key;
+        const auto next_key=std::upper_bound(next.project->keys.begin(),next.project->keys.end(),next.transport.sample,
+            [&](Sample sample,const KeyPoint& point){return sample<timeline_->to_samples(timeline_->to_ticks({point.bar,1,0}));});
+        next.key_point=*std::prev(next_key);
+        next.key=next.key_point.key;
         const auto& map = next.project->time;
         const auto tempo = std::upper_bound(map.tempos.begin(), map.tempos.end(), next.transport.sample,
             [&](Sample sample, const TempoPoint& point) { return sample < timeline_->to_samples(point.tick); });
-        next.bpm = std::prev(tempo)->bpm;
+        next.tempo = *std::prev(tempo);
+        next.bpm = next.tempo.bpm;
         const auto meter = std::upper_bound(map.meters.begin(), map.meters.end(), next.transport.sample,
             [&](Sample sample, const MeterPoint& point) { return sample < timeline_->to_samples(timeline_->to_ticks({point.bar,1,0})); });
         next.meter = *std::prev(meter);

@@ -4,6 +4,7 @@
 #endif
 #include "MusicalGrid.h"
 #include "MeterTrack.h"
+#include "KeyTrack.h"
 #include "Desktop.h"
 #include "ArticulationEditor.h"
 #include "ExportAudio.h"
@@ -1018,20 +1019,16 @@ Desktop::Desktop(bool test,bool startAtHome,bool liveApplication):standaloneLive
     for(auto* component:{static_cast<juce::Component*>(&audioCpuBar),static_cast<juce::Component*>(&cpuReadout),static_cast<juce::Component*>(&latencyReadout)})addAndMakeVisible(component);
     addChildComponent(shellStatus);addChildComponent(shellTime);shellStatus.setComponentID("shell-transport-state");shellStatus.setTitle("Transport and device status");shellStatus.setInterceptsMouseClicks(false,false);shellTime.setComponentID("shell-time");shellTime.setTitle("Transport position in seconds");shellTime.setInterceptsMouseClicks(false,false);
     cpuReadout.setFont(theme.font(12));latencyReadout.setFont(theme.font(12));
-    addAndMakeVisible(projectKeyButton);
-    projectKeyButton.setComponentID("project-key");
-    projectKeyButton.setTooltip("Project key (optional)");
-    projectKeyButton.onClick=[this]{showProjectKeyMenu();};
-    for(auto* field:{&tempoReadout,&meterReadout}){
-        addAndMakeVisible(*field);
-        field->setFont(theme.font(12));
-        field->setJustificationType(juce::Justification::centred);
-        field->setInterceptsMouseClicks(false,false);
-    }
-    tempoReadout.setComponentID("project-tempo");
-    meterReadout.setComponentID("project-meter");
-    tempoReadout.setTitle("Tempo at playhead");
-    meterReadout.setTitle("Meter at playhead");
+    for(auto* field:{&projectKeyButton,&tempoReadout,&meterReadout})addAndMakeVisible(*field);
+    projectKeyButton.setComponentID("project-key");projectKeyButton.setTitle("Key at playhead");
+    tempoReadout.setComponentID("project-tempo");tempoReadout.setTitle("Tempo at playhead");
+    meterReadout.setComponentID("project-meter");meterReadout.setTitle("Meter at playhead");
+    projectKeyButton.setTooltip("Edit the active key point");
+    tempoReadout.setTooltip("Edit the active tempo point (pause or stop; loop off)");
+    meterReadout.setTooltip("Edit the active meter point (pause or stop; loop off)");
+    projectKeyButton.open=[this]{run([&]{refreshMusicalContext();arrangement->keys->edit(displayedMusical.key_point,displayedMusical.key_point.bar,&projectKeyButton);});};
+    tempoReadout.open=[this]{run([&]{refreshMusicalContext();arrangement->tempos->edit(displayedMusical.tempo,displayedMusical.tempo.tick,{},&tempoReadout);});};
+    meterReadout.open=[this]{run([&]{refreshMusicalContext();arrangement->meters->edit(displayedMusical.meter,displayedMusical.meter.bar,{},&meterReadout);});};
     cpuReadout.setTitle("Audio CPU load percent");audioCpuBar.setTitle("Audio processing budget usage");latencyReadout.setTitle("Device input and output latency in milliseconds");
     cpuReadout.setDescription("Audio callback CPU load as a percentage of the buffer processing deadline; not whole-computer CPU usage.");
     latencyReadout.setDescription("Driver-reported input/output latency. Plugin delay compensation is shown separately as PDC.");
@@ -1977,6 +1974,7 @@ void Desktop::action(int n){
     else if(n==24 && arrangement->sections->hasSelection()){arrangement->sections->splitSelected(mrs::Timeline(project()->time,project()->sample_rate).to_ticks(app.engine()->state().sample));}
     else if(n==24 && arrangement->chords->hasSelection()){arrangement->chords->splitSelected(mrs::Timeline(project()->time,project()->sample_rate).to_ticks(app.engine()->state().sample));}
     else if(n==24 && selectedClip){std::vector<mrs::Id> ids;for(const auto& c:project()->clips)if(selectedClips.contains(c.id.value)||c.id==selectedClip)ids.push_back(c.id);const auto rights=app.split_clips(std::move(ids),app.engine()->state().sample);activateClip(rights.front());selectedClips.clear();for(const auto& id:rights)selectedClips.insert(id.value);}
+    else if(n==25 && arrangement->keys->hasSelection()){arrangement->keys->removeSelected();}
     else if(n==25 && arrangement->meters->hasSelection()){arrangement->meters->removeSelected();}
     else if(n==25 && arrangement->tempos->hasSelection()){arrangement->tempos->removeSelected();}
     else if(n==25 && arrangement->sections->hasSelection()){arrangement->sections->removeSelected();}
@@ -2016,7 +2014,7 @@ void Desktop::resized(){if(homeVisible&&home){for(auto* child:getChildren())if(c
     const bool showMix=app.workspace()==mrs::desktop::Workspace::mix;
     const bool showEdit=app.workspace()==mrs::desktop::Workspace::edit&&dockedClip&&dockedEditor&&dockedEditor->isVisible();
     const bool instrumentChannels=std::any_of(project()->tracks.begin(),project()->tracks.end(),[](const auto& track){return track.kind==mrs::TrackKind::instrument;});
-    const int footerHeight=(getWidth()<1500?58:42)+(standaloneLive?0:24);
+    const int footerHeight=standaloneLive&&getWidth()>=1500?42:58;
     const bool araDock=showEdit&&static_cast<bool>(dockedEditor->getProperties()["mrs-ara-editor"]);
     const bool fullHeightEditor=araDock||(showEdit&&!standaloneLive&&
         (static_cast<bool>(dockedEditor->getProperties()["mrs-midi-editor"])||
@@ -2042,18 +2040,29 @@ void Desktop::resized(){if(homeVisible&&home){for(auto* child:getChildren())if(c
     browserWidth=juce::jlimit(200,juce::jmax(200,juce::jmin(700,getWidth()-700)),browserWidth);
     browserDivider.setVisible(sidebar);browserDivider.setBounds(getWidth()-browserWidth-8,arrangeTop,8,getHeight()-arrangeTop-footerHeight);
     browser->setVisible(sidebar);browser->setBounds(getWidth()-browserWidth,arrangeTop,browserWidth-8,getHeight()-arrangeTop-footerHeight);
-    x=juce::jmax(400,(getWidth()-520)/2);navigationMode.setBounds(x,getHeight()-34,86,30);x+=96;for(auto* b:{&play,&pause,&stop,&record,&previous,&next,&loop}){b->setBounds(x,getHeight()-34,36,30);x+=40;}for(auto* b:{&clickButton,&countButton}){b->setBounds(x,getHeight()-34,32,30);x+=36;}
+    x=transportStart();navigationMode.setBounds(x,getHeight()-34,86,30);x+=96;for(auto* b:{&play,&pause,&stop,&record,&previous,&next,&loop}){b->setBounds(x,getHeight()-34,36,30);x+=40;}for(auto* b:{&clickButton,&countButton}){b->setBounds(x,getHeight()-34,32,30);x+=36;}
     x=getWidth()-260;for(auto* b:{&editButton,&mixButton,&brows}){b->setBounds(x,getHeight()-34,78,30);x+=84;}
     inspectorButton.setBounds(8,getHeight()-30,24,24);
     cpuReadout.setBounds(40,getHeight()-29,88,20);audioCpuBar.setBounds(132,getHeight()-21,90,4);
     latencyReadout.setBounds(228,getHeight()-29,188,20);
     shellStatus.setVisible(shellTheme!=nullptr);shellTime.setVisible(shellTheme!=nullptr);if(shellTheme)layoutShell();
-    for(auto* field:std::array<juce::Component*,3>{&projectKeyButton,&tempoReadout,&meterReadout})field->setVisible(!standaloneLive);
-    if(!standaloneLive){
-        const int row=getHeight()-footerHeight+3;
-        projectKeyButton.setBounds(8,row,84,20);
-        tempoReadout.setBounds(96,row,92,20);
-        meterReadout.setBounds(192,row,56,20);
+    layoutMusicalFooter();
+}
+int Desktop::transportStart() const {
+    const int preferred=juce::jmax(400,(getWidth()-520)/2);
+    return standaloneLive?preferred:juce::jmin(preferred,getWidth()-260-448-214);
+}
+void Desktop::layoutMusicalFooter(){
+    for(auto* field:{&projectKeyButton,&tempoReadout,&meterReadout})field->setVisible(!standaloneLive);
+    if(standaloneLive)return;
+    const int x=countButton.getRight()+6,y=countButton.getY()+(countButton.getHeight()-22)/2;
+    projectKeyButton.setBounds(x,y,60,22);
+    tempoReadout.setBounds(x+64,y,86,22);
+    meterReadout.setBounds(x+154,y,56,22);
+    if(!shellTheme){
+        const int width=juce::jmax(0,navigationMode.getX()-228-8);
+        latencyReadout.setBounds(228,getHeight()-29,juce::jmin(188,width),20);
+        if(width<150)latencyReadout.setBounds(40,getHeight()-50,juce::jmax(0,navigationMode.getX()-48),16);
     }
 }
 juce::String Desktop::footerStatus(){
@@ -2073,10 +2082,10 @@ void Desktop::paint(juce::Graphics& g){g.fillAll(juce::Colour(surface));if(shell
     if(assetSkin()&&!homeVisible){g.setColour(juce::Colour(surface));g.fillRect(mixArea);}
     const auto head=displayState();
     // Keep errors/count-in visible; routine driver/counter status lives in CPU tooltip.
-    if(!message.isEmpty()||head.count_remaining){g.setColour(message.isEmpty()?juce::Colours::lightgrey:juce::Colours::orange);g.drawText(message.isEmpty()?"COUNT-IN "+juce::String(static_cast<double>(head.count_remaining)/project()->sample_rate,1)+" s":message,standaloneLive?10:256,getHeight()-55,getWidth()-(standaloneLive?512:758),16,juce::Justification::left);}
+    if(!message.isEmpty()||head.count_remaining){g.setColour(message.isEmpty()?juce::Colours::lightgrey:juce::Colours::orange);g.drawText(message.isEmpty()?"COUNT-IN "+juce::String(static_cast<double>(head.count_remaining)/project()->sample_rate,1)+" s":message,10,getHeight()-55,getWidth()-512,16,juce::Justification::left);}
     if(sidebar){g.setColour(juce::Colour(separatorColour));g.fillRect(browserDivider.getX()+3,browserDivider.getY(),2,browserDivider.getHeight());}
     if(mixerDivider.isVisible()){g.setColour(juce::Colour(separatorColour));g.fillRect(mixerDivider.getBounds().withHeight(1).translated(0,2));}
-    if(!shellTheme){g.setColour(juce::Colours::whitesmoke);g.drawText(juce::String(static_cast<double>(head.sample)/project()->sample_rate,2)+" s",play.getX()-86,getHeight()-(getWidth()<1500?56:33),80,28,juce::Justification::right);}
+    if(!shellTheme){g.setColour(juce::Colours::whitesmoke);g.drawText(juce::String(static_cast<double>(head.sample)/project()->sample_rate,2)+" s",play.getX()-86,getHeight()-(!standaloneLive||getWidth()<1500?56:33),80,28,juce::Justification::right);}
 }
 void Desktop::mouseDown(const juce::MouseEvent& e){const auto local=e.getEventRelativeTo(this);if(e.mods.isPopupMenu()&&mixArea.contains(local.getPosition())){showChannelMenu({},e.getScreenPosition());return;}resizingBrowser=sidebar&&browserDivider.getBounds().contains(local.getPosition());resizingMixer=mixerDivider.isVisible()&&mixerDivider.getBounds().contains(local.getPosition());mixerDragHeight=app.workspace()==mrs::desktop::Workspace::edit?mixArea.getHeight()+6:mixArea.getHeight()+20-mixerInsertHeight();mixerDragY=local.y;
     araDockResizeFrame={};pendingAraDockHeight.reset();resizingAraDock=nullptr;
@@ -2103,7 +2112,7 @@ void Desktop::resizeMixer(int height){
         const bool fullHeightEditor=araDock||(!standaloneLive&&dockedEditor&&
             (static_cast<bool>(dockedEditor->getProperties()["mrs-midi-editor"])||
              static_cast<bool>(dockedEditor->getProperties()["mrs-pitch-editor"])));
-        const int maximum=fullHeightEditor?juce::jmax(0,getHeight()-arrangeTop-(getWidth()<1500?58:42)-(standaloneLive?0:24)):juce::jmax(500,getHeight()-290);
+        const int maximum=fullHeightEditor?juce::jmax(0,getHeight()-arrangeTop-(standaloneLive&&getWidth()>=1500?42:58)):juce::jmax(500,getHeight()-290);
         view.editorHeight=juce::jlimit(juce::jmin(500,maximum),maximum,height);
     }
     else {
@@ -2175,7 +2184,7 @@ void Desktop::refresh(bool force,bool preserveEditorsOnTrackAppend){
     refreshMusicalContext();
     projectTitle.setText(projectCaption(),juce::dontSendNotification);
     undo.setEnabled(state.can_undo);redo.setEnabled(state.can_redo);
-    arrangement->meters->sync(replaced);arrangement->tempos->sync(replaced);arrangement->sections->sync(replaced);
+    arrangement->keys->sync(replaced);arrangement->meters->sync(replaced);arrangement->tempos->sync(replaced);arrangement->sections->sync(replaced);
     arrangement->chords->sync(replaced);
     arrangement->markers->sync(replaced);
     duplicate.setEnabled((selectedClip.has_value()||arrangement->chords->hasSelection()||arrangement->sections->hasSelection()||arrangement->markers->hasSelection())&&!app.recording());
@@ -2191,37 +2200,6 @@ void Desktop::toggleInspector(){inspectorVisible=!inspectorVisible;view.channelI
 bool Desktop::inspectorPanelVisible() const{return channelInspector&&channelInspector->isVisible();}
 std::optional<mrs::Id> Desktop::inspectorPanelChannel() const{return channelInspector?channelInspector->channel():std::nullopt;}
 std::optional<mrs::Id> Desktop::inspectorPanelFolder() const{return channelInspector?channelInspector->folder():std::nullopt;}
-namespace {
-constexpr std::array<const char*,12> projectKeyNames{"C","C#","D","Eb","E","F","F#","G","Ab","A","Bb","B"};
-juce::String keyCaption(const std::optional<mrs::ProjectKey>& key){
-    if(!key)return "Unset";
-    return juce::String(projectKeyNames[static_cast<std::size_t>(key->tonic)])+
-        (key->mode==mrs::ProjectMode::minor?"m":"");
-}
-}
-void Desktop::showProjectKeyMenu(){
-    juce::PopupMenu keyMenu;keyMenu.setLookAndFeel(&theme);
-    const auto current=project()->key;
-    keyMenu.addItem(1,"Unset",true,!current);
-    for(int mode=0;mode<2;++mode){
-        juce::PopupMenu keys;
-        for(int tonic=0;tonic<12;++tonic){
-            const mrs::ProjectKey key{tonic,mode==0?mrs::ProjectMode::major:mrs::ProjectMode::minor};
-            keys.addItem(2+mode*12+tonic,keyCaption(key),true,current==key);
-        }
-        keyMenu.addSubMenu(mode==0?"Major":"Minor",keys);
-    }
-    const auto store=app.services().projects;
-    juce::Component::SafePointer<Desktop> safe(this);
-    keyMenu.showMenuAsync(studioPopupOptions(&projectKeyButton),[safe,store](int choice){
-        if(!safe||!choice||safe->app.services().projects!=store)return;
-        safe->run([&]{
-            std::optional<mrs::ProjectKey> key;
-            if(choice>=2&&choice<26)key=mrs::ProjectKey{(choice-2)%12,choice<14?mrs::ProjectMode::major:mrs::ProjectMode::minor};
-            safe->app.set_project_key(key);
-        });
-    });
-}
 void Desktop::refreshMusicalContext(){
     app.musical().refresh();
     const auto& nextContext=app.musical().state();
@@ -2235,8 +2213,12 @@ void Desktop::refreshMusicalContext(){
        id(displayedMusical.current_section)!=id(nextContext.current_section)||
        id(displayedMusical.current_marker)!=id(nextContext.current_marker))visualTransport.reset();
     displayedMusical=nextContext;
-    projectKeyButton.setButtonText(keyCaption(displayedMusical.key));
+    projectKeyButton.setText(keyCaption(displayedMusical.key),juce::dontSendNotification);
     projectKeyButton.setEnabled(!app.recording());
+    const auto& head=displayedMusical.transport;
+    const bool timingEditable=!app.recording()&&head.playback!=mrs::PlaybackState::playing&&!head.loop&&!displayState().count_remaining;
+    tempoReadout.setEnabled(timingEditable);meterReadout.setEnabled(timingEditable);
+    arrangement->keys->updateCaption(displayedMusical.key_point);
     tempoReadout.setText(juce::String(displayedMusical.bpm,displayedMusical.bpm==std::floor(displayedMusical.bpm)?0:2)+" BPM",juce::dontSendNotification);
     meterReadout.setText(juce::String(displayedMusical.meter.numerator)+"/"+juce::String(displayedMusical.meter.denominator),juce::dontSendNotification);
     arrangement->tempos->updateCaption(displayedMusical.tick);
@@ -2253,7 +2235,7 @@ void Desktop::refreshMusicalContext(){
     updateMusicalLaneCaption(arrangement->sections->navigation(),caption(displayedMusical.current_section,displayedMusical.next_section,named,"Section points"));
     updateMusicalLaneCaption(arrangement->markers->navigation(),caption(displayedMusical.current_marker,displayedMusical.next_marker,named,"Marker points"));
 }
-bool Desktop::busyGesture() const{if(resizingMixer||resizingBrowser||arrangement->stretchDragging()||arrangement->selectingLoop()||arrangement->meters->dragging()||arrangement->tempos->dragging()||arrangement->sections->dragging()||arrangement->chords->dragging()||arrangement->markers->dragging())return true;for(const auto& strip:mixer)if(strip->active())return true;if(master&&master->active())return true;if(preview&&preview->active())return true;return false;}
+bool Desktop::busyGesture() const{if(resizingMixer||resizingBrowser||arrangement->stretchDragging()||arrangement->selectingLoop()||arrangement->keys->dragging()||arrangement->meters->dragging()||arrangement->tempos->dragging()||arrangement->sections->dragging()||arrangement->chords->dragging()||arrangement->markers->dragging())return true;for(const auto& strip:mixer)if(strip->active())return true;if(master&&master->active())return true;if(preview&&preview->active())return true;return false;}
 void Desktop::setPreview(std::optional<mrs::Id> t,mrs::Track::Mix m,float gain,std::function<bool()> active){preview=MixPreview{t,m,gain,std::move(active)};app.preview_mix(t,m,gain);}
 void Desktop::cancelPreview(){preview.reset();app.cancel_mix_preview();}
 void Desktop::finishPreview(){preview.reset();}
@@ -2966,25 +2948,25 @@ public:
     LaneButton(Desktop& desktop,juce::String name,int kind):Button(name),owner(desktop),kind(kind){setTitle(name);setTooltip("Show/hide "+name);setDescription("Toggle musical lane visibility");}
     void paintButton(juce::Graphics& g,bool hover,bool down)override{
         auto r=getLocalBounds().toFloat().reduced(1.f);
-        if(!owner.assetSkin()||kind==4){g.setColour((getToggleState()?owner.selectionColour():juce::Colour(raised)).withMultipliedBrightness(hover||down?1.15f:1.f));g.fillRoundedRectangle(r,3.f);}
-        if(owner.assetSkin()&&getToggleState()&&kind!=4){g.setColour(owner.selectionColour());g.fillEllipse(r.getCentreX()-1,r.getBottom()-2,2,2);}
-        g.setColour(owner.assetSkin()?(kind==4&&getToggleState()?juce::Colour(ConceptSkin::canvas):getToggleState()?owner.selectionColour():juce::Colour(primaryText)):juce::Colour(primaryText));const float x=getWidth()/2.f,y=getHeight()/2.f;juce::Path p;
+        if(!owner.assetSkin()||kind>=4){g.setColour((getToggleState()?owner.selectionColour():juce::Colour(raised)).withMultipliedBrightness(hover||down?1.15f:1.f));g.fillRoundedRectangle(r,3.f);}
+        if(owner.assetSkin()&&getToggleState()&&kind<4){g.setColour(owner.selectionColour());g.fillEllipse(r.getCentreX()-1,r.getBottom()-2,2,2);}
+        g.setColour(owner.assetSkin()?(kind>=4&&getToggleState()?juce::Colour(ConceptSkin::canvas):getToggleState()?owner.selectionColour():juce::Colour(primaryText)):juce::Colour(primaryText));const float x=getWidth()/2.f,y=getHeight()/2.f;juce::Path p;
         if(kind==0){p.startNewSubPath(x-4,y+5);p.lineTo(x-4,y-5);p.lineTo(x+5,y-5);p.lineTo(x+2,y-1);p.lineTo(x-4,y-1);}
         else if(kind==1){if(owner.assetSkin()){p.addRectangle(x-6,y-4,5.f,8.f);p.addRectangle(x+1,y-4,5.f,8.f);}else{g.drawRect(x-6,y-4,5.f,8.f,1.f);g.drawRect(x+1,y-4,5.f,8.f,1.f);}}
         else if(kind==2){if(owner.assetSkin()){p.addRectangle(x-6,y-5,12.f,10.f);for(int i=0;i<3;++i){p.startNewSubPath(x-3+i*3,y-5);p.lineTo(x-3+i*3,y+5);}}else{g.drawRect(x-6,y-5,12.f,10.f,1.f);for(int i=0;i<3;++i)g.drawVerticalLine(juce::roundToInt(x-3+i*3),y-5,y+5);}}
         else if(kind==3){p.startNewSubPath(x-5,y+5);p.lineTo(x,y-6);p.lineTo(x+5,y+5);p.closeSubPath();p.startNewSubPath(x,y+3);p.lineTo(x+4,y-4);}
-        else{g.setFont(Theme::detailFont());g.drawText("3/4",getLocalBounds(),juce::Justification::centred);}
-        if(owner.assetSkin()&&getToggleState()&&kind!=4)ConceptSkin::glow([&](juce::Point<float> offset,float a){juce::Graphics::ScopedSaveState s(g);g.addTransform(juce::AffineTransform::translation(offset.x,offset.y));g.setOpacity(a);g.strokePath(p,juce::PathStrokeType(1.f));});
-        g.strokePath(p,juce::PathStrokeType(1.f));if(hasKeyboardFocus(false)){g.setColour(juce::Colours::white);if(owner.assetSkin()&&kind!=4)g.drawLine(4.f,getHeight()-1.f,getWidth()-4.f,getHeight()-1.f,1.f);else g.drawRoundedRectangle(r,3.f,1.f);}
+        else{g.setFont(Theme::detailFont());g.drawText(kind==4?"3/4":"Key",getLocalBounds(),juce::Justification::centred);}
+        if(owner.assetSkin()&&getToggleState()&&kind<4)ConceptSkin::glow([&](juce::Point<float> offset,float a){juce::Graphics::ScopedSaveState s(g);g.addTransform(juce::AffineTransform::translation(offset.x,offset.y));g.setOpacity(a);g.strokePath(p,juce::PathStrokeType(1.f));});
+        g.strokePath(p,juce::PathStrokeType(1.f));if(hasKeyboardFocus(false)){g.setColour(juce::Colours::white);if(owner.assetSkin()&&kind<4)g.drawLine(4.f,getHeight()-1.f,getWidth()-4.f,getHeight()-1.f,1.f);else g.drawRoundedRectangle(r,3.f,1.f);}
     }
 private:Desktop& owner;int kind;
 };
 }
-bool Arrangement::laneVisible(int index)const{return index>=0&&index<5&&(owner.view.musicalLanes&(1<<index));}
-int Arrangement::headerHeight()const{constexpr std::array<int,5> heights{24,33,24,32,32};int y=20;for(int i=0;i<5;++i)if(laneVisible(i))y+=heights[i];return y;}
+bool Arrangement::laneVisible(int index)const{return index>=0&&index<6&&(index!=5||!owner.standaloneLive)&&(owner.view.musicalLanes&(1<<index));}
+int Arrangement::headerHeight()const{constexpr std::array<int,6> heights{24,33,24,32,32,32};int y=20;for(int i=0;i<6;++i)if(laneVisible(i))y+=heights[i];return y;}
 void Arrangement::setLaneVisible(int index,bool visible){
-    if(index<0||index>=5||visible==laneVisible(index))return;
-    juce::PopupMenu::dismissAllActiveMenus();meters->sync(true);tempos->sync(true);sections->sync(true);chords->sync(true);markers->sync(true);
+    if(index<0||index>=6||(index==5&&owner.standaloneLive)||visible==laneVisible(index))return;
+    juce::PopupMenu::dismissAllActiveMenus();keys->sync(true);meters->sync(true);tempos->sync(true);sections->sync(true);chords->sync(true);markers->sync(true);
     drag.reset();dragGroup.clear();dragTrack.reset();copyDrag=dragMoved=selecting=rulerSeeking=false;selectionBox={};fileDragExit({});
     if(visible)owner.view.musicalLanes|=1<<index;else owner.view.musicalLanes&=~(1<<index);
     resized();repaint();owner.refresh();owner.saveSettings();
@@ -3154,7 +3136,7 @@ static std::unique_ptr<juce::AudioFormatReader> openMp3(const juce::File& input)
     return reader;
 }
 #endif
-Arrangement::Arrangement(Desktop& d):owner(d),playhead([this]{const float x=static_cast<float>(left+owner.visualSample()/owner.project()->sample_rate*pixelsPerSecond-horizontal);return x>=left&&x<getWidth()?juce::Rectangle<float>{x,0.f,1.f,static_cast<float>(getHeight())}:juce::Rectangle<float>{};}){setWantsKeyboardFocus(true);addAndMakeVisible(rowsBody);rowsBody.setInterceptsMouseClicks(false,true);meters=std::make_unique<MeterTrack>(owner,*this);addAndMakeVisible(*meters);tempos=std::make_unique<TempoTrack>(owner,*this);addAndMakeVisible(*tempos);sections=std::make_unique<SectionTrack>(owner,*this);addAndMakeVisible(*sections);chords=std::make_unique<ChordTrack>(owner,*this);addAndMakeVisible(*chords);markers=std::make_unique<MarkerTrack>(owner,*this);addAndMakeVisible(*markers);addAndMakeVisible(playhead);
+Arrangement::Arrangement(Desktop& d):owner(d),playhead([this]{const float x=static_cast<float>(left+owner.visualSample()/owner.project()->sample_rate*pixelsPerSecond-horizontal);return x>=left&&x<getWidth()?juce::Rectangle<float>{x,0.f,1.f,static_cast<float>(getHeight())}:juce::Rectangle<float>{};}){setWantsKeyboardFocus(true);addAndMakeVisible(rowsBody);rowsBody.setInterceptsMouseClicks(false,true);meters=std::make_unique<MeterTrack>(owner,*this);addAndMakeVisible(*meters);keys=std::make_unique<KeyTrack>(owner,*this);addAndMakeVisible(*keys);tempos=std::make_unique<TempoTrack>(owner,*this);addAndMakeVisible(*tempos);sections=std::make_unique<SectionTrack>(owner,*this);addAndMakeVisible(*sections);chords=std::make_unique<ChordTrack>(owner,*this);addAndMakeVisible(*chords);markers=std::make_unique<MarkerTrack>(owner,*this);addAndMakeVisible(*markers);addAndMakeVisible(playhead);
     const juce::Component::SafePointer<Arrangement> safe(this);
     dropWorker=std::jthread([this,safe](std::stop_token stop){
         for(;;){
@@ -3181,15 +3163,15 @@ Arrangement::Arrangement(Desktop& d):owner(d),playhead([this]{const float x=stat
             juce::MessageManager::callAsync([safe]{if(safe)safe->repaint();});
         }
     });
-    const std::array<juce::String,5> names{"Markers","Sections","Chord Track","Tempo","Meter"};
-    for(int i=0;i<5;++i){laneButtons[i]=std::make_unique<LaneButton>(owner,names[i],i);addAndMakeVisible(*laneButtons[i]);laneButtons[i]->onClick=[this,i]{setLaneVisible(i,!laneVisible(i));};}
+    const std::array<juce::String,6> names{"Markers","Sections","Chord Track","Tempo","Meter","Key Track"};
+    for(int i=0;i<6;++i){laneButtons[i]=std::make_unique<LaneButton>(owner,names[i],i);addAndMakeVisible(*laneButtons[i]);laneButtons[i]->onClick=[this,i]{setLaneVisible(i,!laneVisible(i));};}
 }
 Arrangement::~Arrangement(){dropWorker.request_stop();dropWake.notify_all();if(dropWorker.joinable())dropWorker.join();}
 void Arrangement::rebuild(){fileDragExit({});std::vector<std::unique_ptr<Strip>> next;for(const auto& t:owner.project()->tracks){auto at=std::find_if(rows.begin(),rows.end(),[&](const auto& row){return row&&row->target==t.id;});if(at!=rows.end())next.push_back(std::move(*at));else{auto row=std::make_unique<Strip>(owner,t.id,true);rowsBody.addAndMakeVisible(*row);next.push_back(std::move(row));}}rows=std::move(next);rebuildFolderLayout();syncFolderChannels();resized();}
 void Arrangement::resized(){if(layoutTrackHeight!=trackHeight)rebuildFolderLayout();vertical=juce::jlimit(0.f,static_cast<float>(juce::jmax(0,contentHeight-1)),vertical);
-    const std::array<juce::Component*,5> lanes{markers.get(),sections.get(),chords.get(),tempos.get(),meters.get()};
-    constexpr std::array<int,5> heights{24,33,24,32,32};int laneY=20;
-    for(int i=0;i<5;++i){const bool visible=laneVisible(i);lanes[i]->setVisible(visible);lanes[i]->setBounds(0,laneY,getWidth(),visible?heights[i]:0);if(visible)laneY+=heights[i];laneButtons[i]->setBounds(112+i*26,0,24,20);laneButtons[i]->setToggleState(visible,juce::dontSendNotification);}
+    const std::array<juce::Component*,6> lanes{markers.get(),sections.get(),chords.get(),tempos.get(),meters.get(),keys.get()};
+    constexpr std::array<int,6> heights{24,33,24,32,32,32};int laneY=20;
+    for(int i=0;i<6;++i){const bool visible=laneVisible(i);lanes[i]->setVisible(visible);lanes[i]->setBounds(0,laneY,getWidth(),visible?heights[i]:0);if(visible)laneY+=heights[i];laneButtons[i]->setVisible(i!=5||!owner.standaloneLive);laneButtons[i]->setBounds((owner.standaloneLive?112:96)+i*26,0,24,20);laneButtons[i]->setToggleState(visible,juce::dontSendNotification);}
     rowsBody.setBounds(0,headerHeight(),left-6,juce::jmax(0,getHeight()-headerHeight()));
     const bool typed=owner.trackLayout()&&owner.trackLayout()->hasVariant(TrackHeaderLayout::Type::folder);
     // Design Lab groupGeometry: indent the whole header, keeping its right edge fixed.
@@ -3791,7 +3773,7 @@ void Arrangement::mouseDown(const juce::MouseEvent& e){
     chords->clearSelection();
     markers->clearSelection();
     sections->clearSelection();
-    meters->clearSelection();tempos->clearSelection();
+    keys->clearSelection();meters->clearSelection();tempos->clearSelection();
     const auto p=owner.project();const int index=trackAt(e.position.y);if(index>=0&&index<static_cast<int>(p->tracks.size()))owner.selectTrack(p->tracks[static_cast<std::size_t>(index)].id,e.mods);
     rangeSource.reset();dragGroup.clear();dragTrackDelta=0;copyDrag=false;dragMoved=false;transcriptionDrop=false;selectingAudioRange=false;
     if(const auto id=clipAt(e.position)){

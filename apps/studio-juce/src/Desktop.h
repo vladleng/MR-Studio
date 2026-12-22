@@ -634,9 +634,14 @@ public:
     double displayedCpu{},cpuUpdateMs{};bool cpuMeasured{};
     juce::ProgressBar audioCpuBar{audioCpu};
     juce::Label cpuReadout,latencyReadout;
-    juce::TextButton projectKeyButton{"Unset"};
-    juce::Label tempoReadout,meterReadout;
-    void showProjectKeyMenu();
+    class MusicalField final : public juce::ComboBox {
+    public:
+        std::function<void()> open;
+        void showPopup() override {hidePopup();if(open&&isEnabled())open();}
+    };
+    MusicalField projectKeyButton,tempoReadout,meterReadout;
+    void layoutMusicalFooter();
+    int transportStart() const;
     juce::String footerStatus();
     static constexpr int faderHeight=145;
     std::vector<std::unique_ptr<Strip>> mixer;
@@ -677,6 +682,7 @@ private:
     std::unique_ptr<Theme> shellTheme;
     juce::Label shellStatus,shellTime;
     friend void stateBusySmoke();
+    friend void musicalContextSmoke(bool);
     friend void clipCopySmoke();
     friend void clipStretchSmoke();
     mutable mrs::audio::RealtimeState lastDisplayState;
@@ -881,8 +887,9 @@ public:
     int headerHeight()const;
     bool laneVisible(int index)const;
     void setLaneVisible(int index,bool visible);
-    std::array<std::unique_ptr<juce::Button>,5> laneButtons;
+    std::array<std::unique_ptr<juce::Button>,6> laneButtons;
     std::unique_ptr<class MeterTrack> meters;
+    std::unique_ptr<class KeyTrack> keys;
     std::unique_ptr<class TempoTrack> tempos;
     std::unique_ptr<class SectionTrack> sections;
     std::unique_ptr<ChordTrack> chords;

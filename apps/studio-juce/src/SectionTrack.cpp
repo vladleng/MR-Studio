@@ -1,6 +1,7 @@
 #include "MeterTrack.h"
 #include "SectionTrack.h"
 #include "Desktop.h"
+#include "KeyTrack.h"
 #include "TempoTrack.h"
 #include "ChordTrack.h"
 #include "MarkerTrack.h"
@@ -142,7 +143,7 @@ SectionTrack::SectionTrack(Desktop& d,Arrangement& a):owner(d),arrangement(a){se
         owner.run([&]{
             if(owner.busyGesture()||owner.app.recording())throw std::runtime_error("Finish editing or recording before navigating");
             owner.app.musical().seek_section(id);
-            selectOne(id);arrangement.chords->clearSelection();arrangement.meters->clearSelection();
+            selectOne(id);arrangement.chords->clearSelection();arrangement.keys->clearSelection();arrangement.meters->clearSelection();
             arrangement.tempos->clearSelection();arrangement.markers->clearSelection();
             owner.selectedClip.reset();owner.selectedClips.clear();grabKeyboardFocus();
         });
@@ -172,7 +173,7 @@ void SectionTrack::paint(juce::Graphics& g){
 }
 void SectionTrack::edit(std::optional<mrs::ArrangerSection> expected,mrs::Tick start,std::optional<juce::Point<int>> screen){
     juce::PopupMenu::dismissAllActiveMenus();cancel();
-    arrangement.chords->clearSelection();arrangement.meters->clearSelection();arrangement.tempos->clearSelection();arrangement.markers->clearSelection();owner.selectedClip.reset();owner.selectedClips.clear();
+    arrangement.chords->clearSelection();arrangement.keys->clearSelection();arrangement.meters->clearSelection();arrangement.tempos->clearSelection();arrangement.markers->clearSelection();owner.selectedClip.reset();owner.selectedClips.clear();
     chosen.clear();selected=expected?std::optional<mrs::Id>{expected->id}:std::nullopt;if(selected)chosen.insert(selected->value);repaint();
     const auto p=owner.project();const auto capturedTime=p->time;const mrs::Timeline t(capturedTime,p->sample_rate);
     // A new Studio section spans one measure of the meter at its start,
@@ -230,7 +231,7 @@ void SectionTrack::duplicateSelected(){const auto values=selectedSections();if(v
 void SectionTrack::removeSelected(){const auto values=selectedSections();if(values.empty())return;owner.app.remove_sections(values);clearSelection();}
 void SectionTrack::splitSelected(mrs::Tick tick){owner.app.split_sections(selectedSections(),tick);}
 void SectionTrack::mouseDown(const juce::MouseEvent& e){
-    grabKeyboardFocus();cancel();arrangement.chords->clearSelection();arrangement.meters->clearSelection();arrangement.tempos->clearSelection();arrangement.markers->clearSelection();owner.selectedClip.reset();owner.selectedClips.clear();
+    grabKeyboardFocus();cancel();arrangement.chords->clearSelection();arrangement.keys->clearSelection();arrangement.meters->clearSelection();arrangement.tempos->clearSelection();arrangement.markers->clearSelection();owner.selectedClip.reset();owner.selectedClips.clear();
     const auto item=sectionAt(e.position);if(e.mods.isPopupMenu()){owner.run([&]{edit(item,arrangement.chords->tickAt(e.position.x),e.getScreenPosition());});return;}
     if(!e.mods.isLeftButtonDown()||e.x<Arrangement::left)return;
     if(owner.knifeMode&&item){selectOne(item->id);owner.run([&]{splitSelected(arrangement.chords->tickAt(e.position.x));});return;}

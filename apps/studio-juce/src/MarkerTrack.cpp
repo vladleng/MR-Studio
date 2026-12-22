@@ -2,6 +2,7 @@
 #include "MarkerTrack.h"
 #include "ChordTrack.h"
 #include "Desktop.h"
+#include "KeyTrack.h"
 #include "TempoTrack.h"
 #include "SectionTrack.h"
 #include "MusicalLaneControls.h"
@@ -30,7 +31,7 @@ MarkerTrack::MarkerTrack(Desktop& d,Arrangement& a):owner(d),arrangement(a){
 }
 void MarkerTrack::resized(){layoutMusicalLaneControls(list,add,getHeight());}
 void MarkerTrack::cancel(){const bool box=group.selecting;group.cancel();if(box)selected=group.primary();copyDrag=false;original.reset();preview.reset();gestureStore.reset();repaint();}
-void MarkerTrack::select(mrs::Id id){group.set({id});selected=std::move(id);arrangement.chords->clearSelection();arrangement.meters->clearSelection();arrangement.tempos->clearSelection();arrangement.sections->clearSelection();owner.selectedClip.reset();owner.selectedClips.clear();owner.refresh();grabKeyboardFocus();}
+void MarkerTrack::select(mrs::Id id){group.set({id});selected=std::move(id);arrangement.chords->clearSelection();arrangement.keys->clearSelection();arrangement.meters->clearSelection();arrangement.tempos->clearSelection();arrangement.sections->clearSelection();owner.selectedClip.reset();owner.selectedClips.clear();owner.refresh();grabKeyboardFocus();}
 void MarkerTrack::sync(bool replaced){
     if(replaced){nameEditor.reset();clearSelection();}const auto p=owner.project();group.sync(p->markers);add.setEnabled(!owner.app.recording());
     if(selected&&std::none_of(p->markers.begin(),p->markers.end(),[&](const auto& m){return m.id==*selected;}))selected.reset();
@@ -152,7 +153,7 @@ void MarkerTrack::menu(float x,std::optional<juce::Point<int>> screen){
     });
 }
 void MarkerTrack::mouseDown(const juce::MouseEvent& e){
-    cancel();grabKeyboardFocus();if(e.x<Arrangement::left)return;arrangement.chords->clearSelection();arrangement.meters->clearSelection();arrangement.tempos->clearSelection();arrangement.sections->clearSelection();owner.selectedClip.reset();owner.selectedClips.clear();
+    cancel();grabKeyboardFocus();if(e.x<Arrangement::left)return;arrangement.chords->clearSelection();arrangement.keys->clearSelection();arrangement.meters->clearSelection();arrangement.tempos->clearSelection();arrangement.sections->clearSelection();owner.selectedClip.reset();owner.selectedClips.clear();
     if(e.mods.isPopupMenu()){menu(e.position.x,e.getScreenPosition());return;}if(!e.mods.isLeftButtonDown())return;const auto hits=markersAt(e.position.x);
     if(hits.empty()){group.beginBox(e.position,e.mods.isShiftDown());selected=group.primary();repaint();return;}auto m=hits.front();for(const auto& hit:hits)if(selected==hit.id)m=hit;
     if(e.mods.isShiftDown()){group.toggle(m.id);selected=group.primary();owner.refresh();repaint();return;}

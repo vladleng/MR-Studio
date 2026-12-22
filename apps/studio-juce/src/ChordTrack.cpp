@@ -1,6 +1,7 @@
 #include "MeterTrack.h"
 #include "ChordTrack.h"
 #include "Desktop.h"
+#include "KeyTrack.h"
 #include "TempoTrack.h"
 #include "SectionTrack.h"
 #include "MarkerTrack.h"
@@ -268,7 +269,7 @@ ChordTrack::ChordTrack(Desktop& d, Arrangement& a) : owner(d), arrangement(a) {
             if(std::find(project->chords.begin(),project->chords.end(),item)==project->chords.end())return;
             owner.app.seek(mrs::Timeline(project->time,project->sample_rate).to_samples(item.start));
             selectGroup({item.id});
-            arrangement.markers->clearSelection();arrangement.meters->clearSelection();
+            arrangement.markers->clearSelection();arrangement.keys->clearSelection();arrangement.meters->clearSelection();
             arrangement.tempos->clearSelection();arrangement.sections->clearSelection();
             owner.selectedClip.reset();owner.selectedClips.clear();grabKeyboardFocus();
         });
@@ -358,7 +359,7 @@ void ChordTrack::create(mrs::Tick start) {
     const auto p=owner.project();auto end=start+std::min(4*mrs::ppq,mrs::max_tick-start);
     for(const auto& c:p->chords)if(c.start>start){end=std::min(end,c.start);break;}
     selectGroup({owner.app.add_chord("Am",start,end)});
-    arrangement.markers->clearSelection();arrangement.meters->clearSelection();arrangement.tempos->clearSelection();arrangement.sections->clearSelection();
+    arrangement.markers->clearSelection();arrangement.keys->clearSelection();arrangement.meters->clearSelection();arrangement.tempos->clearSelection();arrangement.sections->clearSelection();
     owner.selectedClip.reset();owner.selectedClips.clear();
 }
 void ChordTrack::selectGroup(const std::vector<mrs::Id>& ids){group.set(ids);selected=group.primary();}
@@ -368,7 +369,7 @@ void ChordTrack::splitSelected(mrs::Tick tick){owner.app.split_chords(group.sele
 void ChordTrack::edit(std::optional<mrs::Chord> expected,mrs::Tick start) {
     if(owner.app.recording())throw std::invalid_argument("End recording before editing chords");
     cancel();
-    arrangement.markers->clearSelection();arrangement.meters->clearSelection();arrangement.tempos->clearSelection();arrangement.sections->clearSelection();
+    arrangement.markers->clearSelection();arrangement.keys->clearSelection();arrangement.meters->clearSelection();arrangement.tempos->clearSelection();arrangement.sections->clearSelection();
     const auto p=owner.project();auto end=std::min(mrs::max_tick,start+4*mrs::ppq);
     if(!expected)for(const auto& c:p->chords)if(c.start>start){end=std::min(end,c.start);break;}
     const mrs::Timeline timeline(p->time,p->sample_rate);
@@ -437,7 +438,7 @@ void ChordTrack::edit(std::optional<mrs::Chord> expected,mrs::Tick start) {
     }),true);
 }
 void ChordTrack::menu(juce::Point<float> point) {
-    arrangement.markers->clearSelection();arrangement.meters->clearSelection();arrangement.tempos->clearSelection();arrangement.sections->clearSelection();
+    arrangement.markers->clearSelection();arrangement.keys->clearSelection();arrangement.meters->clearSelection();arrangement.tempos->clearSelection();arrangement.sections->clearSelection();
     const auto expected=chordAt(point);selected=expected?std::optional<mrs::Id>{expected->id}:std::nullopt;group.set(expected?std::vector<mrs::Id>{expected->id}:std::vector<mrs::Id>{});
     owner.selectedClip.reset();owner.selectedClips.clear();owner.refresh();
     juce::PopupMenu m;m.setLookAndFeel(&owner.theme);
@@ -460,7 +461,7 @@ void ChordTrack::menu(juce::Point<float> point) {
     });repaint();
 }
 void ChordTrack::mouseDown(const juce::MouseEvent& e){
-    cancel();grabKeyboardFocus();arrangement.markers->clearSelection();arrangement.meters->clearSelection();arrangement.tempos->clearSelection();arrangement.sections->clearSelection();owner.selectedClip.reset();owner.selectedClips.clear();
+    cancel();grabKeyboardFocus();arrangement.markers->clearSelection();arrangement.keys->clearSelection();arrangement.meters->clearSelection();arrangement.tempos->clearSelection();arrangement.sections->clearSelection();owner.selectedClip.reset();owner.selectedClips.clear();
     if(e.mods.isPopupMenu()){menu(e.position);return;}if(!e.mods.isLeftButtonDown()||e.x<Arrangement::left)return;const auto c=chordAt(e.position);
     if(!c){group.beginBox(e.position,e.mods.isShiftDown());selected=group.primary();repaint();return;}
     if(owner.knifeMode){selectGroup({c->id});owner.run([&]{splitSelected(tickAt(e.position.x));});return;}

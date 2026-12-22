@@ -143,17 +143,29 @@ class SetProjectKey final : public ICommand {
 public:
     explicit SetProjectKey(std::optional<ProjectKey> key) : key_(key) {}
     std::string_view name() const override { return "Set project key"; }
-    void apply(Project& p) const override { p.key=key_; }
+    void apply(Project& p) const override { p.keys.front().key=key_; }
 private:
     std::optional<ProjectKey> key_;
 };
+class SetKeyMap final : public ICommand {
+public:
+    SetKeyMap(std::vector<KeyPoint> expected,std::vector<KeyPoint> values)
+        : expected_(std::move(expected)),values_(std::move(values)) {}
+    std::string_view name() const override { return "Edit key map"; }
+    void apply(Project&) const override;
+private:
+    std::vector<KeyPoint> expected_,values_;
+};
+const KeyPoint& key_at_bar(const Project&,std::int64_t bar);
 struct MusicalContext {
     std::shared_ptr<const Project> project; // same immutable snapshot for every workspace
     std::uint64_t revision{};
     TransportState transport;
     Tick tick{};
     std::optional<ProjectKey> key;
+    KeyPoint key_point;
     double bpm{120};
+    TempoPoint tempo;
     MeterPoint meter;
     std::optional<Chord> current_chord, next_chord;
     std::optional<ChordHarmony> harmony;

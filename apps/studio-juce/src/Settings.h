@@ -109,7 +109,7 @@ struct ViewSettings {
     int liveMixerHeight{340}; // Independent MR Live dock height; MR Studio mixerHeight unchanged.
     int liveMixerFaderHeight{240}; // Shared bottom routing/balance/M-S/fader zone; never show/DSP state.
     double pixelsPerSecond{30};
-    int musicalLanes{31}; // UI only: Markers, Sections, Chords, Tempo, Meter.
+    int musicalLanes{63}; // UI only: Markers, Sections, Chords, Tempo, Meter, Key.
     juce::String windowState,inputs,deviceChannels;
     juce::String cabRoot,cabManifest,toneLibrary,rigLibrary;juce::StringArray cabFavorites;
     juce::String reverbRoot;bool reverbQuadConfirmed{}; // global user library, never per-instance
@@ -123,7 +123,8 @@ struct ViewSettings {
         object->setProperty("liveMixerFaderHeight",liveMixerFaderHeight);
         object->setProperty("version",1);object->setProperty("sidebar",sidebar);
         object->setProperty("exportFormat",exportFormat);object->setProperty("exportRange",exportRange);
-        object->setProperty("musicalLanes",musicalLanes);
+        object->setProperty("musicalLanes",musicalLanes&31);
+        object->setProperty("keyLaneVisible",(musicalLanes&32)!=0);
         juce::Array<juce::var> templates;for(const auto& item:sectionTemplates){auto* entry=new juce::DynamicObject;entry->setProperty("name",item.name);entry->setProperty("color",static_cast<int>(item.color));templates.add(juce::var(entry));}object->setProperty("sectionTemplates",templates);
         object->setProperty("snap",snap);object->setProperty("browserWidth",browserWidth);
         juce::Array<juce::var> bookmarks;
@@ -307,7 +308,8 @@ struct ViewSettings {
             result.pitchEditorViews.emplace(id,std::move(state));
         }
 #endif
-        if(value.hasProperty("musicalLanes")){const auto mask=value["musicalLanes"];if(!mask.isInt()||static_cast<int>(mask)<0||static_cast<int>(mask)>31)throw std::runtime_error("Invalid musical lane visibility");result.musicalLanes=static_cast<int>(mask);}
+        if(value.hasProperty("musicalLanes")){const auto mask=value["musicalLanes"];if(!mask.isInt()||static_cast<int>(mask)<0||static_cast<int>(mask)>31)throw std::runtime_error("Invalid musical lane visibility");result.musicalLanes=static_cast<int>(mask)|32;}
+        if(value.hasProperty("keyLaneVisible")){const auto visible=value["keyLaneVisible"];if(!visible.isBool())throw std::runtime_error("Invalid key lane visibility");if(!static_cast<bool>(visible))result.musicalLanes&=~32;}
         if(value.hasProperty("sectionTemplates")){const auto* entries=value["sectionTemplates"].getArray();if(!entries||entries->size()>64)throw std::runtime_error("Invalid section templates");for(const auto& entry:*entries){const auto name=entry["name"].toString();const auto color=entry["color"];if(!entry.isObject()||name.trim().isEmpty()||name.length()>128||!color.isInt()||static_cast<int>(color)<0||static_cast<int>(color)>0xFFFFFF)throw std::runtime_error("Invalid section template");result.sectionTemplates.push_back({name,static_cast<std::uint32_t>(static_cast<int>(color))});}}
         for (const auto& key : {"liveUiZoom", "liveMenuOpacity", "liveWindowOpacity"}) {
             if (!value.hasProperty(key) || (juce::String(key)=="liveMenuOpacity"&&!value.hasProperty("liveContextStyleVersion"))) continue;

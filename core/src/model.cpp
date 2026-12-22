@@ -165,7 +165,15 @@ void Project::validate() const {
     require(ara_bytes<=4*1024*1024,"ARA project state exceeds 4 MiB");
     require(sample_rate >= 8000 && sample_rate <= 768000, "invalid sample rate");
     time.validate();
-    if(key) require(key->tonic>=0&&key->tonic<12&&(key->mode==ProjectMode::major||key->mode==ProjectMode::minor),"invalid project key");
+    require(!keys.empty()&&keys.front().bar==1&&keys.size()<=100000,"invalid key map anchor");
+    std::int64_t previous_key_bar=0;
+    for(const auto& point:keys){
+        require(point.bar>previous_key_bar&&point.bar<=max_tick+1,"invalid key point bar");
+        previous_key_bar=point.bar;
+        if(point.key)require(point.key->tonic>=0&&point.key->tonic<12&&
+            (point.key->mode==ProjectMode::major||point.key->mode==ProjectMode::minor),"invalid project key");
+    }
+    if(keys.size()>1)(void)Timeline{time,sample_rate}.to_ticks({keys.back().bar,1,0});
     require(std::isfinite(master_gain) && master_gain >= minimum_master_gain && master_gain <= maximum_master_gain, "invalid master gain");
     const auto physical = [](const std::vector<int>& outputs) {
         require(outputs.size() <= 2,"output route must be mono/stereo");

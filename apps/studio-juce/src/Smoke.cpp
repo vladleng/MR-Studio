@@ -1,4 +1,5 @@
 #include "MeterTrack.h"
+#include "KeyTrack.h"
 #include <mrs/wav_resample.hpp>
 #include "MusicalGrid.h"
 #include "PianoRoll.h"
@@ -667,14 +668,14 @@ void arranger80Smoke(){
     // A touching edge overrides coarse Snap using the raw pointer, including off-grid bounds.
     d.app.add_section("Off grid",2*mrs::ppq+80,3*mrs::ppq+80);d.refresh();const auto offGrid=d.project()->sections.back();a.pixelsPerSecond=600;d.snap=true;lane.clearSelection();const auto largeCenter=lane.sectionRect(source).getCentre();lane.mouseDown(mouse(largeCenter,alt));lane.mouseDrag(mouse(largeCenter.translated(325,0),alt));lane.mouseUp(mouse(largeCenter.translated(325,0),0));check(d.project()->sections.size()==3&&d.project()->sections[1].end==offGrid.start,"off-grid touching edge overrides coarse Snap");d.action(10);d.app.remove_section(offGrid);a.pixelsPerSecond=120;d.refresh();check(*d.project()==initial,"off-grid fixture restored");
     const auto revision=d.app.services().projects->state().revision;
-    constexpr std::array<int,5> heights{24,33,24,32,32};const std::array<juce::Component*,5> lanes{a.markers.get(),a.sections.get(),a.chords.get(),a.tempos.get(),a.meters.get()};
-    for(int mask=0;mask<32;++mask){for(int i=0;i<5;++i)a.setLaneVisible(i,(mask&(1<<i))!=0);int y=20;for(int i=0;i<5;++i){check(lanes[i]->isVisible()==((mask&(1<<i))!=0)&&a.laneButtons[i]->getToggleState()==lanes[i]->isVisible(),"lane toggle visibility");if(lanes[i]->isVisible()){check(lanes[i]->getY()==y&&lanes[i]->getHeight()==heights[i],"lane compact geometry");y+=heights[i];}}
+    constexpr std::array<int,6> heights{24,33,24,32,32,32};const std::array<juce::Component*,6> lanes{a.markers.get(),a.sections.get(),a.chords.get(),a.tempos.get(),a.meters.get(),a.keys.get()};
+    for(int mask=0;mask<64;++mask){for(int i=0;i<6;++i)a.setLaneVisible(i,(mask&(1<<i))!=0);int y=20;for(int i=0;i<6;++i){check(lanes[i]->isVisible()==((mask&(1<<i))!=0)&&a.laneButtons[i]->getToggleState()==lanes[i]->isVisible(),"lane toggle visibility");if(lanes[i]->isVisible()){check(lanes[i]->getY()==y&&lanes[i]->getHeight()==heights[i],"lane compact geometry");y+=heights[i];}}
         check(a.headerHeight()==y&&a.rowsBody.getY()==y,"dynamic rows header");const auto clip=a.clipRect(d.project()->clips.front());check(clip.getY()==y+1&&a.trackAt(clip.getCentreY())==0&&a.clipAt(clip.getCentre())==d.project()->clips.front().id,"clip paint/hit follows hidden lanes");check(ViewSettings::decode(d.view.encode()).musicalLanes==mask,"lane visibility preferences roundtrip");
     }
     check(d.app.services().projects->state().revision==revision&&*d.project()==initial,"visibility never edits project/history");
     a.laneButtons[0]->onClick();check(!a.markers->isVisible(),"icon click toggles lane");a.laneButtons[0]->onClick();
     lane.mouseDoubleClick(mouse(center,juce::ModifierKeys::leftButtonModifier));check(lane.renameEditor()!=nullptr,"rename before hiding");a.setLaneVisible(1,false);check(lane.renameEditor()==nullptr&&!lane.hasSelection(),"hide cancels inline rename/selection");referencePreview(d,"arranger80-lanes-hidden");a.setLaneVisible(1,true);referencePreview(d,"arranger80-lanes");
-    auto old=juce::JSON::parse(d.view.encode());old.getDynamicObject()->removeProperty("musicalLanes");check(ViewSettings::decode(juce::JSON::toString(old)).musicalLanes==31,"legacy view settings show all lanes");
+    auto old=juce::JSON::parse(d.view.encode());old.getDynamicObject()->removeProperty("musicalLanes");old.getDynamicObject()->removeProperty("keyLaneVisible");check(ViewSettings::decode(juce::JSON::toString(old)).musicalLanes==63,"legacy view settings show all lanes");
     bool rejected=false;old.getDynamicObject()->setProperty("musicalLanes",32);try{ViewSettings::decode(juce::JSON::toString(old));}catch(...){rejected=true;}check(rejected,"invalid lane mask rejected");
 }
 
@@ -2589,12 +2590,42 @@ void musicalContextSmoke(bool checkArrangeGeometry){
     d.app.connect(std::make_unique<Clock>(),{0,48000,128,{}, {0,1}});d.setWorkspace(mrs::desktop::Workspace::arrange);d.refresh(true);d.setSize(1200,700);d.setVisible(true);
     const mrs::Timeline clock(p.time,p.sample_rate);std::array<float,256> output{};
     auto acknowledge=[&]{d.app.engine()->process(nullptr,output.data(),128);d.app.poll();d.refresh();};
-    check(d.projectKeyButton.isVisible()&&d.projectKeyButton.getButtonText()=="Unset"&&
+    check(d.projectKeyButton.isVisible()&&d.projectKeyButton.getText()=="Unset"&&
           d.tempoReadout.getText()=="120 BPM"&&d.meterReadout.getText()=="4/4","footer musical fields initially visible");
     d.app.set_project_key(mrs::ProjectKey{9,mrs::ProjectMode::minor});d.refresh();
-    check(d.projectKeyButton.getButtonText()=="Am","footer project key follows command");
-    d.app.undo();d.refresh();check(d.projectKeyButton.getButtonText()=="Unset","footer key Undo");
-    d.app.redo();d.refresh();check(d.projectKeyButton.getButtonText()=="Am","footer key Redo");
+    check(d.projectKeyButton.getText()=="Am","footer project key follows command");
+    d.app.undo();d.refresh();check(d.projectKeyButton.getText()=="Unset","footer key Undo");
+    d.app.redo();d.refresh();check(d.projectKeyButton.getText()=="Am","footer key Redo");
+    const auto initialKeys=d.project()->keys;
+    auto keys=initialKeys;keys.push_back({2,mrs::ProjectKey{2,mrs::ProjectMode::minor}});
+    d.app.set_keys(initialKeys,keys);d.refresh();
+    check(d.arrangement->keys->isVisible(),"Key lane visible");
+    const auto headerHeight=d.arrangement->headerHeight();
+    d.arrangement->setLaneVisible(5,false);
+    check(!d.arrangement->keys->isVisible()&&d.arrangement->headerHeight()==headerHeight-32,"hidden key lane releases height");
+    d.arrangement->setLaneVisible(5,true);
+    check(d.arrangement->keys->isVisible()&&d.project()->keys==keys,"key visibility does not edit map");
+    auto& keyLane=*d.arrangement->keys;
+    const auto keyPosition=[&](std::int64_t bar){
+        return juce::Point<float>{static_cast<float>(Arrangement::left+clock.to_samples(clock.to_ticks({bar,1,0}))/
+            static_cast<double>(p.sample_rate)*d.arrangement->pixelsPerSecond-d.arrangement->horizontal+8),12.f};
+    };
+    const auto keyMouse=[&](juce::Point<float> point,int mods){
+        return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),point,juce::ModifierKeys(mods),
+            1,0,0,0,0,&keyLane,&keyLane,juce::Time::getCurrentTime(),point,juce::Time::getCurrentTime(),1,true);
+    };
+    keyLane.mouseDown(keyMouse(keyPosition(2),juce::ModifierKeys::leftButtonModifier));
+    keyLane.mouseDrag(keyMouse(keyPosition(3),juce::ModifierKeys::leftButtonModifier));
+    keyLane.mouseUp(keyMouse(keyPosition(3),0));
+    check(d.project()->keys.back().bar==3,"key marker drag snaps to bar");
+    d.app.undo();d.refresh();check(d.project()->keys==keys,"key marker move Undo");
+    keyLane.mouseDown(keyMouse(keyPosition(2),juce::ModifierKeys::leftButtonModifier));
+    keyLane.mouseUp(keyMouse(keyPosition(2),0));
+    keyLane.keyPressed(juce::KeyPress(juce::KeyPress::backspaceKey));
+    check(d.project()->keys==initialKeys,"key marker delete");
+    d.app.undo();d.refresh();check(d.project()->keys==keys,"key marker delete Undo");
+    check(d.projectKeyButton.getX()>d.countButton.getRight()&&d.tempoReadout.getX()==d.projectKeyButton.getRight()+4&&
+          d.meterReadout.getX()==d.tempoReadout.getRight()+4&&d.meterReadout.getRight()<d.editButton.getX(),"compact fields follow transport");
     auto& chordList=d.arrangement->chords->navigation();
     auto& sectionList=d.arrangement->sections->navigation();
     auto& markerList=d.arrangement->markers->navigation();
@@ -2616,7 +2647,27 @@ void musicalContextSmoke(bool checkArrangeGeometry){
     check(d.displayedMusical.tick==5*mrs::ppq&&sectionList.getText()=="Verse","section dropdown seeks");
     tempoList.setSelectedId(2,juce::sendNotificationSync);acknowledge();
     check(d.displayedMusical.tick==4*mrs::ppq&&tempoList.getText()=="90 BPM","tempo dropdown seeks");
-    check(d.tempoReadout.getText()=="90 BPM"&&d.meterReadout.getText()=="3/4","footer follows acknowledged tempo/meter");
+    check(d.tempoReadout.getText()=="90 BPM"&&d.meterReadout.getText()=="3/4"&&d.projectKeyButton.getText()=="Dm","footer follows acknowledged tempo, meter and key");
+    auto editFooter=[&](auto& field,auto& lane,const char* label,const char* value){
+        field.showPopup();
+        auto* form=lane.popupEditor();check(form!=nullptr,"footer opens point editor");
+        juce::TextEditor* input=nullptr;juce::TextButton* apply=nullptr;
+        for(auto* child:form->getChildren()){
+            if(auto* text=dynamic_cast<juce::TextEditor*>(child);text){
+                if(text->getName()==label)input=text;
+                if(text->getName()=="Position"||text->getName()=="Bar")check(text->isReadOnly(),"footer point position locked");
+            }
+            if(auto* button=dynamic_cast<juce::TextButton*>(child);button&&button->getButtonText()=="Apply")apply=button;
+        }
+        check(input&&apply,"footer editor has value and apply");input->setText(value,false);apply->onClick();
+        for(int n=0;n<10;++n){MSG msg{};while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){TranslateMessage(&msg);DispatchMessageW(&msg);}juce::Thread::sleep(1);}d.refresh();
+    };
+    editFooter(d.tempoReadout,*d.arrangement->tempos,"BPM","100");
+    check(d.project()->time.tempos[0].bpm==120&&d.project()->time.tempos[1].bpm==100,"footer edits active tempo only");
+    d.app.undo();acknowledge();
+    editFooter(d.meterReadout,*d.arrangement->meters,"Numerator","5");
+    check(d.project()->time.meters[0].numerator==4&&d.project()->time.meters[1].numerator==5,"footer edits active meter only");
+    d.app.undo();acknowledge();
     chordList.setSelectedId(1,juce::sendNotificationSync);acknowledge();
     check(d.displayedMusical.tick==0,"chord dropdown can return to the first event");
     const auto before=d.displayedMusical;d.app.seek(clock.to_samples(4*mrs::ppq));d.refresh();
@@ -2638,7 +2689,7 @@ void musicalContextSmoke(bool checkArrangeGeometry){
     d.app.stop();acknowledge();d.app.musical().clear_loop();acknowledge();
     const auto file=juce::File::getSpecialLocation(juce::File::tempDirectory).getNonexistentChildFile("mrs-context",".mrsproject",false);
     d.app.save_project(std::filesystem::path(file.getFullPathName().toWideCharPointer()));d.app.new_project();d.refresh(true);check(!d.displayedMusical.current_chord&&!d.displayedMusical.next_marker,"replacement clears context");
-    d.app.open_project(std::filesystem::path(file.getFullPathName().toWideCharPointer()));d.app.connect(std::make_unique<Clock>(),{0,48000,128,{}, {0,1}});d.refresh(true);check(d.displayedMusical.current_chord->symbol=="Am","Open context restored");file.deleteFile();
+    d.app.open_project(std::filesystem::path(file.getFullPathName().toWideCharPointer()));d.app.connect(std::make_unique<Clock>(),{0,48000,128,{}, {0,1}});d.refresh(true);check(d.displayedMusical.current_chord->symbol=="Am"&&d.project()->keys==keys,"Open context and key map restored");file.deleteFile();
     d.app.seek(clock.to_samples(8*mrs::ppq));acknowledge();check(!d.displayedMusical.current_chord&&!d.displayedMusical.next_chord&&!d.displayedMusical.current_section&&!d.displayedMusical.next_section&&!d.displayedMusical.next_marker,"end context clears fields");
     if(checkArrangeGeometry){
         mrs::Clip top,bottom;top.track=d.project()->tracks[0].id;bottom.track=d.project()->tracks[1].id;top.length=bottom.length=48000;

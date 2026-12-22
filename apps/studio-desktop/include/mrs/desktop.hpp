@@ -381,6 +381,7 @@ public:
     std::vector<Id> copy_clips(std::vector<Id>,Sample delta,int track_delta=0);
     void set_time_map(TimeMap);
     void set_project_key(std::optional<ProjectKey>);
+    void set_keys(const std::vector<KeyPoint>&,std::vector<KeyPoint>);
     void set_musical_data(TimeMap,std::vector<Chord>,std::vector<ArrangerSection>,std::vector<Marker> = {});
     void set_meters(const TimeMap& expected,std::vector<MeterPoint>);
     void set_tempos(const TimeMap& expected,std::vector<TempoPoint>);

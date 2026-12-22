@@ -66,12 +66,18 @@ void project_key_context() {
     service.projects->execute(mrs::SetProjectKey{mrs::ProjectKey{0,mrs::ProjectMode::major}});
     service.projects->execute(mrs::SetProjectKey{mrs::ProjectKey{9,mrs::ProjectMode::minor}});
     const auto keyed=*service.projects->state().project;
-    CHECK(context.state().key==keyed.key && keyed.clips==p.clips);
+    CHECK(context.state().key==keyed.keys.front().key && keyed.clips==p.clips);
     CHECK(context.state().harmony && (context.state().harmony->intervals & (1u<<4)));
     CHECK(mrs::deserialize(mrs::serialize(keyed))==keyed);
-    CHECK(!mrs::deserialize(mrs::serialize(p)).key);
+    auto legacy=mrs::serialize(keyed);
+    legacy.replace(legacy.find("MRS_CORE_SNAPSHOT 69"),20,"MRS_CORE_SNAPSHOT 68");
+    const auto marker=legacy.find("KEY_MAP 1\n1 9 2\n");
+    CHECK(marker!=std::string::npos);
+    legacy.replace(marker,std::string("KEY_MAP 1\n1 9 2\n").size(),"PROJECT_KEY 9 2\n");
+    CHECK(mrs::deserialize(legacy)==keyed);
+    CHECK(!mrs::deserialize(mrs::serialize(p)).keys.front().key);
     CHECK(service.projects->undo() && context.state().key->tonic==0);
-    CHECK(service.projects->redo() && context.state().key==keyed.key);
+    CHECK(service.projects->redo() && context.state().key==keyed.keys.front().key);
     const auto boundary=clock.to_samples(4*mrs::ppq);
     service.transport->seek(boundary-1);
     CHECK(context.state().bpm==120 && context.state().meter.numerator==4);
@@ -79,11 +85,19 @@ void project_key_context() {
     CHECK(context.state().bpm==90 && context.state().meter.numerator==3);
     service.transport->play();
     service.transport->pause();
-    CHECK(context.state().bpm==90 && context.state().key==keyed.key);
+    CHECK(context.state().bpm==90 && context.state().key==keyed.keys.front().key);
     service.transport->stop();
     CHECK(context.state().bpm==120 && context.state().meter.numerator==4);
     rejects([&]{service.projects->execute(mrs::SetProjectKey{mrs::ProjectKey{12,mrs::ProjectMode::major}});});
-    CHECK(context.state().key==keyed.key);
+    CHECK(context.state().key==keyed.keys.front().key);
+    const auto prior=keyed.keys;
+    auto values=prior;values.push_back({2,mrs::ProjectKey{2,mrs::ProjectMode::minor}});
+    service.projects->execute(mrs::SetKeyMap{prior,values});
+    service.transport->seek(boundary-1);CHECK(context.state().key_point.bar==1);
+    service.transport->seek(boundary);CHECK(context.state().key_point.bar==2&&context.state().key->tonic==2);
+    CHECK(mrs::deserialize(mrs::serialize(*service.projects->state().project)).keys==values);
+    CHECK(service.projects->undo()&&context.state().key_point.bar==1);
+    CHECK(service.projects->redo()&&context.state().key_point.bar==2);
 }
 void context() {
     auto p = mrs::musical_demo_project();

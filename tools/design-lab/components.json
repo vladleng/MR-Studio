@@ -42,7 +42,8 @@
         "Metronome",
         "Count-in",
         "Undo/Redo",
-        "Snap"
+        "Snap",
+        "Key / Tempo / Meter"
       ]
     },
     {
@@ -60,6 +61,7 @@
         "Markers",
         "Tempo",
         "Meter",
+        "Key Track",
         "Musical lane dropdowns: current and next item / navigation",
         "Chord Selector: root grid / Studio menus / note preview / color palette / musical bounds"
       ]

@@ -44,11 +44,11 @@ void Desktop::layoutShell() {
     place(zoomIn, 32); place(zoomOut, 32); place(fit, 32); place(snapButton, 32);
 
     const int y = getHeight() - 36;
-    x = juce::jmax(400,(getWidth() - 520) / 2);
+    x = transportStart();
     navigationMode.setBounds(x, y, 88, 32); x += 96;
     for (auto* button : {&play,&pause,&stop,&record,&previous,&next,&loop}) { button->setBounds(x, y, 36, 32); x += 40; }
     for(auto* button:{&clickButton,&countButton}){button->setBounds(x,y,32,32);x+=36;}
-    shellTime.setBounds(x + 4, y, 72, 32);
+    shellTime.setBounds(standaloneLive?x+4:navigationMode.getX(),standaloneLive?y:y-20,72,18);
     x = getWidth() - 252;
     for (auto* button : {&editButton,&mixButton,&brows}) { button->setBounds(x, y, 76, 32); x += 80; }
     const int readoutLeft = inspectorButton.getRight() + 8;
@@ -57,7 +57,11 @@ void Desktop::layoutShell() {
     cpuReadout.setBounds(readoutLeft, getHeight() - 20, 72, 16);
     audioCpuBar.setBounds(cpuReadout.getRight() + 4, getHeight() - 14, 80, 5);
     const int latencyLeft = audioCpuBar.getRight() + 12;
-    latencyReadout.setBounds(latencyLeft, getHeight() - 20, juce::jmin(208, readoutRight - latencyLeft), 16);
+    latencyReadout.setBounds(latencyLeft, getHeight() - 20, juce::jmax(0,juce::jmin(208, readoutRight - latencyLeft)), 16);
+    if(!standaloneLive&&readoutRight-latencyLeft<150){
+        shellStatus.setBounds(readoutLeft,getHeight()-56,juce::jmax(0,readoutRight-readoutLeft),16);
+        latencyReadout.setBounds(readoutLeft,getHeight()-38,juce::jmax(0,readoutRight-readoutLeft),16);
+    }
 }
 
 void Desktop::refreshShell() {
@@ -86,7 +90,7 @@ void Desktop::refreshShell() {
 
 void Desktop::paintShell(juce::Graphics& g) {
     const auto tokens = DesignTokens::slate();
-    const int footer = (getWidth() < 1500 ? 58 : 42)+(standaloneLive?0:24);
+    const int footer = standaloneLive&&getWidth()>=1500?42:58;
     g.setColour(tokens.colour(ColourRole::window));
     g.fillRect(0, 26, getWidth(), arrangeArea.getY()-26);
     // Leave the fractional-scale boundary pixel owned by the accepted content.
