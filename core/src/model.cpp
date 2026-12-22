@@ -165,6 +165,7 @@ void Project::validate() const {
     require(ara_bytes<=4*1024*1024,"ARA project state exceeds 4 MiB");
     require(sample_rate >= 8000 && sample_rate <= 768000, "invalid sample rate");
     time.validate();
+    if(key) require(key->tonic>=0&&key->tonic<12&&(key->mode==ProjectMode::major||key->mode==ProjectMode::minor),"invalid project key");
     require(std::isfinite(master_gain) && master_gain >= minimum_master_gain && master_gain <= maximum_master_gain, "invalid master gain");
     const auto physical = [](const std::vector<int>& outputs) {
         require(outputs.size() <= 2,"output route must be mono/stereo");

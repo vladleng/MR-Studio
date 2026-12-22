@@ -1018,6 +1018,20 @@ Desktop::Desktop(bool test,bool startAtHome,bool liveApplication):standaloneLive
     for(auto* component:{static_cast<juce::Component*>(&audioCpuBar),static_cast<juce::Component*>(&cpuReadout),static_cast<juce::Component*>(&latencyReadout)})addAndMakeVisible(component);
     addChildComponent(shellStatus);addChildComponent(shellTime);shellStatus.setComponentID("shell-transport-state");shellStatus.setTitle("Transport and device status");shellStatus.setInterceptsMouseClicks(false,false);shellTime.setComponentID("shell-time");shellTime.setTitle("Transport position in seconds");shellTime.setInterceptsMouseClicks(false,false);
     cpuReadout.setFont(theme.font(12));latencyReadout.setFont(theme.font(12));
+    addAndMakeVisible(projectKeyButton);
+    projectKeyButton.setComponentID("project-key");
+    projectKeyButton.setTooltip("Project key (optional)");
+    projectKeyButton.onClick=[this]{showProjectKeyMenu();};
+    for(auto* field:{&tempoReadout,&meterReadout}){
+        addAndMakeVisible(*field);
+        field->setFont(theme.font(12));
+        field->setJustificationType(juce::Justification::centred);
+        field->setInterceptsMouseClicks(false,false);
+    }
+    tempoReadout.setComponentID("project-tempo");
+    meterReadout.setComponentID("project-meter");
+    tempoReadout.setTitle("Tempo at playhead");
+    meterReadout.setTitle("Meter at playhead");
     cpuReadout.setTitle("Audio CPU load percent");audioCpuBar.setTitle("Audio processing budget usage");latencyReadout.setTitle("Device input and output latency in milliseconds");
     cpuReadout.setDescription("Audio callback CPU load as a percentage of the buffer processing deadline; not whole-computer CPU usage.");
     latencyReadout.setDescription("Driver-reported input/output latency. Plugin delay compensation is shown separately as PDC.");
@@ -2002,7 +2016,7 @@ void Desktop::resized(){if(homeVisible&&home){for(auto* child:getChildren())if(c
     const bool showMix=app.workspace()==mrs::desktop::Workspace::mix;
     const bool showEdit=app.workspace()==mrs::desktop::Workspace::edit&&dockedClip&&dockedEditor&&dockedEditor->isVisible();
     const bool instrumentChannels=std::any_of(project()->tracks.begin(),project()->tracks.end(),[](const auto& track){return track.kind==mrs::TrackKind::instrument;});
-    const int footerHeight=getWidth()<1500?58:42;
+    const int footerHeight=(getWidth()<1500?58:42)+(standaloneLive?0:24);
     const bool araDock=showEdit&&static_cast<bool>(dockedEditor->getProperties()["mrs-ara-editor"]);
     const bool fullHeightEditor=araDock||(showEdit&&!standaloneLive&&
         (static_cast<bool>(dockedEditor->getProperties()["mrs-midi-editor"])||
@@ -2034,6 +2048,13 @@ void Desktop::resized(){if(homeVisible&&home){for(auto* child:getChildren())if(c
     cpuReadout.setBounds(40,getHeight()-29,88,20);audioCpuBar.setBounds(132,getHeight()-21,90,4);
     latencyReadout.setBounds(228,getHeight()-29,188,20);
     shellStatus.setVisible(shellTheme!=nullptr);shellTime.setVisible(shellTheme!=nullptr);if(shellTheme)layoutShell();
+    for(auto* field:std::array<juce::Component*,3>{&projectKeyButton,&tempoReadout,&meterReadout})field->setVisible(!standaloneLive);
+    if(!standaloneLive){
+        const int row=getHeight()-footerHeight+3;
+        projectKeyButton.setBounds(8,row,84,20);
+        tempoReadout.setBounds(96,row,92,20);
+        meterReadout.setBounds(192,row,56,20);
+    }
 }
 juce::String Desktop::footerStatus(){
     auto s=message.isEmpty()?(app.recording()?juce::String("RECORDING | ")+label(app.audio_name()):label(app.audio_name())):message;
@@ -2052,7 +2073,7 @@ void Desktop::paint(juce::Graphics& g){g.fillAll(juce::Colour(surface));if(shell
     if(assetSkin()&&!homeVisible){g.setColour(juce::Colour(surface));g.fillRect(mixArea);}
     const auto head=displayState();
     // Keep errors/count-in visible; routine driver/counter status lives in CPU tooltip.
-    if(!message.isEmpty()||head.count_remaining){g.setColour(message.isEmpty()?juce::Colours::lightgrey:juce::Colours::orange);g.drawText(message.isEmpty()?"COUNT-IN "+juce::String(static_cast<double>(head.count_remaining)/project()->sample_rate,1)+" s":message,10,getHeight()-55,getWidth()-512,16,juce::Justification::left);}
+    if(!message.isEmpty()||head.count_remaining){g.setColour(message.isEmpty()?juce::Colours::lightgrey:juce::Colours::orange);g.drawText(message.isEmpty()?"COUNT-IN "+juce::String(static_cast<double>(head.count_remaining)/project()->sample_rate,1)+" s":message,standaloneLive?10:256,getHeight()-55,getWidth()-(standaloneLive?512:758),16,juce::Justification::left);}
     if(sidebar){g.setColour(juce::Colour(separatorColour));g.fillRect(browserDivider.getX()+3,browserDivider.getY(),2,browserDivider.getHeight());}
     if(mixerDivider.isVisible()){g.setColour(juce::Colour(separatorColour));g.fillRect(mixerDivider.getBounds().withHeight(1).translated(0,2));}
     if(!shellTheme){g.setColour(juce::Colours::whitesmoke);g.drawText(juce::String(static_cast<double>(head.sample)/project()->sample_rate,2)+" s",play.getX()-86,getHeight()-(getWidth()<1500?56:33),80,28,juce::Justification::right);}
@@ -2082,7 +2103,7 @@ void Desktop::resizeMixer(int height){
         const bool fullHeightEditor=araDock||(!standaloneLive&&dockedEditor&&
             (static_cast<bool>(dockedEditor->getProperties()["mrs-midi-editor"])||
              static_cast<bool>(dockedEditor->getProperties()["mrs-pitch-editor"])));
-        const int maximum=fullHeightEditor?juce::jmax(0,getHeight()-arrangeTop-(getWidth()<1500?58:42)):juce::jmax(500,getHeight()-290);
+        const int maximum=fullHeightEditor?juce::jmax(0,getHeight()-arrangeTop-(getWidth()<1500?58:42)-(standaloneLive?0:24)):juce::jmax(500,getHeight()-290);
         view.editorHeight=juce::jlimit(juce::jmin(500,maximum),maximum,height);
     }
     else {
@@ -2170,6 +2191,38 @@ void Desktop::toggleInspector(){inspectorVisible=!inspectorVisible;view.channelI
 bool Desktop::inspectorPanelVisible() const{return channelInspector&&channelInspector->isVisible();}
 std::optional<mrs::Id> Desktop::inspectorPanelChannel() const{return channelInspector?channelInspector->channel():std::nullopt;}
 std::optional<mrs::Id> Desktop::inspectorPanelFolder() const{return channelInspector?channelInspector->folder():std::nullopt;}
+namespace {
+constexpr std::array<const char*,12> projectKeyNames{"C","C#","D","Eb","E","F","F#","G","Ab","A","Bb","B"};
+juce::String keyCaption(const std::optional<mrs::ProjectKey>& key){
+    if(!key)return "Unset";
+    return juce::String(projectKeyNames[static_cast<std::size_t>(key->tonic)])+
+        (key->mode==mrs::ProjectMode::minor?"m":"");
+}
+}
+void Desktop::showProjectKeyMenu(){
+    juce::PopupMenu menu;
+    const auto current=project()->key;
+    menu.addItem(1,"Unset",true,!current);
+    for(int mode=0;mode<2;++mode){
+        juce::PopupMenu keys;
+        for(int tonic=0;tonic<12;++tonic){
+            const mrs::ProjectKey key{tonic,mode==0?mrs::ProjectMode::major:mrs::ProjectMode::minor};
+            keys.addItem(2+mode*12+tonic,keyCaption(key),true,current==key);
+        }
+        menu.addSubMenu(mode==0?"Major":"Minor",keys);
+    }
+    const auto projectId=project()->id;
+    juce::Component::SafePointer<Desktop> safe(this);
+    menu.showMenuAsync(studioPopupOptions(&projectKeyButton),[safe,projectId](int choice){
+        if(!safe||!choice||safe->project()->id!=projectId)return;
+        safe->run([&]{
+            std::optional<mrs::ProjectKey> key;
+            if(choice>=2&&choice<26)key=mrs::ProjectKey{(choice-2)%12,choice<14?mrs::ProjectMode::major:mrs::ProjectMode::minor};
+            safe->app.set_project_key(key);
+            safe->refresh();
+        });
+    });
+}
 void Desktop::refreshMusicalContext(){
     app.musical().refresh();
     const auto& nextContext=app.musical().state();
@@ -2183,6 +2236,10 @@ void Desktop::refreshMusicalContext(){
        id(displayedMusical.current_section)!=id(nextContext.current_section)||
        id(displayedMusical.current_marker)!=id(nextContext.current_marker))visualTransport.reset();
     displayedMusical=nextContext;
+    projectKeyButton.setButtonText(keyCaption(displayedMusical.key));
+    projectKeyButton.setEnabled(!app.recording());
+    tempoReadout.setText(juce::String(displayedMusical.bpm,displayedMusical.bpm==std::floor(displayedMusical.bpm)?0:2)+" BPM",juce::dontSendNotification);
+    meterReadout.setText(juce::String(displayedMusical.meter.numerator)+"/"+juce::String(displayedMusical.meter.denominator),juce::dontSendNotification);
     arrangement->tempos->updateCaption(displayedMusical.tick);
     if(!labelsChanged)return;
     const auto caption=[](const auto& current,const auto& next,auto display,const char* empty){

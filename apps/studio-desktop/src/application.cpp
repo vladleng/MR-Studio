@@ -61,7 +61,7 @@ struct PruneMissingSeparation final:ICommand {
     void apply(Project& project)const override{for(const auto& id:ids)RemoveSeparation{id}.apply(project);}
 };
 bool same_except_clips(const Project& a,const Project& b){
-    const auto fields=[](const Project& p){return std::tie(p.version,p.id,p.title,p.artist,p.sample_rate,p.time,p.folders,p.tracks,p.markers,p.chords,p.sections,p.master_gain,p.master_outputs,p.master_inserts,p.ara_bindings,p.separation_results,p.smart_arrangers);};
+    const auto fields=[](const Project& p){return std::tie(p.version,p.id,p.title,p.artist,p.sample_rate,p.time,p.folders,p.tracks,p.markers,p.chords,p.sections,p.master_gain,p.master_outputs,p.master_inserts,p.ara_bindings,p.separation_results,p.smart_arrangers,p.key);};
     return fields(a)==fields(b);
 }
 bool same_clip_kind(const Project& a,const Project& b,bool midi){
@@ -82,7 +82,7 @@ bool same_metadata(const Project& a,const Project& b){
     return true;
 }
 bool same_mix_only(const Project& a,const Project& b){
-    const auto base=[](const Project& p){return std::tie(p.version,p.id,p.title,p.artist,p.sample_rate,p.time,p.folders,p.clips,p.markers,p.chords,p.sections,p.master_outputs,p.master_inserts,p.ara_bindings,p.separation_results,p.smart_arrangers);};
+    const auto base=[](const Project& p){return std::tie(p.version,p.id,p.title,p.artist,p.sample_rate,p.time,p.folders,p.clips,p.markers,p.chords,p.sections,p.master_outputs,p.master_inserts,p.ara_bindings,p.separation_results,p.smart_arrangers,p.key);};
     if(base(a)!=base(b)||a.tracks.size()!=b.tracks.size())return false;
     const auto track=[](const Track& t){return std::tie(t.id,t.name,t.kind,t.folder,t.output,t.sends,t.input,t.input_stereo,t.input_monitor,t.hardware_outputs,t.inserts,t.midi_input,t.midi_channel,t.midi_monitor,t.midi_output,t.midi_output_channel,t.stretch_backend,t.fx_channel,t.color,t.drum_map,t.midi_drum_mode,t.midi_note_color_mode,t.arranger_part,t.articulations);};
     for(std::size_t i=0;i<a.tracks.size();++i)if(track(a.tracks[i])!=track(b.tracks[i]))return false;
@@ -3167,6 +3167,11 @@ void Application::set_musical_data(TimeMap time,std::vector<Chord> chords,std::v
         services_.projects->execute(command);return;
     }
     edit(SetMusicalData{std::move(time),std::move(chords),std::move(sections),std::move(markers)});
+}
+void Application::set_project_key(std::optional<ProjectKey> value){
+    require_not_recording();
+    if(services_.projects->state().project->key!=value)
+        services_.projects->execute(SetProjectKey{value});
 }
 void Application::set_time_map(TimeMap time){
     const auto p=services_.projects->state().project;const SetMusicalData command{std::move(time),p->chords,p->sections,p->markers};auto candidate=*p;command.apply(candidate);edit_timing(std::move(candidate),&command);

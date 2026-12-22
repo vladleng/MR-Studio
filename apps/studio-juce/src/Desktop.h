@@ -634,6 +634,9 @@ public:
     double displayedCpu{},cpuUpdateMs{};bool cpuMeasured{};
     juce::ProgressBar audioCpuBar{audioCpu};
     juce::Label cpuReadout,latencyReadout;
+    juce::TextButton projectKeyButton{"Unset"};
+    juce::Label tempoReadout,meterReadout;
+    void showProjectKeyMenu();
     juce::String footerStatus();
     static constexpr int faderHeight=145;
     std::vector<std::unique_ptr<Strip>> mixer;

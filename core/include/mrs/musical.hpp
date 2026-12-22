@@ -139,11 +139,22 @@ std::optional<ChordHarmony> parse_chord_harmony(std::string_view symbol) noexcep
 std::optional<ChordHarmony> chord_harmony(const Chord&) noexcept;
 std::optional<ChordHarmony> harmony_at(const Project&, Tick) noexcept;
 
+class SetProjectKey final : public ICommand {
+public:
+    explicit SetProjectKey(std::optional<ProjectKey> key) : key_(key) {}
+    std::string_view name() const override { return "Set project key"; }
+    void apply(Project& p) const override { p.key=key_; }
+private:
+    std::optional<ProjectKey> key_;
+};
 struct MusicalContext {
     std::shared_ptr<const Project> project; // same immutable snapshot for every workspace
     std::uint64_t revision{};
     TransportState transport;
     Tick tick{};
+    std::optional<ProjectKey> key;
+    double bpm{120};
+    MeterPoint meter;
     std::optional<Chord> current_chord, next_chord;
     std::optional<ChordHarmony> harmony;
     std::optional<ArrangerSection> current_section, next_section;

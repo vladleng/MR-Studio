@@ -13,7 +13,7 @@ void Desktop::setShellDesign(bool enabled) {
         &zoomIn,&zoomOut,&fit,&snapButton,&clickButton,&countButton,
         &play,&pause,&stop,&record,&previous,&next,&loop,&editButton,&mixButton,&brows,
         &navigationMode,&projectTitle,
-        &cpuReadout,&latencyReadout,&shellStatus,&shellTime};
+        &cpuReadout,&latencyReadout,&shellStatus,&shellTime,&projectKeyButton,&tempoReadout,&meterReadout};
     for (auto* control : controls) control->setLookAndFeel(enabled ? shellTheme.get() : nullptr);
     const auto tokens = DesignTokens::slate();
     for (auto* button : {&play,&pause,&stop,&record,&previous,&next,&loop})
@@ -86,7 +86,7 @@ void Desktop::refreshShell() {
 
 void Desktop::paintShell(juce::Graphics& g) {
     const auto tokens = DesignTokens::slate();
-    const int footer = getWidth() < 1500 ? 58 : 42;
+    const int footer = (getWidth() < 1500 ? 58 : 42)+(standaloneLive?0:24);
     g.setColour(tokens.colour(ColourRole::window));
     g.fillRect(0, 26, getWidth(), arrangeArea.getY()-26);
     // Leave the fractional-scale boundary pixel owned by the accepted content.

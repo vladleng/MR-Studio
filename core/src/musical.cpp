@@ -148,6 +148,14 @@ void MusicalTimeline::refresh() {
         next.transport = services_.transport->state();
         next.tick = timeline_->to_ticks(next.transport.sample);
         next.transport.musical = timeline_->musical_position(next.tick);
+        next.key = next.project->key;
+        const auto& map = next.project->time;
+        const auto tempo = std::upper_bound(map.tempos.begin(), map.tempos.end(), next.transport.sample,
+            [&](Sample sample, const TempoPoint& point) { return sample < timeline_->to_samples(point.tick); });
+        next.bpm = std::prev(tempo)->bpm;
+        const auto meter = std::upper_bound(map.meters.begin(), map.meters.end(), next.transport.sample,
+            [&](Sample sample, const MeterPoint& point) { return sample < timeline_->to_samples(timeline_->to_ticks({point.bar,1,0})); });
+        next.meter = *std::prev(meter);
         context(next.project->chords, next.tick, next.current_chord, next.next_chord);
         if (next.current_chord) next.harmony = chord_harmony(*next.current_chord);
         context(next.project->sections, next.tick, next.current_section, next.next_section);

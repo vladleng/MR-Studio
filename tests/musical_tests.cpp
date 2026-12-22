@@ -54,6 +54,37 @@ void model() {
         CHECK(time.musical_position(14 * mrs::ppq) == mrs::MusicalPosition{5, 1, 0});
     }
 }
+void project_key_context() {
+    auto p=mrs::musical_demo_project();
+    p.time.tempos={{0,120},{4*mrs::ppq,90}};
+    p.time.meters={{1,4,4},{2,3,4}};
+    p.chords={{mrs::Id{"e7"},"E7",0,8*mrs::ppq}};
+    const auto service=services(p);
+    mrs::MusicalTimeline context{service};
+    const mrs::Timeline clock{p.time,p.sample_rate};
+    CHECK(!context.state().key && context.state().bpm==120 && context.state().meter.numerator==4);
+    service.projects->execute(mrs::SetProjectKey{mrs::ProjectKey{0,mrs::ProjectMode::major}});
+    service.projects->execute(mrs::SetProjectKey{mrs::ProjectKey{9,mrs::ProjectMode::minor}});
+    const auto keyed=*service.projects->state().project;
+    CHECK(context.state().key==keyed.key && keyed.clips==p.clips);
+    CHECK(context.state().harmony && (context.state().harmony->intervals & (1u<<4)));
+    CHECK(mrs::deserialize(mrs::serialize(keyed))==keyed);
+    CHECK(!mrs::deserialize(mrs::serialize(p)).key);
+    CHECK(service.projects->undo() && context.state().key->tonic==0);
+    CHECK(service.projects->redo() && context.state().key==keyed.key);
+    const auto boundary=clock.to_samples(4*mrs::ppq);
+    service.transport->seek(boundary-1);
+    CHECK(context.state().bpm==120 && context.state().meter.numerator==4);
+    service.transport->seek(boundary);
+    CHECK(context.state().bpm==90 && context.state().meter.numerator==3);
+    service.transport->play();
+    service.transport->pause();
+    CHECK(context.state().bpm==90 && context.state().key==keyed.key);
+    service.transport->stop();
+    CHECK(context.state().bpm==120 && context.state().meter.numerator==4);
+    rejects([&]{service.projects->execute(mrs::SetProjectKey{mrs::ProjectKey{12,mrs::ProjectMode::major}});});
+    CHECK(context.state().key==keyed.key);
+}
 void context() {
     auto p = mrs::musical_demo_project();
     p.chords[1].start += mrs::ppq; // deliberate gap
@@ -241,7 +272,7 @@ int main(int argc, char** argv) {
         if (argc != 2) throw std::runtime_error("expected suite");
         const std::string name = argv[1];
         if (name == "model") model();
-        else if (name == "context") context();
+        else if (name == "context") {context();project_key_context();}
         else if (name == "navigation") {navigation();navigation_edges();}
         else if (name == "edits") edits();
         else if (name == "persistence") persistence();

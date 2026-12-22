@@ -22,7 +22,7 @@ inline constexpr Tick ppq = 960;
 inline constexpr std::size_t max_project_midi_notes = 32768;
 inline constexpr Tick max_tick = 1'000'000'000'000;
 inline constexpr Sample max_sample = 4'503'599'627'370'496;
-inline constexpr std::uint32_t schema_version = 67;
+inline constexpr std::uint32_t schema_version = 68;
 struct Id {
     std::string value;
     bool operator==(const Id&) const = default;
@@ -582,6 +582,12 @@ struct SmartArranger {
     }
     bool operator==(const SmartArranger&) const = default;
 };
+enum class ProjectMode { major = 1, minor = 2 };
+struct ProjectKey {
+    int tonic{};
+    ProjectMode mode{ProjectMode::major};
+    bool operator==(const ProjectKey&) const = default;
+};
 struct Project {
     static constexpr float minimum_master_gain=0,maximum_master_gain=16,initial_master_gain=1;
     std::uint32_t version{schema_version};
@@ -604,6 +610,7 @@ struct Project {
     std::vector<TranscriptionRecord> transcription_results;
     std::vector<InstrumentFreeze> instrument_freezes;
     std::vector<SmartArranger> smart_arrangers;
+    std::optional<ProjectKey> key;
     const InstrumentFreeze* freeze_for(const Id&) const noexcept;
     void validate() const;
     bool operator==(const Project&) const = default;
