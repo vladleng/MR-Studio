@@ -2979,10 +2979,18 @@ void studio_disk_reader_capacity() {
     persistence::save_project(fullSaved,doc);app.open_project(fullSaved);
     app.set_track_sends(backing,{{bus,.5f,false}});
     const auto full=app.snapshot().project;
+    CHECK(full.clips.size()==128);
     bool capacityRejected=false;
     try{app.import_wavs({source},backing,128*512);}
-    catch(const std::invalid_argument& error){capacityRejected=std::string_view(error.what())=="Edit exceeds Studio prepared disk reader capacity";}
-    CHECK(capacityRejected&&app.snapshot().project==full);
+    catch(const std::invalid_argument& error){
+        std::cerr<<"129th import exception: "<<error.what()<<'\n';
+        capacityRejected=std::string_view(error.what())=="Edit exceeds Studio prepared disk reader capacity";
+    }
+    const auto afterLimit=app.snapshot().project;
+    std::cerr<<"129th reader: rejected="<<capacityRejected<<", expected clips="<<full.clips.size()
+        <<", actual clips="<<afterLimit.clips.size()<<", equal="<<(afterLimit==full)<<'\n';
+    CHECK(capacityRejected);
+    CHECK(afterLimit==full);
     std::cout<<"PASS Studio disk reader capacity: 33 reader Send/recording, 128/129 boundary, Live limit unchanged\n";
 }
 void recording() {
