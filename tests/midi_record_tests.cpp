@@ -139,6 +139,8 @@ void bass_take(const NativeInsert& fx,int strings,bool chromatic){
             app.set_track_prelisten(track,25.);
             CHECK(app.prelisten_ticks(track)==5.*ppq/division);
         }
+        app.set_track_prelisten(track,25.,prelisten_off);
+        CHECK(app.prelisten_ticks(track)==0.);
         app.set_track_prelisten(track,25.,16);
         route.prepare_prelisten(project,app.prelisten_ticks(track));
         CHECK(router.update_melody_settings(std::array{route}));

@@ -448,6 +448,21 @@ void bass_degrees() {
     }
 }
 
+void prelisten_context(){
+    auto project=project_with_melody(MidiClip{0,4*ppq,0,{}});
+    project.chords={{{"a"},"C",0,ppq},{{"b"},"Dm",ppq,2*ppq},{{"c"},"G7",3*ppq,4*ppq}};
+    project.time.tempos={{0,120},{ppq/2,80}};
+    const Timeline timing(project.time,project.sample_rate);
+    const LiveVoicingTimeline off(project),early(project,ppq/4.);
+    for(const Tick tick:{Tick{0},3*ppq/4-1,3*ppq/4,ppq-1,ppq,2*ppq-1,2*ppq,3*ppq-1,3*ppq}){
+        const auto context=prelisten_harmony(project,tick,ppq/4.);
+        check(early.at(timing.to_samples(tick)).chord==context,"same chord for live sample and MIDI tick with a tempo change");
+    }
+    const auto at=timing.to_samples(3*ppq/4);
+    check(off.at(at).chord->root==0&&early.at(at).chord->root==2,"Off vs early next root");
+    check(early.at(at).next==parse_chord_harmony("G7"),"anticipated context includes following chord");
+    check(!early.at(timing.to_samples(2*ppq)).chord,"no anticipation across gap");
+}
 void preset_and_keyswitch() {
     SmartArranger arranger{{"a"},"Brass",{"folder"},Id{"lead"}};
     arranger.input=SmartArrangerInput::live_melody;
@@ -474,6 +489,7 @@ int main(int argc, char** argv) {
     try {
         check(argc == 2,"expected the Harma Waves reference CSV path");
         bass_degrees();
+        prelisten_context();
         reference(argv[1]);
         expression_curve();
         audition_schedule();

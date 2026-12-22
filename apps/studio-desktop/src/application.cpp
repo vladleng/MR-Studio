@@ -1761,7 +1761,7 @@ bool Application::edit_midi_velocities(const Project& before,const Project& afte
     if(!changed||normalized!=after)return false;
     require_not_playing();require_not_recording();
     std::optional<audio::AudioEngine::TimingPlan> plan;
-    if(device_)plan=engine_->prepare_timing(after,mixer_tracks_,false,smart_voicing_route());
+    if(device_)plan=engine_->prepare_timing(after,mixer_tracks_,false,smart_voicing_route(),prelisten_schedule(mixer_tracks_));
     auto transaction=services_.projects->prepare_transaction(command,history);
     require(transaction!=nullptr,"Project store cannot stage velocity edits");
     transaction->commit();
@@ -2242,7 +2242,10 @@ void Application::publish_midi_routes(){
                 for(std::size_t voice=0;voice<candidate.destinations.size();++voice)
                     if(const auto& id=preview.destinations[voice])
                         if(const auto destination=mixer_index(*id))candidate.destinations[voice].push_back(*destination);
-                if(has_destination(candidate.destinations))arrangers.push_back(std::move(candidate));
+                if(has_destination(candidate.destinations)){
+                    if(candidate.melody)candidate.prepare_prelisten(*snapshot.project,prelisten_ticks(preview.source_track));
+                    arrangers.push_back(std::move(candidate));
+                }
             }
         }
     }
@@ -2308,7 +2311,13 @@ int Application::prelisten_division(const Id& id) const {
     return prelisten_store_.lock()==services_.projects&&at!=prelisten_divisions_.end()?at->second:32;
 }
 double Application::prelisten_ticks(const Id& id) const {
-    return workspace_==Workspace::live?0.:4.*ppq/prelisten_division(id)*(1.+track_prelisten(id)/100.);
+    const auto division=prelisten_division(id);
+    return workspace_==Workspace::live||division==prelisten_off?0.:4.*ppq/division*(1.+track_prelisten(id)/100.);
+}
+std::vector<double> Application::prelisten_schedule(std::span<const Id> tracks) const {
+    std::vector<double> result;result.reserve(tracks.size());
+    for(const auto& track:tracks)result.push_back(prelisten_ticks(track));
+    return result;
 }
 void Application::set_track_prelisten(const Id& id,double percent,int division){
     require(workspace_!=Workspace::live&&!performance_plan_,"Pre-listen is Studio-only");
@@ -2316,15 +2325,27 @@ void Application::set_track_prelisten(const Id& id,double percent,int division){
     require(std::ranges::find(project->tracks,id,&Track::id)!=project->tracks.end(),"Unknown pre-listen track");
     require(percent>=0.&&percent<=max_prelisten,"Invalid pre-listen percentage");
     if(!division)division=prelisten_division(id);
-    require(division==32||division==16||division==8||division==4,"Invalid pre-listen division");
+    require(division==prelisten_off||division==32||division==16||division==8||division==4,"Invalid pre-listen division");
     if(track_prelisten(id)==percent&&division==prelisten_division(id))return;
     if(prelisten_store_.lock()!=services_.projects){
         track_prelisten_.clear();prelisten_divisions_.clear();
         prelisten_store_=services_.projects;
     }
+    const auto old_percent=track_prelisten(id);const auto old_division=prelisten_division(id);
     track_prelisten_[id.value]=percent;prelisten_divisions_[id.value]=division;
     midi_route_revision_=~std::uint64_t{};
-    publish_midi_routes();
+    const bool arranged_clips=std::ranges::any_of(project->smart_arrangers,[&](const auto& arranger){
+        return arranger.enabled&&arranger.lead==id&&arranger.input==SmartArrangerInput::track;
+    })&&std::ranges::any_of(project->clips,[&](const auto& clip){
+        return clip.track==id&&clip.midi&&clip.smart_arranger_enabled&&!clip.muted;
+    });
+    try {
+        if(arranged_clips&&!recording()&&device_)rebuild_audio(true);
+        publish_midi_routes();
+    }catch(...){
+        track_prelisten_[id.value]=old_percent;prelisten_divisions_[id.value]=old_division;
+        midi_route_revision_=~std::uint64_t{};publish_midi_routes();throw;
+    }
 }
 void Application::set_bass_record_degrees(const Id& id,bool enabled){
     require(workspace_!=Workspace::live&&!performance_plan_,"Bass recording is Studio-only");
@@ -2963,12 +2984,31 @@ void Application::remove_clips(std::vector<Id> ids){
     command.ids=std::move(ids);
     edit_clip_command(command);
 }
+namespace {
+void bake_bass_notes(const Project& p,MidiClip& midi,const SmartArranger& bass,
+                     const processing::ArticulationKeys& keys,double advance_ticks){
+    const audio::LiveVoicingTimeline harmony(p,advance_ticks);
+    const Timeline time(p.time,p.sample_rate);
+    const auto left=midi.source_offset,right=left+midi.length;
+    for(auto& note:midi.notes){
+        const auto begin=std::max(note.start,left),end=std::min(note.start+note.length,right);
+        if(begin<end&&!(bass.bass_root_chromatic&&keys[note.channel][note.pitch])){
+            const auto on=time.to_samples(midi.start+begin-left);
+            const auto degree=audio::bass_degree(harmony.at(on).chord,note.pitch,bass.settings.key,
+                bass.bass_minimum_pitch(),bass.bass_chromatic,bass.bass_tessitura,bass.bass_root_chromatic);
+            // Keep authored notes even if the degree mode could not map them.
+            if(degree.pitch>=0)note.pitch=degree.pitch;
+        }
+    }
+}
+}
 void Application::set_clip_smart_arranger_enabled(const Id& id,bool enabled){
     require(workspace_!=Workspace::live&&!performance_plan_,"Smart Arranger is Studio-only");
     struct SetClipArranger final : ICommand {
         Id clip;
         bool enabled{};
         processing::ArticulationKeys keys{};
+        double advance_ticks{};
         std::string_view name() const override {
             return enabled?"Enable clip Smart Arranger":"Convert Smart Arranger clip to MIDI";
         }
@@ -2981,23 +3021,9 @@ void Application::set_clip_smart_arranger_enabled(const Id& id,bool enabled){
                 at->midi->bass_degree_source.reset();
             }
             if(!enabled)if(const auto* bass=audio::bass_arranger(p,at->track)){
-                const audio::LiveVoicingTimeline harmony(p);
-                const Timeline time(p.time,p.sample_rate);
                 auto& midi=*at->midi;
                 midi.bass_degree_source=midi.notes;
-                const auto left=midi.source_offset,right=left+midi.length;
-                for(auto& note:midi.notes){
-                    const auto begin=std::max(note.start,left),end=std::min(note.start+note.length,right);
-                    if(begin<end&&!(bass->bass_root_chromatic&&keys[note.channel][note.pitch])){
-                        // Use the same onset and harmony as compiled Bass playback, including trims.
-                        const auto on=time.to_samples(midi.start+begin-left);
-                        const auto degree=audio::bass_degree(harmony.at(on).chord,note.pitch,
-                            bass->settings.key,bass->bass_minimum_pitch(),bass->bass_chromatic,bass->bass_tessitura,bass->bass_root_chromatic);
-                        // Bake available Bass pitches, but keep unmapped authored notes
-                        // as literal MIDI. Switching modes must never delete them.
-                        if(degree.pitch>=0)note.pitch=degree.pitch;
-                    }
-                }
+                bake_bass_notes(p,midi,*bass,keys,advance_ticks);
             }
             at->smart_arranger_enabled=enabled;
         }
@@ -3006,7 +3032,7 @@ void Application::set_clip_smart_arranger_enabled(const Id& id,bool enabled){
     if(!enabled){
         const auto p=services_.projects->state().project;
         const auto clip=std::ranges::find(p->clips,id,&Clip::id);
-        if(clip!=p->clips.end())command.keys=instrument_articulation_keys(clip->track);
+        if(clip!=p->clips.end()){command.keys=instrument_articulation_keys(clip->track);command.advance_ticks=prelisten_ticks(clip->track);}
     }
     command.enabled=enabled;
     edit_clip_command(command);
@@ -3203,7 +3229,7 @@ bool Application::edit_timing(Project candidate,const ICommand* command,std::opt
 #ifdef MRS_HAS_ARA
     ara_timing=ara_&&!midi&&audio_name_!="Offline clock (no sound)";
 #endif
-    if(device_)plan=engine_->prepare_timing(candidate,mixer_tracks_,ara_timing,smart_voicing_route());
+    if(device_)plan=engine_->prepare_timing(candidate,mixer_tracks_,ara_timing,smart_voicing_route(),prelisten_schedule(mixer_tracks_));
     else validate_project_midi(candidate,smart_voicing_route());
     auto transaction=services_.projects->prepare_transaction(command,history);require(transaction!=nullptr,"Project store cannot stage timing edits");
     bool swapped=false,stopped=false;
@@ -3395,7 +3421,7 @@ void project_midi(const Application& app,const Project* p,audio::RenderGraph& gr
             for(auto& note:graph.midi_notes[i])
                 if(note.role!=audio::NoteRole::music||keys[note.channel][note.pitch])note.smart_arranger_enabled=false;
         }
-        audio::apply_project_arrangers(*p,mixer_tracks,graph.midi_notes,graph.midi_events);
+        audio::apply_project_arrangers(*p,mixer_tracks,graph.midi_notes,graph.midi_events,app.prelisten_schedule(mixer_tracks));
     }
     for(const auto& tempo:p->time.tempos)graph.tempos.push_back({time.to_samples(tempo.tick),tempo.bpm,static_cast<double>(tempo.tick)/ppq});
 }
@@ -4917,7 +4943,7 @@ void Application::start_recording(const std::filesystem::path& destination) {
         for(const auto& id:midi_pending){
             const auto track=std::ranges::find(p->tracks,id,&Track::id);
             std::size_t track_notes{},track_events{};
-            MidiBudget budget{id};
+            MidiBudget budget{id,0,0,{}};
             for(const auto& clip:p->clips)if(clip.midi&&clip.track==id){
                 track_notes+=clip.midi->notes.size();
                 // Retain the controller/release reservation for existing clips.
@@ -5016,7 +5042,7 @@ bool Application::stop_recording() {
         std::vector<Clip> clips;
         std::string_view name() const override { return "Add recorded takes"; }
         std::vector<Clip> overdubs;
-        void addMidi(const Project& project,Clip clip){
+        void addMidi(const Project& project,Clip clip,const processing::ArticulationKeys& keys,double advance_ticks){
             const auto& take=*clip.midi;
             const auto sourceZero=take.start-take.source_offset;
             const auto takeEnd=take.start+take.length;
@@ -5036,7 +5062,20 @@ bool Application::stop_recording() {
                     const auto& midi=*(*it)->midi;
                     if(midi.start>tick)end=std::min(end,midi.start);
                     else if(midi.start+midi.length<=tick)begin=std::max(begin,midi.start+midi.length);
-                    else return *changed.try_emplace((*it)->id.value,**it).first->second.midi;
+                    else {
+                        auto [entry,created]=changed.try_emplace((*it)->id.value,**it);
+                        auto& target=entry->second;
+                        // An actual-pitch Bass take cannot be mixed into a degree-coded
+                        // clip and transposed again. Bake the old sound once, then
+                        // append the literal take in the same undoable clip edit.
+                        if(created&&target.smart_arranger_enabled&&!clip.smart_arranger_enabled){
+                            if(const auto* bass=audio::bass_arranger(project,target.track))
+                                bake_bass_notes(project,*target.midi,*bass,keys,advance_ticks);
+                            target.smart_arranger_enabled=false;
+                            target.midi->bass_degree_source.reset();
+                        }
+                        return *target.midi;
+                    }
                 }
                 auto [it,created]=gaps.try_emplace(begin);
                 if(created){
@@ -5114,7 +5153,7 @@ bool Application::stop_recording() {
             } catch (const std::exception& e) { failure=e.what(); }
         }
         const auto project=services_.projects->state().project;const Timeline time(project->time,project->sample_rate);
-        for(const auto& capture:midi_sessions){if(capture.recorder->end()<=recording_visible_start_)continue;auto data=capture.recorder->finish(time);if(capture.recorder->fault())recording_error_="MIDI recording interrupted (input/queue/capacity); captured prefix retained";if(data.notes.empty()&&data.events.empty())continue;const auto visible=time.to_ticks(recording_visible_start_);data.source_offset=visible-data.start;data.length=std::max(Tick{1},data.length-data.source_offset);data.start=visible;Clip clip;clip.id=new_id();clip.track=capture.track;clip.name=capture.recorder->loop()?"MIDI recording":"MIDI take";clip.smart_arranger_enabled=use_clip_arranger(*project,capture.track);clip.midi=std::move(data);command.addMidi(*project,std::move(clip));}
+        for(const auto& capture:midi_sessions){if(capture.recorder->end()<=recording_visible_start_)continue;auto data=capture.recorder->finish(time);if(capture.recorder->fault())recording_error_="MIDI recording interrupted (input/queue/capacity); captured prefix retained";if(data.notes.empty()&&data.events.empty())continue;const auto visible=time.to_ticks(recording_visible_start_);data.source_offset=visible-data.start;data.length=std::max(Tick{1},data.length-data.source_offset);data.start=visible;Clip clip;clip.id=new_id();clip.track=capture.track;clip.name=capture.recorder->loop()?"MIDI recording":"MIDI take";clip.smart_arranger_enabled=use_clip_arranger(*project,capture.track);clip.midi=std::move(data);command.addMidi(*project,std::move(clip),instrument_articulation_keys(capture.track),prelisten_ticks(capture.track));}
         // Capture sinks have been detached by preparing an empty render graph.
         // A voice-only transition cannot restore that graph's mixer, inserts or MIDI.
         // Rebuild the complete graph while retaining the existing insert runtimes.

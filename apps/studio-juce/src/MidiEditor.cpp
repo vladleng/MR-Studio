@@ -117,13 +117,16 @@ public:
             sideBody.addChildComponent(prelisten);
             sideBody.addChildComponent(prelistenBase);
             sideBody.addChildComponent(prelistenLabel);
-            prelistenLabel.setText("Pre-roll",juce::dontSendNotification);
+            prelistenLabel.setText("Pre-listen",juce::dontSendNotification);
             prelistenLabel.setFont(Theme::channelFont());
+            prelistenBase.setComponentID("piano-prelisten-base");
+            prelistenBase.setTitle("Pre-listen duration");
+            prelistenBase.addItem("Off",mrs::desktop::prelisten_off);
             for(int division:{32,16,8,4})prelistenBase.addItem("1/"+juce::String(division),division);
             prelistenBase.onChange=[this]{
                 const auto track=roll.trackId();
                 owner.run([&]{owner.app.set_track_prelisten(track,owner.app.track_prelisten(track),prelistenBase.getSelectedId());});
-                owner.syncMidiEditorTools();roll.repaint();
+                owner.syncInspector(true);owner.syncMidiEditorTools();roll.repaint();
             };
             prelisten.preview=[this](double value){showPrelisten(value);};
             prelisten.cancel=[this]{showPrelisten(prelisten.value);};
@@ -973,7 +976,10 @@ private:
         const bool visibilityChanged=harmonyGuide.isVisible()!=valid||clipArranger.isVisible()!=(valid&&!bass);
         harmonyGuide.setVisible(valid);clipArranger.setVisible(valid&&!bass);
         prelisten.setVisible(valid);prelistenBase.setVisible(valid);prelistenLabel.setVisible(valid);
-        if(valid)prelistenBase.setSelectedId(owner.app.prelisten_division(at->track),juce::dontSendNotification);
+        if(valid){
+            prelistenBase.setSelectedId(owner.app.prelisten_division(at->track),juce::dontSendNotification);
+            prelisten.setEnabled(prelistenBase.getSelectedId()!=mrs::desktop::prelisten_off);
+        }
         if(valid&&!prelisten.dragging()){
             prelisten.value=owner.app.track_prelisten(at->track)/mrs::desktop::max_prelisten;
             showPrelisten(prelisten.value);prelisten.repaint();

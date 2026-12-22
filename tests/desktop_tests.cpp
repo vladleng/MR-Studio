@@ -1009,6 +1009,33 @@ void bass_bypass_shared_input(){
     CHECK(!arranger_control_note(route,{0,Kind::note_on,0,35,96}));
 }
 
+void prelisten_project(){
+    Application app;
+    app.new_project(48000);
+    const auto bass=app.add_instrument_track("Bass");
+    app.select_smart_voicing_main(bass,bass);
+    app.add_chord("C",0,ppq);app.add_chord("Dm",ppq,2*ppq);
+    // Existing degree-coded clips remain supported; newly created Bass clips are literal MIDI.
+    const auto legacy=app.create_midi_clip(bass,0,ppq);
+    app.set_midi_notes(legacy,{{new_id(),3*ppq/4-1,1,36,95,0},{new_id(),3*ppq/4,60,36,95,0}});
+    auto mode=app.snapshot().project.smart_arrangers.front();mode.type=SmartArrangerType::bass;mode.bass_strings=4;
+    app.set_smart_arranger(mode);
+    const auto literal=app.create_midi_clip(bass,ppq,ppq/8);
+    app.set_midi_notes(literal,{{new_id(),0,60,36,95,0}});
+    app.set_track_prelisten(bass,0.,prelisten_off);
+    app.connect(std::make_unique<ManualDevice>(),{0,48000,128,{}, {0,1}});
+    const auto source=app.snapshot().project;
+    const auto off=app.engine()->stopped_graph().midi_notes.front();
+    CHECK(off.size()==3&&off[0].pitch==36&&off[1].pitch==36&&off[2].pitch==36);
+    app.set_track_prelisten(bass,0.,16);
+    const auto on=app.engine()->stopped_graph().midi_notes.front();
+    CHECK(on.size()==3&&on[0].pitch==36&&on[1].pitch==38&&on[2].pitch==36);
+    for(std::size_t i=0;i<on.size();++i)
+        CHECK(on[i].start==off[i].start&&on[i].end==off[i].end&&on[i].velocity==off[i].velocity);
+    CHECK(app.snapshot().project==source);
+    app.set_track_prelisten(bass,25.,prelisten_off);
+    CHECK(app.engine()->stopped_graph().midi_notes.front()==off);
+}
 void bass_project() {
     Application app;
     app.new_project(48000);
@@ -1072,9 +1099,12 @@ void bass_project() {
     }
     CHECK(app.stop_recording());
     const auto recorded=app.snapshot().project;
-    const auto take=std::ranges::find_if(recorded.clips,[&](const auto& c){return c.track==bass&&c.id!=clip;});
-    CHECK(take!=recorded.clips.end()&&take->midi&&take->midi->notes.size()==1);
-    CHECK(!take->smart_arranger_enabled&&take->midi->notes[0].pitch==32&&take->midi->notes[0].velocity==93);
+    const auto take=std::ranges::find(recorded.clips,clip,&Clip::id);
+    CHECK(take!=recorded.clips.end()&&take->midi&&take->midi->notes.size()==6);
+    CHECK(recorded.clips.size()==loaded.clips.size()&&!take->smart_arranger_enabled);
+    CHECK(std::ranges::any_of(take->midi->notes,[](const auto& note){return note.pitch==32&&note.velocity==93;}));
+    CHECK(app.undo()&&app.snapshot().project.clips==loaded.clips);
+    CHECK(app.redo()&&app.snapshot().project.clips==recorded.clips);
 
 }
 
@@ -1404,8 +1434,8 @@ void multiple_live_arranger_routes() {
     project.chords.push_back({{"next"},"Fm7",ppq,2*ppq});
     const audio::LiveVoicingTimeline changes(project);
     const Timeline timing(project.time,project.sample_rate);
-    const auto attackVoice=[&](Tick tick,double percent){
-        backing.prepare_prelisten(project,percent);
+    const auto attackVoice=[&](Tick tick,double advance_ticks){
+        backing.prepare_prelisten(project,advance_ticks);
         router.configure(std::array{backing});
         const auto sample=timing.to_samples(tick);
         const auto context=changes.at(sample);
@@ -1427,8 +1457,26 @@ void multiple_live_arranger_routes() {
     const auto originalVoice=attackVoice(ppq-1,0.);
     const auto nextVoice=attackVoice(ppq,0.);
     CHECK(originalVoice!=nextVoice);
-    CHECK(attackVoice(3*ppq/4-1,25.)==originalVoice);
-    CHECK(attackVoice(3*ppq/4,25.)==nextVoice);
+    CHECK(attackVoice(3*ppq/4-1,ppq/4.)==originalVoice);
+    CHECK(attackVoice(3*ppq/4,ppq/4.)==nextVoice);
+    // Two physical attacks drained in a single poll must not share the poll's harmony.
+    const auto boundary=timing.to_samples(3*ppq/4);
+    audio::RealtimeState poll;poll.playback=PlaybackState::playing;poll.sample=boundary+192;
+    constexpr std::uint64_t now=1000000000;
+    const auto before_sample=arranger_event_sample(poll,now,now-6000000,48000);
+    const auto after_sample=arranger_event_sample(poll,now,now-2000000,48000);
+    CHECK(before_sample==boundary-96&&after_sample==boundary+96);
+    backing.prepare_prelisten(project,ppq/4.);
+    router.configure(std::array{backing});
+    router.input(1,{0,Kind::note_on,0,71,76},now-6000000,changes.at(before_sample),before_sample);
+    router.input(1,{0,Kind::note_on,0,71,76},now-2000000,changes.at(after_sample),after_sample);
+    router.flush(changes.at(poll.sample),poll.sample);pump();
+    std::vector<int> actual;
+    audio::ExternalMidiQueue::Packet packet;
+    while(external->pop(packet))if(packet.event.kind==Kind::note_on&&packet.track==4)actual.push_back(packet.event.data1);
+    CHECK((actual==std::vector{originalVoice,nextVoice}));
+    router.input(1,{0,Kind::note_off,0,71,0},now,changes.at(poll.sample),poll.sample);
+    router.flush(changes.at(poll.sample),poll.sample);pump();CHECK(count(Kind::note_off)==backing_only);
     backing.prepare_prelisten(project,0.);
     backing.clip_playback=true;
     router.configure(std::array{backing});
@@ -3337,7 +3385,7 @@ int main(int argc, char** argv) {
         if(name=="sections"){sections();std::cout<<"PASS desktop sections\n";return 0;}
         if(name=="chords"){chords();std::cout<<"PASS desktop chords\n";return 0;}
         if(name=="arranger_routes"){arranger_expression();project_arranger_routes();multiple_live_arranger_routes();automatic_smart_voicing_take();std::cout<<"PASS desktop arranger_routes\n";return 0;}
-        if(name=="arranger_project"){arranger_project_roundtrip();bass_bypass_shared_input();bass_project();bass_range_and_clip_bypass();bass_bake_chord_progression();arranger_clip_controller_bypass();std::cout<<"PASS desktop arranger_project\n";return 0;}
+        if(name=="arranger_project"){arranger_project_roundtrip();prelisten_project();bass_bypass_shared_input();bass_project();bass_range_and_clip_bypass();bass_bake_chord_progression();arranger_clip_controller_bypass();std::cout<<"PASS desktop arranger_project\n";return 0;}
         if(name=="markers"){markers();std::cout<<"PASS desktop markers\n";return 0;}
         if(name=="cab_combo")cab_combo();else if(name=="cab_collection")cab_collection();else if(name=="reverb")reverb();else if(name=="cab_ir")cab_ir();else if (name == "inserts") inserts(); else if (name == "multi_input") multi_input(); else if (name == "hardware") hardware(); else if (name == "offline_export") {offline_export();offline_external_ir();offline_wav_file();offline_worker_export();offline_stem_plan();offline_stem_wavs();} else if (name == "profiles") profiles(); else if (name == "sends") sends(); else if (name == "buses") buses(); else if (name == "mixer") mixer(); else if (name == "workspaces") workspaces(); else if (name == "transport") transport();
         else if (name == "files") files(); else if (name == "freeze_recovery") freeze_recovery(); else if(name=="audio_freeze") audio_freeze(); else if(name=="freeze_batch") freeze_batch(); else if (name == "assets") assets();

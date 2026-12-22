@@ -411,7 +411,8 @@ public:
         std::optional<std::vector<Voice>> voices; // optional stopped PCM replacement; swap also rolls back
     };
     TimingPlan prepare_timing(const Project&,std::span<const Id>,bool capture_voices=false,
-                              const SmartVoicingRoute* smart_voicing=nullptr) const; // control thread; no mutation
+                              const SmartVoicingRoute* smart_voicing=nullptr,
+                              std::span<const double> prelisten_ticks={}) const; // control thread; no mutation
     std::shared_ptr<PreparedTransition> prepare_clip_transition(
         std::optional<std::vector<Voice>>, std::optional<TimingPlan>,
         const std::shared_ptr<PreparedTransition>& prior = {});

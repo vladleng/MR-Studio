@@ -342,6 +342,7 @@ public:
     void set_smart_arranger(SmartArranger);
     int prelisten_division(const Id&) const;
     double prelisten_ticks(const Id&) const;
+    std::vector<double> prelisten_schedule(std::span<const Id>) const;
     double track_prelisten(const Id&) const;
     void set_track_prelisten(const Id&,double percent,int division=0);
     bool bass_record_degrees(const Id&) const;
