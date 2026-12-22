@@ -88,7 +88,7 @@ bool Application::edit_clip_state(const Project& candidate,const ICommand* comma
         }else{
             std::optional<audio::AudioEngine::TimingPlan> timing;
             std::optional<std::vector<audio::Voice>> voices;
-            if(prepare_midi)timing=engine_->prepare_timing(candidate,mixer_tracks_,false,smart_voicing_route());
+            if(prepare_midi)timing=engine_->prepare_timing(candidate,mixer_tracks_,false,smart_voicing_route(),prelisten_schedule(mixer_tracks_));
             if(audio_changed)voices=prepare_clip_voices(candidate);
             plan=engine_->prepare_clip_transition(std::move(voices),std::move(timing),prior);
             if(!plan)return false;

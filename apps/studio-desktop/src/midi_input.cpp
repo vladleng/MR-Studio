@@ -15,23 +15,21 @@
 #include <mmsystem.h>
 #endif
 namespace mrs::desktop {
-namespace {
-// Only contiguous, resolved changes can anticipate the next harmony.
-Tick prelisten_start(const Chord& current,const Chord& next,double advanceTicks){
-    if(current.end!=next.start||!chord_harmony(current)||!chord_harmony(next))return current.end;
-    return std::max(current.start,current.end-static_cast<Tick>(std::llround(advanceTicks)));
-}
-}
-std::optional<ChordHarmony> prelisten_harmony(const Project& project,Tick tick,double advanceTicks){
-    if(advanceTicks<=0.)return harmony_at(project,tick);
-    const auto& chords=project.chords;
-    const auto next=std::upper_bound(chords.begin(),chords.end(),tick,
-        [](Tick t,const Chord& c){return t<c.start;});
-    if(next==chords.begin())return {};
-    const auto& current=*std::prev(next);
-    if(tick>=current.end)return {};
-    if(next!=chords.end()&&tick>=prelisten_start(current,*next,advanceTicks))return chord_harmony(*next);
-    return chord_harmony(current);
+// The bridge may drain attacks from both sides of a chord boundary in one poll.
+// Resolve each attack against its original event time, using the same clock
+// conversion as the recorder. This does not delay or move any MIDI event.
+Sample arranger_event_sample(const audio::RealtimeState& state,std::uint64_t now,std::uint64_t stamp,std::uint32_t rate) noexcept {
+    if(state.playback!=PlaybackState::playing&&!state.count_remaining)return state.sample;
+    const auto head=std::max<Sample>(0,state.sample-state.count_remaining);
+    if(!stamp||stamp>=now)return head;
+    const auto elapsed=static_cast<Sample>(std::min(static_cast<long double>(max_sample),
+        static_cast<long double>(now-stamp)*rate/1000000000.L));
+    if(state.loop&&!state.count_remaining&&head>=state.loop->start&&head<state.loop->end){
+        const auto length=state.loop->end-state.loop->start;
+        if(length>0&&elapsed>head-state.loop->start)
+            return state.loop->start+(head-state.loop->start-(elapsed%length)+length)%length;
+    }
+    return audio::midi_record_sample(head,0,now,stamp,rate);
 }
 void ArrangerMidiInputRoute::prepare_prelisten(const Project& project,double advanceTicks){
     prelisten_windows.clear();
@@ -39,7 +37,7 @@ void ArrangerMidiInputRoute::prepare_prelisten(const Project& project,double adv
     const Timeline timeline(project.time,project.sample_rate);
     for(std::size_t i=1;i<project.chords.size();++i){
         const auto& current=project.chords[i-1];
-        const auto begin=prelisten_start(current,project.chords[i],advanceTicks);
+        const auto begin=audio::prelisten_start(current,project.chords[i],advanceTicks);
         if(begin<current.end){
             const auto future=i+1<project.chords.size()?chord_harmony(project.chords[i+1]):std::nullopt;
             prelisten_windows.push_back({timeline.to_samples(begin),timeline.to_samples(current.end),
@@ -72,6 +70,7 @@ struct ArrangerMidiRouter::State {
     audio::DirectMidiRouter router;
     std::unique_ptr<audio::LiveMelodyVoicing> melody;
     std::vector<processing::MidiEvent> group;
+    std::optional<audio::LiveVoicingTimeline::Harmony> group_harmony;
     std::vector<audio::DirectMidiEvent> routed;
     std::uint64_t timestamp{};
     std::optional<ArrangerMidiInputRoute::PrelistenWindow> anticipation;
@@ -139,7 +138,7 @@ struct ArrangerMidiRouter::State {
         bypass_notes.clear();
         bypass_sustain.reset();
         if (melody) melody->reset();
-        group.clear();
+        group.clear();group_harmony.reset();
         routed.clear();
         timestamp = 0;
     }
@@ -151,8 +150,8 @@ struct ArrangerMidiRouter::State {
     }
     void flush_group(const audio::LiveVoicingTimeline::Harmony& harmony) {
         if (group.empty()) return;
-        melody->notes(group, effective(harmony), routed);
-        group.clear();
+        melody->notes(group,group_harmony?*group_harmony:effective(harmony),routed);
+        group.clear();group_harmony.reset();
     }
 };
 
@@ -197,7 +196,7 @@ void ArrangerMidiRouter::reset(std::uint64_t generation, std::uint64_t epoch) {
 void ArrangerMidiRouter::set_playing(bool playing) {
     if(playing&&!playing_)for(auto& arranger:arrangers_){
         if(!arranger.route.clip_playback||arranger.route.recording||!arranger.melody)continue;
-        arranger.group.clear();
+        arranger.group.clear();arranger.group_harmony.reset();
         arranger.melody->release(arranger.routed);
         arranger.forward(engine_,generation_,epoch_,audio::midi_clock_ns());
     }
@@ -245,7 +244,7 @@ void ArrangerMidiRouter::input(std::size_t source, processing::MidiEvent event, 
                 arranger.forward(engine_,generation_,epoch_,arranger.timestamp);
             }
             if (note) {
-                if(attack)arranger.attack(position);
+                if(attack){arranger.attack(position);arranger.group_harmony=arranger.effective(harmony);}
                 arranger.group.push_back(event);
             }
             else {
@@ -364,6 +363,7 @@ struct MidiInputs::Impl {
                     router_epoch=now_epoch;
                 }
                 engine->try_state(position);
+                const auto poll_time=audio::midi_clock_ns();
                 arranger_router.set_playing(position.playback==PlaybackState::playing);
                 const auto harmony=active_harmony?active_harmony->at(position.sample):audio::LiveVoicingTimeline::Harmony{};
                 for(auto& port:opened)for(int n=0;n<1023;++n){Port::Message message{};{std::lock_guard lock(port->mutex);if(!port->queue.pop(message))break;}
@@ -376,6 +376,8 @@ struct MidiInputs::Impl {
                         if (event.kind == Kind::cc) notes.reset();
                         else notes.set(event.data1,event.kind == Kind::note_on);
                     }
+                    const auto attack_sample=active_harmony?arranger_event_sample(position,poll_time,message.timestamp,active_harmony->sample_rate()):position.sample;
+                    const auto attack_harmony=active_harmony?active_harmony->at(attack_sample):harmony;
                     const auto matches=[&](const MidiInputRoute& route){
                         return route.port==port->info.id&&(route.channel<0||route.channel==event.channel);
                     };
@@ -388,7 +390,7 @@ struct MidiInputs::Impl {
                     }
                     for(const auto& route:active)if(matches(route)){
                         bool keyswitch=false;
-                        for(const auto& arranger:active_config)if(arranger.source==route.track&&!arranger_bypassed_at(arranger,position.sample)&&arranger_control_note(arranger,event)){
+                        for(const auto& arranger:active_config)if(arranger.source==route.track&&!arranger_bypassed_at(arranger,attack_sample)&&arranger_control_note(arranger,event)){
                             keyswitch=true;
                             if(event.kind==Kind::note_on&&event.data2){
                                 std::lock_guard lock(requests);
@@ -401,7 +403,7 @@ struct MidiInputs::Impl {
                             return a.bass&&a.monitor&&a.source==route.track;
                         });
                         if(!keyswitch&&!bass)engine->enqueue_live_midi({active_generation,route.track,event,message.timestamp,0,0,suppressed.test(route.track)});
-                        arranger_router.input(route.track,event,message.timestamp,harmony,position.sample);
+                        arranger_router.input(route.track,event,message.timestamp,attack_harmony,attack_sample);
                     }
                 }
                 arranger_router.flush(harmony,position.sample);

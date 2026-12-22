@@ -32,6 +32,10 @@ bool is_arranger_keyswitch(SmartArrangerInput, int pitch) noexcept;
 int arranger_voicing_key(SmartVoicingType) noexcept;
 bool apply_arranger_keyswitch(SmartArranger&, int pitch);
 
+// Common attack-time chord lookup. Never shift a MIDI timestamp.
+Tick prelisten_start(const Chord&,const Chord&,double advance_ticks);
+std::optional<ChordHarmony> prelisten_harmony(const Project&,Tick,double advance_ticks);
+
 // Immutable sample-domain view, prepared from the Studio project on the control thread.
 class LiveVoicingTimeline {
 public:
@@ -39,11 +43,13 @@ public:
         std::optional<ChordHarmony> chord,next;
         bool operator==(const Harmony&) const = default;
     };
-    explicit LiveVoicingTimeline(const Project&);
+    explicit LiveVoicingTimeline(const Project&,double advance_ticks=0.);
     Harmony at(Sample position) const;
+    std::uint32_t sample_rate() const noexcept {return sample_rate_;}
 private:
     struct Point {Sample sample{};Harmony harmony;};
     std::vector<Point> points_;
+    std::uint32_t sample_rate_{};
 };
 
 // State belongs to the existing non-RT MIDI bridge.
@@ -71,7 +77,8 @@ bool arranger_replaces_track_midi(const Project&, const Track&);
 ArrangerDestinations arranger_destinations(const Project&, std::span<const Id>, const SmartArranger&);
 void apply_project_arrangers(const Project&, std::span<const Id>,
                             std::vector<std::vector<PlaybackMidiNote>>&,
-                            std::vector<std::vector<PlaybackMidiEvent>>&);
+                            std::vector<std::vector<PlaybackMidiEvent>>&,
+                            std::span<const double> prelisten_ticks={});
 struct SmartVoicingRoute {
     Id source;
     std::array<std::optional<Id>, 3> harmony_tracks;

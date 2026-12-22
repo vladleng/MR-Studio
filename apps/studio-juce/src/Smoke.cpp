@@ -2219,6 +2219,18 @@ void chordTrackSmoke(){
         check(host.dockedEditor!=nullptr,"docked Smart Voicing editor");
         referencePreview(*host.dockedEditor,"prelisten-voicing");
         check(inspector->value==.8,"Smart Voicing inherits Piano Roll timing");
+        const auto base=[&](const char* key){
+            auto* result=dynamic_cast<juce::ComboBox*>(findControl(findControl,host,key));
+            check(result&&result->isVisible(),"visible linked Pre-listen division");
+            return result;
+        };
+        base("inspector-prelisten-base")->setSelectedId(8,juce::sendNotificationSync);
+        check(base("piano-prelisten-base")->getSelectedId()==8&&host.app.prelisten_division(lead)==8,"inspector division updates Piano Roll");
+        base("piano-prelisten-base")->setSelectedId(mrs::desktop::prelisten_off,juce::sendNotificationSync);
+        check(base("inspector-prelisten-base")->getSelectedId()==mrs::desktop::prelisten_off&&host.app.prelisten_ticks(lead)==0.&&!knob("inspector-bass-prelisten")->isEnabled(),"Piano Roll Off disables early harmony in both views");
+        base("piano-prelisten-base")->setSelectedId(16,juce::sendNotificationSync);
+        check(base("inspector-prelisten-base")->getSelectedId()==16&&knob("inspector-bass-prelisten")->isEnabled(),"both views restore the selected duration");
+        inspector=knob("inspector-bass-prelisten");
         inspector->value=1.;inspector->commit(1.);
         check(knob("piano-prelisten")->value==1.,"inspector updates compact knob");
         auto modeValue=host.project()->smart_arrangers.front();

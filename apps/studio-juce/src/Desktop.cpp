@@ -322,6 +322,7 @@ public:
             if(prelisten.isVisible()){
                 auto row=area.removeFromTop(32);
                 prelisten.setBounds(row.removeFromRight(32));
+                prelistenBase.setBounds(row.removeFromRight(62).reduced(2,4));
                 prelistenLabel.setBounds(row);
             }
             if(bassRange.isVisible()){
@@ -578,7 +579,16 @@ private:
         prelisten.setTitle("Pre-listen");
         prelisten.setTooltip(label("Дополнительное опережение от базовой длительности (0–25%)."));
         prelistenLabel.setFont(Theme::detailFont());
-        addChildComponent(prelisten);addChildComponent(prelistenLabel);
+        addChildComponent(prelisten);addChildComponent(prelistenLabel);addChildComponent(prelistenBase);
+        prelistenBase.setComponentID("inspector-prelisten-base");
+        prelistenBase.setTitle("Pre-listen duration");
+        prelistenBase.addItem("Off",mrs::desktop::prelisten_off);
+        for(int division:{32,16,8,4})prelistenBase.addItem("1/"+juce::String(division),division);
+        prelistenBase.onChange=[this]{
+            const auto next=currentArranger();if(!next||!next->lead)return;
+            owner.run([&]{owner.app.set_track_prelisten(*next->lead,owner.app.track_prelisten(*next->lead),prelistenBase.getSelectedId());});
+            sync();owner.syncMidiEditorTools();
+        };
         prelisten.preview=[this](double value){showPrelisten(value);};
         prelisten.cancel=[this]{showPrelisten(prelisten.value);};
         prelisten.commit=[this](double value){
@@ -703,7 +713,11 @@ private:
         modeHeading.setVisible(current.has_value());
         bassRecord.setVisible(bass);
         const bool showTiming=current&&current->lead.has_value();
-        prelisten.setVisible(showTiming);prelistenLabel.setVisible(showTiming);
+        prelisten.setVisible(showTiming);prelistenLabel.setVisible(showTiming);prelistenBase.setVisible(showTiming);
+        if(showTiming){
+            prelistenBase.setSelectedId(owner.app.prelisten_division(*current->lead),juce::dontSendNotification);
+            prelisten.setEnabled(prelistenBase.getSelectedId()!=mrs::desktop::prelisten_off);
+        }
         if(showTiming&&!prelisten.dragging()){
             prelisten.value=owner.app.track_prelisten(*current->lead)/mrs::desktop::max_prelisten;
             showPrelisten(prelisten.value);prelisten.repaint();
@@ -965,8 +979,10 @@ private:
     juce::TextButton bassRecord,bassChromatic;
     Handle prelisten{false};
     juce::Label prelistenLabel;
+    juce::ComboBox prelistenBase;
     void showPrelisten(double value){
-        prelistenLabel.setText("Pre-listen   "+juce::String(value*mrs::desktop::max_prelisten,2)+"%",juce::dontSendNotification);
+        prelistenLabel.setText("Pre-listen",juce::dontSendNotification);
+        prelisten.setTooltip("Pre-listen +"+juce::String(value*mrs::desktop::max_prelisten,2)+"%");
     }
     juce::Slider bassTessitura;
     ArticulationPicker artMap{owner};

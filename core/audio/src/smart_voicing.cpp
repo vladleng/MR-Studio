@@ -7,6 +7,7 @@
 #include "LiveReharmonizer.h"
 
 #include <algorithm>
+#include <cmath>
 #include <locale>
 #include <sstream>
 #include <stdexcept>
@@ -151,7 +152,22 @@ BassDegree bass_degree(const std::optional<ChordHarmony>& chord,int pitch,
     return {output>=0&&output<=127?output:-1,role,label};
 }
 
-LiveVoicingTimeline::LiveVoicingTimeline(const Project& project) {
+Tick prelisten_start(const Chord& current,const Chord& next,double advance_ticks){
+    if(!(advance_ticks>0.)||current.end!=next.start||!chord_harmony(current)||!chord_harmony(next))return current.end;
+    return current.end-static_cast<Tick>(std::llround(std::min(advance_ticks,static_cast<double>(current.end-current.start))));
+}
+std::optional<ChordHarmony> prelisten_harmony(const Project& project,Tick tick,double advance_ticks){
+    const auto& chords=project.chords;
+    const auto next=std::upper_bound(chords.begin(),chords.end(),tick,
+        [](Tick t,const Chord& chord){return t<chord.start;});
+    if(next==chords.begin())return {};
+    const auto& current=*std::prev(next);
+    if(tick>=current.end)return {};
+    if(next!=chords.end()&&tick>=prelisten_start(current,*next,advance_ticks))return chord_harmony(*next);
+    return chord_harmony(current);
+}
+
+LiveVoicingTimeline::LiveVoicingTimeline(const Project& project,double advance_ticks):sample_rate_(project.sample_rate) {
     const Timeline timeline(project.time,project.sample_rate);
     const auto add=[&](Tick tick,Harmony harmony){
         const auto sample=timeline.to_samples(tick);
@@ -164,6 +180,10 @@ LiveVoicingTimeline::LiveVoicingTimeline(const Project& project) {
         if(i==0&&chord.start>0)add(0,{{},current});
         const auto next=i+1<project.chords.size()?chord_harmony(project.chords[i+1]):std::nullopt;
         add(chord.start,{current,next});
+        if(i+1<project.chords.size()){
+            const auto begin=prelisten_start(chord,project.chords[i+1],advance_ticks);
+            if(begin<chord.end)add(begin,{next,i+2<project.chords.size()?chord_harmony(project.chords[i+2]):std::nullopt});
+        }
         if(i+1==project.chords.size()||chord.end<project.chords[i+1].start)add(chord.end,{{},next});
     }
 }
@@ -278,7 +298,7 @@ void LiveMelodyVoicing::notes(std::span<const processing::MidiEvent> group,const
 
 namespace {
 SmartVoicingParts compile_melody(const Project& project, const SmartVoicingSettings& settings,
-                                  const Id& source, bool whole_track, bool natural_gestures=false) {
+                                  const Id& source, bool whole_track, bool natural_gestures=false, double advance_ticks=0.) {
     validate_settings(settings);
     SmartVoicingParts parts;
     const auto key = normalize_key(settings.key);
@@ -343,15 +363,23 @@ SmartVoicingParts compile_melody(const Project& project, const SmartVoicingSetti
             auto boundary = next == project.chords.end() ? end : std::min(end,next->start);
             if (next != project.chords.begin() && std::prev(next)->end > tick)
                 boundary = std::min(boundary,std::prev(next)->end);
+            const bool continuation = tick != start;
+            LiveVoicingTimeline::Harmony harmony{harmony_at(project,tick),
+                next==project.chords.end()?std::nullopt:chord_harmony(*next)};
+            // Anticipate only on a fresh attack. An already held voice must not
+            // change merely because the playhead entered the early window.
+            if(!continuation&&next!=project.chords.begin()&&next!=project.chords.end()&&
+               tick<std::prev(next)->end&&tick>=prelisten_start(*std::prev(next),*next,advance_ticks)){
+                const auto future=std::next(next);
+                harmony={chord_harmony(*next),future==project.chords.end()?std::nullopt:chord_harmony(*future)};
+                boundary=std::min(end,next->end);
+            }
             const auto begin_sample = timeline.to_samples(tick);
             const auto end_sample = timeline.to_samples(boundary);
-            const bool continuation = tick != start;
-            const auto chord_tick = tick;
             tick = boundary;
             if (begin_sample >= end_sample) continue;
 
-            const auto voices = voice(note->pitch,{harmony_at(project,chord_tick),
-                next==project.chords.end()?std::nullopt:chord_harmony(*next)},settings,key,history);
+            const auto voices = voice(note->pitch,harmony,settings,key,history);
             for (std::size_t i = 0; i < parts.size(); ++i) {
                 if (!voices.voices[i].active) continue;
                 auto& part = parts[i];
@@ -515,25 +543,26 @@ std::vector<PlaybackMidiEvent> voice_controls(const std::vector<PlaybackMidiEven
 
 void apply_project_arrangers(const Project& project, std::span<const Id> mixer_tracks,
                             std::vector<std::vector<PlaybackMidiNote>>& notes,
-                            std::vector<std::vector<PlaybackMidiEvent>>& events) {
-    if (notes.size() != mixer_tracks.size() || events.size() != mixer_tracks.size())
+                            std::vector<std::vector<PlaybackMidiEvent>>& events,std::span<const double> prelisten_ticks) {
+    if (notes.size() != mixer_tracks.size() || events.size() != mixer_tracks.size() ||
+        (!prelisten_ticks.empty()&&prelisten_ticks.size()!=mixer_tracks.size()))
         throw std::invalid_argument("Smart Arranger schedule size mismatch");
     if(project.smart_arrangers.empty()&&std::ranges::none_of(project.tracks,[](const Track& t){return t.arranger_part.has_value();}))return;
     // Keep source lanes independent of destination iteration order, including V1.
     std::vector<std::optional<std::vector<PlaybackMidiEvent>>> routed(events.size());
-    std::optional<LiveVoicingTimeline> timeline;
+    const auto advance=[&](std::size_t track){return prelisten_ticks.empty()?0.:prelisten_ticks[track];};
     for (const auto& track : project.tracks) {
         if (!arranger_replaces_track_midi(project,track)) continue;
         const auto mixer = std::find(mixer_tracks.begin(),mixer_tracks.end(),track.id);
         if (mixer != mixer_tracks.end()) {
             const auto index = static_cast<std::size_t>(mixer-mixer_tracks.begin());
             if(const auto* bass=bass_arranger(project,track.id)){
-                if(!timeline)timeline.emplace(project);
+                const LiveVoicingTimeline timeline(project,advance(index));
                 auto& lane=notes[index];
                 auto out=lane.begin();
                 for(auto note:lane){
                     if(!note.smart_arranger_enabled){*out++=note;continue;}
-                    const auto mapped=bass_degree(timeline->at(note.start).chord,note.pitch,bass->settings.key,bass->bass_minimum_pitch(),
+                    const auto mapped=bass_degree(timeline.at(note.start).chord,note.pitch,bass->settings.key,bass->bass_minimum_pitch(),
                                                   bass->bass_chromatic,bass->bass_tessitura,bass->bass_root_chromatic);
                     if(mapped.pitch<0)continue;
                     note.pitch=static_cast<std::uint8_t>(mapped.pitch);
@@ -553,9 +582,10 @@ void apply_project_arrangers(const Project& project, std::span<const Id> mixer_t
         if (arranger.type==SmartArrangerType::bass||arranger.input != SmartArrangerInput::track) continue;
         const auto destinations = arranger_destinations(project, mixer_tracks, arranger);
         if (std::ranges::all_of(destinations, [](const auto& tracks) { return tracks.empty(); })) continue;
-        const auto parts = compile_melody(project, arranger.settings, *arranger.lead, true, true);
         const auto source=std::find(mixer_tracks.begin(),mixer_tracks.end(),*arranger.lead);
         const auto index=static_cast<std::size_t>(source-mixer_tracks.begin());
+        const auto parts = compile_melody(project, arranger.settings, *arranger.lead, true, true,
+                                          source==mixer_tracks.end()?0.:advance(index));
         const std::vector<PlaybackMidiEvent> empty;
         const auto& lead=source==mixer_tracks.end()?empty:events[index];
         for (std::size_t voice = 0; voice < destinations.size(); ++voice)

@@ -1080,12 +1080,12 @@ void AudioEngine::prepare(RenderConfig config, RenderGraph graph, RealtimeState 
     publish();
 }
 AudioEngine::TimingPlan AudioEngine::prepare_timing(const Project& p,std::span<const Id> tracks,bool capture_voices,
-                                                const SmartVoicingRoute* smart_voicing) const {
+                                                const SmartVoicingRoute* smart_voicing,std::span<const double> prelisten_ticks) const {
     if(p.sample_rate!=config_.sample_rate||tracks.size()!=control_graph().mixer.size())throw std::invalid_argument("timing plan requires the current rate and routing");
     p.validate();TimingPlan plan;plan.rate=p.sample_rate;plan.time=p.time;const Timeline time(p.time,p.sample_rate);
     if(capture_voices)plan.voices=control_graph().voices;
     plan.notes=compile_midi_clips(p,tracks);plan.events=compile_midi_events(p,tracks);plan.metronome.prepare(p.time,p.sample_rate);
-    if(!control_graph().performance)apply_project_arrangers(p,tracks,plan.notes,plan.events);
+    if(!control_graph().performance)apply_project_arrangers(p,tracks,plan.notes,plan.events,prelisten_ticks);
     if(smart_voicing&&p.smart_arrangers.empty())append_smart_voicing(p,tracks,*smart_voicing,plan.notes);
     for(const auto& point:p.time.tempos){const auto sample=time.to_samples(point.tick);if(!plan.tempos.empty()&&sample<=plan.tempos.back().sample)throw std::invalid_argument("tempo points must occupy distinct audio samples");plan.tempos.push_back({sample,point.bpm,static_cast<double>(point.tick)/ppq});}
     plan.meters=prepare_meters(p.time,p.sample_rate);

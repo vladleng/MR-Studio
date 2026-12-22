@@ -11,7 +11,9 @@ namespace mrs::desktop {
 struct MidiInputPort {std::string id,name;unsigned index{};bool operator==(const MidiInputPort&)const=default;};
 struct MidiInputRoute {std::string port;std::size_t track{};int channel{-1};bool operator==(const MidiInputRoute&)const=default;};
 inline constexpr double max_prelisten=25.;
-std::optional<ChordHarmony> prelisten_harmony(const Project&,Tick,double advanceTicks);
+inline constexpr int prelisten_off=1; // ComboBox item IDs are positive; not a note division.
+using audio::prelisten_harmony;
+Sample arranger_event_sample(const audio::RealtimeState&,std::uint64_t now,std::uint64_t stamp,std::uint32_t rate) noexcept;
 struct ArrangerMidiInputRoute {
     std::size_t source{};
     audio::ArrangerDestinations destinations;
