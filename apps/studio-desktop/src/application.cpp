@@ -1770,6 +1770,25 @@ bool Application::edit_midi_velocities(const Project& before,const Project& afte
     transaction->finish();unsaved_=true;
     return true;
 }
+void Application::validate_audio_edit_capacity(const Project& candidate) {
+    std::size_t streamed{}, bytes{};
+    for (const auto& clip : candidate.clips) {
+        if(clip.midi)continue;
+        const auto data = asset(clip.source);
+        require(data->sample_rate == candidate.sample_rate,"WAV/project sample-rate mismatch");
+        require(clip.source_offset <= data->frames() && audio_source_span(clip) <= data->frames()-clip.source_offset,"clip exceeds source audio");
+        if (data->file || (clip.stretch&&!stretch::neutral(clip.stretch->parameters))) {
+            ++streamed; bytes += 8*8192*static_cast<std::size_t>(data->channels)*sizeof(float);
+        }
+    }
+    // Admit the same number of file-backed voices as the Studio engine for
+    // every edit, including routing changes that don't change the media.
+    // Live performance keeps its existing tighter preparation budget.
+    const bool live=workspace_==Workspace::live||performance_plan_.has_value();
+    require(streamed<=(live?std::size_t{32}:audio::max_disk_readers),
+            live?"Edit exceeds 32 prepared disk readers":"Edit exceeds Studio prepared disk reader capacity");
+    require(bytes <= 256*1024*1024,"Disk read-ahead exceeds 256 MiB");
+}
 void Application::edit(const ICommand& command,std::optional<Id> authoritative,bool retain_inserts,bool force_graph_rebuild) {
     require_not_playing();
     auto candidate = *services_.projects->state().project;
@@ -1798,23 +1817,7 @@ void Application::edit(const ICommand& command,std::optional<Id> authoritative,b
     }
     audio::validate_voice_capacity(candidate.clips);
     require(std::count_if(candidate.tracks.begin(),candidate.tracks.end(),[](const auto& t) { return t.kind != TrackKind::midi; }) <= static_cast<std::ptrdiff_t>(audio::max_mixer_tracks),"mixer supports up to 128 audio tracks and buses");
-    std::size_t streamed{}, bytes{};
-    for (const auto& clip : candidate.clips) {
-        if(clip.midi)continue;
-        const auto data = asset(clip.source);
-        require(data->sample_rate == candidate.sample_rate,"WAV/project sample-rate mismatch");
-        require(clip.source_offset <= data->frames() && audio_source_span(clip) <= data->frames()-clip.source_offset,"clip exceeds source audio");
-        if (data->file || (clip.stretch&&!stretch::neutral(clip.stretch->parameters))) {
-            ++streamed; bytes += 8*8192*static_cast<std::size_t>(data->channels)*sizeof(float);
-        }
-    }
-    // Admit the same number of file-backed voices as the Studio engine for
-    // every edit, including routing changes that don't change the media.
-    // Live performance keeps its existing tighter preparation budget.
-    const bool live=workspace_==Workspace::live||performance_plan_.has_value();
-    require(streamed<=(live?std::size_t{32}:audio::max_disk_readers),
-            live?"Edit exceeds 32 prepared disk readers":"Edit exceeds Studio prepared disk reader capacity");
-    require(bytes <= 256*1024*1024,"Disk read-ahead exceeds 256 MiB");
+    validate_audio_edit_capacity(candidate);
     class PreparedEdit final:public ICommand{Project project_;std::string name_;public:PreparedEdit(Project p,std::string_view name):project_(std::move(p)),name_(name){}std::string_view name() const override{return name_;}void apply(Project& p) const override{p=project_;}};
     services_.projects->execute(PreparedEdit{std::move(candidate),command.name()}); sync_arm(); rebuild_audio(retain_inserts);
 }

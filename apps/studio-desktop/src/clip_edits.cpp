@@ -59,6 +59,9 @@ bool Application::edit_clip_state(const Project& candidate,const ICommand* comma
     if(audio_changed&&(!before.ara_bindings.empty()||!candidate.ara_bindings.empty()))return false;
     candidate.validate();
     audio::validate_voice_capacity(candidate.clips);
+    // Without a device no engine voice transition checks disk capacity.
+    // Apply the same Studio preflight before committing clip-only edits.
+    if(!device_&&audio_changed&&workspace_!=Workspace::live)validate_audio_edit_capacity(candidate);
     const auto prior=clip_updates_.empty()?nullptr:clip_updates_.back();
     // MR Pitch commits and their history are stopped-transport edits, not
     // interactive timeline drags. A warm PCM cache may need no worker at all;
