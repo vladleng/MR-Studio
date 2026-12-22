@@ -84,6 +84,7 @@ public:
             drumMode.setComponentID("midi-view-mode");drumMap.setComponentID("midi-display-map");
             drumMode.onClick=[this]{owner.run([this]{setDrumMode(!roll.drums);});};drumMap.onClick=[this]{chooseMap();};
             expand.onClick=[this]{foldAll(false);};collapse.onClick=[this]{foldAll(true);};
+            roll.foldAllDrums=[this](bool folded){foldAll(folded);};
             roll.toggleDrumGroup=[this](const auto& group){updateFold([&](auto& binding){const auto at=std::find(binding.collapsed.begin(),binding.collapsed.end(),group);if(at==binding.collapsed.end())binding.collapsed.push_back(group);else binding.collapsed.erase(at);});};
         }
 #endif
@@ -2309,8 +2310,16 @@ void drumGridSmoke(){
         roll.selected={a.id.value,b.id.value};const auto before=*d.project();roll.erase();check(*d.project()==before,"aggregate group notes stay protected");
     }
     roll.toggleDrumGroup({"toms"});check(roll.noteRect(a).isEmpty()&&!roll.noteRect(b).isEmpty(),"parent retains nested fold state");
-    editor.foldAll(true);check(roll.noteRect(c).isEmpty()&&!roll.noteRect(u).isEmpty(),"collapse all retains unmapped access");
-    editor.foldAll(false);check(!roll.noteRect(a).isEmpty()&&!roll.noteRect(c).isEmpty(),"expand all returns mapped notes");
+    editor.foldAll(true);check(roll.noteRect(c).isEmpty()&&!roll.noteRect(u).isEmpty()&&roll.allDrumGroupsFolded(),"collapse all retains unmapped access");
+    editor.foldAll(false);check(!roll.noteRect(a).isEmpty()&&!roll.noteRect(c).isEmpty()&&!roll.allDrumGroupsFolded(),"expand all returns mapped notes");
+    const auto headerClick=[&]{
+        const auto point=roll.drumFoldButtonBounds().getCentre().toFloat();
+        roll.mouseDown(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),point,
+            juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier),1,0,0,0,0,&roll,&roll,
+            juce::Time::getCurrentTime(),point,juce::Time::getCurrentTime(),1,false));
+    };
+    headerClick();check(roll.allDrumGroupsFolded()&&roll.noteRect(c).isEmpty(),"drum header icon collapses all");
+    headerClick();check(!roll.allDrumGroupsFolded()&&!roll.noteRect(c).isEmpty(),"drum header icon expands all");
     for(const auto& note:original){
         const auto tickX=roll.railWidth()+static_cast<float>(roll.clip.start+note.start-roll.clip.source_offset)/mrs::ppq*roll.beatWidth;
         check(std::abs(roll.noteRect(note).getCentreX()-tickX)<.01f,"diamond centre aligns with the MIDI onset");

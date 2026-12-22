@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <iterator>
 #include <stdexcept>
 
 namespace ui {
@@ -105,6 +106,18 @@ public:
         check(rows_.size() == 10 && currentId() == compact.categories.front().instruments.front().articulations.front().id && draft_ == compact,
               "Full hierarchy restores folders without touching the draft");
         fullHierarchy_.setToggleState(false, dontSendNotification); fullHierarchy_.onClick();
+        auto nested=compact;
+        nested.categories.back().color=0x456789;
+        nested.categories.back().instruments.push_back({{"floor-instrument"}, "Tom Floor", {{{"floor-hit"}, "Hit", 41, {}, {}}}});
+        open(nested,false);ungroupCategory({"toms-group"});
+        check(draft_->categories.size()==nested.categories.size()+1 &&
+              draft_->categories[draft_->categories.size()-2].name=="Tom Hi" &&
+              draft_->categories.back().name=="Tom Floor" &&
+              draft_->categories.back().instruments.front()==nested.categories.back().instruments.back() &&
+              draft_->categories.back().color==nested.categories.back().color,
+              "Remove parent preserves separate instrument groups, assignments and inherited color");
+        check(std::ranges::none_of(draft_->categories,[](const auto& c){return c.id.value=="toms-group";}),
+              "Former parent removed");
         open(base, false); save_.onClick();
         check(saved_ == base && duplicate_.isEnabled(), "Save imported draft");
         duplicate_.onClick(); fields_[0].setText("Sticks"); list_.selectRow(2);
@@ -478,8 +491,47 @@ private:
         AlertWindow::showOkCancelBox(MessageBoxIconType::QuestionIcon, title, detail, "Confirm", "Cancel", this,
             ModalCallbackFunction::create([safe, action = std::move(action)](int ok) { if (safe && ok) safe->run([&] { action(*safe.getComponent()); }); }));
     }
+    void ungroupCategory(const mrs::Id& id) {
+        auto next = *draft_;
+        const auto at = std::ranges::find(next.categories, id, &mrs::DrumMapCategory::id);
+        if (at == next.categories.end() || at->instruments.empty())
+            throw std::invalid_argument("Select a group containing instruments");
+        const auto index = static_cast<std::size_t>(at - next.categories.begin());
+        std::vector<mrs::DrumMapCategory> promoted;
+        for (auto& instrument : at->instruments) {
+            const auto name = instrument.name;
+            promoted.push_back({mrs::new_id(), name, {std::move(instrument)}, at->color});
+        }
+        const auto selected = promoted.front().id;
+        next.categories.erase(at);
+        next.categories.insert(next.categories.begin() + static_cast<std::ptrdiff_t>(index),
+                               std::make_move_iterator(promoted.begin()), std::make_move_iterator(promoted.end()));
+        commitRows(std::move(next), selected);
+        updateStatus("Parent group removed. Instruments and MIDI assignments retained.");
+    }
     void confirmRemove() {
-        const auto r = *selectedRow();
+        applyRow();
+        const auto* row = selectedRow();
+        if (!row) return;
+        const auto r = *row;
+        if (r.i < 0 && !draft_->categories[static_cast<std::size_t>(r.g)].instruments.empty() &&
+            !compactDrumCategory(draft_->categories[static_cast<std::size_t>(r.g)])) {
+            PopupMenu menu; menu.setLookAndFeel(&theme_);
+            menu.addItem(1, "Remove parent group (keep instruments)");
+            menu.addItem(2, "Remove group and all children");
+            Component::SafePointer<Editor> safe(this);
+            menu.showMenuAsync(studioPopupOptions(&removeRow_), [safe, r](int choice) {
+                if (!safe || !choice) return;
+                safe->run([&] {
+                    if (choice == 1) safe->ungroupCategory(r.id);
+                    else safe->confirmRemoveTree(r);
+                });
+            });
+            return;
+        }
+        confirmRemoveTree(r);
+    }
+    void confirmRemoveTree(const Row& r) {
         confirm("Remove row?", "This removes the selected row and any children from the draft.", [r](Editor& e) {
             auto next = *e.draft_; auto& g = next.categories[static_cast<std::size_t>(r.g)];
             if (r.i < 0) next.categories.erase(next.categories.begin() + r.g);

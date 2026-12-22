@@ -47,6 +47,14 @@ public:
     static constexpr unsigned velocityPreviewTailMs=1500;
     std::function<void()> toolChanged;
     std::function<void(const mrs::Id&)> toggleDrumGroup;
+    std::function<void(bool)> foldAllDrums;
+    bool hasDrumGroups() const {
+        return std::ranges::any_of(drumRows.rows,[](const auto& row){return row.header&&!row.group.value.empty();});
+    }
+    bool allDrumGroupsFolded() const {
+        return hasDrumGroups()&&std::ranges::all_of(drumRows.rows,[](const auto& row){return !row.header||row.group.value.empty()||row.closed;});
+    }
+    juce::Rectangle<int> drumFoldButtonBounds() const {return {scrollX()+4,scrollY()+1,28,ruler-2};}
     bool drums{};
     int railWidth() const{return drums?188:keys;}
     const mrs::Id& trackId() const{return track;}
@@ -285,6 +293,10 @@ public:
                 }
             }
         }
+        if(drums&&foldAllDrums&&hasDrumGroups()&&drumFoldButtonBounds().contains(e.getPosition())){
+            setTooltip(allDrumGroupsFolded()?"Expand all drum groups":"Collapse all drum groups");
+            setMouseCursor(juce::MouseCursor::PointingHandCursor);return;
+        }
         setTooltip(tip);
         if(splitTool){setMouseCursor(juce::MouseCursor::CrosshairCursor);return;}
         if(const auto target=clipTrimTarget(e.position);target.source){setMouseCursor(noteTrimCursor(target.edge>0));return;}
@@ -348,13 +360,28 @@ public:
         g.restoreState();
         if(drums)paintDrumRail(g,keyboardX,headerY+ruler);else paintKeyboard(g,keyboardX,headerY+ruler);
         g.setColour(juce::Colour(surface));g.fillRect(keyboardX,headerY,getWidth(),ruler);const auto p=owner.project();const auto visibleFirst=std::max(mrs::Tick{0},static_cast<mrs::Tick>((bounds.getX()-railWidth())/beatWidth*mrs::ppq));const auto visibleLast=std::min(timelineEnd,static_cast<mrs::Tick>((bounds.getRight()-railWidth())/beatWidth*mrs::ppq));int lastLabel=keyboardX+railWidth()-64;visitMeterGrid(p->time,visibleFirst,visibleLast,std::max(mrs::Tick{1},static_cast<mrs::Tick>(std::ceil(14*mrs::ppq/beatWidth))),[&](mrs::Tick tick,mrs::MusicalPosition pos){const int x=static_cast<int>(xAt(tick));if(x-lastLabel>=32){g.setColour(juce::Colours::lightgrey);g.drawText(juce::String(pos.bar)+":"+juce::String(pos.beat),x+3,headerY,60,ruler,juce::Justification::centredLeft);lastLabel=x;}});
-        if(drums){g.setColour(juce::Colour(accent));g.drawText("DRUM MAP",keyboardX+10,headerY,railWidth()-16,ruler,juce::Justification::centredLeft);}
+        if(drums&&foldAllDrums&&hasDrumGroups()){
+            const auto button=drumFoldButtonBounds().toFloat();
+            drawCard(g,button,juce::Colour(raised));
+            const float cx=button.getCentreX(),cy=button.getCentreY();
+            const bool expand=allDrumGroupsFolded();
+            juce::Path chevrons;
+            for(float center:{cy-4.f,cy+4.f}){
+                chevrons.startNewSubPath(cx-5,center+(expand?-2.f:2.f));
+                chevrons.lineTo(cx,center+(expand?2.f:-2.f));
+                chevrons.lineTo(cx+5,center+(expand?-2.f:2.f));
+            }
+            g.setColour(juce::Colour(accent));g.strokePath(chevrons,juce::PathStrokeType(1.5f));
+        }
         if(hasKeyboardFocus(true)){g.setColour(juce::Colours::skyblue);g.drawRect(getLocalBounds(),1);}
     }
     void mouseDown(const juce::MouseEvent& e) override{
         grabKeyboardFocus();sync();releaseNote();
         if(e.mods.isPopupMenu()){showNoteMenu(e);return;}
         if(!e.mods.isLeftButtonDown())return;
+        if(drums&&foldAllDrums&&hasDrumGroups()&&drumFoldButtonBounds().contains(e.getPosition())){
+            foldAllDrums(!allDrumGroupsFolded());return;
+        }
         if(e.y>=scrollY()&&e.y<scrollY()+ruler&&e.x>=scrollX()+railWidth()){
             const auto p=owner.project();
             const auto raw=std::clamp(static_cast<mrs::Tick>(std::llround((e.position.x-railWidth())/beatWidth*mrs::ppq)),mrs::Tick{0},mrs::max_tick);
