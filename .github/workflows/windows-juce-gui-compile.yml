@@ -261,7 +261,7 @@ jobs:
         if: needs.scope.outputs.design_ui != 'true'
         shell: pwsh
         run: |
-          cmake --build build/gui-compile --config Release --parallel 2 --target mrs_juce_assets mrs_concept_assets mrs_track_header_layout mrs_live_layout mrs_reverb_art mrs_control_assets
+          cmake --build build/gui-compile --config Release --parallel 2 --target mrs_juce_assets mrs_concept_assets mrs_track_header_layout mrs_design_colors mrs_live_layout mrs_reverb_art mrs_control_assets
           if($LASTEXITCODE){throw 'GUI generated assets failed'}
       - name: Compile JUCE GUI sources using actual MSVC /WX flags
         if: needs.scope.outputs.design_ui != 'true'
