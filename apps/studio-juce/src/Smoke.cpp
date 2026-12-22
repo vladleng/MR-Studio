@@ -2582,12 +2582,19 @@ void musicalContextSmoke(bool checkArrangeGeometry){
     Desktop d(true);d.app.new_project();const auto upper=d.app.add_instrument_track("Upper");const auto lower=d.app.add_instrument_track("Lower");d.app.create_midi_clip(upper,0,8*mrs::ppq);d.app.create_midi_clip(lower,0,8*mrs::ppq);
     auto p=*d.project();p.chords={{{"ctx-a"},"Am",0,4*mrs::ppq},{{"ctx-b"},"C/G",5*mrs::ppq,8*mrs::ppq}};
     p.time.tempos={{0,120.},{4*mrs::ppq,90.}};
+    p.time.meters={{1,4,4},{2,3,4}};
     p.sections={{{"ctx-intro"},"Вступление",0,4*mrs::ppq,0x4056d6},{{"ctx-verse"},"Verse",5*mrs::ppq,8*mrs::ppq,0x7050a0}};
     p.markers={{{"ctx-first"},"First",4*mrs::ppq,mrs::MarkerKind::cue},{{"ctx-tie"},"Последний",4*mrs::ppq,mrs::MarkerKind::action},{{"ctx-last"},"End",8*mrs::ppq,mrs::MarkerKind::navigation}};
     d.app.services().projects->execute(mrs::SetMusicalData{p.time,p.chords,p.sections,p.markers});
     d.app.connect(std::make_unique<Clock>(),{0,48000,128,{}, {0,1}});d.setWorkspace(mrs::desktop::Workspace::arrange);d.refresh(true);d.setSize(1200,700);d.setVisible(true);
     const mrs::Timeline clock(p.time,p.sample_rate);std::array<float,256> output{};
     auto acknowledge=[&]{d.app.engine()->process(nullptr,output.data(),128);d.app.poll();d.refresh();};
+    check(d.projectKeyButton.isVisible()&&d.projectKeyButton.getButtonText()=="Unset"&&
+          d.tempoReadout.getText()=="120 BPM"&&d.meterReadout.getText()=="4/4","footer musical fields initially visible");
+    d.app.set_project_key(mrs::ProjectKey{9,mrs::ProjectMode::minor});d.refresh();
+    check(d.projectKeyButton.getButtonText()=="Am","footer project key follows command");
+    d.app.undo();d.refresh();check(d.projectKeyButton.getButtonText()=="Unset","footer key Undo");
+    d.app.redo();d.refresh();check(d.projectKeyButton.getButtonText()=="Am","footer key Redo");
     auto& chordList=d.arrangement->chords->navigation();
     auto& sectionList=d.arrangement->sections->navigation();
     auto& markerList=d.arrangement->markers->navigation();
@@ -2609,6 +2616,7 @@ void musicalContextSmoke(bool checkArrangeGeometry){
     check(d.displayedMusical.tick==5*mrs::ppq&&sectionList.getText()=="Verse","section dropdown seeks");
     tempoList.setSelectedId(2,juce::sendNotificationSync);acknowledge();
     check(d.displayedMusical.tick==4*mrs::ppq&&tempoList.getText()=="90 BPM","tempo dropdown seeks");
+    check(d.tempoReadout.getText()=="90 BPM"&&d.meterReadout.getText()=="3/4","footer follows acknowledged tempo/meter");
     chordList.setSelectedId(1,juce::sendNotificationSync);acknowledge();
     check(d.displayedMusical.tick==0,"chord dropdown can return to the first event");
     const auto before=d.displayedMusical;d.app.seek(clock.to_samples(4*mrs::ppq));d.refresh();
