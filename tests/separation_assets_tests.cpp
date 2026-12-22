@@ -51,7 +51,25 @@ void lifecycle(int stems){
     check(serialize(*app.services().projects->state().project).starts_with(stems==3?"MRS_CORE_SNAPSHOT 40\n":stems==1||stems==53?"MRS_CORE_SNAPSHOT 34\n":"MRS_CORE_SNAPSHOT 33\n"),"Selected outputs use schema34; legacy complete sets retain33");
     auto round=deserialize(serialize(*app.services().projects->state().project));check(round==*app.services().projects->state().project,"Core separation roundtrip");
     auto old=initial;old.clips.front().fade_curves={};auto legacy=serialize(old);const auto header=legacy.find('\n');legacy.replace(0,header,"MRS_CORE_SNAPSHOT 32");check(deserialize(legacy).separation_results.empty(),"Old schema migration");
-    if(stems==53){const auto before=*app.services().projects->state().project;rejects([&]{app.place_separation(r,prepare(app,r));});check(*app.services().projects->state().project==before,"Existing32voice limit must reject before project publication");app.save_project(temp.root/"saved"/"many.mrsproject");app.save_project(temp.root/"moved"/"many.mrsproject");fs::remove_all(temp.root/"saved");fs::remove_all(temp.root/"job");desktop::Application reopened;reopened.open_project(temp.root/"moved"/"many.mrsproject");const auto& saved=reopened.services().projects->state().project->separation_results.front();check(saved.stems.size()==53&&reopened.services().projects->state().project->clips.size()==1,"53hidden categories persist without53tracks");for(const auto& stem:saved.stems)check(sha256_file(reopened.source_file(stem.source))==stem.sha256,"53category assets verified after relocation");return;}
+    if(stems==53){
+        // 53 streamed stems fit the existing Studio reader/voice/mixer
+        // budgets. Placement is explicit; undo restores the hidden result.
+        const auto before=*app.services().projects->state().project;
+        app.place_separation(r,prepare(app,r));
+        const auto placed=*app.services().projects->state().project;
+        check(placed.clips.size()==before.clips.size()+53&&placed.tracks.size()==before.tracks.size()+53,"53 streamed stems fit Studio capacity");
+        check(app.undo()&&*app.services().projects->state().project==before,"Placement Undo retains hidden categories");
+        app.save_project(temp.root/"saved"/"many.mrsproject");
+        app.save_project(temp.root/"moved"/"many.mrsproject");
+        fs::remove_all(temp.root/"saved");fs::remove_all(temp.root/"job");
+        desktop::Application reopened;reopened.open_project(temp.root/"moved"/"many.mrsproject");
+        const auto saved=reopened.services().projects->state().project->separation_results.front();
+        check(saved.stems.size()==53&&reopened.services().projects->state().project->clips.size()==1,"53hidden categories persist without53tracks");
+        for(const auto& stem:saved.stems)check(sha256_file(reopened.source_file(stem.source))==stem.sha256,"53category assets verified after relocation");
+        reopened.place_separation(saved,prepare(reopened,saved));
+        check(reopened.services().projects->state().project->clips.size()==54,"Relocated 53 categories can be placed explicitly");
+        return;
+    }
     app.place_separation(r,prepare(app,r));const auto placed=*app.services().projects->state().project;
     check(placed.tracks.size()==initial.tracks.size()+static_cast<std::size_t>(stems)&&placed.clips.size()==initial.clips.size()+static_cast<std::size_t>(stems),"Place requested stems");
     for(std::size_t i=1;i<placed.clips.size();++i)check(placed.clips[i].start==clip.start&&placed.clips[i].length==clip.length&&placed.clips[i].source_offset==0&&placed.clips[i].fade_in==48&&placed.clips[i].fade_out==96&&placed.clips[i].fade_curves==clip.fade_curves,"Stem alignment/fades");

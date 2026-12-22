@@ -2974,11 +2974,15 @@ void studio_disk_reader_capacity() {
         auto clip=original;clip.id=new_id();clip.start=i*512;clip.source_offset=i*512;clip.length=512;
         doc.project.clips.push_back(clip);
     }
-    persistence::save_project(saved,doc);app.open_project(saved);
+    // A fresh archive: the earlier Save advanced its generation.
+    const auto fullSaved=dir.path/"Readers-128.mrsproject";
+    persistence::save_project(fullSaved,doc);app.open_project(fullSaved);
     app.set_track_sends(backing,{{bus,.5f,false}});
     const auto full=app.snapshot().project;
-    rejects([&]{app.import_wavs({source},backing,128*512);});
-    CHECK(app.snapshot().project==full);
+    bool capacityRejected=false;
+    try{app.import_wavs({source},backing,128*512);}
+    catch(const std::invalid_argument& error){capacityRejected=std::string_view(error.what())=="Edit exceeds Studio prepared disk reader capacity";}
+    CHECK(capacityRejected&&app.snapshot().project==full);
     std::cout<<"PASS Studio disk reader capacity: 33 reader Send/recording, 128/129 boundary, Live limit unchanged\n";
 }
 void recording() {
