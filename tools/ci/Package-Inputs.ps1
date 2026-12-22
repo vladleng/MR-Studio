@@ -9,6 +9,17 @@ function Get-PitchNetPackageNames {
       'PitchNet/models/GAME/config.json')
 }
 
+# Both Windows PowerShell 5.1 (Local CI) and PowerShell 7 (GitHub) execute
+# this allowlist. Resolve only paths under the known package root.
+function Get-PackageRelativePath([string]$Root,[string]$Path) {
+    $prefix=[IO.Path]::GetFullPath($Root).TrimEnd('\','/')+[IO.Path]::DirectorySeparatorChar
+    $full=[IO.Path]::GetFullPath($Path)
+    if(!$full.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase)){
+        throw "Package entry outside the package root: $Path"
+    }
+    return $full.Substring($prefix.Length).Replace('\','/')
+}
+
 # Only exact allowlisted nested file paths and their parent directories may be
 # transferred; never trust a manifest-provided arbitrary relative path.
 function Assert-PackageTree([string]$Root,$Names,[string]$Extra='') {
@@ -24,7 +35,7 @@ function Assert-PackageTree([string]$Root,$Names,[string]$Extra='') {
     }
     if($Extra){$null=$allowed.Add($Extra)}
     foreach($entry in Get-ChildItem -LiteralPath $rootPath -Recurse -Force){
-        $relative=[IO.Path]::GetRelativePath($rootPath,$entry.FullName).Replace('\','/')
+        $relative=(Get-PackageRelativePath $rootPath $entry.FullName)
         if(($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
            ($entry.PSIsContainer -and !$dirs.Contains($relative)) -or
            (!$entry.PSIsContainer -and !$allowed.Contains($relative))){
