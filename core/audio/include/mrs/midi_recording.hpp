@@ -9,8 +9,12 @@ Sample midi_record_sample(Sample head,Sample start,std::uint64_t now,std::uint64
 class MidiRecorder {
 public:
     static constexpr std::size_t capacity=65536;
+    static constexpr std::size_t max_take_notes=4096;
+    static constexpr std::size_t default_take_events=8144;
+    static constexpr std::size_t max_take_events=8176;
+    static constexpr std::size_t max_controller_keys=64;
     struct Entry {Sample sample{};processing::MidiEvent event;bool cut{};};
-    explicit MidiRecorder(Sample start,std::size_t note_limit=4096,std::size_t event_limit=8144,std::vector<std::uint16_t> existing_keys={},
+    explicit MidiRecorder(Sample start,std::size_t note_limit=max_take_notes,std::size_t event_limit=default_take_events,std::vector<std::uint16_t> existing_keys={},
                           std::optional<LoopRange> loop={});
     void capture(Sample,processing::MidiEvent) noexcept;
     void cut(Sample sample) noexcept;
@@ -33,8 +37,8 @@ private:
     std::atomic<Sample> end_{};
     std::vector<Entry> entries_;
     std::size_t count_{},note_count_{},event_count_{},key_count_{};
-    std::array<std::uint16_t,64> keys_{};
-    std::array<bool,2048> held_{};std::size_t held_count_{},note_limit_{4096},event_limit_{8144};
+    std::array<std::uint16_t,max_controller_keys> keys_{};
+    std::array<bool,2048> held_{};std::size_t held_count_{},note_limit_{max_take_notes},event_limit_{default_take_events};
     struct ReplayEvent {
         Sample next{};
         std::size_t order{};

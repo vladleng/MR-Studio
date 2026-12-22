@@ -16,7 +16,15 @@ MidiRecorder::MidiRecorder(Sample start,std::size_t note_limit,std::size_t event
         replay_.reserve(capacity);
         replay_note_origin_.fill(-1);
     }
-    std::sort(existing_keys.begin(),existing_keys.end());existing_keys.erase(std::unique(existing_keys.begin(),existing_keys.end()),existing_keys.end());if(existing_keys.size()>keys_.size()||!note_limit||note_limit>4096||event_limit>8176)throw std::invalid_argument("no MIDI recording capacity");key_count_=existing_keys.size();std::copy(existing_keys.begin(),existing_keys.end(),keys_.begin());
+    std::sort(existing_keys.begin(),existing_keys.end());
+    existing_keys.erase(std::unique(existing_keys.begin(),existing_keys.end()),existing_keys.end());
+    if(!note_limit||note_limit>max_take_notes)
+        throw std::invalid_argument("no MIDI recording capacity: invalid take note budget");
+    if(event_limit>max_take_events)
+        throw std::invalid_argument("no MIDI recording capacity: invalid take event budget");
+    if(existing_keys.size()>max_controller_keys)
+        throw std::invalid_argument("no MIDI recording capacity: controller key budget exceeded");
+    key_count_=existing_keys.size();std::copy(existing_keys.begin(),existing_keys.end(),keys_.begin());
 }
 void MidiRecorder::capture(Sample sample,processing::MidiEvent event) noexcept {
     if(fault_)return;

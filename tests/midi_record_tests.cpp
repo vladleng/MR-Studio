@@ -14,7 +14,7 @@ void check(bool value,const char* text){if(!value)throw std::runtime_error(text)
 #define CHECK(...) check(static_cast<bool>((__VA_ARGS__)),#__VA_ARGS__)
 template<class F>void rejects(F f){bool caught=false;try{f();}catch(const std::exception&){caught=true;}CHECK(caught);}
 struct Directory{std::filesystem::path path=std::filesystem::temp_directory_path()/("mrs-midi-record-"+new_id().value);Directory(){std::filesystem::create_directory(path);}~Directory(){std::error_code e;std::filesystem::remove_all(path,e);}};
-struct Device final:IAudioDevice {DevicePhase phase{DevicePhase::closed};std::vector<DeviceInfo> enumerate()override{return {{0,"Record fixture",{"Mic"},{"L","R"},16,8192,128,1}};}void control_panel(int)override{}void open(const DeviceConfig&,std::shared_ptr<AudioEngine>)override{phase=DevicePhase::open;}void start()override{phase=DevicePhase::running;}void stop()override{phase=DevicePhase::stopped;}void close()noexcept override{phase=DevicePhase::closed;}DeviceStatus status()override{return {phase,48000};}};
+struct Device final:IAudioDevice {DevicePhase phase{DevicePhase::closed};bool fail_next_start{};std::vector<DeviceInfo> enumerate()override{return {{0,"Record fixture",{"Mic"},{"L","R"},16,8192,128,1}};}void control_panel(int)override{}void open(const DeviceConfig&,std::shared_ptr<AudioEngine>)override{phase=DevicePhase::open;}void start()override{if(fail_next_start){fail_next_start=false;throw std::runtime_error("test device start failure");}phase=DevicePhase::running;}void stop()override{phase=DevicePhase::stopped;}void close()noexcept override{phase=DevicePhase::closed;}DeviceStatus status()override{return {phase,48000};}};
 void capture(){
  CHECK(midi_record_sample(48000,0,1000000000,900000000,48000)==43200);
  CHECK(midi_record_sample(100,80,1000000000,900000000,48000)==80);
@@ -208,8 +208,112 @@ void bass_take(const NativeInsert& fx,int strings,bool chromatic){
             if(expected[i].pitch==12||expected[i].pitch==13)CHECK(reopened[i].pitch==expected[i].pitch);
     }
 }
+// The saved bass case has many split/trimmed clips with retained source notes.
+// This fixture uses the same aggregate budget, without any user MIDI data.
+void add_capacity_fixture(Application& app,const Id& track,std::span<const int> sizes,bool with_controls,bool articulation){
+    Tick start=0;
+    for(const int size:sizes){
+        Clip clip;clip.id=new_id();clip.track=track;clip.name="Trimmed fixture";
+        clip.midi=MidiClip{start,8*ppq,0,{}};
+        for(int i=0;i<size;++i)clip.midi->notes.push_back({new_id(),100*i,40,40,100,0});
+        if(with_controls)for(int cc=1;cc<=11;++cc)
+            clip.midi->events.push_back({new_id(),cc,2,0,cc,64});
+        if(articulation&&start==0)clip.midi->articulations.push_back({0,ppq,"finger",0,0});
+        app.services().projects->execute(AddMidiClip{clip});
+        start+=8*ppq;
+    }
+}
+void recording_capacity(const NativeInsert& fx){
+    const std::array<int,10> bass_sizes{897,897,114,895,897,897,897,897,9,897};
+    const std::array<int,2> drum_sizes{1300,1281};
+    for(bool existing:{true,false})for(bool articulation:{false,true})for(bool arranger:{false,true}){
+        Application app;app.new_project(48000);
+        const auto bass=app.add_instrument_track("Bass"),drums=app.add_instrument_track("Drums");
+        app.set_inserts(bass,{fx});
+        if(articulation)app.set_articulation_map(bass,ArticulationMap{"Bass","finger",10,30,
+            {{"finger","Finger",0x436784,12,100,0,false},{"slide","Slide",0x9a3487,13,100,0,true}}});
+        app.set_track_midi_drum_mode(drums,true);
+        app.set_midi_input(bass,"fixture:bass",-1,true);
+        app.set_midi_input(drums,"fixture:drums",-1,true);
+        if(existing){
+            add_capacity_fixture(app,bass,bass_sizes,true,articulation);
+            add_capacity_fixture(app,drums,drum_sizes,false,false);
+            auto time=app.snapshot().project.time;
+            time.tempos={{0,120},{4*ppq,156}};time.meters={{1,4,4},{3,3,4}};
+            app.set_time_map(time);
+            auto keys=app.snapshot().project.keys;
+            app.set_keys(keys,{{1,ProjectKey{6,ProjectMode::minor}},{4,ProjectKey{9,ProjectMode::minor}}});
+        }
+        if(arranger){
+            app.select_smart_voicing_main(bass,bass);
+            auto mode=app.snapshot().project.smart_arrangers.front();mode.type=SmartArrangerType::bass;
+            mode.bass_strings=4;mode.bass_tessitura=24;
+            app.set_smart_arranger(mode);app.add_chord("C",0,4*ppq);
+        }
+        auto click=app.click_settings();click.count_bars=0;app.set_click_settings(click);
+        app.connect(std::make_unique<Device>(),{0,48000,128,{}, {0,1}});
+        std::array<float,256> out{};
+        const auto pump=[&]{allocations=0;probe=true;app.engine()->process(nullptr,out.data(),128);probe=false;CHECK(!allocations);};
+        const auto record=[&](const Id& id,std::size_t channel,int pitch){
+            const auto prior=app.snapshot().project;
+            app.set_track_armed(id,true);
+            const Timeline time(prior.time,48000);
+            app.seek(time.to_samples(existing?82*ppq:2*ppq));pump();
+            app.start_recording({});CHECK(app.recording()&&app.audio_running());pump();
+            const auto generation=app.engine()->midi_generation();
+            CHECK(app.engine()->enqueue_live_midi({generation,channel,{0,MidiKind::note_on,0,static_cast<std::uint8_t>(pitch),100}}));pump();
+            CHECK(app.engine()->enqueue_live_midi({generation,channel,{0,MidiKind::note_off,0,static_cast<std::uint8_t>(pitch),0}}));pump();
+            CHECK(app.stop_recording()&&app.audio_running());
+            const auto result=app.snapshot().project;
+            CHECK(result.clips.size()==prior.clips.size()+1);
+            const auto& take=result.clips.back();CHECK(take.track==id&&take.midi&&take.midi->notes.size()==1&&take.midi->notes[0].pitch==pitch);
+            CHECK(std::equal(prior.clips.begin(),prior.clips.end(),result.clips.begin()));
+            app.set_track_armed(id,false);
+        };
+        std::cout<<"record capacity existing="<<existing<<" articulations="<<articulation<<" arranger="<<arranger<<std::endl;
+        record(drums,1,36);record(bass,0,43);
+        app.disconnect();
+    }
+}
+void recording_preparation_failure(){
+    Directory dir;
+    Application app;app.new_project();
+    const auto bass=app.add_instrument_track("Bass");
+    const auto audio=app.add_audio_track("Audio");
+    app.set_midi_input(bass,"fixture:bass",-1,true);
+    const std::array<int,1> full{static_cast<int>(max_project_midi_notes)};
+    add_capacity_fixture(app,bass,full,false,false);
+    app.set_track_armed(bass,true);
+    app.connect(std::make_unique<Device>(),{0,48000,128,{}, {0,1}});
+    std::array<float,256> out{};
+    app.seek(1024);app.engine()->process(nullptr,out.data(),128);
+    app.play();app.engine()->process(nullptr,out.data(),128);
+    const auto before=app.engine()->state();
+    const auto graph=app.snapshot().project;
+    rejects([&]{app.start_recording({});});
+    CHECK(app.audio_running()&&!app.recording()&&app.snapshot().project==graph);
+    CHECK(app.engine()->state().sample==before.sample&&app.engine()->state().playback==before.playback);
+    app.engine()->process(nullptr,out.data(),128);CHECK(app.engine()->state().sample>before.sample);
+    app.stop();app.engine()->process(nullptr,out.data(),128);
+    app.set_track_armed(bass,false);app.set_track_input(audio,0);app.set_track_armed(audio,true);
+    auto device=std::make_unique<Device>();auto* mock=device.get();
+    app.connect(std::move(device),{0,48000,128,{0},{0,1}});
+    app.seek(2048);std::array<float,128> input{};app.engine()->process(input.data(),out.data(),128);
+    const auto stopped=app.engine()->state();
+    rejects([&]{app.start_recording(dir.path/"missing-directory"/"take.wav");});
+    CHECK(app.audio_running()&&!app.recording());
+    CHECK(app.engine()->state().sample==stopped.sample&&app.engine()->state().playback==stopped.playback);
+    mock->fail_next_start=true;
+    rejects([&]{app.start_recording(dir.path/"failed-take.wav");});
+    CHECK(app.audio_running()&&!app.recording());
+    CHECK(app.engine()->state().sample==stopped.sample&&app.engine()->state().playback==stopped.playback);
+    app.play();app.engine()->process(input.data(),out.data(),128);CHECK(app.engine()->state().sample>stopped.sample);
+    app.disconnect();
+}
 void application(const std::filesystem::path& fixture){
  Directory dir;const auto plugin=dir.path/"instrument.vst3";std::filesystem::copy_file(fixture,plugin);const auto u=plugin.u8string();const auto info=probe_vst3(std::string(u.begin(),u.end())).front();NativeInsert fx;fx.id=new_id();fx.kind=InsertKind::vst3;fx.plugin_path=info.path;fx.class_id=info.class_id;fx.plugin_name=info.name;
+ recording_capacity(fx);
+ recording_preparation_failure();
  bass_take(fx,4,false);
  bass_take(fx,4,true);
  bass_take(fx,5,true);
