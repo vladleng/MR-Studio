@@ -2050,15 +2050,15 @@ void Desktop::resized(){if(homeVisible&&home){for(auto* child:getChildren())if(c
 }
 int Desktop::transportStart() const {
     const int preferred=juce::jmax(400,(getWidth()-520)/2);
-    return standaloneLive?preferred:juce::jmin(preferred,getWidth()-260-448-214);
+    return standaloneLive?preferred:juce::jmin(preferred,getWidth()-260-448-246);
 }
 void Desktop::layoutMusicalFooter(){
     for(auto* field:{&projectKeyButton,&tempoReadout,&meterReadout})field->setVisible(!standaloneLive);
     if(standaloneLive)return;
     const int x=countButton.getRight()+6,y=countButton.getY()+(countButton.getHeight()-22)/2;
-    projectKeyButton.setBounds(x,y,60,22);
-    tempoReadout.setBounds(x+64,y,86,22);
-    meterReadout.setBounds(x+154,y,56,22);
+    projectKeyButton.setBounds(x,y,72,22);
+    tempoReadout.setBounds(x+76,y,90,22);
+    meterReadout.setBounds(x+170,y,72,22);
     if(!shellTheme){
         const int width=juce::jmax(0,navigationMode.getX()-228-8);
         latencyReadout.setBounds(228,getHeight()-29,juce::jmin(188,width),20);
