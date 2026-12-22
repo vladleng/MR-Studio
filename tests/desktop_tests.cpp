@@ -2734,7 +2734,7 @@ void streaming(NativeInsert master={}) {
     rejects([&] { (void)audio::load_wav(file); }); // exceeds old decoded preload cap
     Application app; app.new_project(44100);
     const auto revision = app.services().projects->state().revision;
-    rejects([&] { app.import_wavs(std::vector<std::filesystem::path>(33,file)); });
+    rejects([&] { app.import_wavs(std::vector<std::filesystem::path>(129,file)); });
     CHECK(app.services().projects->state().revision == revision && app.services().projects->state().project->clips.empty());
     app.import_wavs({file});
     const auto p = app.services().projects->state().project;
@@ -2755,8 +2755,8 @@ void streaming(NativeInsert master={}) {
     app.connect(std::make_unique<ManualDevice>(),{0,44100,128,{}, {0,1}});
     CHECK(app.services().projects->state().project->clips.front().length == frames);
     CHECK(app.engine()->metrics().disk_underruns == 0);
-    // #134: opening a large arrangement is supported even when a new batch
-    // import of this size is not. Bypass must not re-admit the existing WAVs.
+    // #134: Bypass must support the same reader budget as every Studio edit,
+    // including a large reopened arrangement.
     auto large=app.snapshot();
     const auto sourceClip=large.project.clips.front();
     for(const Sample clipCount:{33,92}){
@@ -2901,7 +2901,88 @@ void frozen_recording() {
         app.disconnect();
     }
 }
+void studio_disk_reader_capacity() {
+    // One long, truly file-backed source split into many non-overlapping clips.
+    // Reopen the project first: a valid running graph must also allow Send edits.
+    Directory dir;
+    const auto source=dir.path/"Streamed.wav";
+    constexpr Sample frames=1100000;
+    CHECK(audio::export_native_float_wav(source,44100,frames,[&](const auto& sink){
+        std::array<float,16384> pcm;pcm.fill(.125f);
+        for(Sample offset=0;offset<frames;){
+            const auto n=std::min<Sample>(8192,frames-offset);
+            sink.write_stereo(std::span<const float>(pcm).first(static_cast<std::size_t>(n)*2));
+            offset+=n;
+        }
+        return audio::OfflineRenderResult{true,frames,.125f};
+    }).completed);
+    CHECK(audio::open_wav(source).file);
+    Application app;app.new_project(44100);app.import_wavs({source});
+    const auto backing=app.snapshot().project.tracks.front().id;
+    const auto bus=app.add_bus("Return"),mic=app.add_audio_track("Mic");
+    const auto saved=dir.path/"Readers.mrsproject";
+    app.save_project(saved);
+    auto doc=app.snapshot();
+    const auto original=doc.project.clips.front();
+    doc.project.clips.clear();
+    for(Sample i=0;i<33;++i){
+        auto clip=original;clip.id=new_id();clip.start=i*512;clip.source_offset=i*512;clip.length=512;
+        doc.project.clips.push_back(clip);
+    }
+    persistence::save_project(saved,doc);app.open_project(saved);
+    app.arm_track(mic);
+    app.connect(std::make_unique<ManualDevice>(),{0,44100,128,{0},{0,1}});
+    const auto before=app.snapshot().project;
+    app.set_track_sends(backing,{{bus,.5f,false}});
+    const auto withSend=app.snapshot().project;
+    CHECK(withSend.clips==before.clips&&withSend.tracks.front().sends.size()==1);
+    CHECK(app.undo()&&app.snapshot().project==before);
+    CHECK(app.redo()&&app.snapshot().project==withSend);
+    app.set_track_sends(backing,{});
+    CHECK(app.snapshot().project.tracks.front().sends.empty());
+    CHECK(app.undo()&&app.snapshot().project==withSend);
+    const auto createdReturn=app.add_return_send(backing,"Created FX return");
+    CHECK(app.snapshot().project.tracks.back().id==createdReturn);
+    CHECK(app.snapshot().project.clips==before.clips&&app.snapshot().project.tracks.front().sends.size()==2);
+    CHECK(app.undo()&&app.snapshot().project==withSend);
+    app.save_project(saved);app.open_project(saved);
+    CHECK(app.snapshot().project==withSend);
+    app.arm_track(mic);
+    app.connect(std::make_unique<ManualDevice>(),{0,44100,128,{0},{0,1}});
+    std::array<float,128> in;in.fill(.0625f);std::array<float,256> out{};
+    app.play();app.engine()->process(nullptr,out.data(),128);
+    CHECK(out.front()>0&&app.engine()->metrics().disk_underruns==0);
+    app.stop();app.engine()->process(nullptr,out.data(),128);
+    const auto target=dir.path/"Take.wav";
+    app.start_recording(target);
+    app.engine()->process(in.data(),out.data(),128);app.poll();
+    CHECK(app.stop_recording()&&app.recording_error().empty());
+    CHECK(audio::load_wav(target).frames()==128&&app.audio_running());
+    CHECK(app.snapshot().project.clips.size()==34);
+    app.disconnect();
+
+    // The existing Live cap remains intact; an edit there is rejected without
+    // publishing the command or moving the project revision.
+    Application live;live.workspace(Workspace::live);live.open_project(saved);
+    const auto liveBefore=live.snapshot().project;
+    rejects([&]{live.set_track_sends(backing,{});});
+    CHECK(live.snapshot().project==liveBefore);
+    live.new_project();
+
+    // Hard Studio cap still rejects the 129th reader before committing import.
+    for(Sample i=33;i<128;++i){
+        auto clip=original;clip.id=new_id();clip.start=i*512;clip.source_offset=i*512;clip.length=512;
+        doc.project.clips.push_back(clip);
+    }
+    persistence::save_project(saved,doc);app.open_project(saved);
+    app.set_track_sends(backing,{{bus,.5f,false}});
+    const auto full=app.snapshot().project;
+    rejects([&]{app.import_wavs({source},backing,128*512);});
+    CHECK(app.snapshot().project==full);
+    std::cout<<"PASS Studio disk reader capacity: 33 reader Send/recording, 128/129 boundary, Live limit unchanged\n";
+}
 void recording() {
+    studio_disk_reader_capacity();
     frozen_recording();
     { // First automatic save while playing also manages imported media.
         Directory imported;const auto source=imported.path/"External.wav";wav(source);
@@ -3375,6 +3456,7 @@ int main(int argc, char** argv) {
         if (argc != 2) throw std::runtime_error("expected suite");
         std::string name = argv[1];
         if(name=="clip_capacity"){clip_capacity();return 0;}
+        if(name=="disk_reader_capacity"){studio_disk_reader_capacity();return 0;}
         if(name=="processing_recovery"){studio_worker_timeout_recovery();std::cout<<"PASS desktop processing_recovery\n";return 0;}
         if(name=="articulations"){articulations();return 0;}
         if(name=="drum_maps"){drum_maps();std::cout<<"PASS desktop drum_maps\n";return 0;}
