@@ -2200,26 +2200,25 @@ juce::String keyCaption(const std::optional<mrs::ProjectKey>& key){
 }
 }
 void Desktop::showProjectKeyMenu(){
-    juce::PopupMenu menu;
+    juce::PopupMenu keyMenu;keyMenu.setLookAndFeel(&theme);
     const auto current=project()->key;
-    menu.addItem(1,"Unset",true,!current);
+    keyMenu.addItem(1,"Unset",true,!current);
     for(int mode=0;mode<2;++mode){
         juce::PopupMenu keys;
         for(int tonic=0;tonic<12;++tonic){
             const mrs::ProjectKey key{tonic,mode==0?mrs::ProjectMode::major:mrs::ProjectMode::minor};
             keys.addItem(2+mode*12+tonic,keyCaption(key),true,current==key);
         }
-        menu.addSubMenu(mode==0?"Major":"Minor",keys);
+        keyMenu.addSubMenu(mode==0?"Major":"Minor",keys);
     }
-    const auto projectId=project()->id;
+    const auto store=app.services().projects;
     juce::Component::SafePointer<Desktop> safe(this);
-    menu.showMenuAsync(studioPopupOptions(&projectKeyButton),[safe,projectId](int choice){
-        if(!safe||!choice||safe->project()->id!=projectId)return;
+    keyMenu.showMenuAsync(studioPopupOptions(&projectKeyButton),[safe,store](int choice){
+        if(!safe||!choice||safe->app.services().projects!=store)return;
         safe->run([&]{
             std::optional<mrs::ProjectKey> key;
             if(choice>=2&&choice<26)key=mrs::ProjectKey{(choice-2)%12,choice<14?mrs::ProjectMode::major:mrs::ProjectMode::minor};
             safe->app.set_project_key(key);
-            safe->refresh();
         });
     });
 }
