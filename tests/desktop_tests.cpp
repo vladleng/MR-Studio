@@ -2983,8 +2983,13 @@ void studio_disk_reader_capacity() {
     bool capacityRejected=false;
     try{app.import_wavs({source},backing,128*512);}
     catch(const std::invalid_argument& error){
-        std::cerr<<"129th import exception: "<<error.what()<<'\n';
-        capacityRejected=std::string_view(error.what())=="Edit exceeds Studio prepared disk reader capacity";
+        // Both the application preflight and the engine's prepared-voice
+        // validation enforce the same hard limit. Either capacity-specific
+        // rejection is valid; unrelated import errors must still fail.
+        const std::string_view reason=error.what();
+        capacityRejected=reason=="Edit exceeds Studio prepared disk reader capacity"||
+            reason=="Disk playback exceeds 128 prepared readers";
+        if(!capacityRejected)std::cerr<<"Unexpected 129th reader rejection: "<<reason<<'\n';
     }
     const auto afterLimit=app.snapshot().project;
     std::cerr<<"129th reader: rejected="<<capacityRejected<<", expected clips="<<full.clips.size()
