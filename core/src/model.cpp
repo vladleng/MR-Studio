@@ -308,8 +308,8 @@ void Project::validate() const {
                 arranger.settings.tension >= SmartVoicingTension::clean && arranger.settings.tension <= SmartVoicingTension::rich &&
                 arranger.distribution >= DirectMidiDistribution::top_down && arranger.distribution <= DirectMidiDistribution::fill_four,
                 "invalid Smart Arranger settings");
-        if (const auto& key = arranger.settings.key)
-            require(key->root >= 0 && key->root < 12 && (key->intervals & 1u) && key->intervals < 4096,
+        if (const auto& voicing_key = arranger.settings.key)
+            require(voicing_key->root >= 0 && voicing_key->root < 12 && (voicing_key->intervals & 1u) && voicing_key->intervals < 4096,
                     "invalid Smart Arranger key");
     }
     // Each destination has one input. Follow its upstream lead until reaching
