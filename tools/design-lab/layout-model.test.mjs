@@ -173,3 +173,30 @@ test('channel backgrounds preserve old v1 draft and resolve both views from one 
   assert.throws(()=>normalizeColors({...d,channelBackgrounds:{mixer:'#123456'}}));
   assert.throws(()=>normalizeColors({...d,channelBackgrounds:{folder:'invalid'}}));
 });
+
+test('portable layout round-trips geometry, colors, group and all referenced SVGs',async()=>{
+  const {makePackage,readLayoutExport,serializePackage,iconImageUrl,requiredIcons}=await import('./layout-package.mjs');
+  const {defaults}=await import('./color-model.mjs');
+  const colors=defaults();colors.theme.channel='#123456';colors.palette[8].hex='#ABCDEF';
+  colors.channelBackgrounds.folder='#456789';
+  colors.overrides['audio/medium/medium-mute']={active:{background:'#AABBCC'}};
+  const group={active:true,height:148,indent:19,selected:'t4',
+    tracks:exampleTracks().map(t=>t.id==='t4'?{...t,collapsed:true}:t)};
+  const catalog=new Map(manifest.assets.map(a=>[a.id,a.file]));
+  const read=id=>readFileSync(new URL(catalog.get(id),root),'utf8');
+  const value=await makePackage({layout:base,colors,group},read);
+  const loaded=readLayoutExport(serializePackage(value));
+  assert.deepEqual(loaded,value);
+  assert.deepEqual(loaded.layout,normalizeLayout(base));
+  assert.deepEqual(loaded.icons.map(i=>i.id),requiredIcons(loaded.layout));
+  assert(loaded.icons.every(i=>i.svg===read(i.id)&&iconImageUrl(i.svg).startsWith('data:image/svg+xml;')));
+  assert.equal(loaded.colors.overrides['audio/medium/medium-mute'].active.background,'#AABBCC');
+  assert.equal(loaded.group.tracks[3].collapsed,true);
+  assert.deepEqual(readLayoutExport(JSON.stringify(base)),{layout:normalizeLayout(base)});
+  const bad=structuredClone(value);bad.icons.pop();
+  assert.throws(()=>readLayoutExport(JSON.stringify(bad)),/SVG/);
+  const badTree=structuredClone(value);badTree.group.tracks[0].parent='t4';
+  assert.throws(()=>readLayoutExport(JSON.stringify(badTree)),/вложенность/);
+  assert.throws(()=>readLayoutExport(JSON.stringify(value),9*1024*1024),/8 МБ/);
+  await assert.rejects(makePackage({layout:base,colors,group},()=>Promise.reject(Error('SVG unavailable'))),/SVG unavailable/);
+});

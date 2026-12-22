@@ -26,7 +26,7 @@ try:
         if revision_file.is_file():
             revision = json.loads(revision_file.read_text(encoding="utf-8"))["commit"]
             resources = page.evaluate("performance.getEntriesByType('resource').map(e => e.name)")
-            for filename in ("app.js", "layout-model.mjs", "styles.css"):
+            for filename in ("app.js", "layout-model.mjs", "layout-package.mjs", "styles.css"):
                 assert f"{url}{filename}?v={revision}" in resources, f"{filename} must use the current Pages revision"
 
         page.wait_for_selector("#asset-grid .asset-card")
@@ -88,12 +88,12 @@ try:
         with page.expect_download() as downloaded:
             page.locator('#export-btn').click()
         payload = Path(downloaded.value.path()).read_bytes()
-        layouts = json.loads(payload)['trackTypes']
+        layouts = json.loads(payload)['layout']['trackTypes']
         def gain_visible(track):
             return next(e['visible'] for e in layouts[track]['medium']['elements'] if e['id'] == 'medium-gain-value')
         assert not gain_visible('bus') and gain_visible('fx')
         page.locator('#import-file').set_input_files({'name': 'types.json', 'mimeType': 'application/json', 'buffer': payload})
-        page.wait_for_function("document.getElementById('toast').textContent.includes('импортированы')")
+        page.wait_for_function("document.getElementById('toast').textContent.includes('Полный макет импортирован')")
         page.locator('#track-type').select_option('bus')
         assert page.locator('[data-role="gain-value"]').count() == 0
         page.locator('#track-type').select_option('folder-bus')
@@ -110,7 +110,7 @@ try:
                 assert page.locator('[data-role="input"]').inner_text() == "MIDI: off"
         page.locator('#layer-list .layer-select[title="expanded-instrument-editor"]').click()
         assert page.locator('#prop-asset').is_visible()
-        # Group preview is independent from the exported design and single editor.
+        # Group preview state lives in its own section and does not change native layout.
         with page.expect_download() as downloaded:
             page.locator('#export-btn').click()
         before_group = json.loads(Path(downloaded.value.path()).read_bytes())
@@ -142,7 +142,7 @@ try:
         page.locator('#preview-single').click()
         with page.expect_download() as downloaded:
             page.locator('#export-btn').click()
-        assert json.loads(Path(downloaded.value.path()).read_bytes()) == before_group, 'group preview must not mutate layout JSON'
+        assert json.loads(Path(downloaded.value.path()).read_bytes())['layout'] == before_group['layout']
         # Color draft is independent from layout and survives reload.
         page.locator('#colors-panel summary').click()
         page.locator('#theme-channel').fill('#123456')
@@ -195,7 +195,29 @@ try:
         assert page.locator('#track-stage').evaluate("(e)=>getComputedStyle(e).backgroundColor")=='rgb(18, 52, 86)'
         with page.expect_download() as downloaded:
             page.locator('#export-btn').click()
-        assert json.loads(Path(downloaded.value.path()).read_bytes()) == before_group
+        portable = Path(downloaded.value.path()).read_bytes()
+        package = json.loads(portable)
+        assert package['layout'] == before_group['layout']
+        assert package['colors']['theme']['channel'] == '#123456'
+        assert package['colors']['palette'][8]['hex'] == '#ABCDEF'
+        assert package['group']['height'] == 160
+        assert package['icons'] and all('<svg' in icon['svg'] for icon in package['icons'])
+        fresh = browser.new_page()
+        fresh.on('pageerror', lambda e: errors.append(str(e)))
+        fresh.route('**/assets/ui/mr-uds/svg/**', lambda route: route.abort())
+        fresh.goto(url)
+        fresh.wait_for_selector('#asset-grid .asset-card')
+        fresh.locator('#import-file').set_input_files({'name':'portable.json','mimeType':'application/json','buffer':portable})
+        fresh.wait_for_function("document.getElementById('toast').textContent.includes('Полный макет импортирован')")
+        fresh.wait_for_function("""[...document.querySelectorAll('#track-stage img')].some(i=>i.complete&&i.naturalWidth&&i.src.startsWith('data:image/svg+xml'))""")
+        fresh.locator('#preview-group').click()
+        assert fresh.locator('#group-height').input_value() == '160'
+        fresh.locator('#preview-single').click()
+        legacy = json.dumps(package['layout']).encode('utf-8')
+        fresh.locator('#import-file').set_input_files({'name':'legacy.json','mimeType':'application/json','buffer':legacy})
+        fresh.wait_for_function("document.getElementById('toast').textContent.includes('Макеты Track Header импортированы')")
+        assert fresh.locator('#theme-channel').input_value() == '#123456'
+        fresh.close()
         assert color_payload['palette'][8]['hex']=='#ABCDEF'
         assert color_payload['overrides']['audio/medium/medium-mute']['active']['background']=='#AABBCC'
         assert not errors, errors
