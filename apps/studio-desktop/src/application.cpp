@@ -1770,6 +1770,25 @@ bool Application::edit_midi_velocities(const Project& before,const Project& afte
     transaction->finish();unsaved_=true;
     return true;
 }
+void Application::validate_audio_edit_capacity(const Project& candidate) {
+    std::size_t streamed{}, bytes{};
+    for (const auto& clip : candidate.clips) {
+        if(clip.midi)continue;
+        const auto data = asset(clip.source);
+        require(data->sample_rate == candidate.sample_rate,"WAV/project sample-rate mismatch");
+        require(clip.source_offset <= data->frames() && audio_source_span(clip) <= data->frames()-clip.source_offset,"clip exceeds source audio");
+        if (data->file || (clip.stretch&&!stretch::neutral(clip.stretch->parameters))) {
+            ++streamed; bytes += 8*8192*static_cast<std::size_t>(data->channels)*sizeof(float);
+        }
+    }
+    // Admit the same number of file-backed voices as the Studio engine for
+    // every edit, including routing changes that don't change the media.
+    // Live performance keeps its existing tighter preparation budget.
+    const bool live=workspace_==Workspace::live||performance_plan_.has_value();
+    require(streamed<=(live?std::size_t{32}:audio::max_disk_readers),
+            live?"Edit exceeds 32 prepared disk readers":"Edit exceeds Studio prepared disk reader capacity");
+    require(bytes <= 256*1024*1024,"Disk read-ahead exceeds 256 MiB");
+}
 void Application::edit(const ICommand& command,std::optional<Id> authoritative,bool retain_inserts,bool force_graph_rebuild) {
     require_not_playing();
     auto candidate = *services_.projects->state().project;
@@ -1798,23 +1817,7 @@ void Application::edit(const ICommand& command,std::optional<Id> authoritative,b
     }
     audio::validate_voice_capacity(candidate.clips);
     require(std::count_if(candidate.tracks.begin(),candidate.tracks.end(),[](const auto& t) { return t.kind != TrackKind::midi; }) <= static_cast<std::ptrdiff_t>(audio::max_mixer_tracks),"mixer supports up to 128 audio tracks and buses");
-    std::size_t streamed{}, bytes{};
-    for (const auto& clip : candidate.clips) {
-        if(clip.midi)continue;
-        const auto data = asset(clip.source);
-        require(data->sample_rate == candidate.sample_rate,"WAV/project sample-rate mismatch");
-        require(clip.source_offset <= data->frames() && audio_source_span(clip) <= data->frames()-clip.source_offset,"clip exceeds source audio");
-        if (data->file || (clip.stretch&&!stretch::neutral(clip.stretch->parameters))) {
-            ++streamed; bytes += 8*8192*static_cast<std::size_t>(data->channels)*sizeof(float);
-        }
-    }
-    // SetInserts keeps the existing media. Rebuilding Studio PDC must accept
-    // the same reader count as the running graph, even after a project reopen.
-    const bool studioInserts=workspace_!=Workspace::live&&!performance_plan_&&
-        dynamic_cast<const SetInserts*>(&command)!=nullptr&&candidate.clips==original->clips;
-    if(studioInserts)require(streamed<=audio::max_disk_readers,"Studio insert edit exceeds prepared disk reader capacity");
-    else require(streamed<=32,"Edit exceeds 32 prepared disk readers");
-    require(bytes <= 256*1024*1024,"Disk read-ahead exceeds 256 MiB");
+    validate_audio_edit_capacity(candidate);
     class PreparedEdit final:public ICommand{Project project_;std::string name_;public:PreparedEdit(Project p,std::string_view name):project_(std::move(p)),name_(name){}std::string_view name() const override{return name_;}void apply(Project& p) const override{p=project_;}};
     services_.projects->execute(PreparedEdit{std::move(candidate),command.name()}); sync_arm(); rebuild_audio(retain_inserts);
 }
@@ -4898,8 +4901,17 @@ void Application::start_recording(const std::filesystem::path& destination) {
     require(audio_running() && device_config_,"connect audio before recording");
     require(audio_name_ != "Offline clock (no sound)","recording needs a hardware input; Offline clock cannot record");
     const auto p=services_.projects->state().project;
+    const bool live=workspace_==Workspace::live||performance_plan_.has_value();
+    const auto head=engine_->state();
     std::size_t disk{}, bytes{};
-    for (const auto& clip : p->clips) if(!clip.midi){ const auto data=asset(clip.source); if (data->file) { ++disk; bytes+=8*8192*static_cast<std::size_t>(data->channels)*sizeof(float); } }
+    for (const auto& clip : p->clips) if(!clip.midi){
+        const auto source=asset(clip.source);
+        // Studio has already prepared time/pitch before Record. Count its
+        // actual PCM backing, not just the original source.
+        auto data=live?source:clip_audio(clip,source);
+        if(!data)data=source;
+        if(data->file){++disk;bytes+=8*8192*static_cast<std::size_t>(data->channels)*sizeof(float);}
+    }
     struct Pending { Id track; std::vector<std::uint32_t> selectors; std::filesystem::path path; };
     std::vector<Pending> pending;std::vector<Id> midi_pending;
     for (std::size_t i=0; i<armed_tracks_.size(); ++i) {
@@ -4910,14 +4922,14 @@ void Application::start_recording(const std::filesystem::path& destination) {
         for (const auto input : inputs) { const auto found=std::find(device_config_->inputs.begin(),device_config_->inputs.end(),input); require(found != device_config_->inputs.end(),"armed input is not active"); take.selectors.push_back(static_cast<std::uint32_t>(found-device_config_->inputs.begin())); }
         if (std::count_if(p->tracks.begin(),p->tracks.end(),[&](const auto& t){return t.kind==TrackKind::audio&&track_armed(t.id);})>1) take.path=destination.parent_path()/(destination.stem().wstring()+L"-"+std::to_wstring(i+1)+L".wav");
         require(!std::filesystem::exists(take.path),"recording destination exists; choose a new take name");
-        bytes+=8*8192*inputs.size()*sizeof(float); pending.push_back(std::move(take));
+        bytes+=8*8192*inputs.size()*sizeof(float)*(!live&&head.loop?2:1); pending.push_back(std::move(take));
     }
-    const auto head=engine_->state();
     const auto audio_voices=pending.size()*(head.loop?2:1);
     audio::validate_voice_capacity(p->clips,pending.size(),head.loop?head.loop->start:head.sample,
                                    head.loop?head.loop->end:max_sample);
     require(assets_.size()+pending.size()<=128,"No retained audio source capacity for recording (128)");
-    require(disk+audio_voices <= 32,"Recording would exceed 32 prepared disk readers");
+    require(disk+audio_voices <= (live?std::size_t{32}:audio::max_disk_readers),
+            live?"Recording would exceed 32 prepared disk readers":"Recording would exceed Studio prepared disk reader capacity");
     require(bytes <= 256*1024*1024,"Recording read-ahead exceeds 256 MiB");
 
     // ProjectStore validates retained source notes (including Freeze originals),

@@ -805,6 +805,7 @@ private:
     std::vector<int> selected_inputs(const Project&, const std::vector<int>&) const;
     std::shared_ptr<const audio::AudioData> asset(const std::string&);
     void cache_asset(std::string, std::shared_ptr<const audio::AudioData>);
+    void validate_audio_edit_capacity(const Project&);
     void edit(const ICommand&,std::optional<Id> authoritative={},bool retain_inserts=false,bool force_graph_rebuild=false);
 #if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
     void edit_pitch_layout(const std::shared_ptr<pitch::Session>&,
