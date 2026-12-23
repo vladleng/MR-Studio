@@ -171,6 +171,17 @@ public:
         if(!(chord.intervals&(1u<<compound)))return Role::plain;
         return compound==13||compound==15||compound==18||compound==20?Role::alteration:Role::extension;
     }
+    // The guide uses the same seven performed degrees as Bass, but only to
+    // colour the grid. The keyboard, note positions and MIDI events stay literal.
+    static unsigned guideWhitePitchClasses(const mrs::audio::LiveVoicingTimeline::Harmony& harmony,
+                                           const std::optional<mrs::SmartVoicingKey>& key={}){
+        unsigned mask=0;
+        for(int degreePitch:{60,62,64,65,67,69,71}){
+            const auto mapped=mrs::audio::bass_context_degree(harmony,degreePitch,key);
+            if(mapped.pitch>=0)mask|=1u<<(mapped.pitch%12);
+        }
+        return mask;
+    }
     static juce::Colour guideColour(const mrs::ChordHarmony& chord,int pitch){
         const int interval=(pitch+12-chord.root)%12;
         if(harmonicGuideRole(chord,pitch)==mrs::audio::BassRole::plain)return juce::Colours::transparentBlack;
@@ -312,16 +323,37 @@ public:
         if(!drums&&harmonyGuideEnabled()){
             const auto from=mrs::Tick{0};
             const auto to=timelineEnd;
+            const auto* bass=mrs::audio::bass_arranger(*project,track);
             const auto first=std::ranges::lower_bound(project->chords,std::max(static_cast<float>(bounds.getX()),xAt(from)),{},[&](const auto& c){return xAt(c.end);});
             for(auto at=first;at!=project->chords.end()&&at->start<to&&xAt(at->start)<bounds.getRight();++at){
                 const auto harmony=mrs::chord_harmony(*at);
                 if(!harmony)continue;
                 const auto left=xAt(std::max(at->start,from)),width=xAt(std::min(at->end,to))-left;
                 if(width<=0)continue;
+                const auto context=mrs::audio::arranger_harmony_at(*project,at->start);
+                const auto white=guideWhitePitchClasses(context,bass?bass->settings.key:std::nullopt);
+                struct ClipSpan{float left,right;bool active;};
+                std::vector<ClipSpan> spans;
+                for(const auto& clipView:contextClips){
+                    const auto& midi=*clipView.midi;
+                    const auto a=std::max(left,xAt(midi.start));
+                    const auto b=std::min(left+width,xAt(midi.start+midi.length));
+                    if(b>a)spans.push_back({a,b,clipView.id==id});
+                }
                 for(int row=0;row<128;++row){
                     const auto y=ruler+row*rowHeight;
                     if(y+rowHeight<bounds.getY()||y>bounds.getBottom())continue;
-                    const auto colour=guideColour(*harmony,127-row);
+                    const int pitch=127-row;
+                    const bool dark=(white&(1u<<(pitch%12)))==0;
+                    if(dark!=isBlackKey(pitch)){
+                        // Replace only the backgrounds inside visible MIDI clips,
+                        // keeping active/inactive styling and existing grid lines.
+                        for(const auto& span:spans){
+                            g.setColour(juce::Colour(span.active?(dark?0xff25292e:0xff30363c):(dark?0xff202429:0xff292e33)));
+                            g.fillRect(span.left,y+1.f,span.right-span.left,rowHeight-1.f);
+                        }
+                    }
+                    const auto colour=guideColour(*harmony,pitch);
                     if(colour.isTransparent())continue;
                     g.setColour(colour);
                     g.fillRect(left,static_cast<float>(y),width,rowHeight);
