@@ -1444,7 +1444,43 @@ static void midiGrooveEditSmoke(){
           "End Note changes only duration and only at populated steps");
 }
 void midiGrooveUiSmoke();
+static void harmonyGuideRowsSmoke(){
+    const auto check=[](bool ok,const char* why){if(!ok)throw std::runtime_error(why);};
+    Desktop d(true);d.app.new_project();d.app.disconnect();
+    const auto track=d.app.add_instrument_track("Harmony guide");
+    const auto clip=d.app.create_midi_clip(track,0,4*mrs::ppq);
+    d.app.add_chord("C#7",0,mrs::ppq);
+    d.app.add_chord("F#m7",mrs::ppq,2*mrs::ppq);
+    d.app.add_chord("Bm7",3*mrs::ppq,4*mrs::ppq);
+    d.setWorkspace(mrs::desktop::Workspace::arrange);d.refresh(true);
+    PianoRoll roll(d,clip);
+    const auto before=*d.project();
+    const auto render=[&](bool enabled){
+        d.view.midiShowHarmonyGuide=enabled;
+        juce::Image image(juce::Image::ARGB,450,2400,true,juce::SoftwareImageType{});
+        juce::Graphics graphics(image);roll.paint(graphics);return image;
+    };
+    const auto off=render(false),on=render(true);
+    const auto pixel=[&](const juce::Image& image,int beat,int pitch){
+        return image.getPixelAt(roll.railWidth()+static_cast<int>(beat*roll.beatWidth)+17,
+                               PianoRoll::ruler+static_cast<int>((127-pitch+.5f)*roll.rowHeight));
+    };
+    check(pixel(off,1,68)==juce::Colour(0xff25292e),"Guide Off: physical G sharp is dark");
+    check(pixel(on,1,68)==juce::Colour(0xff30363c),"F sharp minor: second G sharp has a light lane");
+    check(pixel(on,1,67)==juce::Colour(0xff25292e),"F sharp minor: chromatic G has a dark lane");
+    check(pixel(on,3,68)==pixel(off,3,68),"B minor: chromatic G sharp remains dark");
+    check(pixel(on,0,62)==juce::Colour(0xff30363c)&&pixel(on,0,63)==juce::Colour(0xff25292e),
+          "C sharp dominant before minor target uses its resolved second");
+    for(int pitch=0;pitch<128;++pitch){
+        const int y=PianoRoll::ruler+static_cast<int>((127-pitch+.5f)*roll.rowHeight);
+        check(pixel(on,2,pitch)==pixel(off,2,pitch),"No harmony shading in the gap");
+        check(on.getPixelAt(10,y)==off.getPixelAt(10,y),"Keyboard remains physical");
+    }
+    check(*d.project()==before,"Harmony guide does not change model or MIDI");
+    d.view.midiShowHarmonyGuide=false;
+}
 void noteGridSmoke(){
+    harmonyGuideRowsSmoke();
     controllerScrollSmoke();
     midiEditorWorkflowSmoke();
     midiGrooveEditSmoke();
