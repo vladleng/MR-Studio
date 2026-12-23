@@ -54,7 +54,7 @@ bool Application::edit_clip_state(const Project& candidate,const ICommand* comma
                                                  candidate.clips|std::views::filter(midi)) ||
         drum_playback_changed(before,candidate) ||
         (has_arranged_clip_playback(before) &&
-         (before.chords != candidate.chords || before.smart_arrangers != candidate.smart_arrangers));
+         (before.chords != candidate.chords || before.keys != candidate.keys || before.smart_arrangers != candidate.smart_arrangers));
     if(workspace_==Workspace::live&&midi_changed)return false;
     if(audio_changed&&(!before.ara_bindings.empty()||!candidate.ara_bindings.empty()))return false;
     candidate.validate();

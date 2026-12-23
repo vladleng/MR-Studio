@@ -41,6 +41,7 @@ class LiveVoicingTimeline {
 public:
     struct Harmony {
         std::optional<ChordHarmony> chord,next;
+        std::optional<SmartVoicingKey> key{}; // actual project key at the harmonic position
         bool operator==(const Harmony&) const = default;
     };
     explicit LiveVoicingTimeline(const Project&,double advance_ticks=0.);
@@ -51,6 +52,12 @@ private:
     std::vector<Point> points_;
     std::uint32_t sample_rate_{};
 };
+
+// Shared harmonic lookup for audition, prepared playback and MIDI input.
+LiveVoicingTimeline::Harmony arranger_harmony_at(const Project&,Tick,double advance_ticks=0.);
+BassDegree bass_context_degree(const LiveVoicingTimeline::Harmony&,int pitch,
+                               const std::optional<SmartVoicingKey>& key = {},int minimum_pitch=-1,
+                               bool chromatic=true,int tessitura=-1,bool root_chromatic=false) noexcept;
 
 // State belongs to the existing non-RT MIDI bridge.
 class LiveMelodyVoicing {

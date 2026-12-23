@@ -39,9 +39,8 @@ void ArrangerMidiInputRoute::prepare_prelisten(const Project& project,double adv
         const auto& current=project.chords[i-1];
         const auto begin=audio::prelisten_start(current,project.chords[i],advanceTicks);
         if(begin<current.end){
-            const auto future=i+1<project.chords.size()?chord_harmony(project.chords[i+1]):std::nullopt;
             prelisten_windows.push_back({timeline.to_samples(begin),timeline.to_samples(current.end),
-                                         {chord_harmony(project.chords[i]),future}});
+                                         audio::arranger_harmony_at(project,project.chords[i].start)});
         }
     }
 }
@@ -110,7 +109,7 @@ struct ArrangerMidiRouter::State {
         const int index=128*event.channel+event.data1;
         if(event.kind==Kind::note_on&&event.data2){
             const bool bypass=!route.bass_record_degrees||route.articulation_keys[event.channel][event.data1];
-            const int pitch=bypass ? event.data1 : audio::bass_degree(harmony.chord,event.data1,route.melody?route.melody->key:std::nullopt,route.bass_minimum_pitch,route.bass_chromatic,route.bass_tessitura,route.bass_root_chromatic).pitch;
+            const int pitch=bypass ? event.data1 : audio::bass_context_degree(harmony,event.data1,route.melody?route.melody->key:std::nullopt,route.bass_minimum_pitch,route.bass_chromatic,route.bass_tessitura,route.bass_root_chromatic).pitch;
             bass_notes[index].push_back(pitch);
             if(pitch<0)return;
             event.data1=static_cast<std::uint8_t>(pitch);

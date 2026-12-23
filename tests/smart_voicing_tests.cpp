@@ -448,6 +448,39 @@ void bass_degrees() {
     }
 }
 
+void bass_functional_context() {
+    // Reproduce the reported C#7 in F# minor. The very same dominant chord
+    // has different colour when its actual destination is major.
+    auto project=project_with_melody(MidiClip{0,8*ppq,0,{}});
+    project.chords={{{"i"},"F#m7",0,ppq},{{"iv"},"Bm7",ppq,2*ppq},
+        {{"v"},"C#7",2*ppq,3*ppq},{{"i2"},"F#m7",3*ppq,4*ppq},
+        {{"major-v"},"C#7",4*ppq,5*ppq},{{"major-I"},"F#maj7",5*ppq,6*ppq}};
+    const Timeline time(project.time,project.sample_rate);
+    const LiveVoicingTimeline no_key(project,ppq/4.);
+    const auto minor=no_key.at(time.to_samples(2*ppq));
+    const auto major=no_key.at(time.to_samples(4*ppq));
+    const auto plays=[](const LiveVoicingTimeline::Harmony& h,int input){
+        return bass_context_degree(h,input).pitch;
+    };
+    check(plays(minor,62)==50&&plays(minor,69)==57,"F# minor dominant: flat 9 and flat 13 without a project key");
+    check(plays(major,62)==51&&plays(major,69)==58,"F# major dominant: natural 9 and 13");
+    for(int key:{60,64,67,71})check(plays(minor,key)==plays(major,key),"dominant structural notes never change");
+    check(plays(no_key.at(time.to_samples(2*ppq-ppq/4)),69)==57,"prelisten sees upcoming dominant and actual resolution");
+    check(no_key.at(time.to_samples(2*ppq-ppq/4))==
+          arranger_harmony_at(project,2*ppq-ppq/4,ppq/4.),"sample and tick contexts agree");
+    const auto explicit_colour=LiveVoicingTimeline::Harmony{parse_chord_harmony("C#13"),minor.next};
+    check(plays(explicit_colour,69)==58,"explicit natural 13 takes priority over inference");
+    check(bass_context_degree(minor,69,{},-1,true,-1,true).pitch==58,"chromatic mode stays literal");
+    check(plays({minor.chord,{}},69)==58,"no next chord does not invent a minor resolution");
+    check(plays({minor.chord,parse_chord_harmony("Bm7")},69)==58,"unrelated successor does not imply resolution");
+    project.keys={{1,ProjectKey{6,ProjectMode::minor}},{2,ProjectKey{6,ProjectMode::major}}};
+    const LiveVoicingTimeline keyed(project,ppq/4.);
+    check(keyed.at(time.to_samples(2*ppq)).key==SmartVoicingKey{6,0x5AD},"project key map supplies minor context");
+    check(keyed.at(time.to_samples(4*ppq)).key==SmartVoicingKey{6,0xAB5},"project key change applies at the bar");
+    check(plays(keyed.at(time.to_samples(2*ppq)),69)==57&&plays(keyed.at(time.to_samples(4*ppq)),69)==58,
+          "major/minor functional policy remains correct with actual project key");
+}
+
 void prelisten_context(){
     auto project=project_with_melody(MidiClip{0,4*ppq,0,{}});
     project.chords={{{"a"},"C",0,ppq},{{"b"},"Dm",ppq,2*ppq},{{"c"},"G7",3*ppq,4*ppq}};
@@ -489,6 +522,7 @@ int main(int argc, char** argv) {
     try {
         check(argc == 2,"expected the Harma Waves reference CSV path");
         bass_degrees();
+        bass_functional_context();
         prelisten_context();
         reference(argv[1]);
         expression_curve();

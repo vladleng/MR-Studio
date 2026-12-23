@@ -66,17 +66,39 @@ void validate_settings(const SmartVoicingSettings& settings) {
         throw std::invalid_argument("Invalid Smart Voicing settings");
 }
 
+// Shared Harma Waves adapter. Keep the upstream core intact: when no key is
+// specified, the known next chord can supply a LOCAL hypothesis only if the
+// existing functional analyser confirms the resolution. Never change project key.
+hw::VoicingContext harmonic_context(const LiveVoicingTimeline::Harmony& harmony,
+                                     hw::NormalizedKey key,int melody=-1) {
+    hw::VoicingContext context;
+    context.chord=normalize(harmony.chord);
+    const auto future=normalize(harmony.next);
+    if(!key.valid && future.valid){
+        const auto quality=future.quality;
+        const bool minor=quality==hw::ChordQuality::minor||quality==hw::ChordQuality::halfDiminished||
+                         quality==hw::ChordQuality::diminished;
+        const bool major=quality==hw::ChordQuality::major||quality==hw::ChordQuality::dominant||
+                         quality==hw::ChordQuality::augmented;
+        if(minor||major){
+            constexpr std::uint16_t major_mask=0xAB5,minor_mask=0x5AD;
+            const auto local=normalize_key(SmartVoicingKey{future.rootPitchClass,minor?minor_mask:major_mask});
+            if(hw::analyzeHarmonicFunction(context.chord,local,future).dominantResolutionConfirmed)
+                key=local;
+        }
+    }
+    context.key=key;
+    context.harmonic=future.valid?hw::analyzeHarmonicFunction(context.chord,key,future)
+                                 :hw::analyzeHarmonicFunction(context.chord,key);
+    context.tension=hw::buildTensionPolicy(context.chord,key,context.harmonic,melody);
+    return context;
+}
+
 hw::VoiceOutput voice(int melody, const LiveVoicingTimeline::Harmony& harmony,
                       const SmartVoicingSettings& settings, const hw::NormalizedKey& key,
                       hw::VoiceLeadingState& history) {
-    hw::VoicingContext context;
-    context.chord = normalize(harmony.chord);
-    context.key = key;
-    const auto future = normalize(harmony.next);
-    context.harmonic = future.valid ? hw::analyzeHarmonicFunction(context.chord,key,future)
-                                   : hw::analyzeHarmonicFunction(context.chord,key);
-    context.tensionLevel = static_cast<hw::TensionLevel>(settings.tension);
-    context.tension = hw::buildTensionPolicy(context.chord,key,context.harmonic,melody);
+    auto context=harmonic_context(harmony,key.valid?key:normalize_key(harmony.key),melody);
+    context.tensionLevel=static_cast<hw::TensionLevel>(settings.tension);
     context.voiceLeading = &history;
     auto output = hw::buildVoicing(melody,static_cast<hw::VoicingType>(settings.type),context);
     history.commit(output);
@@ -84,10 +106,18 @@ hw::VoiceOutput voice(int melody, const LiveVoicingTimeline::Harmony& harmony,
 }
 }
 
-BassDegree bass_degree(const std::optional<ChordHarmony>& chord,int pitch,
-                       const std::optional<SmartVoicingKey>& key, int minimum_pitch,
-                       bool chromatic, int tessitura, bool root_chromatic) noexcept {
+BassDegree bass_context_degree(const LiveVoicingTimeline::Harmony& harmony,int pitch,
+                               const std::optional<SmartVoicingKey>& key,int minimum_pitch,
+                               bool chromatic,int tessitura,bool root_chromatic) noexcept {
     if(pitch<0||pitch>127)return {};
+    const auto& chord=harmony.chord;
+    const auto& active_key=key?key:harmony.key;
+    // The bridge and scheduler are non-RT. This analysis uses only fixed-size
+    // value objects; no allocation, IO or modification of the stored notes.
+    const bool key_valid=active_key&&active_key->root>=0&&active_key->root<12&&
+                         (active_key->intervals&1u)&&active_key->intervals<4096;
+    const auto context=harmonic_context(harmony,normalize_key(key_valid?active_key:std::nullopt));
+    const auto& policy=context.tension;
     constexpr const char* labels[]{"1","♭9","2","♯9","3","4","♯11","5","♭13","6","","7"};
     constexpr const char* chromatic_labels[]{"","♭2","","♯2","","","♯4","","♭6","","♭7",""};
     constexpr int extensions[]{0,13,14,15,0,17,18,0,20,21,0,0};
@@ -119,13 +149,32 @@ BassDegree bass_degree(const std::optional<ChordHarmony>& chord,int pitch,
         else if(chord){
             // Preserve a natural extension alongside its altered counterpart.
             const bool altered=(pc==2&&(has(13)||has(15)))||(pc==5&&has(18))||(pc==9&&has(20));
-            if(!altered&&key){
-                const auto in_key=[&](int n){return key->intervals&(1u<<((root+n+12-key->root)%12));};
-                if(!in_key(pc)){
-                    if(pc==5&&in_key(6))interval=6;
-                    else if(pc>0&&in_key(pc-1))interval=pc-1;
-                }
-            }else if(!altered&&minor&&(pc==9||pc==11))interval=pc-1;
+            if(!altered){
+                using Profile=hw::FunctionalTensionProfile;
+                using Role=hw::TensionRole;
+                // Bass maps a performed degree, not a generated harmony voice:
+                // keep 1/3/5/7 and explicit extensions above all inferred colour.
+                // For 9/13, the same functional policy used by Smart Voicing
+                // determines natural vs target-directed altered equivalents.
+                const bool colour=pc==2||pc==9;
+                if(colour&&policy.resolutionConfirmed&&
+                   policy.functionalProfile==Profile::dominantMinorTarget){
+                    const auto& natural=policy.tone(pc);
+                    const auto& flat=policy.tone(pc-1);
+                    if(natural.role==Role::unavailable&&flat.functionallyDirected){
+                        interval=pc-1;role=BassRole::alteration;label=pc==2?"♭9":"♭13";
+                    }
+                }else if(colour&&policy.resolutionConfirmed&&
+                         policy.functionalProfile==Profile::dominantMajorTarget){
+                    // Confirmed major-like target retains the preferred natural extension.
+                }else if(key_valid){
+                    const auto in_key=[&](int n){return context.key.hasPitchClass((root+n)%12);};
+                    if(!in_key(pc)){
+                        if(pc==5&&in_key(6))interval=6;
+                        else if(pc>0&&in_key(pc-1))interval=pc-1;
+                    }
+                }else if(minor&&(pc==9||pc==11))interval=pc-1;
+            }
         }
     }
     if(root_chromatic){
@@ -152,10 +201,46 @@ BassDegree bass_degree(const std::optional<ChordHarmony>& chord,int pitch,
     return {output>=0&&output<=127?output:-1,role,label};
 }
 
+BassDegree bass_degree(const std::optional<ChordHarmony>& chord,int pitch,
+                       const std::optional<SmartVoicingKey>& key,int minimum_pitch,
+                       bool chromatic,int tessitura,bool root_chromatic) noexcept {
+    return bass_context_degree({chord,{}},pitch,key,minimum_pitch,chromatic,tessitura,root_chromatic);
+}
+
 Tick prelisten_start(const Chord& current,const Chord& next,double advance_ticks){
     if(!(advance_ticks>0.)||current.end!=next.start||!chord_harmony(current)||!chord_harmony(next))return current.end;
     return current.end-static_cast<Tick>(std::llround(std::min(advance_ticks,static_cast<double>(current.end-current.start))));
 }
+namespace {
+std::optional<SmartVoicingKey> arranger_key(const Project& project,const Timeline& time,Tick tick) {
+    if(project.keys.empty())return {};
+    const auto key=key_at_bar(project,time.musical_position(tick).bar).key;
+    if(!key)return {};
+    constexpr std::uint16_t major_mask=0xAB5,minor_mask=0x5AD;
+    return SmartVoicingKey{key->tonic,key->mode==ProjectMode::minor?minor_mask:major_mask};
+}
+LiveVoicingTimeline::Harmony harmony_at_tick(const Project& project,const Timeline& time,Tick tick,double advance) {
+    const auto& chords=project.chords;
+    const auto next=std::upper_bound(chords.begin(),chords.end(),tick,
+        [](Tick t,const Chord& chord){return t<chord.start;});
+    const auto following=next==chords.end()?std::nullopt:chord_harmony(*next);
+    if(next==chords.begin()||tick>=std::prev(next)->end)
+        return {{},following,arranger_key(project,time,tick)};
+    const auto& current=*std::prev(next);
+    if(next!=chords.end()&&tick>=prelisten_start(current,*next,advance)){
+        const auto future=std::next(next);
+        return {following,future==chords.end()?std::nullopt:chord_harmony(*future),
+                arranger_key(project,time,next->start)};
+    }
+    return {chord_harmony(current),following,arranger_key(project,time,tick)};
+}
+}
+
+LiveVoicingTimeline::Harmony arranger_harmony_at(const Project& project,Tick tick,double advance_ticks) {
+    const Timeline timeline(project.time,project.sample_rate);
+    return harmony_at_tick(project,timeline,tick,advance_ticks);
+}
+
 std::optional<ChordHarmony> prelisten_harmony(const Project& project,Tick tick,double advance_ticks){
     const auto& chords=project.chords;
     const auto next=std::upper_bound(chords.begin(),chords.end(),tick,
@@ -169,25 +254,24 @@ std::optional<ChordHarmony> prelisten_harmony(const Project& project,Tick tick,d
 
 LiveVoicingTimeline::LiveVoicingTimeline(const Project& project,double advance_ticks):sample_rate_(project.sample_rate) {
     const Timeline timeline(project.time,project.sample_rate);
-    const auto add=[&](Tick tick,Harmony harmony){
-        const auto sample=timeline.to_samples(tick);
-        if(!points_.empty()&&points_.back().sample==sample)points_.back().harmony=std::move(harmony);
-        else points_.push_back({sample,std::move(harmony)});
-    };
+    std::vector<Tick> ticks{0};
     for(std::size_t i=0;i<project.chords.size();++i){
         const auto& chord=project.chords[i];
-        const auto current=chord_harmony(chord);
-        if(i==0&&chord.start>0)add(0,{{},current});
-        const auto next=i+1<project.chords.size()?chord_harmony(project.chords[i+1]):std::nullopt;
-        add(chord.start,{current,next});
-        if(i+1<project.chords.size()){
-            const auto begin=prelisten_start(chord,project.chords[i+1],advance_ticks);
-            if(begin<chord.end)add(begin,{next,i+2<project.chords.size()?chord_harmony(project.chords[i+2]):std::nullopt});
-        }
-        if(i+1==project.chords.size()||chord.end<project.chords[i+1].start)add(chord.end,{{},next});
+        ticks.push_back(chord.start);
+        ticks.push_back(chord.end);
+        if(i+1<project.chords.size())
+            ticks.push_back(prelisten_start(chord,project.chords[i+1],advance_ticks));
+    }
+    for(const auto& key:project.keys)ticks.push_back(timeline.to_ticks({key.bar,1,0}));
+    std::ranges::sort(ticks);
+    ticks.erase(std::unique(ticks.begin(),ticks.end()),ticks.end());
+    for(const auto tick:ticks){
+        const auto sample=timeline.to_samples(tick);
+        auto harmony=harmony_at_tick(project,timeline,tick,advance_ticks);
+        if(!points_.empty()&&points_.back().sample==sample)points_.back().harmony=std::move(harmony);
+        else if(points_.empty()||points_.back().harmony!=harmony)points_.push_back({sample,std::move(harmony)});
     }
 }
-
 LiveVoicingTimeline::Harmony LiveVoicingTimeline::at(Sample position) const {
     const auto next=std::upper_bound(points_.begin(),points_.end(),position,
         [](Sample sample,const Point& point){return sample<point.sample;});
@@ -247,6 +331,9 @@ void LiveMelodyVoicing::set_settings(const SmartVoicingSettings& settings,std::v
 void LiveMelodyVoicing::refresh(const LiveVoicingTimeline::Harmony& harmony,std::vector<DirectMidiEvent>& out) {
     auto& state=*impl_;
     if(!state.gate.ownsVoicing()||state.current==harmony)return;
+    if(state.settings.key&&state.current.chord==harmony.chord&&state.current.next==harmony.next){
+        state.current=harmony;return;
+    }
     auto desired=voice(state.gate.activeNote(),harmony,state.settings,state.key,state.history);
     state.send(hw::planLowerVoiceReharmonization(state.sounding,desired),out);
     state.sounding=desired;
@@ -304,6 +391,8 @@ SmartVoicingParts compile_melody(const Project& project, const SmartVoicingSetti
     const auto key = normalize_key(settings.key);
     const Timeline timeline(project.time,project.sample_rate);
     const auto by_start = [](Tick tick, const Chord& chord) { return tick < chord.start; };
+    std::vector<Tick> key_ticks;
+    if(!settings.key)for(const auto& point:project.keys)key_ticks.push_back(timeline.to_ticks({point.bar,1,0}));
 
     struct Input {Tick start,end;const MidiNote* note;};
     std::vector<Input> notes;
@@ -364,16 +453,14 @@ SmartVoicingParts compile_melody(const Project& project, const SmartVoicingSetti
             if (next != project.chords.begin() && std::prev(next)->end > tick)
                 boundary = std::min(boundary,std::prev(next)->end);
             const bool continuation = tick != start;
-            LiveVoicingTimeline::Harmony harmony{harmony_at(project,tick),
-                next==project.chords.end()?std::nullopt:chord_harmony(*next)};
+            const auto harmony=harmony_at_tick(project,timeline,tick,continuation?0.:advance_ticks);
             // Anticipate only on a fresh attack. An already held voice must not
             // change merely because the playhead entered the early window.
-            if(!continuation&&next!=project.chords.begin()&&next!=project.chords.end()&&
-               tick<std::prev(next)->end&&tick>=prelisten_start(*std::prev(next),*next,advance_ticks)){
-                const auto future=std::next(next);
-                harmony={chord_harmony(*next),future==project.chords.end()?std::nullopt:chord_harmony(*future)};
-                boundary=std::min(end,next->end);
-            }
+            const bool anticipated=!continuation&&next!=project.chords.begin()&&next!=project.chords.end()&&
+               tick<std::prev(next)->end&&tick>=prelisten_start(*std::prev(next),*next,advance_ticks);
+            if(anticipated)boundary=std::min(end,next->end);
+            const auto next_key=std::upper_bound(key_ticks.begin(),key_ticks.end(),anticipated?next->start:tick);
+            if(next_key!=key_ticks.end())boundary=std::min(boundary,*next_key);
             const auto begin_sample = timeline.to_samples(tick);
             const auto end_sample = timeline.to_samples(boundary);
             tick = boundary;
@@ -562,7 +649,7 @@ void apply_project_arrangers(const Project& project, std::span<const Id> mixer_t
                 auto out=lane.begin();
                 for(auto note:lane){
                     if(!note.smart_arranger_enabled){*out++=note;continue;}
-                    const auto mapped=bass_degree(timeline.at(note.start).chord,note.pitch,bass->settings.key,bass->bass_minimum_pitch(),
+                    const auto mapped=bass_context_degree(timeline.at(note.start),note.pitch,bass->settings.key,bass->bass_minimum_pitch(),
                                                   bass->bass_chromatic,bass->bass_tessitura,bass->bass_root_chromatic);
                     if(mapped.pitch<0)continue;
                     note.pitch=static_cast<std::uint8_t>(mapped.pitch);
