@@ -1060,11 +1060,20 @@ void bass_functional_project() {
     };
     CHECK((pitches()==std::vector{50,57,51,58,58}));
     const auto originals=app.snapshot().project.clips;
+    // ManualDevice does not invoke its callback by itself. Adopt the queued
+    // MIDI schedule via the same callback/poll path as the real device.
+    const auto await_pitch=[&](int expected){
+        eventually([&]{
+            std::array<float,256> out{};
+            app.engine()->process(nullptr,out.data(),128);app.poll();
+            return pitches().back()==expected;
+        });
+    };
     app.set_project_key(ProjectKey{0,ProjectMode::major});
-    CHECK(pitches().back()==59);
+    await_pitch(59);
     CHECK(app.snapshot().project.clips==originals);
-    CHECK(app.undo()&&pitches().back()==58);
-    CHECK(app.redo()&&pitches().back()==59);
+    CHECK(app.undo());await_pitch(58);
+    CHECK(app.redo());await_pitch(59);
 }
 void bass_project() {
     Application app;
