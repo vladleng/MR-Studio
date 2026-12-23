@@ -1036,6 +1036,51 @@ void prelisten_project(){
     app.set_track_prelisten(bass,25.,prelisten_off);
     CHECK(app.engine()->stopped_graph().midi_notes.front()==off);
 }
+void prelisten_persistence(){
+    Directory dir;
+    Application app;
+    app.new_project(48000);
+    const auto bass=app.add_instrument_track("Bass"),keys=app.add_instrument_track("Keys");
+    const auto defaults=app.add_instrument_track("Defaults");
+    app.select_smart_voicing_main(bass,bass);
+    auto mode=app.snapshot().project.smart_arrangers.front();mode.type=SmartArrangerType::bass;mode.bass_strings=4;
+    app.add_chord("C",0,ppq);app.add_chord("Dm",ppq,2*ppq);
+    // Construct a legacy arranged clip so the reloaded settings are tested
+    // through actual graph preparation, not just the two UI-facing getters.
+    const auto clip=app.create_midi_clip(bass,0,ppq);
+    app.set_midi_notes(clip,{{new_id(),3*ppq/4-1,1,36,95,0}});
+    app.set_smart_arranger(mode);
+    const auto original=dir.path/"Original.mrsproject";
+    const auto saved=dir.path/"Configured.mrsproject";
+    app.save_project(original);
+    CHECK(!app.dirty());
+    app.set_track_prelisten(bass,12.375,16);
+    app.set_track_prelisten(keys,20.,prelisten_off);
+    const bool changed=app.dirty();
+    const auto model=app.snapshot().project;
+    app.save_project(saved);
+    CHECK(!app.dirty());
+    Application reopened;
+    reopened.open_project(saved);
+    CHECK(reopened.prelisten_division(bass)==16&&reopened.track_prelisten(bass)==12.375);
+    CHECK(changed);
+    CHECK(reopened.prelisten_division(keys)==prelisten_off&&reopened.track_prelisten(keys)==20.);
+    CHECK(reopened.prelisten_division(defaults)==32&&reopened.track_prelisten(defaults)==0.);
+    CHECK(reopened.prelisten_ticks(keys)==0.);
+    CHECK(reopened.snapshot().project==model);
+    reopened.connect(std::make_unique<ManualDevice>(),{0,48000,128,{}, {0,1}});
+    const auto notes=reopened.engine()->stopped_graph().midi_notes.front();
+    CHECK(notes.size()==1&&notes.front().pitch==38);
+    reopened.set_track_prelisten(bass,12.375,prelisten_off);
+    CHECK(reopened.engine()->stopped_graph().midi_notes.front().front().pitch==36);
+    reopened.save_project(saved);
+    reopened.open_project(saved);
+    CHECK(reopened.prelisten_division(bass)==prelisten_off&&reopened.track_prelisten(bass)==12.375);
+    reopened.open_project(original);
+    CHECK(reopened.prelisten_division(bass)==32&&reopened.track_prelisten(bass)==0.);
+    CHECK(reopened.prelisten_division(keys)==32&&reopened.track_prelisten(keys)==0.);
+}
+
 void bass_functional_project() {
     Application app;app.new_project(48000);
     const auto bass=app.add_instrument_track("Bass");
@@ -3529,7 +3574,7 @@ int main(int argc, char** argv) {
         if(name=="sections"){sections();std::cout<<"PASS desktop sections\n";return 0;}
         if(name=="chords"){chords();std::cout<<"PASS desktop chords\n";return 0;}
         if(name=="arranger_routes"){arranger_expression();project_arranger_routes();multiple_live_arranger_routes();automatic_smart_voicing_take();std::cout<<"PASS desktop arranger_routes\n";return 0;}
-        if(name=="arranger_project"){arranger_project_roundtrip();prelisten_project();bass_functional_project();bass_bypass_shared_input();bass_project();bass_range_and_clip_bypass();bass_bake_chord_progression();arranger_clip_controller_bypass();std::cout<<"PASS desktop arranger_project\n";return 0;}
+        if(name=="arranger_project"){arranger_project_roundtrip();prelisten_project();prelisten_persistence();bass_functional_project();bass_bypass_shared_input();bass_project();bass_range_and_clip_bypass();bass_bake_chord_progression();arranger_clip_controller_bypass();std::cout<<"PASS desktop arranger_project\n";return 0;}
         if(name=="markers"){markers();std::cout<<"PASS desktop markers\n";return 0;}
         if(name=="cab_combo")cab_combo();else if(name=="cab_collection")cab_collection();else if(name=="reverb")reverb();else if(name=="cab_ir")cab_ir();else if (name == "inserts") inserts(); else if (name == "multi_input") multi_input(); else if (name == "hardware") hardware(); else if (name == "offline_export") {offline_export();offline_external_ir();offline_wav_file();offline_worker_export();offline_stem_plan();offline_stem_wavs();} else if (name == "profiles") profiles(); else if (name == "sends") sends(); else if (name == "buses") buses(); else if (name == "mixer") mixer(); else if (name == "workspaces") workspaces(); else if (name == "transport") transport();
         else if (name == "files") files(); else if (name == "freeze_recovery") freeze_recovery(); else if(name=="audio_freeze") audio_freeze(); else if(name=="freeze_batch") freeze_batch(); else if (name == "assets") assets();

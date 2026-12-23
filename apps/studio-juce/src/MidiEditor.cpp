@@ -1486,6 +1486,106 @@ void noteGridSmoke(){
     midiGrooveEditSmoke();
     midiGrooveUiSmoke();
     const auto check=[](bool ok,const char* text){if(!ok)throw std::runtime_error(text);};
+    {
+        Desktop d(true);d.app.new_project();d.app.disconnect();
+        const auto track=d.app.add_instrument_track("Articulation velocity"),id=d.app.create_midi_clip(track,0,8*mrs::ppq);
+        mrs::ArticulationMap map{"Velocity map","mute",10,30,{{"mute","Palm Mute",0x58aaca,26,100,-1,true}}};
+        d.app.set_articulation_map(track,map);
+        d.app.set_articulations(id,{{0,mrs::ppq,"mute",0},{0,mrs::ppq/2,"mute",1}},2);
+        MidiClipPanel editor(d,id);editor.setSize(1500,680);
+        auto gesture=[&](ArticulationLane& lane,int beat,int row,int velocityDelta){
+            const int modifiers=juce::ModifierKeys::leftButtonModifier|
+                (velocityDelta?(juce::ModifierKeys::ctrlModifier|juce::ModifierKeys::shiftModifier):0);
+            const auto start=juce::Point<float>{static_cast<float>(lane.timelineX(beat*mrs::ppq)+(velocityDelta?12:0)),40.f+24.f*row};
+            auto pointer=[&](juce::Point<float> pt,bool dragging){
+                return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),pt,juce::ModifierKeys(modifiers),
+                    1,0,0,0,0,&lane,&lane,juce::Time::getCurrentTime(),start,juce::Time::getCurrentTime(),1,dragging);
+            };
+            lane.mouseDown(pointer(start,false));
+            if(velocityDelta)lane.mouseDrag(pointer(start.translated(0.f,static_cast<float>(velocityDelta)),true));
+            lane.mouseUp(pointer(start,velocityDelta!=0));
+        };
+        auto eventAt=[&](int beat,int row){
+            const auto p=d.project();
+            const auto& events=std::ranges::find(p->clips,id,&mrs::Clip::id)->midi->articulations;
+            const auto it=std::ranges::find_if(events,[&](const auto& ev){return ev.start==beat*mrs::ppq&&ev.lane==row;});
+            if(it==events.end())throw std::runtime_error("Missing repeated articulation");
+            return *it;
+        };
+        auto& lane=editor.artLane;
+        gesture(lane,0,0,30);gesture(lane,0,1,60);
+        check(eventAt(0,0).velocity==70&&eventAt(0,1).velocity==40,"Edit Momentary velocity independently on both lanes");
+        gesture(lane,2,0,0);gesture(lane,2,1,0);
+        check(eventAt(2,0).velocity==70&&eventAt(2,0).length==mrs::ppq&&
+              eventAt(2,1).velocity==40&&eventAt(2,1).length==mrs::ppq/2,
+              "LMB repeats each lane's own velocity and duration for the same articulation");
+        // Recreate the editor from committed data; no ephemeral state needed to
+        // seed the last articulation of each lane when the panel reopens.
+        MidiClipPanel reopened(d,id);reopened.setSize(1500,680);
+        gesture(reopened.artLane,4,0,0);gesture(reopened.artLane,4,1,0);
+        check(eventAt(4,0).velocity==70&&eventAt(4,1).velocity==40,"Repeat velocity after editor reopen");
+        auto& reopenedLane=reopened.artLane;
+        juce::PopupMenu popup;
+        auto resetVelocity=reopenedLane.laneMenu(popup,eventAt(4,1),{});
+        check(bool(resetVelocity),"Velocity reset menu");resetVelocity(1001);
+        gesture(reopenedLane,6,1,0);gesture(reopenedLane,6,0,0);
+        check(eventAt(4,1).velocity==0&&eventAt(6,1).velocity==0&&eventAt(6,0).velocity==70,
+              "Reset follows map velocity for only the edited lane");
+    }
+    {
+        Desktop d(true);d.app.new_project();d.app.disconnect();
+        const auto track=d.app.add_instrument_track("Articulation group drag");
+        const auto left=d.app.create_midi_clip(track,0,4*mrs::ppq),right=d.app.create_midi_clip(track,4*mrs::ppq,4*mrs::ppq);
+        mrs::ArticulationMap map{"Group map","mute",10,30,{{"mute","Palm Mute",0x58aaca,26,100,-1,true}}};
+        d.app.set_articulation_map(track,map);
+        const mrs::ArticulationEvent first{0,mrs::ppq/2,"mute",0,70},second{mrs::ppq,mrs::ppq/4,"mute",1,40},obstacle{mrs::ppq,mrs::ppq/4,"mute",1,90};
+        d.app.set_articulations(left,{first,second},2);d.app.set_articulations(right,{obstacle},2);
+        MidiClipPanel editor(d,left);editor.setSize(1500,680);editor.roll.snapGrid=true;
+        auto& lane=editor.artLane;
+        auto pointer=[&](juce::Point<float> pt,juce::Point<float> start,int flags,bool moving){
+            return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),pt,
+                juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier|flags),1,0,0,0,0,&lane,&lane,
+                juce::Time::getCurrentTime(),start,juce::Time::getCurrentTime(),1,moving);
+        };
+        auto events=[&](const mrs::Id& id){const auto p=d.project();return std::ranges::find(p->clips,id,&mrs::Clip::id)->midi->articulations;};
+        const auto baseline=d.project();
+        auto selectGroup=[&]{
+            const auto start=juce::Point<float>{static_cast<float>(lane.timelineX(2*mrs::ppq)),64.f};
+            const auto end=juce::Point<float>{static_cast<float>(lane.timelineX(0)+1),40.f};
+            lane.mouseDown(pointer(start,start,0,false));lane.mouseDrag(pointer(end,start,0,true));lane.mouseUp(pointer(end,start,0,true));
+            check(lane.group.size()==2,"Marquee selects both articulation lanes");
+        };
+        auto moveGroup=[&](int fromTick,int toTick,int offset,int flags,bool valid){
+            const auto before=d.project();
+            const auto start=juce::Point<float>{static_cast<float>(lane.timelineX(fromTick)+8),40.f};
+            const auto end=juce::Point<float>{static_cast<float>(lane.timelineX(toTick)+8+offset),40.f};
+            lane.mouseDown(pointer(start,start,flags,false));
+            lane.mouseDrag(pointer(end,start,flags,true));
+            check(*d.project()==*before&&bool(lane.groupPlan)==valid,"Group drag preview is atomic and non-destructive");
+            lane.mouseUp(pointer(end,start,flags,true));
+        };
+        selectGroup();moveGroup(0,3*mrs::ppq,0,0,true);
+        auto shiftedFirst=first;shiftedFirst.start=3*mrs::ppq;
+        auto shiftedSecond=second;shiftedSecond.start=0;
+        check(events(left)==std::vector{shiftedFirst}&&events(right)==std::vector{shiftedSecond,obstacle},
+              "Drag group across clips with independent lanes, velocities, durations and spacing");
+        const auto moved=d.project();
+        moveGroup(3*mrs::ppq,4*mrs::ppq,0,0,false);
+        check(*d.project()==*moved,"Group collision leaves every original event in place");
+        moveGroup(3*mrs::ppq,7*mrs::ppq,0,0,false);
+        check(*d.project()==*moved,"Group outside clip is rejected as a whole");
+        check(d.app.undo()&&*d.project()==*baseline,"One Undo restores the cross-clip drag");editor.roll.sync();
+        selectGroup();moveGroup(0,0,13,juce::ModifierKeys::shiftModifier,true);
+        const auto free=events(left);
+        check(free.size()==2&&free[0].start>0&&editor.roll.gridSpec.snap(free[0].start)!=free[0].start&&
+              free[1].start-free[0].start==mrs::ppq&&free[0].length==first.length&&free[1].velocity==second.velocity,
+              "Shift group drag bypasses grid without changing relative timing");
+        check(d.app.undo()&&*d.project()==*baseline,"Undo fine group drag");editor.roll.sync();
+        selectGroup();moveGroup(0,3*mrs::ppq,0,juce::ModifierKeys::altModifier,true);
+        check(events(left)==std::vector{first,second,shiftedFirst}&&events(right)==std::vector{shiftedSecond,obstacle},
+              "Alt group drag copies instead of removing originals");
+        check(d.app.undo()&&*d.project()==*baseline,"Undo group copy");
+    }
     // These UI/model fixtures have no transport assertions before the
     // manually pumped ruler clock below. Do not let the background Offline
     // clock race their clip transactions' bounded transport snapshots.
