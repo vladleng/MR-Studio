@@ -1036,6 +1036,36 @@ void prelisten_project(){
     app.set_track_prelisten(bass,25.,prelisten_off);
     CHECK(app.engine()->stopped_graph().midi_notes.front()==off);
 }
+void bass_functional_project() {
+    Application app;app.new_project(48000);
+    const auto bass=app.add_instrument_track("Bass");
+    app.select_smart_voicing_main(bass,bass);
+    app.add_chord("C#7",0,ppq);app.add_chord("F#m7",ppq,2*ppq);
+    app.add_chord("C#7",2*ppq,3*ppq);app.add_chord("F#maj7",3*ppq,4*ppq);
+    // Last unresolved Dm7 can use key-map changes independently of dominant resolution.
+    app.add_chord("Dm7",4*ppq,8*ppq);
+    const auto legacy=app.create_midi_clip(bass,0,8*ppq);
+    app.set_midi_notes(legacy,{{new_id(),0,60,62,90,0},{new_id(),ppq/2,60,69,91,0},
+        {new_id(),2*ppq,60,62,92,0},{new_id(),2*ppq+ppq/2,60,69,93,0},
+        {new_id(),4*ppq,60,69,94,0}});
+    auto mode=app.snapshot().project.smart_arrangers.front();mode.type=SmartArrangerType::bass;
+    app.set_smart_arranger(mode);
+    app.set_track_prelisten(bass,0.,prelisten_off);
+    app.connect(std::make_unique<ManualDevice>(),{0,48000,128,{}, {0,1}});
+    const auto pitches=[&]{
+        std::vector<int> result;
+        const auto graph=app.engine()->stopped_graph();
+        for(const auto& note:graph.midi_notes.front())result.push_back(note.pitch);
+        return result;
+    };
+    CHECK((pitches()==std::vector{50,57,51,58,58}));
+    const auto originals=app.snapshot().project.clips;
+    app.set_project_key(ProjectKey{0,ProjectMode::major});
+    CHECK(pitches().back()==59);
+    CHECK(app.snapshot().project.clips==originals);
+    CHECK(app.undo()&&pitches().back()==58);
+    CHECK(app.redo()&&pitches().back()==59);
+}
 void bass_project() {
     Application app;
     app.new_project(48000);
@@ -1512,6 +1542,12 @@ void multiple_live_arranger_routes() {
     };
     router.input(0,{0,Kind::note_on,2,37,93},0,altered);pump();expect(Kind::note_on,32);
     router.input(0,{0,Kind::note_off,2,37,0},0,harmony);pump();expect(Kind::note_off,32);
+    const audio::LiveVoicingTimeline::Harmony dominant_minor{parse_chord_harmony("C#7"),parse_chord_harmony("F#m7")};
+    const audio::LiveVoicingTimeline::Harmony dominant_major{parse_chord_harmony("C#7"),parse_chord_harmony("F#maj7")};
+    router.input(0,{0,Kind::note_on,2,69,93},0,dominant_minor);pump();expect(Kind::note_on,57);
+    router.input(0,{0,Kind::note_off,2,69,0},0,dominant_major);pump();expect(Kind::note_off,57);
+    router.input(0,{0,Kind::note_on,2,69,93},0,dominant_major);pump();expect(Kind::note_on,58);
+    router.input(0,{0,Kind::note_off,2,69,0},0,dominant_minor);pump();expect(Kind::note_off,58);
     // Chromatic ON keeps the literal note through a gap and releases that
     // same pitch when harmony changes while the key is held.
     router.input(0,{0,Kind::note_on,2,42,93},0,{});pump();expect(Kind::note_on,42);
@@ -3484,7 +3520,7 @@ int main(int argc, char** argv) {
         if(name=="sections"){sections();std::cout<<"PASS desktop sections\n";return 0;}
         if(name=="chords"){chords();std::cout<<"PASS desktop chords\n";return 0;}
         if(name=="arranger_routes"){arranger_expression();project_arranger_routes();multiple_live_arranger_routes();automatic_smart_voicing_take();std::cout<<"PASS desktop arranger_routes\n";return 0;}
-        if(name=="arranger_project"){arranger_project_roundtrip();prelisten_project();bass_bypass_shared_input();bass_project();bass_range_and_clip_bypass();bass_bake_chord_progression();arranger_clip_controller_bypass();std::cout<<"PASS desktop arranger_project\n";return 0;}
+        if(name=="arranger_project"){arranger_project_roundtrip();prelisten_project();bass_functional_project();bass_bypass_shared_input();bass_project();bass_range_and_clip_bypass();bass_bake_chord_progression();arranger_clip_controller_bypass();std::cout<<"PASS desktop arranger_project\n";return 0;}
         if(name=="markers"){markers();std::cout<<"PASS desktop markers\n";return 0;}
         if(name=="cab_combo")cab_combo();else if(name=="cab_collection")cab_collection();else if(name=="reverb")reverb();else if(name=="cab_ir")cab_ir();else if (name == "inserts") inserts(); else if (name == "multi_input") multi_input(); else if (name == "hardware") hardware(); else if (name == "offline_export") {offline_export();offline_external_ir();offline_wav_file();offline_worker_export();offline_stem_plan();offline_stem_wavs();} else if (name == "profiles") profiles(); else if (name == "sends") sends(); else if (name == "buses") buses(); else if (name == "mixer") mixer(); else if (name == "workspaces") workspaces(); else if (name == "transport") transport();
         else if (name == "files") files(); else if (name == "freeze_recovery") freeze_recovery(); else if(name=="audio_freeze") audio_freeze(); else if(name=="freeze_batch") freeze_batch(); else if (name == "assets") assets();

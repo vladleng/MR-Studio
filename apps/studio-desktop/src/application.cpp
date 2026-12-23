@@ -2255,7 +2255,7 @@ void Application::publish_midi_routes(){
     if(std::ranges::any_of(arrangers,[](const auto& route){return route.melody.has_value();})){
         const auto& previous=live_arranger_harmony_source_;
         if(!previous||previous->sample_rate!=snapshot.project->sample_rate||
-           previous->time!=snapshot.project->time||previous->chords!=snapshot.project->chords)
+           previous->time!=snapshot.project->time||previous->chords!=snapshot.project->chords||previous->keys!=snapshot.project->keys)
             live_arranger_harmony_=std::make_shared<audio::LiveVoicingTimeline>(*snapshot.project);
         live_arranger_harmony_source_=snapshot.project;
     }else{
@@ -2624,7 +2624,7 @@ bool Application::history(bool redo) {
         if(section_ranges_changed(currentSnapshot,*target)){require_not_playing();require(!engine_->state().count_remaining,"End count-in before section history");require(!engine_->state().loop,"Turn off loop before section history");
             auto document=snapshot();document.project=*target;document.validate();}
         if(drum_playback_changed(currentSnapshot,*target)||
-           (has_arranged_clip_playback(currentSnapshot)&&currentSnapshot.chords!=target->chords)){
+           (has_arranged_clip_playback(currentSnapshot)&&(currentSnapshot.chords!=target->chords||currentSnapshot.keys!=target->keys))){
             if(edit_clip_state(*target,nullptr,redo))return true;
             return edit_timing(*target,nullptr,redo,true,true,true);
         }
@@ -2997,7 +2997,7 @@ void bake_bass_notes(const Project& p,MidiClip& midi,const SmartArranger& bass,
         const auto begin=std::max(note.start,left),end=std::min(note.start+note.length,right);
         if(begin<end&&!(bass.bass_root_chromatic&&keys[note.channel][note.pitch])){
             const auto on=time.to_samples(midi.start+begin-left);
-            const auto degree=audio::bass_degree(harmony.at(on).chord,note.pitch,bass.settings.key,
+            const auto degree=audio::bass_context_degree(harmony.at(on),note.pitch,bass.settings.key,
                 bass.bass_minimum_pitch(),bass.bass_chromatic,bass.bass_tessitura,bass.bass_root_chromatic);
             // Keep authored notes even if the degree mode could not map them.
             if(degree.pitch>=0)note.pitch=degree.pitch;
@@ -3200,11 +3200,11 @@ void Application::set_musical_data(TimeMap time,std::vector<Chord> chords,std::v
 void Application::set_project_key(std::optional<ProjectKey> value){
     require_not_recording();
     if(services_.projects->state().project->keys.front().key!=value)
-        services_.projects->execute(SetProjectKey{value});
+        edit_metadata(SetProjectKey{value});
 }
 void Application::set_keys(const std::vector<KeyPoint>& expected,std::vector<KeyPoint> values){
     require_not_recording();
-    if(expected!=values)services_.projects->execute(SetKeyMap{expected,std::move(values)});
+    if(expected!=values)edit_metadata(SetKeyMap{expected,std::move(values)});
 }
 void Application::set_time_map(TimeMap time){
     const auto p=services_.projects->state().project;const SetMusicalData command{std::move(time),p->chords,p->sections,p->markers};auto candidate=*p;command.apply(candidate);edit_timing(std::move(candidate),&command);
@@ -3297,11 +3297,11 @@ void Application::edit_metadata(const ICommand& command,bool staged) {
     auto candidate = *before;
     command.apply(candidate); candidate.validate();
     if (candidate == *before) return;
-    auto unchanged = candidate; unchanged.chords = before->chords; unchanged.markers = before->markers;unchanged.sections=before->sections;
+    auto unchanged = candidate; unchanged.chords = before->chords; unchanged.markers = before->markers;unchanged.sections=before->sections;unchanged.keys=before->keys;
     require(unchanged == *before, "Metadata command must only edit musical lanes");
     if(section_ranges_changed(*before,candidate)){require_not_playing();require(!engine_->state().count_remaining,"End count-in before editing section bounds");require(!engine_->state().loop,"Turn off loop before editing section bounds");}
     auto document=snapshot();document.project=candidate;document.validate();
-    if(has_arranged_clip_playback(*before)&&candidate.chords!=before->chords){
+    if(has_arranged_clip_playback(*before)&&(candidate.chords!=before->chords||candidate.keys!=before->keys)){
         if(!edit_clip_state(candidate,&command))edit_timing(std::move(candidate),&command,{},true,true,true);
         return;
     }
