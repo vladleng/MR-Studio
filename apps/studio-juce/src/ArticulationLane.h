@@ -230,9 +230,9 @@ class ArticulationLane final : public juce::Component,public juce::SettableToolt
         const auto length=state.lengths.contains(row)?state.lengths.at(row):mrs::ppq;
         const auto* map=binding(*owner.project());
         if(!map)return;
-        const auto variation=std::ranges::find(map->rows,row,&mrs::Articulation::id);
-        if(variation==map->rows.end())return;
-        const int velocity=variation->momentary&&state.velocities.contains(row)?state.velocities.at(row):0;
+        const auto rowDefinition=std::ranges::find(map->rows,row,&mrs::Articulation::id);
+        if(rowDefinition==map->rows.end())return;
+        const int velocity=rowDefinition->momentary&&state.velocities.contains(row)?state.velocities.at(row):0;
         submit({},Event{at,std::min<Tick>(length,c->source_offset+c->length-at),row,active,velocity},dest,true);
     }
     static constexpr int rowBase=100;
@@ -509,7 +509,7 @@ public:
         const int laneShift=targetLane-groupAnchor->event.lane;
         if(shift==0&&laneShift==0)return {};
         GroupPlan plan;
-        auto edit=[&](const mrs::Id& id,const mrs::MidiClip& c)->std::vector<Event>&{
+        auto editEvents=[&](const mrs::Id& id,const mrs::MidiClip& c)->std::vector<Event>&{
             auto it=std::ranges::find(plan.edits,id,&Edit::clip);
             if(it==plan.edits.end()){plan.edits.push_back({id,c.articulations});return plan.edits.back().events;}
             return it->events;
@@ -519,7 +519,7 @@ public:
         for(const auto& pick:group){
             const auto* c=midi(pick.clip);
             if(!c||std::ranges::find(c->articulations,pick.event)==c->articulations.end())return {};
-            if(!copy&&!std::erase(edit(pick.clip,*c),pick.event))return {};
+            if(!copy&&!std::erase(editEvents(pick.clip,*c),pick.event))return {};
         }
         for(const auto& pick:group){
             const auto& c=*midi(pick.clip);
@@ -530,7 +530,7 @@ public:
             auto ev=pick.event;
             ev.start=d.source_offset+at-d.start;ev.lane+=laneShift;
             if(ev.lane<0||ev.lane>=laneCount()||ev.length>d.start+d.length-at)return {};
-            auto& events=edit(dest->id,d);
+            auto& events=editEvents(dest->id,d);
             if(std::ranges::any_of(events,[&](const Event& other){return other.lane==ev.lane&&other.start==ev.start;}))return {};
             events.push_back(ev);plan.picks.push_back({dest->id,ev});
         }
