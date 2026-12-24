@@ -4347,7 +4347,7 @@ void Browser::showGrooves(){
     if(!groovePanel){juce::Component::SafePointer<Browser> safe(this);
         const auto library=juce::File(juce::String(owner.prefsFile.parent_path().wstring().c_str())).getChildFile("Grooves");
         groovePanel=std::make_unique<GrooveBrowser>(library,[safe](bool directory,std::function<void(const juce::File&)> picked){
-            if(safe)safe->owner.choose(juce::FileBrowserComponent::openMode|(directory?juce::FileBrowserComponent::canSelectDirectories:juce::FileBrowserComponent::canSelectFiles),std::move(picked),directory?"*":"*.briff");});
+            if(safe)safe->owner.choose(juce::FileBrowserComponent::openMode|(directory?juce::FileBrowserComponent::canSelectDirectories:juce::FileBrowserComponent::canSelectFiles),std::move(picked),directory?"*":"*.briff");},[safe]{return safe?GrooveBrowser::Target{safe->owner.project(),safe->owner.selectedTrack}:GrooveBrowser::Target{};});
         addChildComponent(groovePanel.get());groovePanel->setLookAndFeel(owner.assetLookAndFeel());
     }
     groovePanel->setVisible(true);resized();repaint();

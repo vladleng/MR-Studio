@@ -1,4 +1,4 @@
-#include "GrooveRiffLibrary.h"
+#include "GrooveArticulation.h"
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -33,6 +33,12 @@ int main(int argc,char** argv){try{
     auto duplicate=riff::importLibrary(root,temp.getChildFile("Source"),tuning,cancel);check(duplicate.duplicates==1&&duplicate.imported==0&&duplicate.entries.size()==1,"Duplicate import");
     auto reopened=riff::loadLibrary(root,cancel);check(reopened.entries.size()==1&&reopened.entries.front().riff==imported.entries.front().riff,"Library reopen");
     reject([]{riff::parseTuning("4=28,4=40");});
+    mrs::ArticulationMap map;map.name="Test target";map.rows.push_back({"pm","Palm Mute",0,33,83,2,true});map.rows.push_back({"sus","Sustain",0,12,100,-1,false});
+    auto prep=riff::prepare(resolved,map,{},0);check(prep.playable()&&prep.midi.notes.front().pitch==30&&prep.midi.notes.front().length==120&&prep.midi.articulations.front().row=="pm"&&prep.midi.articulations.front().velocity==0,"Translate Palm Mute, preserve map velocity and source gate");
+    check(!riff::prepare(legacy,map,{},0).playable(),"Unresolved pitch must stop playback");check(!riff::prepare(effect,map,{},0).playable(),"Unmapped effect must stop playback");
+    map.rows.push_back({"slap","Slap Left",0,45,91,-1,true});auto fx=riff::prepare(effect,map,{},0);check(fx.playable()&&fx.midi.notes.empty()&&fx.midi.articulations.front().row=="slap","Unpitched effect maps only to articulation");
+    map.rows.push_back({"second","Palm Mute",0,34,85,-1,true});check(!riff::prepare(resolved,map,{},0).playable(),"Ambiguous articulation must not guess");
+    riff::Overrides overrides{{"palm-mute","second"}};riff::writeOverrides(temp.getChildFile("Mappings"),map,overrides);check(riff::readOverrides(temp.getChildFile("Mappings"),map)==overrides,"Manual matching persistence");check(riff::prepare(resolved,map,overrides,0).midi.articulations.front().row=="second","Manual row override");auto revised=map;revised.rows.back().pitch=35;check(riff::readOverrides(temp.getChildFile("Mappings"),revised).empty(),"Changed map must not inherit stale override");
     for(int i=1;i<argc;++i){std::ifstream input(argv[i],std::ios::binary);check(input.good(),"Sample not readable");const std::string bytes{std::istreambuf_iterator<char>(input),{}};auto r=riff::importAmple(bytes,"Private sample");check(riff::decode(riff::encode(r))==r,"Private sample round-trip");std::cout<<"Private sample "<<i<<": "<<r.events.size()<<" events, "<<r.chords.size()<<" chord regions, "<<r.warnings.size()<<" warnings, round-trip PASS\n";}
     std::cout<<"Groove riff contracts PASS\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

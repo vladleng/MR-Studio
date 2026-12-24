@@ -19,7 +19,7 @@ add_subdirectory("${MRS_JUCE_SDK_ROOT}" "${CMAKE_BINARY_DIR}/juce-sdk" EXCLUDE_F
 if(BUILD_TESTING)
   add_executable(mrs_groove_riff_tests tests/groove_riff.cpp)
   target_include_directories(mrs_groove_riff_tests PRIVATE apps/studio-juce/src core/include)
-  target_link_libraries(mrs_groove_riff_tests PRIVATE juce::juce_core)
+  target_link_libraries(mrs_groove_riff_tests PRIVATE mrs_core juce::juce_core)
   target_compile_features(mrs_groove_riff_tests PRIVATE cxx_std_20)
   target_compile_definitions(mrs_groove_riff_tests PRIVATE JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0)
   add_test(NAME groove_riff COMMAND mrs_groove_riff_tests)
