@@ -1516,33 +1516,43 @@ static void harmonyGuideRowsSmoke(){
     d.view.midiShowHarmonyGuide=false;
 }
 void noteGridSmoke(){
+    // Complex JUCE fixtures contain many controls. Keep the fixture objects off
+    // the Windows test process stack; report the last completed stage on a crash.
+    const auto progressFile=juce::File::getCurrentWorkingDirectory().getChildFile("note-grid-failure.txt");
+    const auto stage=[&](const char* description){progressFile.replaceWithText(description);};
+    stage("note grid: begin duplicate fixture");
     {
-        Desktop d(true);d.app.new_project();d.app.disconnect();
+        auto desktopFixture=std::make_unique<Desktop>(true);auto& d=*desktopFixture;d.app.new_project();d.app.disconnect();
         const auto track=d.app.add_instrument_track("Musical duplicate");
         const auto id=d.app.create_midi_clip(track,0,8*mrs::ppq);
         const mrs::MidiNote a{mrs::new_id(),37,100,60,74,0},b{mrs::new_id(),mrs::ppq+37,100,62,81,0};
-        d.app.set_midi_notes(id,{a,b});
-        MidiClipPanel editor(d,id);editor.setSize(1500,680);
+        d.app.set_midi_notes(id,{a,b});d.refresh(true);
+        stage("note grid: duplicate fixture editor construction");
+        auto editorFixture=std::make_unique<MidiClipPanel>(d,id);auto& editor=*editorFixture;editor.setSize(1500,680);
+        stage("note grid: configure duplicate grid");
         editor.roll.beatWidth=96;editor.applyNoteGrid(NoteGridSpec{},true);
         editor.roll.sync();editor.roll.selected={a.id.value};
         const auto before=d.project();
+        stage("note grid: duplicate single note");
         editor.roll.keyPressed(juce::KeyPress('D'));
         const auto expected=a.start+mrs::ppq/4;
-        auto getNotes=[&]{const auto p=d.project();return std::ranges::find(p->clips,id,&mrs::Clip::id)->midi->notes;};
+        auto getNotes=[&]{const auto p=d.project();const auto at=std::ranges::find(p->clips,id,&mrs::Clip::id);if(at==p->clips.end()||!at->midi)throw std::runtime_error("Missing duplicate fixture clip");return at->midi->notes;};
         auto notes=getNotes();
         auto copied=std::ranges::find(notes,expected,&mrs::MidiNote::start);
         if(notes.size()!=3||copied==notes.end()||copied->velocity!=a.velocity||copied->length!=a.length||copied->id==a.id)
             throw std::runtime_error("D duplicate single note preserves its offset and metadata");
         if(!d.app.undo()||*d.project()!=*before)throw std::runtime_error("D single undo");
+        stage("note grid: duplicate note group");
         editor.roll.sync();editor.roll.selected={a.id.value,b.id.value};editor.roll.keyPressed(juce::KeyPress('D'));notes=getNotes();
         if(notes.size()!=4||std::ranges::find(notes,a.start+2*mrs::ppq,&mrs::MidiNote::start)==notes.end()||
            std::ranges::find(notes,b.start+2*mrs::ppq,&mrs::MidiNote::start)==notes.end())
             throw std::runtime_error("D duplicate group uses half-bar period");
         if(!d.app.undo()||*d.project()!=*before)throw std::runtime_error("D group undo");
+        stage("note grid: duplicate arranger clip group");
         const auto clipsTrack=d.app.add_instrument_track("Duplicate clips");
         const auto firstClip=d.app.create_midi_clip(clipsTrack,37,mrs::ppq/2);
         const auto secondClip=d.app.create_midi_clip(clipsTrack,mrs::ppq+37,mrs::ppq/2);
-        d.arrangement->pixelsPerSecond=192;
+        d.refresh(true);d.arrangement->pixelsPerSecond=192;
         d.activateClip(firstClip);d.selectedClips={firstClip.value,secondClip.value};
         const auto clipBefore=d.project();d.action(45);
         const auto clipAfter=d.project();
@@ -1553,19 +1563,20 @@ void noteGridSmoke(){
                 throw std::runtime_error("D arranger group preserves offset");
         if(!d.app.undo()||*d.project()!=*clipBefore)throw std::runtime_error("D arranger group undo");
     }
-    harmonyGuideRowsSmoke();
-    controllerScrollSmoke();
-    midiEditorWorkflowSmoke();
-    midiGrooveEditSmoke();
-    midiGrooveUiSmoke();
+    stage("note grid: harmony guide");harmonyGuideRowsSmoke();
+    stage("note grid: controller and lane scroll");controllerScrollSmoke();
+    stage("note grid: MIDI editor workflow");midiEditorWorkflowSmoke();
+    stage("note grid: MIDI groove model");midiGrooveEditSmoke();
+    stage("note grid: MIDI groove UI");midiGrooveUiSmoke();
     const auto check=[](bool ok,const char* text){if(!ok)throw std::runtime_error(text);};
     {
-        Desktop d(true);d.app.new_project();d.app.disconnect();
+        auto desktopFixture=std::make_unique<Desktop>(true);auto& d=*desktopFixture;d.app.new_project();d.app.disconnect();
+        stage("note grid: articulation velocity");
         const auto track=d.app.add_instrument_track("Articulation velocity"),id=d.app.create_midi_clip(track,0,8*mrs::ppq);
         mrs::ArticulationMap map{"Velocity map","mute",10,30,{{"mute","Palm Mute",0x58aaca,26,100,-1,true}}};
         d.app.set_articulation_map(track,map);
         d.app.set_articulations(id,{{0,mrs::ppq,"mute",0},{0,mrs::ppq/2,"mute",1}},2);
-        MidiClipPanel editor(d,id);editor.setSize(1500,680);
+        auto editorFixture=std::make_unique<MidiClipPanel>(d,id);auto& editor=*editorFixture;editor.setSize(1500,680);
         auto gesture=[&](ArticulationLane& lane,int beat,int row,int velocityDelta){
             const int modifiers=juce::ModifierKeys::leftButtonModifier|
                 (velocityDelta?(juce::ModifierKeys::ctrlModifier|juce::ModifierKeys::shiftModifier):0);
@@ -1594,7 +1605,7 @@ void noteGridSmoke(){
               "LMB repeats each lane's own velocity and duration for the same articulation");
         // Recreate the editor from committed data; no ephemeral state needed to
         // seed the last articulation of each lane when the panel reopens.
-        MidiClipPanel reopened(d,id);reopened.setSize(1500,680);
+        auto reopenedFixture=std::make_unique<MidiClipPanel>(d,id);auto& reopened=*reopenedFixture;reopened.setSize(1500,680);
         gesture(reopened.artLane,4,0,0);gesture(reopened.artLane,4,1,0);
         check(eventAt(4,0).velocity==70&&eventAt(4,1).velocity==40,"Repeat velocity after editor reopen");
         auto& reopenedLane=reopened.artLane;
@@ -1606,14 +1617,15 @@ void noteGridSmoke(){
               "Reset follows map velocity for only the edited lane");
     }
     {
-        Desktop d(true);d.app.new_project();d.app.disconnect();
+        auto desktopFixture=std::make_unique<Desktop>(true);auto& d=*desktopFixture;d.app.new_project();d.app.disconnect();
+        stage("note grid: articulation group drag");
         const auto track=d.app.add_instrument_track("Articulation group drag");
         const auto left=d.app.create_midi_clip(track,0,4*mrs::ppq),right=d.app.create_midi_clip(track,4*mrs::ppq,4*mrs::ppq);
         mrs::ArticulationMap map{"Group map","mute",10,30,{{"mute","Palm Mute",0x58aaca,26,100,-1,true}}};
         d.app.set_articulation_map(track,map);
         const mrs::ArticulationEvent first{0,mrs::ppq/2,"mute",0,70},second{mrs::ppq,mrs::ppq/4,"mute",1,40},obstacle{mrs::ppq,mrs::ppq/4,"mute",1,90};
         d.app.set_articulations(left,{first,second},2);d.app.set_articulations(right,{obstacle},2);
-        MidiClipPanel editor(d,left);editor.setSize(1500,680);editor.roll.snapGrid=true;
+        auto editorFixture=std::make_unique<MidiClipPanel>(d,left);auto& editor=*editorFixture;editor.setSize(1500,680);editor.roll.snapGrid=true;
         auto& lane=editor.artLane;
         auto pointer=[&](juce::Point<float> pt,juce::Point<float> start,int flags,bool moving){
             return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),pt,
@@ -1638,6 +1650,7 @@ void noteGridSmoke(){
             lane.mouseUp(pointer(end,start,flags,true));
         };
         selectGroup();
+        stage("note grid: articulation group context menu");
         const auto rightClick=juce::Point<float>{static_cast<float>(lane.timelineX(0)+8),40.f};
         lane.mouseDown(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),rightClick,
             juce::ModifierKeys(juce::ModifierKeys::rightButtonModifier),1,0,0,0,0,&lane,&lane,
@@ -1673,10 +1686,11 @@ void noteGridSmoke(){
               "Alt group drag copies instead of removing originals");
         check(d.app.undo()&&*d.project()==*baseline,"Undo group copy");
     }
+    stage("note grid: toolbar, editing and model fixtures");
     // These UI/model fixtures have no transport assertions before the
     // manually pumped ruler clock below. Do not let the background Offline
     // clock race their clip transactions' bounded transport snapshots.
-    Desktop d(true);d.app.new_project();d.app.disconnect();
+    auto desktopFixture=std::make_unique<Desktop>(true);auto& d=*desktopFixture;d.app.new_project();d.app.disconnect();
     const auto pathFont=HomeDesign::projectPathFont();
     check(pathFont.getTypefaceName()=="Segoe UI"&&pathFont.getHeightInPoints()==11.f,
           "Home uses Segoe UI at the existing 11-point size");
@@ -1715,8 +1729,8 @@ void noteGridSmoke(){
     check(liveOwnerMenu.popupOpacity()==legacyPopupFillAlpha,"Studio popup styling is isolated from the Live owner");
     const auto track=d.app.add_instrument_track("Note grid fixture");
     const auto clip=d.app.create_midi_clip(track,0,16*mrs::ppq);
-    MidiClipPanel editor(d,clip);editor.setSize(1000,800);editor.setVisible(true);
-    noteGridChecks(editor,d);
+    auto editorFixture=std::make_unique<MidiClipPanel>(d,clip);auto& editor=*editorFixture;editor.setSize(1000,800);editor.setVisible(true);
+    stage("note grid: note grid checks");noteGridChecks(editor,d);
     // Snapping itself follows the chosen grid, including displaced swing lines.
     auto& roll=editor.roll;
     const auto tickX=[&](mrs::Tick tick){
@@ -1886,7 +1900,7 @@ void noteGridSmoke(){
         check(painted!=empty,"#469 chord paint follows current project after Undo");
         check(d.app.redo(),"#469 Redo chord");roll.sync();
         check(renderLane().getPixelAt(point.x,point.y)==painted,"#469 chord paint restored by Redo");
-        { MidiClipPanel reopened(d,clip);check(reopened.showSections.getToggleState()&&reopened.showChords.getToggleState(),"#469 reopened editor preserves lane visibility"); }
+        { auto reopenedFixture=std::make_unique<MidiClipPanel>(d,clip);auto& reopened=*reopenedFixture;check(reopened.showSections.getToggleState()&&reopened.showChords.getToggleState(),"#469 reopened editor preserves lane visibility"); }
         editor.showSections.onClick();editor.showChords.onClick();
         roll.beatWidth=96.f;roll.sync();
     }
@@ -2045,6 +2059,7 @@ void noteGridSmoke(){
     NoteGridMenu menu{NoteGridSpec{},true};
     for(float scale:{1.f,1.5f})save(menu,"note-grid-menu",scale);
     save(editor,"note-grid-toolbar",1.f);
+    progressFile.deleteFile();
 }
 
 #if defined(MRS_DRUM_MAP_UI)
