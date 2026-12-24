@@ -9,6 +9,7 @@
 #include "MidiGroove.h"
 #include <set>
 #include <map>
+#include <iterator>
 namespace ui {
 juce::MouseCursor noteTrimCursor(bool right);
 // All gestures are local previews. Only release submits one shared SetMidiNotes command.
@@ -117,7 +118,25 @@ public:
                     std::min(note.length,source.midi->source_offset+source.midi->length-note.start)});
         if(events.empty())return std::nullopt;
         const auto earliest=std::min_element(events.begin(),events.end(),[](auto a,auto b){return a.tick<b.tick;})->tick;
-        return midi_groove::capture(std::move(name),straightGrid,stepCount,earliest,events);
+        auto groove=midi_groove::capture(std::move(name),straightGrid,stepCount,earliest,events);
+        // Keep only a real, unambiguous source meter. The template is still
+        // anchored at the first note (not a bar) and has its own cycle length.
+        const auto project=owner.project();
+        const mrs::Timeline time(project->time,project->sample_rate);
+        const auto cycleTicks=groove.grid*static_cast<mrs::Tick>(groove.steps.size());
+        const auto latest=std::max_element(events.begin(),events.end(),[](auto a,auto b){return a.tick<b.tick;})->tick;
+        if(earliest>=0&&cycleTicks<=mrs::max_tick-earliest){
+            const auto firstBar=time.musical_position(earliest).bar;
+            const auto lastBar=time.musical_position((std::max)(latest,earliest+cycleTicks-1)).bar;
+            const auto& meters=project->time.meters;
+            const auto after=std::upper_bound(meters.begin(),meters.end(),firstBar,
+                [](auto bar,const auto& meter){return bar<meter.bar;});
+            if(after!=meters.begin()&&(after==meters.end()||after->bar>lastBar)){
+                const auto& meter=*std::prev(after);
+                groove.sourceMeter=midi_groove::Meter{meter.numerator,meter.denominator};
+            }
+        }
+        return groove;
     }
     bool applyGroove(const midi_groove::Groove& groove,bool timing,bool velocity,bool duration=false){
         if(owner.standaloneLive||(!timing&&!velocity&&!duration)||!midi_groove::valid(groove))return false;

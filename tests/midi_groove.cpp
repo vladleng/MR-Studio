@@ -78,7 +78,22 @@ int main() {
     check(decode("", &parsed).empty() && !parsed, "an empty file is not a valid archive");
     check(decode(encoded + " extra").empty(), "reject trailing junk");
     check(decode(encoded.substr(0,encoded.size()-4)).empty(), "reject truncated library atomically");
-    check(decode("MR_MIDI_GROOVE 3 1").empty(), "reject unknown version");
+    check(decode("MR_MIDI_GROOVE 4 1").empty(), "reject unknown version");
+    check(!decoded.front().sourceMeter && !reopened.front().sourceMeter, "old archives have no inferred source meter");
+    auto inSixEight = lengths;
+    inSixEight.sourceMeter = Meter{6,8};
+    const auto meterArchive = encode({inSixEight, accents});
+    const auto meters = decode(meterArchive);
+    check(meterArchive.rfind("MR_MIDI_GROOVE 3 ",0) == 0 && meters.size() == 2 &&
+          meters.front().sourceMeter == Meter{6,8} && !meters.back().sourceMeter &&
+          meters.front().steps.front().duration == 51 && encode(meters) == meterArchive,
+          "v3 round trips optional source meter, duration and unknown meter");
+    check(decode("MR_MIDI_GROOVE 3 1 \"Foo\" 120 1 4 3 0 0 0 0").empty(), "reject invalid denominator");
+    check(decode("MR_MIDI_GROOVE 3 1 \"Foo\" 120 1 0 4 0 0 0 0").empty(), "reject incomplete source meter");
+    check(decode("MR_MIDI_GROOVE 3 1 \"Foo\" 120 1 65 4 0 0 0 0").empty(), "reject invalid numerator");
+    check(decode("MR_MIDI_GROOVE 3 1").empty(), "reject truncated source meter archive");
+    check(encode({lengths, accents}) == lengthArchive && encode({performance, accents}) == encoded,
+          "legacy encodings remain byte-identical without source meter");
     check(decode("MR_MIDI_GROOVE 1 257").empty(), "reject unbounded groove count");
     check(decode("MR_MIDI_GROOVE 1 1 \"Foo\" 120 4097").empty(), "reject unbounded step count");
     check(decode("MR_MIDI_GROOVE 1 1 Foo 120 1 3 2 60").empty(), "reject unquoted name");

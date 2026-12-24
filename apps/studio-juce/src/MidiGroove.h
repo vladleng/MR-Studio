@@ -17,7 +17,9 @@ namespace ui::midi_groove {
 
 using Tick = std::int64_t;
 struct Step { std::optional<Tick> timing; std::optional<int> velocity; std::optional<Tick> duration{}; };
-struct Groove { std::string name; Tick grid{}; std::vector<Step> steps; };
+// Source-meter metadata is descriptive only; application never consults it.
+struct Meter { int numerator{}; int denominator{}; bool operator==(const Meter&) const = default; };
+struct Groove { std::string name; Tick grid{}; std::vector<Step> steps; std::optional<Meter> sourceMeter{}; };
 struct Event { Tick tick{}; int velocity{}; Tick duration{}; };
 
 inline constexpr std::size_t maxSteps = 4096;
@@ -30,6 +32,11 @@ inline constexpr std::size_t maxEncodedBytes = 32 * 1024 * 1024;
 inline bool validShape(const Groove& groove) {
     if (groove.grid < 1 || groove.grid > maxGrid || groove.steps.empty() || groove.steps.size() > maxSteps ||
         groove.name.empty() || groove.name.size() > maxNameBytes) return false;
+    if (groove.sourceMeter) {
+        const auto [numerator, denominator] = *groove.sourceMeter;
+        if (numerator < 1 || numerator > 64 || denominator < 1 || denominator > 64 ||
+            (denominator & (denominator - 1)) != 0) return false;
+    }
     bool hasNonSpace = false;
     for (unsigned char ch : groove.name) {
         if (ch < 32 || ch == 127) return false;
@@ -132,17 +139,22 @@ inline std::string encode(const std::vector<Groove>& grooves) {
     if (grooves.size() > maxGrooves) throw std::invalid_argument("Too many MIDI grooves");
     std::ostringstream stream;
     stream.imbue(std::locale::classic());
-    bool hasDuration = false;
-    for (const auto& groove : grooves)
+    bool hasDuration = false, hasMeter = false;
+    for (const auto& groove : grooves) {
+        hasMeter |= groove.sourceMeter.has_value();
         for (const auto& step : groove.steps) hasDuration |= step.duration.has_value();
-    stream << "MR_MIDI_GROOVE " << (hasDuration ? 2 : 1) << ' ' << grooves.size() << '\n';
+    }
+    stream << "MR_MIDI_GROOVE " << (hasMeter ? 3 : hasDuration ? 2 : 1) << ' ' << grooves.size() << '\n';
     for (const auto& groove : grooves) {
         if (!valid(groove)) throw std::invalid_argument("Invalid MIDI groove");
-        stream << std::quoted(groove.name) << ' ' << groove.grid << ' ' << groove.steps.size() << '\n';
+        stream << std::quoted(groove.name) << ' ' << groove.grid << ' ' << groove.steps.size();
+        if (hasMeter) stream << ' ' << (groove.sourceMeter ? groove.sourceMeter->numerator : 0)
+                             << ' ' << (groove.sourceMeter ? groove.sourceMeter->denominator : 0);
+        stream << '\n';
         for (const auto& step : groove.steps) {
             const int flags = (step.timing ? 1 : 0) | (step.velocity ? 2 : 0) | (step.duration ? 4 : 0);
             stream << flags << ' ' << step.timing.value_or(0) << ' ' << step.velocity.value_or(0);
-            if (hasDuration) stream << ' ' << step.duration.value_or(0);
+            if (hasDuration || hasMeter) stream << ' ' << step.duration.value_or(0);
             stream << '\n';
         }
     }
@@ -157,7 +169,7 @@ inline std::vector<Groove> decode(std::string_view text, bool* parsed = nullptr)
     std::string tag;
     int version{};
     std::size_t count{};
-    if (!(stream >> tag >> version >> count) || tag != "MR_MIDI_GROOVE" || (version != 1 && version != 2) || count > maxGrooves)
+    if (!(stream >> tag >> version >> count) || tag != "MR_MIDI_GROOVE" || (version < 1 || version > 3) || count > maxGrooves)
         return {};
     std::vector<Groove> grooves;
     grooves.reserve(count);
@@ -167,13 +179,18 @@ inline std::vector<Groove> decode(std::string_view text, bool* parsed = nullptr)
         if ((stream >> std::ws).peek() != '"' ||
             !(stream >> std::quoted(groove.name) >> groove.grid >> stepCount) ||
             stepCount == 0 || stepCount > maxSteps) return {};
+        if (version == 3) {
+            Meter meter;
+            if (!(stream >> meter.numerator >> meter.denominator)) return {};
+            if (meter.numerator != 0 || meter.denominator != 0) groove.sourceMeter = meter;
+        }
         groove.steps.resize(stepCount);
         for (auto& step : groove.steps) {
             int flags{}, velocity{};
             Tick timing{}, duration{};
-            if (!(stream >> flags >> timing >> velocity) || flags < 0 || flags > (version == 2 ? 7 : 3) ||
+            if (!(stream >> flags >> timing >> velocity) || flags < 0 || flags > (version >= 2 ? 7 : 3) ||
                 (!(flags & 1) && timing != 0) || (!(flags & 2) && velocity != 0)) return {};
-            if (version == 2 && (!(stream >> duration) || (!(flags & 4) && duration != 0))) return {};
+            if (version >= 2 && (!(stream >> duration) || (!(flags & 4) && duration != 0))) return {};
             if (flags & 1) step.timing = timing;
             if (flags & 2) step.velocity = velocity;
             if (flags & 4) step.duration = duration;

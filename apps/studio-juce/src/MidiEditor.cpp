@@ -1419,7 +1419,7 @@ static void midiGrooveEditSmoke(){
     const auto check=[](bool ok,const char* text){if(!ok)throw std::runtime_error(text);};
     constexpr auto grid=mrs::ppq/4;
     constexpr auto bar=4*mrs::ppq;
-    Desktop d(true);d.app.new_project(48000);d.app.disconnect();
+    auto desktopFixture=std::make_unique<Desktop>(true);auto& d=*desktopFixture;d.app.new_project(48000);d.app.disconnect();
     const auto track=d.app.add_instrument_track("Groove fixture");
     const auto a=d.app.create_midi_clip(track,0,bar),b=d.app.create_midi_clip(track,bar,bar);
     const auto source=d.app.create_midi_clip(track,2*bar,bar);
@@ -1435,11 +1435,12 @@ static void midiGrooveEditSmoke(){
         if(at==clip->midi->notes.end())throw std::runtime_error("MIDI Groove fixture: note missing");
         return *at;
     };
-    PianoRoll roll(d,source);
+    auto rollFixture=std::make_unique<PianoRoll>(d,source);auto& roll=*rollFixture;
     roll.selected={hat1.id.value,hat2.id.value};
     const auto captured=roll.captureGroove("Hi-hat",grid,16);
     check(captured&&captured->steps[0].timing==2&&captured->steps[0].velocity==100&&captured->steps[0].duration==32,
           "MIDI Groove captures mixed hi-hat pitches and average step timing/velocity");
+    check(captured->sourceMeter==midi_groove::Meter{4,4},"#444 capture records the actual source meter");
     const auto before=*d.project();
     roll.activate(a);
     check(!roll.applyGroove(*captured,true,true)&&*d.project()==before,"MIDI Groove ignores empty selections");
@@ -2745,10 +2746,10 @@ void controllerScrollSmoke(){
 
 void midiGrooveUiSmoke(){
     const auto check=[](bool ok,const char* text){if(!ok)throw std::runtime_error(text);};
-    Desktop d(true);d.app.new_project(48000);d.app.disconnect();
+    auto desktopFixture=std::make_unique<Desktop>(true);auto& d=*desktopFixture;d.app.new_project(48000);d.app.disconnect();
     const auto track=d.app.add_instrument_track("Groove UI");
     const auto clip=d.app.create_midi_clip(track,0,4*mrs::ppq);
-    MidiClipPanel editor(d,clip);editor.setSize(1000,800);
+    auto editorFixture=std::make_unique<MidiClipPanel>(d,clip);auto& editor=*editorFixture;editor.setSize(1000,800);
     check(editor.grooveButton.isVisible()&&!editor.grooveButton.getBounds().isEmpty(),"#444 Groove enters via the shared toolbar");
     editor.setDrumMode(true,false);
     check(editor.grooveButton.isVisible()&&!editor.grooveButton.getBounds().isEmpty(),"#444 Drum Grid uses the shared Groove toolbar");
@@ -2757,7 +2758,7 @@ void midiGrooveUiSmoke(){
     const auto path=cleanup.getFile();
     const auto save=[&](const auto& groove,const std::string& replacedName){saveMidiGroove(path,groove,replacedName);};
     bool velocityApplied=false;
-    MidiGroovePanel manual(d.theme,{},false,{}, {},save);
+    auto manualFixture=std::make_unique<MidiGroovePanel>(d.theme,std::vector<midi_groove::Groove>{},false,MidiGroovePanel::Capture{},MidiGroovePanel::Apply{},save);auto& manual=*manualFixture;
     manual.create.onClick();
     manual.name.setText("Hi-hat accents");manual.length.setSelectedId(4,juce::sendNotificationSync);
     manual.grid.steps[0].velocity=95;manual.grid.steps[2].velocity=75;
@@ -2765,10 +2766,10 @@ void midiGrooveUiSmoke(){
     const auto saved=readMidiGrooves(path);
     check(saved.size()==1&&saved.front().steps.size()==4&&saved.front().steps[0].velocity==95&&
           !saved.front().steps[1].velocity&&!saved.front().steps[0].timing,"#444 local named library survives reopening with independent sparse values");
-    MidiGroovePanel restored(d.theme,saved,true,{},
+    auto restoredFixture=std::make_unique<MidiGroovePanel>(d.theme,saved,true,MidiGroovePanel::Capture{},
         [&](const auto& groove,bool timing,bool velocity,bool length){
             velocityApplied=!timing&&velocity&&!length&&groove.name=="Hi-hat accents";return velocityApplied;
-        },save);
+        },save);auto& restored=*restoredFixture;
     restored.timing.setToggleState(false,juce::sendNotificationSync);
     check(restored.perform()&&velocityApplied,"#444 restored template applies Velocity without Timing");
     restored.velocity.setToggleState(false,juce::sendNotificationSync);
@@ -2776,10 +2777,10 @@ void midiGrooveUiSmoke(){
     restored.edit.onClick();
     auto& editGrid=restored.grid;
     check(editGrid.isVisible()&&editGrid.steps[0].velocity==95,"#444 Edit opens the saved template in the note grid");
-    const auto event=[&](juce::Point<float> point,juce::Point<float> down){
+    const auto event=[&](juce::Point<float> point,juce::Point<float> down,int modifiers=juce::ModifierKeys::leftButtonModifier){
         const auto now=juce::Time::getCurrentTime();
         return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),point,
-            juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier),1.f,0.f,0.f,0.f,0.f,&editGrid,&editGrid,now,down,now,1,point!=down);
+            juce::ModifierKeys(modifiers),1.f,0.f,0.f,0.f,0.f,&editGrid,&editGrid,now,down,now,1,point!=down);
     };
     const auto drag=[&](juce::Point<float> from,juce::Point<float> to){
         editGrid.mouseDown(event(from,from));editGrid.mouseDrag(event(to,from));editGrid.mouseUp(event(to,from));
@@ -2792,15 +2793,44 @@ void midiGrooveUiSmoke(){
     drag({slot*.5f,barY},{slot*.5f,barY-14.f});
     check(editGrid.steps[0].duration&&editGrid.steps[0].timing&&editGrid.steps[0].velocity!=95,
           "#444 grid end handle, note drag and velocity bar edit three independent values");
+    // Shift precision through the real note-body mouse handlers. A 16th-note
+    // grid has six ticks per pixel normally and 0.75 tick per pixel with Shift.
+    const auto beforePrecision=editGrid.steps;
+    const juce::Point<float> body{slot*.5f+3.f,noteY};
+    const auto regularFlags=juce::ModifierKeys::leftButtonModifier;
+    const auto fineFlags=regularFlags|juce::ModifierKeys::shiftModifier;
+    editGrid.steps[0].timing=0;
+    drag(body,body.translated(8.f,0.f));
+    check(editGrid.steps[0].timing==48,"#444 ordinary note-body drag preserves existing sensitivity");
+    editGrid.steps[0].timing=0;
+    editGrid.mouseDown(event(body,body,fineFlags));
+    const auto first=body.translated(8.f,0.f);
+    editGrid.mouseDrag(event(first,body,fineFlags));
+    check(editGrid.steps[0].timing==6,"#444 Shift note-body drag is eight times finer");
+    editGrid.mouseDrag(event(first,body,regularFlags));
+    check(editGrid.steps[0].timing==6,"#444 releasing Shift at the current pointer does not jump");
+    const auto second=first.translated(4.f,0.f);
+    editGrid.mouseDrag(event(second,body,regularFlags));
+    check(editGrid.steps[0].timing==30,"#444 ordinary sensitivity resumes from the precise offset");
+    editGrid.mouseDrag(event(second,body,fineFlags));
+    check(editGrid.steps[0].timing==30,"#444 pressing Shift mid-drag does not jump");
+    const auto third=second.translated(-1.f,0.f);
+    editGrid.mouseDrag(event(third,body,fineFlags));editGrid.mouseUp(event(third,body,fineFlags));
+    check(editGrid.steps[0].timing==29&&editGrid.steps[0].duration==beforePrecision[0].duration&&
+          editGrid.steps[0].velocity==beforePrecision[0].velocity,"#444 single-tick Timing does not change End Note or Velocity");
+    for(std::size_t i=1;i<beforePrecision.size();++i)
+        check(editGrid.steps[i].timing==beforePrecision[i].timing&&editGrid.steps[i].duration==beforePrecision[i].duration&&
+              editGrid.steps[i].velocity==beforePrecision[i].velocity,"#444 precise Timing leaves adjacent slots unchanged");
     check(restored.perform(),"#444 Edit replaces the named template");
     const auto edited=readMidiGrooves(path);
     check(edited.size()==1&&edited.front().steps[0].duration==editGrid.steps[0].duration&&
           edited.front().steps[0].timing==editGrid.steps[0].timing&&edited.front().steps[0].velocity==editGrid.steps[0].velocity,
           "#444 duration, timing and velocity persist after editing and reopening");
-    MidiGroovePanel capturePanel(d.theme,edited,true,
+    auto captureFixture=std::make_unique<MidiGroovePanel>(d.theme,edited,true,
         [](auto title,auto division,auto count)->std::optional<midi_groove::Groove>{
-            return midi_groove::capture(std::move(title),division,count,0,{{0,85,42}});
-        },{},save);
+            auto groove=midi_groove::capture(std::move(title),division,count,0,{{0,85,42}});
+            groove.sourceMeter=midi_groove::Meter{6,8};return groove;
+        },MidiGroovePanel::Apply{},save);auto& capturePanel=*captureFixture;
     capturePanel.capture.onClick();capturePanel.name.setText("Length only");
     capturePanel.timing.setToggleState(false,juce::sendNotificationSync);
     capturePanel.velocity.setToggleState(false,juce::sendNotificationSync);
@@ -2809,15 +2839,46 @@ void midiGrooveUiSmoke(){
     const auto captures=readMidiGrooves(path);
     check(captures.size()==2&&!captures.back().steps[0].timing&&!captures.back().steps[0].velocity&&
           captures.back().steps[0].duration==42,"#444 From selection writes only the checked attributes");
-    MidiGroovePanel choicePanel(d.theme,captures,true,{}, {},save);
+    int explicitApplications=0;
+    auto choiceFixture=std::make_unique<MidiGroovePanel>(d.theme,captures,true,MidiGroovePanel::Capture{},
+        [&](const auto&,bool,bool,bool){++explicitApplications;return true;},save);auto& choicePanel=*choiceFixture;
     choicePanel.restoreApplyChoice("Length only",4);
     check(choicePanel.templateBox.getSelectedId()==2&&choicePanel.endNote.getToggleState()&&
           !choicePanel.timing.getToggleState()&&!choicePanel.velocity.getToggleState(),
           "#444 menu restores last groove and its flags");
     std::string remembered;int rememberedFlags=0;
     choicePanel.applyChoiceChanged=[&](const std::string& named,int parameters){remembered=named;rememberedFlags=parameters;};
-    choicePanel.templateBox.setSelectedId(1,juce::sendNotificationSync);
-    check(remembered=="Hi-hat accents"&&rememberedFlags==4,"#444 changing the selection remembers the choice, even without Apply");
+    check(choicePanel.previewView.isVisible()&&choicePanel.previewInfo.getText().contains("Source meter 6/8")&&
+          choicePanel.previewInfo.getText().contains("Grid 1/16"),
+          "#444 preview reports the stored source meter, actual grid and cycle");
+    choicePanel.previousGroove.onClick();
+    check(remembered=="Hi-hat accents"&&rememberedFlags==4&&explicitApplications==0&&
+          choicePanel.previewInfo.getText().contains("4 steps")&&choicePanel.previewInfo.getText().contains("Source meter unknown"),
+          "#444 previous arrow remembers but does not apply; legacy meter remains unknown");
+    const auto patternImage=choicePanel.preview.createComponentSnapshot(choicePanel.preview.getLocalBounds(),true,1.f,juce::SoftwareImageType{});
+    const auto column=static_cast<float>(choicePanel.preview.getWidth()-2)/4.f;
+    const auto marked=1.f+column*.5f+static_cast<float>(static_cast<double>(*captures.front().steps.front().timing)/static_cast<double>(captures.front().grid))*column;
+    check(patternImage.isValid()&&patternImage.getPixelAt(juce::roundToInt(marked),37).getARGB()==ConceptSkin::selection,
+          "#444 preview paints the saved shifted timing marker");
+    check(patternImage.getPixelAt(juce::roundToInt(1.f+column*.5f),patternImage.getHeight()-7)!=
+          patternImage.getPixelAt(juce::roundToInt(1.f+column*1.5f),patternImage.getHeight()-7),
+          "#444 preview shows velocity at populated steps and leaves the empty slot without a bar");
+    const auto now=juce::Time::getCurrentTime();
+    const juce::Point<float> browserPoint{30.f,40.f};
+    const juce::MouseEvent previewWheel(juce::Desktop::getInstance().getMainMouseSource(),browserPoint,
+        juce::ModifierKeys{},1.f,0.f,0.f,0.f,0.f,&choicePanel.preview,&choicePanel.preview,now,browserPoint,now,0,false);
+    juce::MouseWheelDetails browseWheel{};browseWheel.deltaY=-1.f;
+    choicePanel.preview.mouseWheelMove(previewWheel,browseWheel);
+    check(choicePanel.templateBox.getSelectedId()==2&&remembered=="Length only"&&explicitApplications==0,
+          "#444 wheel over the pattern browses and does not apply");
+    choicePanel.previousGroove.onClick();
+    check(choicePanel.perform()&&explicitApplications==1,"#444 explicit Apply runs once after browsing");
+    choicePanel.restoreApplyChoice("Missing groove",4);
+    check(!choicePanel.perform()&&explicitApplications==1&&!choicePanel.confirm.isEnabled(),
+          "#444 missing remembered default cannot apply another saved groove");
+    choicePanel.nextGroove.onClick();
+    check(choicePanel.templateBox.getSelectedId()==1&&explicitApplications==1,
+          "#444 explicit navigation from no choice selects without applying");
     choicePanel.setRemoveTemplate([&](const std::string& named){deleteMidiGroove(path,named);});
     std::string removed;
     choicePanel.templateRemoved=[&](const std::string& named){removed=named;};
@@ -2830,6 +2891,9 @@ void midiGrooveUiSmoke(){
           "#444 delete removes only the requested groove from the file");
     choicePanel.deleteSaved("Hi-hat accents");
     check(readMidiGrooves(path).empty(),"#444 deleting the last groove leaves a valid empty library");
+    check(!choicePanel.previousGroove.isEnabled()&&!choicePanel.nextGroove.isEnabled()&&
+          choicePanel.previewInfo.getText().contains("No groove selected")&&!choicePanel.perform(),
+          "#444 empty library offers no implicit choice or Apply");
 
     struct GrooveFixtureDirectory {
         juce::File root;
