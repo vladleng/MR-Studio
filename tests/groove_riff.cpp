@@ -1,0 +1,27 @@
+#include "GrooveRiff.h"
+#include <fstream>
+#include <iostream>
+#include <iterator>
+
+namespace riff=ui::groove_riff;
+void check(bool good,const char* message){if(!good)throw std::runtime_error(message);}
+template<class F> void reject(F f){bool rejected=false;try{f();}catch(const std::invalid_argument&){rejected=true;}check(rejected,"Invalid riff accepted");}
+int main(int argc,char** argv){try{
+    // Isolated events exercise the format; no vendor phrases or content are fixtures.
+    const auto modern=riff::importAmple(R"(<Riff Ver="2.1" PPQBase="480" Time-Signature="3/4" Measures="1" Tempo="90" Key="Am" loopMode="true" loopStart="0" loopEnd="1440"><Chord RootNote="A" ChordType="minor" BassNote="A" Begin="0" End="1440"/><String ID="2"><Note Begin="17" End="61" NoteID="48" Fret="0" Velocity="65" Off-Velocity="31" Articulation="Sus" Legato="Legato Slide" Muted="False" Extra="keep"/></String></Riff>)","Modern");
+    check(modern.events.size()==1&&modern.events.front().pitch==48&&modern.events.front().start==34&&modern.events.front().end==122,"PPQ conversion or pitch");
+    check(modern.length==2880&&modern.loopEnd==2880&&modern.chords.size()==1&&modern.chords.front().quality=="minor","meter, chord or loop");
+    check(modern.events.front().legato=="legato-slide"&&modern.events.front().source.at("Extra")=="keep"&&modern.events.front().releaseVelocity==31,"source technique preservation");
+    check(riff::decode(riff::encode(modern))==modern,"PPQ round-trip");
+    const auto legacyText=R"(<Riff Time-Signature="8/4" Quantize="1/16" Tempo="100" Chord="Cm7"><Measure ID="1"><String ID="4"><Note Begin="32" End="32" Fret="2" Velocity="72" Off-Velocity="0" Articulation="PM" Legato="No Legato" Duration-Percentage="50" Bend-Type="No Bend"/></String></Measure></Riff>)";
+    auto legacy=riff::importAmple(legacyText,"Legacy");check(legacy.events.front().kind==riff::EventKind::unresolved&&!legacy.events.front().pitch&&!legacy.warnings.empty(),"Unknown tuning must not guess pitch");
+    check(legacy.events.front().start==7440&&legacy.events.front().end==7680&&legacy.length==7680,"Inclusive one-based legacy positions");
+    check(legacy.events.front().source.at("Duration-Percentage")=="50"&&legacy.events.front().articulation=="palm-mute"&&legacy.chords.front().symbol=="Cm7","Legacy source metadata lost");
+    auto resolved=riff::importAmple(legacyText,"Legacy",{"Explicit source",{{4,28}}});check(resolved.events.front().pitch==30&&resolved.events.front().kind==riff::EventKind::note&&resolved.warnings.empty(),"Explicit tuning");check(riff::decode(riff::encode(resolved))==resolved,"Legacy round-trip");
+    auto effect=riff::importAmple(R"(<Riff Time-Signature="4/4" Quantize="1/8"><Measure ID="2"><Note Begin="1" End="1" Articulation="Slap Left" FX="1" Velocity="80" Off-Velocity="0"/></Measure></Riff>)","FX");check(effect.events.front().kind==riff::EventKind::unpitched&&!effect.events.front().pitch&&!effect.events.front().stringId&&effect.events.front().start==3840&&effect.events.front().end==4320,"Unpitched event must not invent a note");check(riff::decode(riff::encode(effect))==effect,"Effect round-trip");
+    reject([]{riff::importAmple("<!DOCTYPE Riff [<!ENTITY x SYSTEM 'file:///etc/passwd'>]><Riff>&x;</Riff>","Unsafe");});
+    reject([]{riff::importAmple("<Riff Time-Signature='4/4' Quantize='1/16'><Measure ID='1'><String ID='1'><Note Begin='0' End='0' Velocity='1'/></String></Measure></Riff>","Invalid");});
+    reject([]{riff::decode("<MRGroove schema='2'/>");});reject([]{riff::importAmple(std::string(riff::maxSourceBytes+1,'x'),"Oversize");});
+    for(int i=1;i<argc;++i){std::ifstream input(argv[i],std::ios::binary);check(input.good(),"Sample not readable");const std::string bytes{std::istreambuf_iterator<char>(input),{}};auto r=riff::importAmple(bytes,"Private sample");check(riff::decode(riff::encode(r))==r,"Private sample round-trip");std::cout<<"Private sample "<<i<<": "<<r.events.size()<<" events, "<<r.chords.size()<<" chord regions, "<<r.warnings.size()<<" warnings, round-trip PASS\n";}
+    std::cout<<"Groove riff contracts PASS\n";return 0;
+}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
