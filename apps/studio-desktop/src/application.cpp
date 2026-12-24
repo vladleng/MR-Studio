@@ -3137,6 +3137,36 @@ bool Application::audition_note(const Id& track,int pitch,int velocity,int chann
     const auto at=std::find(mixer_tracks_.begin(),mixer_tracks_.end(),track);if(at==mixer_tracks_.end())return false;
     return engine_->enqueue_audition_midi({engine_->midi_generation(),static_cast<std::size_t>(at-mixer_tracks_.begin()),{0,on?processing::MidiKind::note_on:processing::MidiKind::note_off,static_cast<std::uint8_t>(channel),static_cast<std::uint8_t>(pitch),static_cast<std::uint8_t>(velocity)},0,on?0U:release_ms});
 }
+bool Application::preview_riff(const Id& track,MidiClip midi,const std::optional<ArticulationMap>& map){
+    require_not_playing();require_not_recording();require(!export_active()&&audio_running(),"Connect audio before previewing a groove");
+    const auto p=services_.projects->state().project;const auto t=std::ranges::find(p->tracks,track,&Track::id);
+    require(t!=p->tracks.end()&&t->kind==TrackKind::instrument&&!t->inserts.empty()&&!p->freeze_for(track),"Select an unfrozen instrument track with a loaded instrument");
+    const auto at=std::ranges::find(mixer_tracks_,track);require(at!=mixer_tracks_.end(),"Instrument route unavailable");
+    if(map)map->validate();
+    // Same prepared MIDI scheduler used for normal clips, with a private tempo
+    // map at the current project playhead. No project mutation, device restart,
+    // secondary plugin instance, or new audio backend.
+    Project preview;preview.id=new_id();preview.title="Groove preview";preview.sample_rate=engine_->config().sample_rate;
+    const Timeline timeline(p->time,p->sample_rate);const auto tick=timeline.to_ticks(engine_->state().sample);
+    auto tempo=std::upper_bound(p->time.tempos.begin(),p->time.tempos.end(),tick,[](Tick position,const TempoPoint& point){return position<point.tick;});
+    preview.time.tempos={{0,tempo==p->time.tempos.begin()?120.0:(tempo-1)->bpm}};
+    Track source;source.id=track;source.name=t->name;source.kind=TrackKind::instrument;source.midi_channel=t->midi_channel;source.midi_output_channel=t->midi_output_channel;source.articulations=map;preview.tracks.push_back(std::move(source));
+    midi.start=0;midi.source_offset=0;require(midi.length>0&&midi.length<=max_tick,"Invalid riff preview range");for(auto& n:midi.notes)n.id=new_id();for(auto& e:midi.events)e.id=new_id();
+    Clip clip;clip.id=new_id();clip.track=track;clip.name="Groove preview";clip.smart_arranger_enabled=false;clip.midi=std::move(midi);preview.clips.push_back(std::move(clip));preview.validate();
+    const std::array<Id,1> tracks{track};auto notes=audio::compile_midi_clips(preview,tracks);const auto length=Timeline(preview.time,preview.sample_rate).to_samples(preview.clips.front().midi->length);
+    return engine_->start_riff_preview(static_cast<std::size_t>(at-mixer_tracks_.begin()),std::move(notes.front()),length);
+}
+Id Application::import_riff_clip(const Id& track,Tick start,std::string name,MidiClip midi,const std::optional<ArticulationMap>& map){
+    require_not_playing();require_not_recording();const auto p=services_.projects->state().project;const auto t=std::ranges::find(p->tracks,track,&Track::id);
+    require(t!=p->tracks.end()&&t->kind==TrackKind::instrument&&!p->freeze_for(track),"Drop the groove on an unfrozen instrument track");
+    require(map==t->articulations,"Choose or assign the target track's articulation map before dropping the riff");
+    require(start>=0&&start<=max_tick&&midi.length>0&&midi.length<=max_tick-start,"Riff exceeds timeline range");
+    stop_riff_preview();midi.start=start;midi.source_offset=0;for(auto& n:midi.notes)n.id=new_id();for(auto& e:midi.events)e.id=new_id();
+    Clip clip;clip.id=new_id();clip.track=track;clip.name=std::move(name);clip.smart_arranger_enabled=false;clip.midi=std::move(midi);const auto id=clip.id;
+    // One ordinary MIDI clip command carries notes and articulation events, so
+    // its complete import can be undone/redone together with existing contracts.
+    edit_clip_command(AddMidiClip{std::move(clip)});return id;
+}
 void Application::edit_midi_notes(const Id& id,std::vector<Id> selected,const NoteEdit& settings){
     require_not_recording();const auto p=services_.projects->state().project;const auto at=std::find_if(p->clips.begin(),p->clips.end(),[&](const auto& c){return c.id==id;});require(at!=p->clips.end()&&at->midi.has_value(),"select a MIDI clip");
     if(transform_midi_notes(*at->midi,selected,settings)==at->midi->notes)return;
@@ -4882,7 +4912,7 @@ void Application::stop_library_preview() noexcept {engine_->stop_library_preview
 audio::AudioEngine::LibraryPreviewState Application::library_preview_state() const noexcept {
     return engine_->library_preview_state();
 }
-void Application::play() { require(!export_active(),"Audio export in progress");require(audio_running(),"connect audio or choose Offline clock first");
+void Application::play() { require(!export_active(),"Audio export in progress");require(audio_running(),"connect audio or choose Offline clock first");stop_riff_preview();
     if(!stretch_ready(true)){
         if(stretch_publication_failed_)throw std::runtime_error(stretch_status_.message);
         throw std::invalid_argument("Time / pitch is not ready. Wait for preparation, apply again after cancellation, or reopen a changed source.");
@@ -4896,9 +4926,9 @@ void Application::play() { require(!export_active(),"Audio export in progress");
        }))engine_->reset_live_router();
     transport_->play(); }
 void Application::set_click_settings(audio::ClickSettings settings){settings.validate();require_not_recording();if(settings==click_settings_)return;const auto mapped = mapped_click(settings, active_outputs());require(engine_->enqueue({audio::ControlKind::click,mapped.control_flags(),settings.level}),"transport control queue full");click_settings_=settings;}
-void Application::pause() { require(!export_active(),"Audio export in progress");if (recording()) (void)stop_recording(); else transport_->pause(); }
-void Application::stop() { require(!export_active(),"Audio export in progress");if (recording()) (void)stop_recording(); transport_->stop(); }
-void Application::seek(Sample sample) { require_not_recording(); transport_->seek(sample); }
+void Application::pause() { require(!export_active(),"Audio export in progress");stop_riff_preview();if (recording()) (void)stop_recording(); else transport_->pause(); }
+void Application::stop() { require(!export_active(),"Audio export in progress");stop_riff_preview();if (recording()) (void)stop_recording(); transport_->stop(); }
+void Application::seek(Sample sample) { require_not_recording();stop_riff_preview(); transport_->seek(sample); }
 
 void Application::set_track_armed(const Id& id, bool enabled) {
     require_not_playing();

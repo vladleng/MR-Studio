@@ -2,6 +2,7 @@
 #include <mrs/delay.hpp>
 #include <mrs/metronome.hpp>
 #include <mrs/midi_playback.hpp>
+#include <mrs/riff_preview.hpp>
 #include <mrs/core.hpp>
 #include <mrs/performance.hpp>
 #include <mrs/processing.hpp>
@@ -344,6 +345,9 @@ public:
     }
     // Message-thread producer only; independent of the driver bridge SPSC. Audition is not recorded.
     bool enqueue_audition_midi(const LiveMidi& event) noexcept {if(audition_midi_queue_.push(event))return true;++midi_dropped_;midi_panic_=true;return false;}
+    bool start_riff_preview(std::size_t track,std::vector<PlaybackMidiNote> notes,Sample length){return riff_preview_.start(track,std::move(notes),length,midi_generation());}
+    void stop_riff_preview() noexcept{riff_preview_.stop();}
+    bool riff_preview_playing() const noexcept{return riff_preview_.playing();}
     void midi_panic() noexcept {midi_panic_=true;}
     void midi_overflow() noexcept {++midi_dropped_;midi_panic_=true;midi_record_fault_=true;}
     void midi_input_lost() noexcept {midi_panic_=true;midi_record_fault_=true;}
@@ -475,6 +479,7 @@ private:
     std::atomic<Sample> published_count_{};
     SpscQueue<LiveMidi,1024> live_midi_queue_;
     SpscQueue<LiveMidi,128> audition_midi_queue_;
+    RiffPreview riff_preview_;
     struct AuditionTail {processing::MidiEvent off;std::uint32_t remaining{},fade{};bool active{},pending{};};
     // Callback prepares each track's tail; its channel worker alone advances it, then joins.
     std::array<AuditionTail,max_mixer_tracks> audition_tails_{};

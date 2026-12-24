@@ -1,11 +1,25 @@
 #include "LibraryBrowserView.h"
+#include "GrooveBrowser.h"
 #include <mrs/recording.hpp>
 #include <chrono>
 #include <thread>
 namespace ui {
 void wavDrop263Smoke();
 void browserFocus263Smoke(juce::Component&,juce::Component&);
+void grooveBrowserSmoke(){
+    const auto requireTest=[](bool ok,const char* text){if(!ok)throw std::runtime_error(text);};
+    const auto temporary=juce::File::getSpecialLocation(juce::File::tempDirectory).getNonexistentChildFile("mr-groove-browser","");struct Cleanup {juce::File path;~Cleanup(){path.deleteRecursively();}} cleanup{temporary};
+    const auto sourceDir=temporary.getChildFile("Source");requireTest(sourceDir.createDirectory().wasOk(),"Create riff browser fixture");const auto file=sourceDir.getChildFile("Single note.briff");requireTest(file.replaceWithText(R"(<Riff Ver="2.1" PPQBase="480" Time-Signature="4/4" Measures="1" Tempo="90"><String ID="2"><Note Begin="17" End="61" NoteID="48" Velocity="65" Articulation="Sus"/></String></Riff>)"),"Write isolated note fixture");
+    const auto library=temporary.getChildFile("Grooves");const std::atomic<bool> cancel{false};requireTest(groove_riff::importLibrary(library,file,{},cancel).imported==1,"Import Groove fixture");
+    auto project=std::make_shared<mrs::Project>();mrs::Track track;track.id=mrs::new_id();track.name="Target";track.kind=mrs::TrackKind::instrument;track.articulations=mrs::ArticulationMap{"Map","sus",10,30,{{"sus","Sustain",0,24,71,-1,false}}};project->tracks.push_back(track);bool playing{};int starts{},stops{};
+    auto browser=std::make_unique<GrooveBrowser>(library,[](bool,auto){},[&]{return GrooveBrowser::Target{project,track.id};},[&](const mrs::Id& id,mrs::MidiClip clip,const std::optional<mrs::ArticulationMap>& map){requireTest(id==track.id&&map==track.articulations&&clip.notes.size()==1&&clip.notes.front().pitch==48&&clip.notes.front().start==34&&clip.articulations.front().row=="sus","Preview prepared clip and target");++starts;playing=true;return true;},[&]{++stops;playing=false;},[&]{return playing;});
+    browser->setSize(192,400);browser->work.wait();browser->timerCallback();browser->refreshTarget();requireTest(browser->getNumRows()==1&&browser->getLocalBounds().contains(browser->playButton.getBounds())&&browser->getLocalBounds().contains(browser->list.getBounds()),"Compact Groove browser bounds");
+    browser->list.selectRow(0);browser->togglePreview();requireTest(playing&&starts==1,"Preview button did not play selected riff");browser->togglePreview();requireTest(!playing&&stops==1,"Stop button did not stop preview");
+    juce::Image preview(180,26,juce::Image::ARGB,true);juce::Graphics graphics(preview);GrooveBrowser::paintPreview(graphics,browser->selected()->riff,{0,0,180,26});requireTest(preview.getPixelAt(5,12).getBlue()>juce::Colour(panel).getBlue(),"Pitch preview should paint a real note");
+    juce::SparseSet<int> selected;selected.addRange({0,1});requireTest(browser->getDragSourceDescription(selected).toString()=="mrs-groove-riff"&&browser->hasDrag(),"Groove drag payload missing");const auto drop=browser->takeDrag(track);requireTest(drop.midi.notes.front().start==34&&drop.midi.articulations.front().row=="sus"&&drop.map==track.articulations&&!browser->hasDrag(),"Drop preserves riff and target map");
+}
 void libraryBrowserSmoke(){
+    grooveBrowserSmoke();
     const auto check=[](bool ok,const char* text){if(!ok)throw std::runtime_error(text);};
     const auto root=std::filesystem::temp_directory_path()/("mrs-library261-"+mrs::new_id().value);
     std::filesystem::create_directories(root/"samples"/"Jazz");

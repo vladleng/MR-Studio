@@ -235,6 +235,10 @@ public:
     std::bitset<128> held_chord_notes(const Id& instrument) const;
     std::string midi_status(const Id&) const;
     bool audition_note(const Id& track,int pitch,int velocity,int channel=0,bool on=true,unsigned release_ms=0);
+    bool preview_riff(const Id&,MidiClip,const std::optional<ArticulationMap>&);
+    void stop_riff_preview() noexcept{engine_->stop_riff_preview();}
+    bool riff_preview_playing() const noexcept{return engine_->riff_preview_playing();}
+    Id import_riff_clip(const Id&,Tick,std::string,MidiClip,const std::optional<ArticulationMap>&);
     processing::ArticulationKeys instrument_articulation_keys(const Id& track) const;
     int take_instrument_output_note(const Id& track);
     std::uint64_t live_note_activity(const Id& track) const noexcept;

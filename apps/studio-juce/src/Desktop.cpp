@@ -4176,12 +4176,16 @@ bool Arrangement::isInterestedInDragSource(const SourceDetails& details){
         const auto index=text.substring(5);
         return !index.isEmpty()&&index.length()<=10&&index.containsOnly("0123456789")&&index.getLargeIntValue()<static_cast<juce::int64>(owner.catalog.size());
     }
-    return text.startsWith("mrs-track:")||
+    return text.startsWith("mrs-track:")||(text=="mrs-groove-riff"&&owner.browser->hasGrooveDrag())||
         (text=="mrs-sample-files"&&!owner.browser->selectedSamples().isEmpty())||
         (text=="mrs-library-wav"&&!owner.browser->selectedLibrarySamples().isEmpty());
 }
 void Arrangement::itemDropped(const SourceDetails& details){if(!getLocalBounds().contains(details.localPosition)||details.localPosition.y<headerHeight())return;
     araDropClip.reset();repaint();
+    if(details.description.toString()=="mrs-groove-riff"){
+        if(const auto destination=midiDropTarget(details.localPosition.y);destination&&owner.browser->hasGrooveDrag())owner.browser->dropGroove(*destination,midiDropTick(details.localPosition.x));
+        return;
+    }
 #ifdef MRS_HAS_ARA
     if(details.description.toString().startsWith("ara2:")||details.description.toString().startsWith("vst3:")){
         const auto id=clipAt(details.localPosition.toFloat());if(id){const auto p=owner.project();if(std::any_of(p->clips.begin(),p->clips.end(),[&](const auto& c){return c.id==*id&&!c.midi;})){owner.dropAraPlugin(*id,details.description);return;}}
@@ -4306,6 +4310,7 @@ void Browser::timerCallback(){
 
 void Browser::visibilityChanged(){
     if(!isVisible()&&libraryVisible&&libraryPanel)libraryPanel->stopAudition();
+    if(!isVisible()&&groovePanel)groovePanel->stopPreview();
 }
 void Browser::showFiles(bool files){if(libraryVisible&&libraryPanel)libraryPanel->stopAudition();filesVisible=files;libraryVisible=false;groovesVisible=false;if(groovePanel)groovePanel->setVisible(false);groovesTab.setToggleState(false,juce::dontSendNotification);
     if(libraryPanel)libraryPanel->setVisible(false);
@@ -4347,10 +4352,17 @@ void Browser::showGrooves(){
     if(!groovePanel){juce::Component::SafePointer<Browser> safe(this);
         const auto library=juce::File(juce::String(owner.prefsFile.parent_path().wstring().c_str())).getChildFile("Grooves");
         groovePanel=std::make_unique<GrooveBrowser>(library,[safe](bool directory,std::function<void(const juce::File&)> picked){
-            if(safe)safe->owner.choose(juce::FileBrowserComponent::openMode|(directory?juce::FileBrowserComponent::canSelectDirectories:juce::FileBrowserComponent::canSelectFiles),std::move(picked),directory?"*":"*.briff");},[safe]{return safe?GrooveBrowser::Target{safe->owner.project(),safe->owner.selectedTrack}:GrooveBrowser::Target{};});
+            if(safe)safe->owner.choose(juce::FileBrowserComponent::openMode|(directory?juce::FileBrowserComponent::canSelectDirectories:juce::FileBrowserComponent::canSelectFiles),std::move(picked),directory?"*":"*.briff");},[safe]{return safe?GrooveBrowser::Target{safe->owner.project(),safe->owner.selectedTrack}:GrooveBrowser::Target{};},
+            [safe](const mrs::Id& id,mrs::MidiClip clip,const std::optional<mrs::ArticulationMap>& map){return safe&&safe->owner.app.preview_riff(id,std::move(clip),map);},
+            [safe]{if(safe)safe->owner.app.stop_riff_preview();},[safe]{return safe&&safe->owner.app.riff_preview_playing();});
         addChildComponent(groovePanel.get());groovePanel->setLookAndFeel(owner.assetLookAndFeel());
     }
     groovePanel->setVisible(true);resized();repaint();
+}
+bool Browser::hasGrooveDrag() const{return groovePanel&&groovePanel->hasDrag();}
+void Browser::dropGroove(const mrs::Id& target,mrs::Tick tick){
+    if(!groovePanel||!groovePanel->hasDrag())return;owner.run([&]{const auto project=owner.project();const auto track=std::ranges::find(project->tracks,target,&mrs::Track::id);if(track==project->tracks.end()||track->kind!=mrs::TrackKind::instrument)throw std::runtime_error("Drop the groove on an instrument track");
+        auto drop=groovePanel->takeDrag(*track);owner.closeEditors();const auto id=owner.app.import_riff_clip(target,tick,std::move(drop.name),std::move(drop.midi),drop.map);owner.refresh();owner.activateClip(id);});
 }
 void Browser::showAssistant(){showFiles(false);assistantVisible=true;if(!assistant){assistant=makeAiAssistant(owner);addChildComponent(assistant.get());}assistant->setVisible(true);tree.setVisible(false);scanButton.setVisible(false);search.setVisible(false);vstTab.setToggleState(false,juce::dontSendNotification);aiTab.setToggleState(true,juce::dontSendNotification);resized();repaint();}
 void Browser::resized(){if(!owner.standaloneLive&&getWidth()<230){vstTab.setBounds(4,0,28,28);filesTab.setBounds(34,0,28,28);aiTab.setBounds(64,0,28,28);libraryTab.setBounds(94,0,31,28);groovesTab.setBounds(127,0,juce::jmax(1,getWidth()-131),28);}else{vstTab.setBounds(8,0,32,28);filesTab.setBounds(42,0,32,28);aiTab.setBounds(76,0,32,28);libraryTab.setBounds(110,0,44,28);groovesTab.setBounds(156,0,66,28);}if(groovePanel)groovePanel->setBounds(4,30,getWidth()-8,getHeight()-34);if(libraryPanel)libraryPanel->setBounds(4,30,getWidth()-8,getHeight()-34);if(assistant)assistant->setBounds(4,30,getWidth()-8,getHeight()-34);scanButton.setBounds(8,32,getWidth()-16,26);search.setBounds(8,64,getWidth()-16,26);tree.setBounds(8,98,getWidth()-16,getHeight()-122);

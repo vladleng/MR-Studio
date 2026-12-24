@@ -980,6 +980,8 @@ public:
     void showAssistant();
     void showLibrary();
     void showGrooves();
+    bool hasGrooveDrag() const;
+    void dropGroove(const mrs::Id&,mrs::Tick);
     juce::Component* assistantComponent() const{return assistant.get();}
     void navigate(const juce::File&);
     juce::StringArray selectedSamples() const;

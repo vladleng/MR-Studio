@@ -259,6 +259,8 @@ void upright_probe(const char* path){
     }
 }
 #endif
+void riff_import(){Application app;app.new_project();const auto track=app.add_instrument_track("Groove target");ArticulationMap map{"Target","sus",10,30,{{"sus","Sustain",0,24,71,-1,false}}};app.set_articulation_map(track,map);const auto before=app.snapshot().project;MidiClip clip;clip.length=ppq;clip.notes.push_back({{},7,100,48,70,2});clip.articulations.push_back({7,100,"sus",0,0});
+    rejects([&]{app.import_riff_clip(track,0,"Riff",clip,{});});CHECK(app.snapshot().project==before);const auto id=app.import_riff_clip(track,ppq,"Riff",clip,map);const auto after=app.snapshot().project;const auto found=std::ranges::find(after.clips,id,&Clip::id);CHECK(found!=after.clips.end()&&found->midi&&found->midi->start==ppq&&found->midi->notes.front().start==7&&found->midi->notes.front().pitch==48&&found->midi->articulations==clip.articulations&&!found->smart_arranger_enabled);CHECK(app.undo()&&app.snapshot().project==before);CHECK(app.redo()&&app.snapshot().project==after);Directory dir;const auto file=dir.path/"riff.mrsproject";app.save_project(file);app.open_project(file);CHECK(app.snapshot().project==after);}
 void articulations(){
     Application app;app.new_project();
     const auto a=app.add_instrument_track("Keys A"),b=app.add_instrument_track("Keys B");
@@ -3597,6 +3599,7 @@ int main(int argc, char** argv) {
         if(name=="clip_capacity"){clip_capacity();return 0;}
         if(name=="disk_reader_capacity"){studio_disk_reader_capacity();return 0;}
         if(name=="processing_recovery"){studio_worker_timeout_recovery();std::cout<<"PASS desktop processing_recovery\n";return 0;}
+        if(name=="riff_import"){riff_import();std::cout<<"PASS desktop riff_import\n";return 0;}
         if(name=="articulations"){articulations();return 0;}
         if(name=="drum_maps"){drum_maps();std::cout<<"PASS desktop drum_maps\n";return 0;}
         if(name=="track_folders"){track_folders();std::cout<<"PASS desktop track_folders\n";return 0;}
