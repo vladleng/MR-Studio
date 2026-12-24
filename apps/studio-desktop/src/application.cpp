@@ -16,6 +16,7 @@
 #include <exception>
 #include <iomanip>
 #include <limits>
+#include <locale>
 #include <set>
 #include <sstream>
 #include <tuple>
@@ -24,6 +25,57 @@
 namespace mrs::desktop {
 namespace {
 void require(bool ok, const char* message) { if (!ok) throw std::invalid_argument(message); }
+// Pre-listen is a per-track Studio performance preference, like the MIDI
+// Quantize preferences: keep it in a versioned archive extension rather than
+// changing the shared Project schema or the existing project Undo history.
+constexpr std::string_view prelisten_tag="PLST";
+bool valid_prelisten_division(int division) noexcept {
+    return division==prelisten_off||division==32||division==16||division==8||division==4;
+}
+struct PrelistenPreferences {
+    std::map<std::string,double> percentages;
+    std::map<std::string,int> divisions;
+};
+PrelistenPreferences read_prelisten_preferences(const persistence::ProjectDocument& document) {
+    const auto found=std::ranges::find(document.extensions,prelisten_tag,&persistence::Extension::tag);
+    if(found==document.extensions.end())return {};
+    // Unknown or malformed optional preferences must never prevent loading a
+    // valid older project, and partial/corrupt settings must not be published.
+    std::istringstream in(found->bytes);
+    in.imbue(std::locale::classic());
+    unsigned revision{};
+    std::size_t count{};
+    if(!(in>>revision>>count)||revision!=1||count>65536)return {};
+    PrelistenPreferences result;
+    for(std::size_t i=0;i<count;++i){
+        std::string id;
+        double percent{};
+        int division{};
+        if(!(in>>std::quoted(id)>>division>>percent)||!std::isfinite(percent)||
+           percent<0.||percent>max_prelisten||!valid_prelisten_division(division))return {};
+        if(std::ranges::find(document.project.tracks,Id{id},&Track::id)==document.project.tracks.end())continue;
+        if(!result.percentages.emplace(id,percent).second)return {};
+        result.divisions.emplace(id,division);
+    }
+    in>>std::ws;
+    if(!in.eof())return {};
+    return result;
+}
+void capture_prelisten_preferences(persistence::ProjectDocument& document,const Application& app) {
+    std::size_t count{};
+    std::ostringstream rows;
+    rows.imbue(std::locale::classic());
+    rows<<std::setprecision(std::numeric_limits<double>::max_digits10);
+    for(const auto& track:document.project.tracks){
+        const auto division=app.prelisten_division(track.id);
+        const auto percent=app.track_prelisten(track.id);
+        if(division==32&&percent==0.)continue;
+        rows<<std::quoted(track.id.value)<<' '<<division<<' '<<percent<<'\n';
+        ++count;
+    }
+    std::erase_if(document.extensions,[](const auto& extension){return extension.tag==prelisten_tag;});
+    if(count)document.extensions.push_back({std::string(prelisten_tag),"1 "+std::to_string(count)+"\n"+rows.str()});
+}
 void validate_project_midi(const Project& project,const audio::SmartVoicingRoute* preview=nullptr){
     std::vector<Id> tracks;
     for(const auto& track:project.tracks)if(track.kind!=TrackKind::midi)tracks.push_back(track.id);
@@ -296,6 +348,7 @@ void Application::replace(persistence::ProjectDocument next) {
     for (const auto& m : next.mixer) for (auto& t : next.project.tracks) if (t.id == m.track)
         t.mix = {m.gain,m.pan,m.mute,m.solo};
     // Build application models before releasing the old session.
+    auto prelisten=read_prelisten_preferences(next);
     validate_project_midi(next.project);
     auto projects = std::make_shared<ProjectStore>(next.project);
     auto pitchBinding = bind_pitch_session(projects);
@@ -324,6 +377,11 @@ void Application::replace(persistence::ProjectDocument next) {
     document_ = std::move(next);
     mixer_tracks_.clear(); applied_mix_revision_ = 0;
     services_ = {projects,transport}; graphs_ = std::move(graphs);
+    // Hydrate before the initial audio preparation, live routes or preview
+    // so the first rendered/pre-listened note uses the restored settings.
+    prelisten_store_=services_.projects;
+    track_prelisten_=std::move(prelisten.percentages);
+    prelisten_divisions_=std::move(prelisten.divisions);
     pitch_project_changed_ = std::move(pitchBinding.observer);
     if(pitch_session_)pitch_session_->close();
     pitch_session_ = std::move(pitchBinding.session);
@@ -428,6 +486,7 @@ persistence::ProjectDocument Application::snapshot() const {
         else if(const auto owned=owned_media_.find(binding.source);owned!=owned_media_.end())binding.source=media_ref(owned->second.lexically_relative(asset_root_));
     }
     if(pitch_session_)persistence::capture_pitch_analyses(result,*pitch_session_->cache());
+    capture_prelisten_preferences(result,*this);
     result.validate(); return result;
 }
 void Application::require_ai_owner() const {
@@ -2328,7 +2387,7 @@ void Application::set_track_prelisten(const Id& id,double percent,int division){
     require(std::ranges::find(project->tracks,id,&Track::id)!=project->tracks.end(),"Unknown pre-listen track");
     require(percent>=0.&&percent<=max_prelisten,"Invalid pre-listen percentage");
     if(!division)division=prelisten_division(id);
-    require(division==prelisten_off||division==32||division==16||division==8||division==4,"Invalid pre-listen division");
+    require(valid_prelisten_division(division),"Invalid pre-listen division");
     if(track_prelisten(id)==percent&&division==prelisten_division(id))return;
     if(prelisten_store_.lock()!=services_.projects){
         track_prelisten_.clear();prelisten_divisions_.clear();
@@ -2349,6 +2408,7 @@ void Application::set_track_prelisten(const Id& id,double percent,int division){
         track_prelisten_[id.value]=old_percent;prelisten_divisions_[id.value]=old_division;
         midi_route_revision_=~std::uint64_t{};publish_midi_routes();throw;
     }
+    unsaved_=true;
 }
 void Application::set_bass_record_degrees(const Id& id,bool enabled){
     require(workspace_!=Workspace::live&&!performance_plan_,"Bass recording is Studio-only");

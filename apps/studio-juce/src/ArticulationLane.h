@@ -4,6 +4,7 @@
 namespace ui {
 class ArticulationLane final : public juce::Component,public juce::SettableTooltipClient {
     friend void articulationSmoke();
+    friend void noteGridSmoke();
     using Event=mrs::ArticulationEvent;
     using Tick=mrs::Tick;
     Desktop& owner;
@@ -14,10 +15,22 @@ class ArticulationLane final : public juce::Component,public juce::SettableToolt
     ArticulationPicker picker{owner};
     juce::TextButton edit{"..."},variation,plus{"+"},minus{"-"};
     int active{},firstLane{};
-    std::vector<std::string> choices;
-    std::string& choice(){
-        if(static_cast<int>(choices.size())<=active)choices.resize(active+1);
-        return choices[active];
+    struct LaneChoice {
+        std::string row;
+        std::unordered_map<std::string,Tick> lengths;
+        std::unordered_map<std::string,int> velocities;
+    };
+    std::vector<LaneChoice> choices;
+    LaneChoice& laneChoice(int lane){
+        if(static_cast<int>(choices.size())<=lane)choices.resize(lane+1);
+        return choices[lane];
+    }
+    std::string& choice(){return laneChoice(active).row;}
+    void remember(const Event& event,bool duration=true){
+        auto& state=laneChoice(event.lane);
+        if(duration)state.lengths[event.row]=event.length;
+        // Zero deliberately keeps the map's velocity instead of freezing its value.
+        state.velocities[event.row]=event.velocity;
     }
     juce::TextEditor label;
     int editing{-1},requestedRows{3},availableRows{1},resizeOrigin{},resizeRows{};
@@ -31,9 +44,10 @@ class ArticulationLane final : public juce::Component,public juce::SettableToolt
         return std::tuple{std::string_view(id.value),event.start,event.lane};
     }
     bool inGroup(const mrs::Id& id,const Event& event) const{
+        const auto& picks=groupPlan?groupPlan->picks:group;
         const auto key=pickKey(id,event);
-        const auto it=std::ranges::lower_bound(group,key,{},[](const Pick& p){return pickKey(p.clip,p.event);});
-        return it!=group.end()&&it->clip==id&&it->event==event;
+        const auto it=std::ranges::lower_bound(picks,key,{},[](const Pick& p){return pickKey(p.clip,p.event);});
+        return it!=picks.end()&&it->clip==id&&it->event==event;
     }
     std::vector<std::string> names() const{
         const auto p=owner.project();
@@ -55,7 +69,6 @@ class ArticulationLane final : public juce::Component,public juce::SettableToolt
             roll.sync();repaint();
         });
     }
-    std::unordered_map<std::string,Tick> lengths;
     mrs::Id choiceTrack;
     std::string choiceMap;
     mrs::Id boundClip;
@@ -73,10 +86,13 @@ class ArticulationLane final : public juce::Component,public juce::SettableToolt
         }
     } dial;
     void cancel(){
-        anchor.reset();boxing=resizing=false;original.reset();preview.reset();copying=false;initialVelocity=0;dial.setVisible(false);repaint();
+        anchor.reset();boxing=resizing=false;original.reset();preview.reset();groupAnchor.reset();groupPlan.reset();copying=false;initialVelocity=0;dial.setVisible(false);repaint();
     }
     static constexpr int rowH=24;
     using Edit=mrs::desktop::Application::ArticulationEdit;
+    struct GroupPlan {std::vector<Edit> edits;std::vector<Pick> picks;};
+    std::optional<Pick> groupAnchor;
+    std::optional<GroupPlan> groupPlan;
     mrs::Id selectedClip,previewClip;
     int laneCount() const{
         int count=1;
@@ -133,12 +149,17 @@ class ArticulationLane final : public juce::Component,public juce::SettableToolt
             if(px>=timelineX(it->midi->start)&&px<timelineX(it->midi->start+it->midi->length))return &*it;
         return nullptr;
     }
+    const mrs::Clip* clipAtTick(Tick at) const{
+        for(auto it=roll.contextClips.rbegin();it!=roll.contextClips.rend();++it)
+            if(at>=it->midi->start&&at<it->midi->start+it->midi->length)return &*it;
+        return nullptr;
+    }
     Tick tick(const mrs::MidiClip& c,int px,bool end=false,bool freeResize=false,bool forceSnap=false) const{
         auto raw=static_cast<Tick>(std::llround((px+view.getViewPositionX()-roll.railWidth())/roll.beatWidth*mrs::ppq));
         if(forceSnap||(roll.snapGrid&&!freeResize))raw=roll.gridSpec.snap(raw);
         return c.source_offset+std::clamp<Tick>(raw-c.start,0,c.length-(end?0:1));
     }
-    void submit(std::optional<Event> old,std::optional<Event> next,mrs::Id dest={}){
+    void submit(std::optional<Event> old,std::optional<Event> next,mrs::Id dest={},bool preserveRequestedLength=false){
         if(!source||source!=owner.project())return;
         if(dest.value.empty())dest=selectedClip;
         const auto* target=midi(dest);
@@ -162,10 +183,13 @@ class ArticulationLane final : public juce::Component,public juce::SettableToolt
         edits.push_back({dest,std::move(events)});
         owner.run([&]{
             owner.app.edit_track_articulations(roll.trackId(),std::move(edits));
-            if(old&&next&&(old->length!=next->length||old->row!=next->row))
-                lengths[next->row]=next->length;
-            if(next&&(!old||old->row!=next->row||old->lane!=next->lane||old->length!=next->length)){
-                active=next->lane;choice()=next->row;
+            if(next){
+                // An insertion at a clip edge may be shortened: do not replace
+                // the requested duration with that clipped length.
+                remember(*next,!preserveRequestedLength);
+                if(!old||old->row!=next->row||old->lane!=next->lane||old->length!=next->length||old->velocity!=next->velocity){
+                    active=next->lane;choice()=next->row;
+                }
             }
             group.clear();selectedClip=dest;selection=next;roll.sync();
         });
@@ -196,14 +220,20 @@ class ArticulationLane final : public juce::Component,public juce::SettableToolt
         }
         if(!edits.empty())owner.run([&]{
             owner.app.edit_track_articulations(roll.trackId(),std::move(edits));
-            choice()=row;group.clear();selection.reset();roll.sync();update();
+            choice()=row;laneChoice(active).velocities[row]=0;group.clear();selection.reset();roll.sync();update();
         });
     }
     void insertAt(const mrs::Id& dest,Tick at,const std::string& row){
         const auto* c=midi(dest);
         if(!c||row.empty()||at<c->source_offset||at>=c->source_offset+c->length)return;
-        const auto length=lengths.contains(row)?lengths.at(row):mrs::ppq;
-        submit({},Event{at,std::min<Tick>(length,c->source_offset+c->length-at),row,active},dest);
+        const auto& state=laneChoice(active);
+        const auto length=state.lengths.contains(row)?state.lengths.at(row):mrs::ppq;
+        const auto* map=binding(*owner.project());
+        if(!map)return;
+        const auto rowDefinition=std::ranges::find(map->rows,row,&mrs::Articulation::id);
+        if(rowDefinition==map->rows.end())return;
+        const int velocity=rowDefinition->momentary&&state.velocities.contains(row)?state.velocities.at(row):0;
+        submit({},Event{at,std::min<Tick>(length,c->source_offset+c->length-at),row,active,velocity},dest,true);
     }
     static constexpr int rowBase=100;
     void addRows(juce::PopupMenu& popup,const mrs::ArticulationMap& map,const std::string& current){
@@ -309,19 +339,21 @@ public:
         if(boundClip!=clipId){finishName(false);cancel();boundClip=clipId;active=firstLane=0;group.clear();selection.reset();}
         if(choiceTrack!=roll.trackId()||!map||choiceMap!=map->name){
             choiceTrack=roll.trackId();choiceMap=map?map->name:"";
-            choices.clear();lengths.clear();
+            choices.clear();
         }
         if(!map){finishName(false);variation.setButtonText(artText("Выберите карту"));variation.removeColour(juce::TextButton::buttonColourId);return;}
         focusLane(active);
         if(choice().empty()){
             Tick latest=-1;
+            const Event* previous=nullptr;
             for(const auto& item:roll.contextClips){
                 const auto& c=*item.midi;
                 for(const auto& event:c.articulations){
                     const Tick at=c.start+event.start-c.source_offset;
-                    if(event.lane==active&&at>latest){latest=at;choice()=event.row;}
+                    if(event.lane==active&&at>latest){latest=at;previous=&event;}
                 }
             }
+            if(previous){choice()=previous->row;remember(*previous);}
         }
         auto current=std::ranges::find(map->rows,choice(),&mrs::Articulation::id);
         if(current==map->rows.end())current=std::ranges::find(map->rows,map->default_id,&mrs::Articulation::id);
@@ -390,7 +422,12 @@ public:
             if(previewClip==item.id)changed.push_back(*preview);
             std::ranges::sort(changed,{},&Event::start);
         }
-        const auto& events=changing?changed:c.articulations;
+        const std::vector<Event>* eventsPtr=changing?&changed:&c.articulations;
+        if(groupPlan){
+            const auto planned=std::ranges::find(groupPlan->edits,item.id,&Edit::clip);
+            if(planned!=groupPlan->edits.end())eventsPtr=&planned->events;
+        }
+        const auto& events=*eventsPtr;
         g.setFont(HomeDesign::projectPathFont(10.f));
         std::array<int,mrs::max_articulation_lanes> boundary;
         boundary.fill(end);
@@ -439,6 +476,7 @@ public:
         const auto [item,ev]=hit(e);
         using Cursor=juce::MouseCursor;
         setMouseCursor(expanded&&e.y<grip?Cursor::UpDownResizeCursor:!ev?Cursor::NormalCursor:e.mods.isAltDown()?Cursor::CopyingCursor:
+            (group.size()>1&&inGroup(item->id,*ev))?Cursor::DraggingHandCursor:
             edgeAt(*item->midi,*ev,e.x)?Cursor::LeftRightResizeCursor:Cursor::DraggingHandCursor);
     }
     void selectBox(juce::Point<int> point){
@@ -461,6 +499,44 @@ public:
         }
         std::ranges::sort(group,{},[](const Pick& p){return pickKey(p.clip,p.event);});
         repaint();
+    }
+    std::optional<GroupPlan> planGroupMove(const mrs::Clip& target,Tick targetTick,int targetLane,bool copy) const{
+        if(!groupAnchor||!source||source!=owner.project())return {};
+        const auto* origin=midi(groupAnchor->clip);
+        if(!origin)return {};
+        const Tick shift=target.midi->start+targetTick-target.midi->source_offset-
+                         (origin->start+groupAnchor->event.start-origin->source_offset);
+        const int laneShift=targetLane-groupAnchor->event.lane;
+        if(shift==0&&laneShift==0)return {};
+        GroupPlan plan;
+        auto editEvents=[&](const mrs::Id& id,const mrs::MidiClip& c)->std::vector<Event>&{
+            auto it=std::ranges::find(plan.edits,id,&Edit::clip);
+            if(it==plan.edits.end()){plan.edits.push_back({id,c.articulations});return plan.edits.back().events;}
+            return it->events;
+        };
+        // Remove all originals before testing destination collisions. A shift
+        // may legitimately land one member at another member's old position.
+        for(const auto& pick:group){
+            const auto* c=midi(pick.clip);
+            if(!c||std::ranges::find(c->articulations,pick.event)==c->articulations.end())return {};
+            if(!copy&&!std::erase(editEvents(pick.clip,*c),pick.event))return {};
+        }
+        for(const auto& pick:group){
+            const auto& c=*midi(pick.clip);
+            const Tick at=c.start+pick.event.start-c.source_offset+shift;
+            const auto* dest=clipAtTick(at);
+            if(!dest)return {};
+            const auto& d=*dest->midi;
+            auto ev=pick.event;
+            ev.start=d.source_offset+at-d.start;ev.lane+=laneShift;
+            if(ev.lane<0||ev.lane>=laneCount()||ev.length>d.start+d.length-at)return {};
+            auto& events=editEvents(dest->id,d);
+            if(std::ranges::any_of(events,[&](const Event& other){return other.lane==ev.lane&&other.start==ev.start;}))return {};
+            events.push_back(ev);plan.picks.push_back({dest->id,ev});
+        }
+        for(auto& change:plan.edits)std::ranges::sort(change.events,{},[](const Event& e){return std::pair{e.start,e.lane};});
+        std::ranges::sort(plan.picks,{},[](const Pick& p){return pickKey(p.clip,p.event);});
+        return plan;
     }
     void editSelection(bool duplicate){
         auto picks=group;
@@ -498,7 +574,7 @@ public:
     bool keyPressed(const juce::KeyPress& k) override{
         if(label.isVisible())return false;
         if(k.getKeyCode()==juce::KeyPress::escapeKey){cancel();group.clear();selection.reset();return true;}
-        if(original||anchor||resizing)return true;
+        if(original||anchor||resizing||groupAnchor)return true;
         if(!k.getModifiers().isAnyModifierKeyDown()&&(k.isKeyCode('D')||k.isKeyCode(juce::KeyPress::deleteKey)||k.isKeyCode(juce::KeyPress::backspaceKey))){
             editSelection(k.isKeyCode('D'));
             return true;
@@ -528,9 +604,17 @@ public:
         const auto* map=binding(*source);
         if(!expanded||!map||e.y<header)return;
         if(isShowing())grabKeyboardFocus();
-        active=laneAt(e.y);group.clear();selection.reset();update();
-        if(e.x<roll.railWidth())return;
+        active=laneAt(e.y);
         const auto [item,found]=hit(e);
+        const bool velocityGesture=e.mods.isCtrlDown()&&e.mods.isShiftDown()&&e.mods.isLeftButtonDown();
+        if(found&&group.size()>1&&inGroup(item->id,*found)&&e.mods.isLeftButtonDown()&&!e.mods.isPopupMenu()&&!velocityGesture){
+            selection.reset();update();
+            groupAnchor=Pick{item->id,*found};
+            grab=e.x-x(*item->midi,found->start);copying=e.mods.isAltDown();
+            return;
+        }
+        group.clear();selection.reset();update();
+        if(e.x<roll.railWidth())return;
         if(!found&&e.mods.isLeftButtonDown()&&!e.mods.isAltDown()&&!e.mods.isPopupMenu()&&
            !(e.mods.isCtrlDown()&&e.mods.isShiftDown())){
             anchor=e.getPosition();return;
@@ -542,10 +626,9 @@ public:
             menu(studioPopupOptions(this,e.getScreenPosition()),{},tick(c,e.x,false,false,true));
             return;
         }
-        const bool velocityGesture=e.mods.isCtrlDown()&&e.mods.isShiftDown()&&e.mods.isLeftButtonDown();
         if(found){
             const auto event=*found;
-            selection=event;lengths[event.row]=event.length;update();
+            selection=event;remember(event);update();
             if(e.mods.isPopupMenu()){menu(studioPopupOptions(this,e.getScreenPosition()),event);return;}
             if(velocityGesture){
                 const auto row=std::ranges::find(map->rows,event.row,&mrs::Articulation::id);
@@ -572,6 +655,14 @@ public:
         if(anchor){
             if(boxing||e.mouseWasDraggedSinceMouseDown())selectBox(e.getPosition());
             return;
+        }
+        if(groupAnchor){
+            if(source!=owner.project()){cancel();return;}
+            if(!e.mouseWasDraggedSinceMouseDown())return;
+            groupPlan.reset();
+            if(const auto* target=clipAt(e.x-grab))
+                groupPlan=planGroupMove(*target,tick(*target->midi,e.x-grab,false,e.mods.isShiftDown()),laneAt(e.y),copying);
+            repaint();return;
         }
         if(!original||!e.mouseWasDraggedSinceMouseDown())return;
         const auto* origin=midi(selectedClip);
@@ -602,6 +693,14 @@ public:
             cancel();
             const auto* item=clipAt(point.x);
             if(insert&&item)insertAt(item->id,tick(*item->midi,point.x),choice());
+            return;
+        }
+        if(groupAnchor){
+            auto plan=std::move(groupPlan);cancel();
+            if(plan&&source==owner.project())owner.run([&]{
+                owner.app.edit_track_articulations(roll.trackId(),std::move(plan->edits));
+                selection.reset();group=std::move(plan->picks);roll.sync();repaint();
+            });
             return;
         }
         const auto old=original,next=preview;
