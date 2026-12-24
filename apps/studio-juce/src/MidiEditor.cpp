@@ -7,6 +7,13 @@
 #include "ArticulationEditor.h"
 #include "MidiGroovePanel.h"
 #include "GraphiteWindow.h"
+// Native caption support includes windows.h; keep its legacy macros out of editor code.
+#ifdef near
+#undef near
+#endif
+#ifdef far
+#undef far
+#endif
 #include "MusicalGrid.h"
 #include "MusicalEdit.h"
 #include "ControllerEditor.h"
@@ -657,8 +664,8 @@ private:
             box.setComponentID("midi-groove-window");
             box.setLookAndFeel(&owner.theme);
             box.setResizable(true,false);
-            const int borderWidth=box.getWidth()-groovePanel->getWidth(),borderHeight=box.getHeight()-groovePanel->getHeight();
-            box.setResizeLimits(540+borderWidth,360+borderHeight,1800+borderWidth,1200+borderHeight);
+            const int windowBorderWidth=box.getWidth()-groovePanel->getWidth(),borderHeight=box.getHeight()-groovePanel->getHeight();
+            box.setResizeLimits(540+windowBorderWidth,360+borderHeight,1800+windowBorderWidth,1200+borderHeight);
             // Open near the toolbar button, but keep the native window inside
             // the monitor work area. Borders and corner resize in both axes.
             auto bounds=box.getBounds().withPosition(grooveButton.getScreenBounds().getBottomLeft());
