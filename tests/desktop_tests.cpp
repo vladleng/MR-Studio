@@ -362,6 +362,7 @@ void articulations(){
     CHECK(std::ranges::find(wide.tracks,a,&Track::id)->articulation_lane_names==labels);
     CHECK(app.undo()&&app.snapshot().project==oldProject);
     CHECK(app.redo()&&app.snapshot().project==wide);
+
 }
 void drum_maps() {
     Application app;
@@ -715,6 +716,9 @@ void sections(){
     CHECK(app.services().projects->state().revision==copiedRevision);
     app.save_project(dir.path/"Copied.mrsproject");app.open_project(dir.path/"Copied.mrsproject");CHECK(*app.services().projects->state().project==copiedProject&&app.snapshot().section_patches==copyDoc.section_patches);
     const auto groupBefore=app.services().projects->state();const std::vector<ArrangerSection> group{groupBefore.project->sections.front(),groupBefore.project->sections.back()};
+    app.set_section_colors(group,0x123456u);auto expectedColors=*groupBefore.project;
+    for(auto& section:expectedColors.sections)section.color=0x123456u;
+    CHECK(*app.services().projects->state().project==expectedColors&&app.undo()&&*app.services().projects->state().project==*groupBefore.project);
     const auto groupIds=app.transform_sections(group,4*ppq,true);CHECK(groupIds.size()==2&&groupIds[0]!=group[0].id&&app.services().projects->state().project->sections.size()==4&&app.snapshot().section_patches==copyDoc.section_patches);
     CHECK(app.undo()&&*app.services().projects->state().project==*groupBefore.project&&app.redo()&&app.undo());
     auto staleGroup=group;staleGroup.back().name="stale";const auto groupRevision=app.services().projects->state().revision;rejects([&]{app.transform_sections(staleGroup,4*ppq,true);});rejects([&]{app.transform_sections(group,ppq,true);});rejects([&]{app.remove_sections(group);});CHECK(app.services().projects->state().revision==groupRevision);
@@ -725,6 +729,9 @@ void sections(){
 void lane_group_regressions(){
     Directory dir;Application app;app.new_project();app.add_chord("Am",0,ppq);app.add_chord("C",3*ppq,4*ppq);app.add_marker("A",0,MarkerKind::cue);app.add_marker("B",3*ppq,MarkerKind::warning);
     auto color=app.services().projects->state().project->chords.front();auto colored=color;colored.color=0x287B89;app.update_chord(color,colored);const auto before=*app.services().projects->state().project;const auto generation=app.insert_generation();
+    app.set_chord_colors(before.chords,0x123456u);auto expectedColors=before;
+    for(auto& chord:expectedColors.chords)chord.color=0x123456u;
+    CHECK(*app.services().projects->state().project==expectedColors&&app.undo()&&*app.services().projects->state().project==before);
     const auto copies=app.transform_chords(before.chords,4*ppq,true);CHECK(copies.size()==2&&copies.front()!=before.chords.front().id&&app.services().projects->state().project->chords[2].color==colored.color);
     app.save_project(dir.path/"Colors.mrsproject");CHECK(persistence::load_project(dir.path/"Colors.mrsproject").project==*app.services().projects->state().project);CHECK(app.undo()&&*app.services().projects->state().project==before&&app.redo()&&app.undo());
     const auto rev=app.services().projects->state().revision;rejects([&]{app.transform_chords(before.chords,0,true);});auto stale=before.chords;stale.back().symbol="Stale";rejects([&]{app.transform_chords(stale,4*ppq,true);});rejects([&]{app.transform_chords(before.chords,-1,true);});CHECK(app.services().projects->state().revision==rev);
@@ -2696,7 +2703,32 @@ void pitch_session_lifecycle(){
     app.new_project();
     CHECK(reopened->closed()&&reopened->cache()->closed());
 }
+void musical_group_duplicate(){
+    Application app;app.new_project(48000);
+    const auto t=app.add_instrument_track("Duplicate");
+    TimeMap map;map.tempos={{0,120.},{4*ppq,90.}};map.meters={{1,4,4}};
+    app.set_musical_data(map,{},{},{});
+    const auto a=app.create_midi_clip(t,37,ppq);
+    const auto b=app.create_midi_clip(t,2*ppq+37,ppq/2);
+    app.set_midi_notes(a,{{new_id(),12,ppq/4,65,73,4}});
+    const auto before=app.snapshot().project;
+    const auto ids=app.duplicate_clips_at_ticks({a,b},4*ppq);
+    const auto after=app.snapshot().project;
+    CHECK(ids.size()==2&&after.clips.size()==before.clips.size()+2);
+    const auto first=std::ranges::find(after.clips,ids[0],&Clip::id);
+    const auto second=std::ranges::find(after.clips,ids[1],&Clip::id);
+    CHECK(first->midi->start==4*ppq+37&&second->midi->start==6*ppq+37);
+    auto note=before.clips.front().midi->notes.front();
+    CHECK(first->midi->notes.front().id!=note.id);
+    note.id=first->midi->notes.front().id;
+    CHECK(first->midi->notes.front()==note);
+    CHECK(app.undo()&&app.snapshot().project==before);
+    CHECK(app.redo()&&app.snapshot().project==after);
+    rejects([&]{app.duplicate_clips_at_ticks({a,b},4*ppq);});
+    CHECK(app.snapshot().project==after);
+}
 void clip_edits() {
+    musical_group_duplicate();
     pitch_session_lifecycle();
     {Directory fadeDir;const auto sourceFile=fadeDir.path/"Fades.wav";wav(sourceFile);Application faded;faded.new_project(44100);faded.import_wavs({sourceFile});const auto first=faded.services().projects->state().project->clips.front();const auto second=faded.duplicate_clip(first.id);
         faded.connect(std::make_unique<ManualDevice>(),{0,44100,128,{}, {0,1}});const auto generation=faded.insert_generation();

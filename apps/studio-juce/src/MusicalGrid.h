@@ -1,7 +1,12 @@
 #pragma once
 #include <mrs/core.hpp>
 #include <algorithm>
+#include <cmath>
 namespace ui {
+inline constexpr double minimumGridPixels=10.;
+inline mrs::Tick spacingForGrid(double pixelsPerQuarter){
+    return std::max(mrs::Tick{1},static_cast<mrs::Tick>(std::ceil(minimumGridPixels*mrs::ppq/pixelsPerQuarter)));
+}
 // Shared display/snap ladder: sixteenth minimum, eighth, quarter, half, bar(s).
 // Meter boundaries remain the phase origin; odd bars cap the last subdivision.
 inline mrs::Tick displayGridStep(mrs::Tick /*beat*/,mrs::Tick bar,mrs::Tick spacing){
@@ -36,7 +41,8 @@ template<class Emit> void visitDisplayGrid(const mrs::TimeMap& map,mrs::Tick fir
             if(step<bar){for(auto origin=start+((left-start)/bar)*bar;origin<=right;){
                 const auto limit=std::min(right,origin+bar-1);
                 for(auto tick=origin+((std::max(left,origin)-origin+step-1)/step)*step;tick<=limit;tick+=step)line(tick);
-                if(origin>mrs::max_tick-bar)break;origin+=bar;
+                if(origin>mrs::max_tick-bar)break;
+                origin+=bar;
             }}else for(auto tick=start+((left-start+step-1)/step)*step;tick<=right;){line(tick);if(tick>mrs::max_tick-step)break;tick+=step;}
         }
         start=end;if(start>last)break;

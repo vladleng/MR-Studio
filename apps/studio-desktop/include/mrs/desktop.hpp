@@ -356,6 +356,7 @@ public:
     MidiQuantizePreferences midi_quantize_preferences() const;
     void set_midi_quantize_preferences(MidiQuantizePreferences);
     Id duplicate_clip(const Id&);
+    std::vector<Id> duplicate_clips_at_ticks(std::vector<Id>,Tick delta);
 #ifdef MRS_HAS_ARA
     void attach_ara_source(const std::string& source,const std::string& module,const std::string& class_id);
     void detach_ara_source(const std::string& source);
@@ -391,10 +392,12 @@ public:
     Id copy_section(const ArrangerSection& expected,Tick start);
     Id add_section(std::string,Tick,Tick,std::uint32_t color=0x4056D6);
     void update_section(const ArrangerSection& expected,ArrangerSection);
+    void set_section_colors(const std::vector<ArrangerSection>& expected,std::uint32_t);
     void remove_section(const ArrangerSection& expected);
     Id add_chord(std::string symbol, Tick start, Tick end, std::optional<ChordHarmony> harmony = {},
                  std::optional<std::uint32_t> color = {});
     void update_chord(const Chord& expected, Chord value);
+    void set_chord_colors(const std::vector<Chord>& expected,std::optional<std::uint32_t>);
     void remove_chord(const Chord& expected);
     std::vector<Id> transform_chords(const std::vector<Chord>&,Tick delta,bool copy);
     void remove_chords(const std::vector<Chord>&);

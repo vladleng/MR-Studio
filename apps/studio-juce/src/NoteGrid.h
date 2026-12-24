@@ -1,5 +1,6 @@
 #pragma once
 #include "Controls.h"
+#include "MusicalGrid.h"
 #include <mrs/core.hpp>
 #include <MRConceptAssets.h>
 #include <algorithm>
@@ -75,6 +76,25 @@ struct NoteGridSpec {
         return best;
     }
 };
+// Preserve the explicitly chosen musical shape/value for quantization. Only
+// the interactive/display resolution coarsens when a zoom cannot show that
+// subdivision, with the same minimum pixel spacing as Arrangement.
+inline NoteGridSpec visibleNoteGrid(NoteGridSpec spec,double pixelsPerQuarter){
+    const auto minimum=spacingForGrid(pixelsPerQuarter);
+    while(spec.divisor>1&&spec.step()-spec.swingOffset()<minimum)spec.divisor/=2;
+    return spec;
+}
+template<class Emit> void visitNoteGrid(const NoteGridSpec& spec,mrs::Tick first,mrs::Tick last,Emit emit){
+    if(last<first)return;
+    const auto start=std::max(0LL,spec.indexAt(first)-2);
+    const auto end=spec.indexAt(last)+2;
+    auto previous=mrs::Tick{-1};
+    for(auto i=start;i<=end;++i){
+        auto tick=spec.position(i);
+        if(tick>last)break;
+        if(tick>=first&&tick!=previous){emit(tick);previous=tick;}
+    }
+}
 // Reference ladder in menu order: straight values, triplets, 5:4, 7:8, then
 // swing variants of eighths and sixteenths.
 inline const std::vector<NoteGridSpec>& noteGridChoices(){

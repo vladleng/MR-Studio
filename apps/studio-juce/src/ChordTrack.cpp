@@ -439,24 +439,28 @@ void ChordTrack::edit(std::optional<mrs::Chord> expected,mrs::Tick start) {
 }
 void ChordTrack::menu(juce::Point<float> point) {
     arrangement.markers->clearSelection();arrangement.keys->clearSelection();arrangement.meters->clearSelection();arrangement.tempos->clearSelection();arrangement.sections->clearSelection();
-    const auto expected=chordAt(point);selected=expected?std::optional<mrs::Id>{expected->id}:std::nullopt;group.set(expected?std::vector<mrs::Id>{expected->id}:std::vector<mrs::Id>{});
+    const auto expected=chordAt(point);selected=expected?std::optional<mrs::Id>{expected->id}:std::nullopt;
+    if(!expected||!group.ids.contains(expected->id.value))group.set(expected?std::vector<mrs::Id>{expected->id}:std::vector<mrs::Id>{});
+    const auto values=group.selected(owner.project()->chords);
     owner.selectedClip.reset();owner.selectedClips.clear();owner.refresh();
     juce::PopupMenu m;m.setLookAndFeel(&owner.theme);
     const bool enabled=!owner.app.recording();
-    m.addItem(1,expected?"Edit chord...":"Add chord...",enabled);
-    if(expected){m.addItem(3,"Duplicate",enabled);m.addItem(2,"Remove chord (Backspace)",enabled);}
+    m.addItem(1,expected?"Edit chord...":"Add chord...",enabled&&values.size()<=1);
+    if(expected){m.addItem(3,"Duplicate (D)",enabled);m.addItem(2,"Remove selected chords (Backspace)",enabled);m.addItem(4,"Split selected chords",enabled);m.addItem(5,"Default color",enabled);}
     auto color=std::make_shared<std::uint32_t>(expected?expected->color.value_or(0x414c58):0x414c58);
-    if(expected){m.addSeparator();auto palette=std::make_unique<MenuColourPalette>(owner.theme,*color,color,false,true);paletteEditor=palette.get();m.addCustomItem(10,std::move(palette),nullptr,"Chord color");}
+    if(expected){m.addSeparator();auto palette=std::make_unique<MenuColourPalette>(owner.theme,*color,color,false,true);palette->setEnabled(enabled);paletteEditor=palette.get();m.addCustomItem(10,std::move(palette),nullptr,"Chord color");}
     juce::Component::SafePointer<ChordTrack> safe(this);const auto store=owner.app.services().projects;
     const auto tick=tickAt(point.x);
-    m.showMenuAsync(studioPopupOptions(this,localPointToGlobal(point.roundToInt())),[safe,store,expected,tick,color](int result){
+    m.showMenuAsync(studioPopupOptions(this,localPointToGlobal(point.roundToInt())),[safe,store,expected,tick,color,values](int result){
         if(!safe||!result)return;
         safe->owner.run([&] {
             if(store!=safe->owner.app.services().projects)throw std::runtime_error("Project changed; reopen the menu");
-            if(result==10&&expected){auto value=*expected;value.color=*color;safe->owner.app.update_chord(*expected,value);safe->selectGroup({value.id});}
-            else if(result==1)safe->edit(expected,tick);
-            else if(result==2&&expected){safe->owner.app.remove_chord(*expected);safe->clearSelection();}
-            else if(result==3&&expected)safe->selectGroup({safe->owner.app.copy_chord(*expected,expected->end)});
+            if(values!=safe->group.selected(safe->owner.project()->chords))throw std::runtime_error("Selection changed; reopen the menu");
+            if((result==10||result==5)&&expected)safe->owner.app.set_chord_colors(values,result==5?std::nullopt:std::optional<std::uint32_t>{*color});
+            else if(result==1&&values.size()<=1)safe->edit(expected,tick);
+            else if(result==2&&expected)safe->removeSelected();
+            else if(result==3&&expected)safe->duplicateSelected();
+            else if(result==4&&expected)safe->splitSelected(tick);
         });
     });repaint();
 }
