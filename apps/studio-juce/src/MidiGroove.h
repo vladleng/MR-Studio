@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <iomanip>
@@ -19,30 +20,52 @@ using Tick = std::int64_t;
 struct Step { std::optional<Tick> timing; std::optional<int> velocity; std::optional<Tick> duration{}; };
 // Source-meter metadata is descriptive only; application never consults it.
 struct Meter { int numerator{}; int denominator{}; bool operator==(const Meter&) const = default; };
-struct Groove { std::string name; Tick grid{}; std::vector<Step> steps; std::optional<Meter> sourceMeter{}; };
+enum class Kind { unassigned=0, pianoRoll=1, drumGrid=2 };
+struct Groove {
+    std::string name;
+    Tick grid{};
+    std::vector<Step> steps;
+    std::optional<Meter> sourceMeter{};
+    Kind kind{Kind::unassigned};
+    std::string folder{};
+};
+struct Folder { Kind kind{Kind::unassigned}; std::string name; bool operator==(const Folder&) const = default; };
+struct Library { std::vector<Groove> grooves; std::vector<Folder> folders; };
+inline bool validKind(Kind kind) {
+    return kind == Kind::unassigned || kind == Kind::pianoRoll || kind == Kind::drumGrid;
+}
+inline bool visibleIn(const Groove& groove, Kind kind) {
+    return groove.kind == Kind::unassigned || groove.kind == kind;
+}
 struct Event { Tick tick{}; int velocity{}; Tick duration{}; };
 
 inline constexpr std::size_t maxSteps = 4096;
 inline constexpr std::size_t maxGrooves = 256;
+inline constexpr std::size_t maxFolders = 256;
 inline constexpr std::size_t maxNameBytes = 128;
 inline constexpr Tick maxGrid = 1000000;
 inline constexpr Tick maxDuration = 1'000'000'000'000;
 inline constexpr std::size_t maxEncodedBytes = 32 * 1024 * 1024;
 
+inline bool validFolderName(std::string_view name) {
+    if (name.empty() || name.size() > maxNameBytes) return false;
+    bool hasNonSpace = false;
+    for (unsigned char ch : name) {
+        if (ch < 32 || ch == 127) return false;
+        hasNonSpace |= ch != ' ';
+    }
+    return hasNonSpace;
+}
 inline bool validShape(const Groove& groove) {
     if (groove.grid < 1 || groove.grid > maxGrid || groove.steps.empty() || groove.steps.size() > maxSteps ||
-        groove.name.empty() || groove.name.size() > maxNameBytes) return false;
+        !validFolderName(groove.name) || !validKind(groove.kind) ||
+        (!groove.folder.empty() && (groove.kind == Kind::unassigned || !validFolderName(groove.folder)))) return false;
     if (groove.sourceMeter) {
         const auto [numerator, denominator] = *groove.sourceMeter;
         if (numerator < 1 || numerator > 64 || denominator < 1 || denominator > 64 ||
             (denominator & (denominator - 1)) != 0) return false;
     }
-    bool hasNonSpace = false;
-    for (unsigned char ch : groove.name) {
-        if (ch < 32 || ch == 127) return false;
-        hasNonSpace |= ch != ' ';
-    }
-    return hasNonSpace;
+    return true;
 }
 
 inline bool valid(const Groove& groove) {
@@ -135,33 +158,60 @@ inline Event apply(const Groove& groove, Tick anchor, Event event, bool timing, 
     return event;
 }
 
-inline std::string encode(const std::vector<Groove>& grooves) {
-    if (grooves.size() > maxGrooves) throw std::invalid_argument("Too many MIDI grooves");
+inline bool valid(const Library& library) {
+    if (library.grooves.size() > maxGrooves || library.folders.size() > maxFolders) return false;
+    for (auto it = library.folders.begin(); it != library.folders.end(); ++it) {
+        if (!validKind(it->kind) || it->kind == Kind::unassigned || !validFolderName(it->name) ||
+            std::find(library.folders.begin(), it, *it) != it) return false;
+    }
+    for (auto it = library.grooves.begin(); it != library.grooves.end(); ++it) {
+        if (!valid(*it) ||
+            std::find_if(library.grooves.begin(), it, [&](const Groove& other) { return other.name == it->name; }) != it)
+            return false;
+        if (!it->folder.empty() &&
+            std::find(library.folders.begin(), library.folders.end(), Folder{it->kind, it->folder}) == library.folders.end())
+            return false;
+    }
+    return true;
+}
+
+inline std::string encodeLibrary(const Library& library) {
+    if (!valid(library)) throw std::invalid_argument("Invalid MIDI groove library");
+    const auto& grooves = library.grooves;
     std::ostringstream stream;
     stream.imbue(std::locale::classic());
-    bool hasDuration = false, hasMeter = false;
+    bool hasDuration = false, hasMeter = false, hasCategories = !library.folders.empty();
     for (const auto& groove : grooves) {
         hasMeter |= groove.sourceMeter.has_value();
+        hasCategories |= groove.kind != Kind::unassigned;
         for (const auto& step : groove.steps) hasDuration |= step.duration.has_value();
     }
-    stream << "MR_MIDI_GROOVE " << (hasMeter ? 3 : hasDuration ? 2 : 1) << ' ' << grooves.size() << '\n';
+    stream << "MR_MIDI_GROOVE " << (hasCategories ? 4 : hasMeter ? 3 : hasDuration ? 2 : 1) << ' ' << grooves.size();
+    if (hasCategories) stream << ' ' << library.folders.size();
+    stream << '\n';
+    if (hasCategories) {
+        for (const auto& entry : library.folders)
+            stream << static_cast<int>(entry.kind) << ' ' << std::quoted(entry.name) << '\n';
+    }
     for (const auto& groove : grooves) {
-        if (!valid(groove)) throw std::invalid_argument("Invalid MIDI groove");
         stream << std::quoted(groove.name) << ' ' << groove.grid << ' ' << groove.steps.size();
-        if (hasMeter) stream << ' ' << (groove.sourceMeter ? groove.sourceMeter->numerator : 0)
+        if (hasMeter || hasCategories) stream << ' ' << (groove.sourceMeter ? groove.sourceMeter->numerator : 0)
                              << ' ' << (groove.sourceMeter ? groove.sourceMeter->denominator : 0);
+        if (hasCategories) stream << ' ' << static_cast<int>(groove.kind) << ' ' << std::quoted(groove.folder);
         stream << '\n';
         for (const auto& step : groove.steps) {
             const int flags = (step.timing ? 1 : 0) | (step.velocity ? 2 : 0) | (step.duration ? 4 : 0);
             stream << flags << ' ' << step.timing.value_or(0) << ' ' << step.velocity.value_or(0);
-            if (hasDuration || hasMeter) stream << ' ' << step.duration.value_or(0);
+            if (hasDuration || hasMeter || hasCategories) stream << ' ' << step.duration.value_or(0);
             stream << '\n';
         }
     }
-    return stream.str();
+    auto encoded = stream.str();
+    if (encoded.size() > maxEncodedBytes) throw std::invalid_argument("MIDI Groove library is too large");
+    return encoded;
 }
 
-inline std::vector<Groove> decode(std::string_view text, bool* parsed = nullptr) {
+inline Library decodeLibrary(std::string_view text, bool* parsed = nullptr) {
     if (parsed) *parsed = false;
     if (text.empty() || text.size() > maxEncodedBytes) return {};
     std::istringstream stream{std::string(text)};
@@ -169,9 +219,23 @@ inline std::vector<Groove> decode(std::string_view text, bool* parsed = nullptr)
     std::string tag;
     int version{};
     std::size_t count{};
-    if (!(stream >> tag >> version >> count) || tag != "MR_MIDI_GROOVE" || (version < 1 || version > 3) || count > maxGrooves)
+    if (!(stream >> tag >> version >> count) || tag != "MR_MIDI_GROOVE" || (version < 1 || version > 4) || count > maxGrooves)
         return {};
-    std::vector<Groove> grooves;
+    Library library;
+    if (version == 4) {
+        std::size_t folderCount{};
+        if (!(stream >> folderCount) || folderCount > maxFolders) return {};
+        library.folders.reserve(folderCount);
+        for (std::size_t i = 0; i < folderCount; ++i) {
+            int folderKind{};
+            Folder entry;
+            if (!(stream >> folderKind) || (folderKind != 1 && folderKind != 2) ||
+                (stream >> std::ws).peek() != '"' || !(stream >> std::quoted(entry.name))) return {};
+            entry.kind = static_cast<Kind>(folderKind);
+            library.folders.push_back(std::move(entry));
+        }
+    }
+    auto& grooves = library.grooves;
     grooves.reserve(count);
     for (std::size_t i = 0; i < count; ++i) {
         Groove groove;
@@ -179,10 +243,16 @@ inline std::vector<Groove> decode(std::string_view text, bool* parsed = nullptr)
         if ((stream >> std::ws).peek() != '"' ||
             !(stream >> std::quoted(groove.name) >> groove.grid >> stepCount) ||
             stepCount == 0 || stepCount > maxSteps) return {};
-        if (version == 3) {
+        if (version >= 3) {
             Meter meter;
             if (!(stream >> meter.numerator >> meter.denominator)) return {};
             if (meter.numerator != 0 || meter.denominator != 0) groove.sourceMeter = meter;
+        }
+        if (version == 4) {
+            int grooveKind{};
+            if (!(stream >> grooveKind) || grooveKind < 0 || grooveKind > 2 ||
+                (stream >> std::ws).peek() != '"' || !(stream >> std::quoted(groove.folder))) return {};
+            groove.kind = static_cast<Kind>(grooveKind);
         }
         groove.steps.resize(stepCount);
         for (auto& step : groove.steps) {
@@ -198,9 +268,27 @@ inline std::vector<Groove> decode(std::string_view text, bool* parsed = nullptr)
         if (!valid(groove)) return {};
         grooves.push_back(std::move(groove));
     }
-    if ((stream >> std::ws).peek() != std::char_traits<char>::eof()) return {};
+    if ((stream >> std::ws).peek() != std::char_traits<char>::eof() || !valid(library)) return {};
     if (parsed) *parsed = true;
-    return grooves;
+    return library;
+}
+
+// Vector API is retained for existing callers and legacy formats. Folder-only
+// declarations require the Library API; infer occupied folders from typed grooves
+// when encoding a standalone vector so each folder reference remains valid.
+inline std::string encode(const std::vector<Groove>& grooves) {
+    Library library{grooves, {}};
+    for (const auto& groove : grooves) {
+        if (!groove.folder.empty()) {
+            const Folder entry{groove.kind, groove.folder};
+            if (std::find(library.folders.begin(), library.folders.end(), entry) == library.folders.end())
+                library.folders.push_back(entry);
+        }
+    }
+    return encodeLibrary(library);
+}
+inline std::vector<Groove> decode(std::string_view text, bool* parsed = nullptr) {
+    return decodeLibrary(text, parsed).grooves;
 }
 
 } // namespace ui::midi_groove

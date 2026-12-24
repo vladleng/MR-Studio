@@ -5,65 +5,25 @@
 #include <cmath>
 #include <iterator>
 #include "Controls.h"
-#include "MidiGroove.h"
+#include "MidiGrooveLibrary.h"
 #include "MidiGrooveTimingDrag.h"
 
 namespace ui {
 
-inline std::vector<midi_groove::Groove> readMidiGrooves(const juce::File& file){
-    if(!file.existsAsFile())return {};
-    if(file.getSize()>static_cast<juce::int64>(midi_groove::maxEncodedBytes))
-        throw std::runtime_error("MIDI Groove library is too large");
-    const auto text=file.loadFileAsString().toStdString();
-    bool parsed=false;
-    auto library=midi_groove::decode(text,&parsed);
-    if(!parsed)
-        throw std::runtime_error("MIDI Groove library could not be read; the file was not changed.");
-    return library;
-}
-
-inline void writeMidiGrooves(const juce::File& file,const std::vector<midi_groove::Groove>& library){
-    const auto encoded=midi_groove::encode(library);
-    if(file.getParentDirectory().createDirectory().failed())throw std::runtime_error("Could not create the MIDI Groove folder");
-    juce::TemporaryFile temporary(file);
-    if(!temporary.getFile().replaceWithText(juce::String::fromUTF8(encoded.c_str()))||
-       !temporary.overwriteTargetFileWithTemporary())
-        throw std::runtime_error("Could not save the MIDI Groove library");
-}
-
-inline void saveMidiGroove(const juce::File& file,const midi_groove::Groove& groove,const std::string& replacedName={}){
-    auto library=readMidiGrooves(file);
-    const auto sameName=std::ranges::find_if(library,[&](const auto& saved){return saved.name==groove.name;});
-    if(replacedName.empty()){
-        if(sameName!=library.end())throw std::runtime_error("That name is already in use.");
-        if(library.size()>=midi_groove::maxGrooves)throw std::runtime_error("MIDI Groove library is full");
-        library.push_back(groove);
-    }else{
-        const auto previous=std::ranges::find_if(library,[&](const auto& saved){return saved.name==replacedName;});
-        if(previous==library.end())throw std::runtime_error("The original groove no longer exists.");
-        if(sameName!=library.end()&&sameName!=previous)throw std::runtime_error("That name is already in use.");
-        *previous=groove;
-    }
-    writeMidiGrooves(file,library);
-}
-
-inline void deleteMidiGroove(const juce::File& file,const std::string& named){
-    auto library=readMidiGrooves(file);
-    const auto found=std::ranges::find_if(library,[&](const auto& saved){return saved.name==named;});
-    if(found==library.end())throw std::runtime_error("That groove no longer exists.");
-    library.erase(found);
-    writeMidiGrooves(file,library);
-}
-
 class MidiGroovePanel final : public juce::Component, private juce::ListBoxModel {
 public:
     using Groove=midi_groove::Groove;
+    using Kind=midi_groove::Kind;
+    using Library=midi_groove::Library;
     using Capture=std::function<std::optional<Groove>(std::string,mrs::Tick,std::size_t)>;
     using Apply=std::function<bool(const Groove&,bool,bool,bool)>;
     using Save=std::function<void(const Groove&,const std::string&)>;
 
     MidiGroovePanel(Theme& theme,std::vector<Groove> grooves,bool selection,Capture captureCallback,Apply apply,Save save,bool drumMode=false)
-        :library(std::move(grooves)),hasSelection(selection),drums(drumMode),
+        :MidiGroovePanel(theme,Library{std::move(grooves),{}},selection,std::move(captureCallback),std::move(apply),std::move(save),drumMode){}
+
+    MidiGroovePanel(Theme& theme,Library savedLibrary,bool selection,Capture captureCallback,Apply apply,Save save,bool drumMode=false)
+        :library(std::move(savedLibrary.grooves)),folders(std::move(savedLibrary.folders)),hasSelection(selection),drums(drumMode),
          captureTemplate(std::move(captureCallback)),applyTemplate(std::move(apply)),saveTemplate(std::move(save)){
         setLookAndFeel(&theme);
         setName("MIDI Groove");setComponentID("midi-groove-popup");
@@ -71,11 +31,33 @@ public:
                                                   &name,&division,&length,&rows,&stepTitle,&confirm})
             addAndMakeVisible(*c);
         addAndMakeVisible(status);
+        for(auto* c:std::array<juce::Component*,6>{&folderName,&newFolder,&renameFolderButton,&deleteFolderButton,&category,&kindBox})
+            addAndMakeVisible(*c);
+        configureStudioDialogLabel(category,StudioDialogText::secondary);
+        category.setText(drums?"Drum Grid":"Piano Roll",juce::dontSendNotification);
+        folderName.setTextToShowWhenEmpty("Folder name",juce::Colour(secondaryText));
+        folderName.setTitle("Folder name");
+        newFolder.onClick=[this]{createFolder(folderName.getText().trim().toStdString());};
+        renameFolderButton.onClick=[this]{renameFolder(selectedFolder(),folderName.getText().trim().toStdString());};
+        deleteFolderButton.onClick=[this]{
+            const auto named=selectedFolder();
+            if(named.empty())return;
+            juce::Component::SafePointer<MidiGroovePanel> safe(this);
+            juce::AlertWindow::showAsync(juce::MessageBoxOptions{}.withTitle("Delete folder").withAssociatedComponent(this)
+                .withMessage("Remove this folder? Its grooves will move to the library root.")
+                .withButton("Remove folder").withButton("Cancel"),[safe,named](int result){if(safe&&result==1)safe->deleteFolder(named);});
+        };
+        kindBox.addItem("Piano Roll",static_cast<int>(Kind::pianoRoll));
+        kindBox.addItem("Drum Grid",static_cast<int>(Kind::drumGrid));
+        kindBox.setTitle("Groove type");
+        kindBox.setSelectedId(static_cast<int>(currentKind()),juce::dontSendNotification);
+        kindBox.onChange=[this]{grid.setDrumMode(kindBox.getSelectedId()==static_cast<int>(Kind::drumGrid));};
         browser.setComponentID("midi-groove-browser");
         browser.setName("Saved MIDI Grooves");
         browser.setRowHeight(browserRowHeight);
         browser.setColour(juce::ListBox::backgroundColourId,juce::Colour(surface).darker(.12f));
         browser.setModel(this);
+        browser.addMouseListener(this,true);
         browser.setMultipleSelectionEnabled(false);
         rows.setViewedComponent(&grid,false);
         grid.setDrumMode(drums);
@@ -96,9 +78,9 @@ public:
         timing.onClick=updateFlags;velocity.onClick=updateFlags;endNote.onClick=updateFlags;
         configureStudioDialogPrimary(confirm);
         choose.onClick=[this]{setMode(Mode::apply);};
-        capture.onClick=[this]{replacedName.clear();name.clear();setMode(Mode::capture);};
+        capture.onClick=[this]{replacedName.clear();draftFolder=selectedFolder();name.clear();resetDraftKind();setMode(Mode::capture);};
         create.onClick=[this]{
-            replacedName.clear();draftMeter.reset();name.clear();grid.steps.clear();
+            replacedName.clear();draftMeter.reset();draftFolder=selectedFolder();resetDraftKind();name.clear();grid.steps.clear();
             division.setSelectedId(5,juce::dontSendNotification);length.setSelectedId(16,juce::dontSendNotification);
             setMode(Mode::manual);rows.setViewPosition(0,0);
         };
@@ -109,17 +91,19 @@ public:
         setMode(Mode::apply);
         setSize(536,360);
     }
-    ~MidiGroovePanel() override{rows.setViewedComponent(nullptr,false);browser.setModel(nullptr);setLookAndFeel(nullptr);}
+    ~MidiGroovePanel() override{rows.setViewedComponent(nullptr,false);browser.removeMouseListener(this);browser.setModel(nullptr);setLookAndFeel(nullptr);}
     std::function<void()> completed;
+    std::function<void(const Library&)> libraryChanged;
     std::function<void(const std::string&)> templateRemoved;
     std::function<void(const std::string&,int)> applyChoiceChanged;
     void restoreApplyChoice(const std::string& named,int parameters){
-        const auto found=std::ranges::find(library,named,&Groove::name);
-        if(found==library.end()){restoreBrowserRow(-1);syncMode();return;}
-        restoreBrowserRow(static_cast<int>(std::distance(library.begin(),found)));
         timing.setToggleState((parameters&1)!=0,juce::dontSendNotification);
         velocity.setToggleState((parameters&2)!=0,juce::dontSendNotification);
         endNote.setToggleState((parameters&4)!=0,juce::dontSendNotification);
+        const auto found=std::ranges::find(library,named,&Groove::name);
+        if(found==library.end()||!midi_groove::visibleIn(*found,currentKind())){restoreBrowserRow(-1);syncMode();return;}
+        expandFolder(found->folder);
+        rebuildBrowser(static_cast<int>(std::distance(library.begin(),found)));
         syncMode();
     }
     void setRemoveTemplate(std::function<void(const std::string&)> operation){
@@ -142,6 +126,12 @@ public:
         confirm.setBounds(buttonLine.removeFromRight(116));status.setBounds(buttonLine.reduced(2,0));
         body.removeFromBottom(6);
         if(mode==Mode::apply){
+            auto controls=body.removeFromTop(26);
+            category.setBounds(controls.removeFromLeft(100));
+            deleteFolderButton.setBounds(controls.removeFromRight(70));
+            renameFolderButton.setBounds(controls.removeFromRight(70));
+            newFolder.setBounds(controls.removeFromRight(80));
+            folderName.setBounds(controls.reduced(3,0));body.removeFromTop(3);
             auto saved=body.removeFromBottom(28);
             removeSaved.setBounds(saved.removeFromRight(76));
             saved.removeFromRight(4);
@@ -153,7 +143,9 @@ public:
             browser.setBounds(body);
             return;
         }
-        name.setBounds(body.removeFromTop(28));body.removeFromTop(4);
+        auto identity=body.removeFromTop(28);
+        kindBox.setBounds(identity.removeFromRight(106));identity.removeFromRight(6);
+        name.setBounds(identity);body.removeFromTop(4);
         auto shape=body.removeFromTop(28);
         division.setBounds(shape.removeFromLeft(shape.getWidth()/2).reduced(0,1));
         length.setBounds(shape.withTrimmedLeft(4).reduced(0,1));body.removeFromTop(4);
@@ -169,12 +161,132 @@ private:
     friend void midiGrooveUiSmoke();
     enum class Mode{apply,capture,manual};
     static constexpr int browserRowHeight=46;
-    int getNumRows() override {return static_cast<int>(library.size());}
+    struct BrowserRow {int groove{-1};std::string folder;bool header{};};
+    Kind currentKind()const{return drums?Kind::drumGrid:Kind::pianoRoll;}
+    int getNumRows() override {return static_cast<int>(browserRows.size());}
+    const BrowserRow* rowAt(int row)const{return row>=0&&static_cast<std::size_t>(row)<browserRows.size()?&browserRows[static_cast<std::size_t>(row)]:nullptr;}
     juce::String getNameForRow(int row) override {
-        return row>=0&&row<getNumRows()?juce::String::fromUTF8(library[static_cast<std::size_t>(row)].name.c_str()):juce::String{};
+        const auto* entry=rowAt(row);if(!entry)return {};
+        if(entry->header)return entry->folder.empty()?juce::String("Library root"):juce::String::fromUTF8(entry->folder.c_str());
+        return juce::String::fromUTF8(library[static_cast<std::size_t>(entry->groove)].name.c_str());
     }
     juce::String getTooltipForRow(int row) override {
-        return row>=0&&row<getNumRows()?getNameForRow(row)+" | "+grooveMetadata(library[static_cast<std::size_t>(row)]):juce::String{};
+        const auto* entry=rowAt(row);if(!entry)return {};
+        if(entry->header)return getNameForRow(row);
+        const auto& saved=library[static_cast<std::size_t>(entry->groove)];
+        return getNameForRow(row)+" | "+grooveMetadata(saved)+(saved.kind==Kind::unassigned?" | Unassigned legacy groove: use Edit to choose a type.":"");
+    }
+    bool collapsed(const std::string& named)const{return std::ranges::find(collapsedFolders,named)!=collapsedFolders.end();}
+    void expandFolder(const std::string& named){std::erase(collapsedFolders,named);}
+    void toggleFolder(const std::string& named){
+        if(named.empty())return;
+        if(collapsed(named))expandFolder(named);else collapsedFolders.push_back(named);
+        rebuildBrowser(-1,named);syncMode();
+    }
+    void listBoxItemClicked(int row,const juce::MouseEvent& e) override{
+        if(e.mods.isPopupMenu()||e.getDistanceFromDragStart()>=5||pendingDelete||deletePosted)return;
+        const auto* entry=rowAt(row);
+        if(entry&&entry->header&&!entry->folder.empty())toggleFolder(std::string(entry->folder));
+    }
+    void returnKeyPressed(int row) override {const auto* entry=rowAt(row);if(entry&&entry->header)toggleFolder(std::string(entry->folder));}
+    std::string selectedFolder()const{
+        const auto* entry=rowAt(browser.getSelectedRow());
+        return entry?entry->folder:std::string{};
+    }
+    void resetDraftKind(){
+        kindBox.setSelectedId(static_cast<int>(currentKind()),juce::dontSendNotification);
+        grid.setDrumMode(drums);
+    }
+    Kind draftKind()const{return kindBox.getSelectedId()==static_cast<int>(Kind::drumGrid)?Kind::drumGrid:Kind::pianoRoll;}
+    std::string draftFolderFor(Kind kind)const{
+        return std::ranges::any_of(folders,[&](const auto& f){return f.kind==kind&&f.name==draftFolder;})?draftFolder:std::string{};
+    }
+    bool folderExists(const Library& candidate,const std::string& named)const{
+        return std::ranges::any_of(candidate.folders,[&](const auto& f){return f.kind==currentKind()&&f.name==named;});
+    }
+    template<class Change> bool changeLibrary(Change change,const std::string& keepGroove={},const std::string& keepFolder={}){
+        if(!libraryChanged||mode!=Mode::apply||pendingDelete||deletePosted)return false;
+        try{
+            Library candidate{library,folders};
+            if(!change(candidate))return false;
+            libraryChanged(candidate);
+            library=std::move(candidate.grooves);folders=std::move(candidate.folders);
+            const auto found=std::ranges::find(library,keepGroove,&Groove::name);
+            rebuildBrowser(found!=library.end()?static_cast<int>(std::distance(library.begin(),found)):-1,keepFolder);
+            syncMode();return true;
+        }catch(const std::exception& e){const auto message=juce::String::fromUTF8(e.what());status.setText(message,juce::dontSendNotification);status.setTooltip(message);return false;}
+    }
+    bool createFolder(const std::string& named){
+        if(!libraryChanged)return false;
+        if(!midi_groove::validFolderName(named)){status.setText("Enter a valid folder name.",juce::dontSendNotification);return false;}
+        return changeLibrary([&](Library& candidate){
+            if(folderExists(candidate,named))throw std::runtime_error("Folder already exists.");
+            candidate.folders.push_back({currentKind(),named});return true;
+        },{},named);
+    }
+    bool renameFolder(const std::string& oldName,const std::string& named){
+        if(oldName.empty()||named==oldName)return false;
+        if(!midi_groove::validFolderName(named)){status.setText("Enter a valid folder name.",juce::dontSendNotification);return false;}
+        const auto result=changeLibrary([&](Library& candidate){
+            if(folderExists(candidate,named))throw std::runtime_error("Folder already exists.");
+            auto found=std::ranges::find_if(candidate.folders,[&](const auto& f){return f.kind==currentKind()&&f.name==oldName;});
+            if(found==candidate.folders.end())return false;
+            found->name=named;
+            for(auto& groove:candidate.grooves)if(groove.kind==currentKind()&&groove.folder==oldName)groove.folder=named;
+            return true;
+        },{},named);
+        if(result)expandFolder(oldName);
+        return result;
+    }
+    bool deleteFolder(const std::string& named){
+        if(named.empty())return false;
+        const auto result=changeLibrary([&](Library& candidate){
+            const auto found=std::ranges::find_if(candidate.folders,[&](const auto& f){return f.kind==currentKind()&&f.name==named;});
+            if(found==candidate.folders.end())return false;
+            candidate.folders.erase(found);
+            for(auto& groove:candidate.grooves)if(groove.kind==currentKind()&&groove.folder==named)groove.folder.clear();
+            return true;
+        });
+        if(result)expandFolder(named);
+        return result;
+    }
+    bool moveGroove(const std::string& named,const std::string& destination){
+        return changeLibrary([&](Library& candidate){
+            if(!destination.empty()&&!folderExists(candidate,destination))return false;
+            const auto found=std::ranges::find(candidate.grooves,named,&Groove::name);
+            if(found==candidate.grooves.end()||!midi_groove::visibleIn(*found,currentKind())||found->folder==destination)return false;
+            if(!destination.empty())found->kind=currentKind();
+            found->folder=destination;return true;
+        },named);
+    }
+    void mouseDown(const juce::MouseEvent& e) override{
+        dragName.clear();dragDestination=-1;
+        if(mode!=Mode::apply||!libraryChanged||!e.mods.isLeftButtonDown()||pendingDelete||deletePosted)return;
+        const auto pt=e.getEventRelativeTo(&browser).getPosition();
+        const auto* entry=rowAt(browser.getRowContainingPosition(pt.x,pt.y));
+        if(entry&&!entry->header)dragName=library[static_cast<std::size_t>(entry->groove)].name;
+    }
+    void mouseDrag(const juce::MouseEvent& e) override{
+        if(dragName.empty()||e.getDistanceFromDragStart()<5)return;
+        if(auto* view=browser.getViewport()){
+            const auto viewPoint=e.getEventRelativeTo(view).getPosition();
+            if(view->getLocalBounds().contains(viewPoint))view->autoScroll(viewPoint.x,viewPoint.y,18,8);
+        }
+        const auto pt=e.getEventRelativeTo(&browser).getPosition();
+        const auto row=browser.getRowContainingPosition(pt.x,pt.y);
+        const auto* entry=rowAt(row);
+        dragDestination=entry&&entry->header?row:-1;
+        browser.repaint();
+    }
+    void mouseUp(const juce::MouseEvent& e) override{
+        auto named=std::exchange(dragName,std::string{});
+        dragDestination=-1;
+        const auto pt=e.getEventRelativeTo(&browser).getPosition();
+        const int row=browser.getLocalBounds().contains(pt)?browser.getRowContainingPosition(pt.x,pt.y):-1;
+        if(named.empty()||e.getDistanceFromDragStart()<5||row<0){browser.repaint();return;}
+        const auto* entry=rowAt(row);
+        if(entry&&entry->header){const auto destination=entry->folder;moveGroove(named,destination);}
+        browser.repaint();
     }
     static juce::String grooveMetadata(const Groove& saved){
         juce::String gridLabel=juce::String(static_cast<juce::int64>(saved.grid))+" ticks";
@@ -188,21 +300,31 @@ private:
     // Every visible row renders its own full cycle. The thin grid lines are
     // straight positions; the note shapes and Velocity bars use actual offsets.
     void paintListBoxItem(int row,juce::Graphics& g,int width,int height,bool chosen) override {
-        if(row<0||row>=getNumRows()||width<24)return;
-        const auto& saved=library[static_cast<std::size_t>(row)];
+        if(row<0||row>=getNumRows()||width<150)return;
+        const auto& entry=browserRows[static_cast<std::size_t>(row)];
         const auto ink=juce::Colour(secondaryText);
         const auto previewAccent=juce::Colour(ConceptSkin::selection);
         g.fillAll(juce::Colour(chosen?raised:surface).darker(.12f));
         g.setColour(ink.withAlpha(.22f));g.drawHorizontalLine(height-1,0.f,static_cast<float>(width));
         if(chosen){g.setColour(previewAccent);g.fillRect(0,0,2,height-1);}
-        const int metaWidth=juce::jmin(192,width/2);
         g.setFont(Theme::detailFont());
         g.setColour(juce::Colour(primaryText));
-        g.drawText(getNameForRow(row),8,0,width-metaWidth-13,15,juce::Justification::centredLeft,true);
-        g.setColour(ink);g.drawText(grooveMetadata(saved),width-metaWidth-5,0,metaWidth,15,juce::Justification::centredRight,true);
+        if(entry.header){
+            g.setColour(previewAccent.withAlpha(row==dragDestination?.8f:.9f));
+            const auto badge=entry.folder.empty()?juce::String("Root  "):juce::String(collapsed(entry.folder)?">  ":"v  ");
+            g.drawText(badge+getNameForRow(row),8,0,width-16,height,juce::Justification::centredLeft,true);
+            if(row==dragDestination)g.drawRect(1,1,width-2,height-2);
+            return;
+        }
+        const auto& saved=library[static_cast<std::size_t>(entry.groove)];
+        const int metaWidth=std::clamp(width/3,115,180);
+        g.drawText(getNameForRow(row),entry.folder.empty()?8:18,3,metaWidth-21,18,juce::Justification::centredLeft,true);
+        g.setColour(ink);g.drawText(grooveMetadata(saved)+(saved.kind==Kind::unassigned?" *":""),8,21,metaWidth-11,19,juce::Justification::centredLeft,true);
+        g.setColour(ink.withAlpha(.25f));g.drawVerticalLine(metaWidth,2.f,static_cast<float>(height-2));
         if(saved.steps.empty()||saved.grid<1||height<40)return;
-        constexpr float left=8.f,noteY=22.f,barBottom=43.f;
-        const float patternWidth=static_cast<float>(width)-16.f;
+        const auto left=static_cast<float>(metaWidth+6);
+        constexpr float noteY=9.f,barBottom=43.f;
+        const float patternWidth=juce::jmax(1.f,static_cast<float>(width)-left-8.f);
         const float cellWidth=patternWidth/static_cast<float>(saved.steps.size());
         for(std::size_t i=0;i<saved.steps.size();++i){
             const auto nominal=left+(static_cast<float>(i)+.5f)*cellWidth;
@@ -210,7 +332,7 @@ private:
             const bool quarter=(static_cast<mrs::Tick>(i)*saved.grid)%mrs::ppq==0;
             if(quarter||cellWidth>=4.f){
                 g.setColour(ink.withAlpha(quarter?.31f:.14f));
-                g.drawVerticalLine(juce::roundToInt(nominal),16.f,barBottom);
+                g.drawVerticalLine(juce::roundToInt(nominal),2.f,barBottom);
             }
             if(!step.timing&&!step.duration&&!step.velocity)continue;
             const auto shifted=nominal+static_cast<float>(static_cast<double>(step.timing.value_or(0))/static_cast<double>(saved.grid))*cellWidth;
@@ -230,21 +352,24 @@ private:
                 g.fillRect(shifted,noteY-3.f,juce::jmax(1.f,end-shifted),6.f);
             }
             if(step.velocity){
-                const auto barHeight=1.f+static_cast<float>(*step.velocity-1)/126.f*13.f;
-                g.fillRect(shifted-drawWidth*.5f,barBottom-barHeight,drawWidth,barHeight);
+                const auto barHeight=1.f+static_cast<float>(*step.velocity-1)/126.f*23.f;
+                const auto top=barBottom-barHeight;
+                g.drawVerticalLine(juce::roundToInt(shifted),top,barBottom);
+                g.fillEllipse(shifted-1.6f,top-1.6f,3.2f,3.2f);
             }
         }
         g.setColour(ink.withAlpha(.23f));g.drawHorizontalLine(43,left,left+patternWidth);
     }
     void selectedRowsChanged(int) override {
         if(syncingBrowser||mode!=Mode::apply||pendingDelete||deletePosted)return;
-        clearDeletePrompt();syncMode();notifyApplyChoice();
+        clearDeletePrompt();folderName.setText(juce::String::fromUTF8(selectedFolder().c_str()),false);syncMode();notifyApplyChoice();
     }
     void restoreBrowserRow(int index){
         syncingBrowser=true;
         if(index<0)browser.deselectAllRows();
         else browser.selectRow(index);
         syncingBrowser=false;
+        folderName.setText(juce::String::fromUTF8(selectedFolder().c_str()),false);
     }
     class GrooveGrid final : public juce::Component {
     public:
@@ -328,7 +453,11 @@ private:
                 }
                 if(step.velocity){
                     const auto barHeight=1.f+static_cast<float>(*step.velocity-1)/126.f*static_cast<float>(velocityBottom-velocityTop-1);
-                    g.setColour(grooveAccent.withAlpha(.74f));g.fillRect(static_cast<float>(mark)-5.f,static_cast<float>(velocityBottom)-barHeight,10.f,barHeight);
+                    const auto onset=noteBounds(i).getX();
+                    const auto top=static_cast<float>(velocityBottom)-barHeight;
+                    g.setColour(grooveAccent.withAlpha(previewOpacity(step)));
+                    g.drawVerticalLine(juce::roundToInt(onset),top,static_cast<float>(velocityBottom));
+                    g.fillEllipse(onset-2.5f,top-2.5f,5.f,5.f);
                 }else if(step.timing||step.duration){
                     g.setColour(subtle.withAlpha(.6f));
                     g.drawHorizontalLine(velocityBottom-1,static_cast<float>(mark)-4.f,static_cast<float>(mark)+4.f);
@@ -346,6 +475,13 @@ private:
             const bool velocityLane=position.y>=velocityTop&&position.y<=velocityBottom;
             if(!noteLane&&!velocityLane)return;
             auto at=static_cast<std::size_t>(std::clamp((static_cast<int>(position.x)-slotOrigin())/pixelsPerStep,0,static_cast<int>(count)-1));
+            if(velocityLane){
+                float bestDistance=6.f;
+                for(std::size_t i=0;i<count;++i)if(steps[i].velocity){
+                    const auto distance=std::abs(noteBounds(i).getX()-position.x);
+                    if(distance<bestDistance){at=i;bestDistance=distance;}
+                }
+            }
             bool handle=false;
             if(noteLane){
                 // Hit any visible right handle first; a long note can cross later slots.
@@ -451,8 +587,8 @@ private:
     bool anyFlag()const{return timing.getToggleState()||velocity.getToggleState()||endNote.getToggleState();}
     static mrs::Tick divisionFor(int choice){return static_cast<mrs::Tick>(4*mrs::ppq/(mrs::Tick{1}<<(choice-1)));}
     int selectedTemplate()const{
-        const int chosen=browser.getSelectedRow();
-        return chosen>=0&&static_cast<std::size_t>(chosen)<library.size()?chosen:-1;
+        const auto* entry=rowAt(browser.getSelectedRow());
+        return entry&&!entry->header?entry->groove:-1;
     }
     void notifyApplyChoice(){
         const int chosen=selectedTemplate();
@@ -460,12 +596,30 @@ private:
         const int parameters=(timing.getToggleState()?1:0)|(velocity.getToggleState()?2:0)|(endNote.getToggleState()?4:0);
         applyChoiceChanged(library[static_cast<std::size_t>(chosen)].name,parameters);
     }
-    void rebuildBrowser(std::size_t priorIndex){
-        syncingBrowser=true;
-        browser.deselectAllRows();
+    void rebuildBrowser(int priorIndex,const std::string& folderSelection={}){
+        syncingBrowser=true;browser.deselectAllRows();
+        browserRows.clear();
+        const auto addGrooves=[&](const std::string& named){
+            for(std::size_t i=0;i<library.size();++i)
+                if(midi_groove::visibleIn(library[i],currentKind())&&library[i].folder==named)
+                    browserRows.push_back({static_cast<int>(i),named,false});
+        };
+        const bool hasFolders=std::ranges::any_of(folders,[&](const auto& f){return f.kind==currentKind();});
+        if(hasFolders)browserRows.push_back({-1,{},true});
+        addGrooves({});
+        for(const auto& folder:folders)if(folder.kind==currentKind()){
+            browserRows.push_back({-1,folder.name,true});
+            if(!collapsed(folder.name))addGrooves(folder.name);
+        }
         browser.updateContent();
-        if(!library.empty())browser.selectRow(static_cast<int>((std::min)(priorIndex,library.size()-1)));
+        for(std::size_t i=0;i<browserRows.size();++i){
+            const auto& row=browserRows[i];
+            if((priorIndex>=0&&row.groove==priorIndex)||(!folderSelection.empty()&&row.header&&row.folder==folderSelection)){
+                browser.selectRow(static_cast<int>(i));break;
+            }
+        }
         syncingBrowser=false;
+        folderName.setText(juce::String::fromUTF8(selectedFolder().c_str()),false);
     }
     void clearDeletePrompt(){
         pendingDelete.reset();
@@ -500,13 +654,11 @@ private:
         if(found==library.end())return;
         const auto removedIndex=static_cast<std::size_t>(std::distance(library.begin(),found));
         const int prior=selectedTemplate();
-        auto nextIndex=prior<0?removedIndex:static_cast<std::size_t>(prior);
-        if(nextIndex>removedIndex)--nextIndex;
+        const int nextIndex=prior<0||static_cast<std::size_t>(prior)==removedIndex?-1:prior-(static_cast<std::size_t>(prior)>removedIndex?1:0);
         try{removeTemplate(named);}
         catch(const std::exception& e){const auto message=juce::String::fromUTF8(e.what());status.setText(message,juce::dontSendNotification);status.setTooltip(message);return;}
         library.erase(found);
         rebuildBrowser(nextIndex);
-        if(prior>=0&&static_cast<std::size_t>(prior)==removedIndex)restoreBrowserRow(-1);
         syncMode();
         status.setText(library.empty()?"No saved grooves yet.":"Groove deleted.",juce::dontSendNotification);
         status.setTooltip({});
@@ -520,7 +672,10 @@ private:
             status.setText("This groove uses an unsupported editor grid or length.",juce::dontSendNotification);return;
         }
         replacedName=saved.name;
-        draftMeter=saved.sourceMeter;
+        draftMeter=saved.sourceMeter;draftFolder=saved.folder;
+        const auto kind=saved.kind==Kind::unassigned?currentKind():saved.kind;
+        kindBox.setSelectedId(static_cast<int>(kind),juce::dontSendNotification);
+        grid.setDrumMode(kind==Kind::drumGrid);
         name.setText(juce::String::fromUTF8(saved.name.c_str()));
         grid.load(saved);
         division.setSelectedId(choice,juce::dontSendNotification);
@@ -550,6 +705,11 @@ private:
         create.setToggleState(manual&&replacedName.empty(),juce::dontSendNotification);
         const bool confirming=applying&&pendingDelete.has_value();
         browser.setVisible(applying);browser.setEnabled(!confirming&&!deletePosted);
+        for(auto* c:std::array<juce::Component*,5>{&folderName,&newFolder,&renameFolderButton,&deleteFolderButton,&category})c->setVisible(applying);
+        kindBox.setVisible(!applying);
+        newFolder.setEnabled(applying&&!confirming&&!deletePosted&&static_cast<bool>(libraryChanged));
+        renameFolderButton.setEnabled(newFolder.isEnabled()&&!selectedFolder().empty());
+        deleteFolderButton.setEnabled(renameFolderButton.isEnabled());
         edit.setVisible(applying&&!confirming);edit.setEnabled(selectedTemplate()>=0);
         removeSaved.setVisible(applying);removeSaved.setEnabled(!deletePosted&&selectedTemplate()>=0&&static_cast<bool>(removeTemplate));
         removeSaved.setButtonText(confirming?"Confirm":"Delete");
@@ -557,13 +717,13 @@ private:
         for(auto* option:{&timing,&velocity,&endNote}){option->setVisible(!manual);option->setEnabled(!confirming);}
         for(auto* c:std::array<juce::Component*,4>{&name,&division,&length,&stepTitle})c->setVisible(!applying);
         rows.setVisible(manual);
-        stepTitle.setText(manual?"Ctrl+wheel to zoom; Shift-drag for fine Timing. Drag the end handle for End Note, bars for Velocity. Right-click for step options.":"Capture the checked attributes from selected notes.",juce::dontSendNotification);
+        stepTitle.setText(manual?"Ctrl+wheel to zoom; Shift-drag for fine Timing. Drag the end handle for End Note, stems for Velocity. Right-click for step options.":"Capture the checked attributes from selected notes.",juce::dontSendNotification);
         confirm.setButtonText(applying?"Apply":manual?(replacedName.empty()?"Save":"Save changes"):"Capture & Save");
         confirm.setEnabled(applying?!confirming&&!deletePosted&&hasSelection&&selectedTemplate()>=0&&anyFlag():manual||(hasSelection&&anyFlag()));
         if(confirming){
             const auto question="Delete \"" + juce::String::fromUTF8(pendingDelete->c_str()) + "\" from the library?";
             status.setText(question,juce::dontSendNotification);status.setTooltip(question);
-        }else status.setText(!manual&&!hasSelection?"Select notes first.":applying&&library.empty()?"No saved grooves yet.":"",juce::dontSendNotification);
+        }else status.setText(!manual&&!hasSelection?"Select notes first.":applying&&browserRows.empty()?"No saved grooves in this category.":"",juce::dontSendNotification);
         if(applying)resized();
         if(manual&&division.getSelectedId()>0&&length.getSelectedId()>0)
             grid.configure(divisionFor(division.getSelectedId()),static_cast<std::size_t>(length.getSelectedId()));
@@ -591,10 +751,12 @@ private:
                     if(!velocity.getToggleState())step.velocity.reset();
                     if(!endNote.getToggleState())step.duration.reset();
                 }
+                groove->kind=draftKind();groove->folder=draftFolderFor(groove->kind);
                 saveTemplate(*groove,{});
                 return true;
             }
             Groove groove{title,divisionTicks,grid.steps,draftMeter};
+            groove.kind=draftKind();groove.folder=draftFolderFor(groove.kind);
             groove.steps.resize(static_cast<std::size_t>(count));
             if(!std::ranges::any_of(groove.steps,[](const auto& step){return step.timing||step.velocity||step.duration;})||
                !midi_groove::valid(groove))throw std::runtime_error("Enter at least one valid groove step.");
@@ -604,6 +766,11 @@ private:
     }
     Mode mode{Mode::apply};
     std::vector<Groove> library;
+    std::vector<midi_groove::Folder> folders;
+    std::vector<BrowserRow> browserRows;
+    std::vector<std::string> collapsedFolders;
+    std::string draftFolder,dragName;
+    int dragDestination{-1};
     bool hasSelection{},drums{},syncingBrowser{};
     std::array<bool,3> applyFlags{true,true,false},captureFlags{true,true,false};
     Capture captureTemplate;
@@ -615,6 +782,10 @@ private:
     std::string replacedName;
     std::optional<midi_groove::Meter> draftMeter;
     juce::ListBox browser;
+    juce::Label category;
+    juce::TextEditor folderName;
+    juce::TextButton newFolder{"New folder"},renameFolderButton{"Rename"},deleteFolderButton{"Delete folder"};
+    juce::ComboBox kindBox;
     juce::TextButton choose{"Saved"},capture{"From selection"},create{"Create manually"},edit{"Edit"},removeSaved{"Delete"},cancelRemove{"Cancel"},confirm{"Apply"};
     juce::ComboBox division,length;
     juce::ToggleButton timing{"Timing"},velocity{"Velocity"},endNote{"End Note"};

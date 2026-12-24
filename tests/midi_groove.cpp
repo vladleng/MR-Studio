@@ -100,5 +100,81 @@ int main() {
     check(decode("MR_MIDI_GROOVE 1 1 \"Foo\" 120 1 3 61 60").empty(), "reject impossible timing offset");
     check(decode("MR_MIDI_GROOVE 1 1 \"Foo\" 120 1 2 0 128").empty(), "reject invalid velocity");
     check(decode("MR_MIDI_GROOVE 1 1 \"Foo\" 120 1 0 8 0").empty(), "reject values without flags");
+    // The old archives must be preserved without guessing a category or folder.
+    for (const auto& archive : {encoded, lengthArchive, meterArchive}) {
+        const auto legacy = decodeLibrary(archive, &parsed);
+        check(parsed && legacy.grooves.size()==2 && legacy.folders.empty() &&
+              legacy.grooves.front().kind==Kind::unassigned && legacy.grooves.front().folder.empty() &&
+              visibleIn(legacy.grooves.front(), Kind::pianoRoll) &&
+              visibleIn(legacy.grooves.front(), Kind::drumGrid) &&
+              encodeLibrary(legacy)==archive,
+              "v1/v2/v3 preserve unassigned templates and original format bytes");
+    }
+    auto piano = inSixEight;
+    piano.kind=Kind::pianoRoll; piano.folder="Swing";
+    auto drum = accents;
+    drum.kind=Kind::drumGrid; drum.folder="Swing";
+    const Library grouped{{piano, drum, performance},
+                          {{Kind::pianoRoll,"Swing"},{Kind::drumGrid,"Swing"},{Kind::drumGrid,"Empty \"папка\" \\"}}};
+    const auto groupedArchive=encodeLibrary(grouped);
+    const auto groups=decodeLibrary(groupedArchive,&parsed);
+    check(parsed && groupedArchive.rfind("MR_MIDI_GROOVE 4 3 3\n",0)==0 &&
+          encodeLibrary(groups)==groupedArchive && groups.folders==grouped.folders &&
+          groups.grooves.size()==3 && groups.grooves[0].kind==Kind::pianoRoll &&
+          groups.grooves[1].kind==Kind::drumGrid && groups.grooves[1].folder=="Swing" &&
+          groups.grooves[2].kind==Kind::unassigned &&
+          groups.grooves[0].sourceMeter==Meter{6,8} &&
+          groups.grooves[0].steps[0].duration==51 && !groups.grooves[1].steps[1].velocity,
+          "v4 round-trips empty independent folders, category, source meter and sparse attributes");
+    check(visibleIn(groups.grooves[0],Kind::pianoRoll) && !visibleIn(groups.grooves[0],Kind::drumGrid) &&
+          visibleIn(groups.grooves[1],Kind::drumGrid) && !visibleIn(groups.grooves[1],Kind::pianoRoll),
+          "typed templates are visible only in their chosen editor");
+    const auto vectorTyped=decode(encode({piano,drum}),&parsed);
+    check(parsed && vectorTyped.size()==2 && vectorTyped[0].kind==Kind::pianoRoll &&
+          vectorTyped[1].folder=="Swing", "legacy vector API also preserves typed groove records");
+    Library foldersOnly{{},grouped.folders};
+    const auto emptyGrouped=decodeLibrary(encodeLibrary(foldersOnly),&parsed);
+    check(parsed && emptyGrouped.grooves.empty() && emptyGrouped.folders==grouped.folders,
+          "empty folders persist even after deleting every groove");
+    auto moved=groups;
+    moved.grooves[0].kind=Kind::drumGrid;
+    moved.grooves[0].folder=grouped.folders[2].name;
+    const auto movedRoundtrip=decodeLibrary(encodeLibrary(moved),&parsed);
+    check(parsed && movedRoundtrip.grooves[0].folder==grouped.folders[2].name &&
+          movedRoundtrip.folders==grouped.folders && movedRoundtrip.grooves[0].steps[0].duration==51,
+          "explicit move to another category preserves old folders and groove contents");
+    auto invalid=grouped;
+    invalid.grooves[0].folder="Unknown folder";
+    check(!valid(invalid),"reject missing category-specific folder references");
+    invalid=grouped; invalid.grooves[0].kind=Kind::unassigned;
+    check(!valid(invalid),"reject unassigned templates with folder");
+    invalid=grouped; invalid.folders.push_back(grouped.folders[0]);
+    check(!valid(invalid),"reject duplicates of same folder name within same category");
+    invalid=grouped; invalid.grooves[0].name=invalid.grooves[1].name;
+    check(!valid(invalid),"reject duplicate template names across categories");
+    invalid=grouped; invalid.folders[0].name="  ";
+    bool rejected=false;
+    try{(void)encodeLibrary(invalid);}catch(const std::invalid_argument&){rejected=true;}
+    check(rejected,"reject invalid folder before serialization");
+    const std::string invalidV4[]={
+        "MR_MIDI_GROOVE 4 0 257",
+        "MR_MIDI_GROOVE 4 0 1 0 \"No category\"",
+        "MR_MIDI_GROOVE 4 0 1 3 \"Invalid category\"",
+        "MR_MIDI_GROOVE 4 0 1 1 notQuoted",
+        "MR_MIDI_GROOVE 4 0 2 1 \"Same\" 1 \"Same\"",
+        "MR_MIDI_GROOVE 4 1 0 \"Foo\" 120 1 0 0 7 \"\" 0 0 0 0",
+        "MR_MIDI_GROOVE 4 1 1 1 \"Swing\" \"Foo\" 120 1 0 0 2 \"Swing\" 0 0 0 0",
+        "MR_MIDI_GROOVE 4 1 0 \"Foo\" 120 1 4 3 1 \"\" 0 0 0 0",
+        "MR_MIDI_GROOVE 4 1 0 \"Foo\" 120 1 0 0 1 \"\" 0 0 0 5",
+        "MR_MIDI_GROOVE 4 0 1 1 \"Folder\" trailing",
+        "MR_MIDI_GROOVE 4 1 0 \"Foo\" 120 1 0 0 1 \"\""
+    };
+    for (const auto& malformed : invalidV4) {
+        const auto bad=decodeLibrary(malformed,&parsed);
+        check(!parsed && bad.grooves.empty() && bad.folders.empty(),"v4 corruption rejected atomically");
+    }
+    const auto truncatedGroups=decodeLibrary(groupedArchive.substr(0,groupedArchive.size()-4),&parsed);
+    check(!parsed && truncatedGroups.grooves.empty() && truncatedGroups.folders.empty(),
+          "truncation cannot expose a partial typed library");
     std::cout << "MIDI groove tests passed\n";
 }
