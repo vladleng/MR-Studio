@@ -1,4 +1,5 @@
 #include "MusicalGrid.h"
+#include "MusicalDuplicate.h"
 #pragma once
 #include "Desktop.h"
 #include <mrs/smart_voicing.hpp>
@@ -77,6 +78,19 @@ public:
     // grid stays the nominal step in ticks for callers that only need a length.
     NoteGridSpec gridSpec{};
     bool snapGrid{true};
+    NoteGridSpec visibleGridSpec() const{return owner.standaloneLive?gridSpec:visibleNoteGrid(gridSpec,beatWidth);}
+    mrs::Tick snapTime(mrs::Tick tick) const{return visibleGridSpec().snap(tick);}
+    template<class Emit> void visitTimeGrid(mrs::Tick first,mrs::Tick last,Emit emit) const{
+        if(!owner.standaloneLive||gridSpec.step()*beatWidth/mrs::ppq>=3.)
+            visitNoteGrid(visibleGridSpec(),first,last,[&](mrs::Tick tick){emit(tick,false,false);});
+        visitMeterGrid(owner.project()->time,first,last,owner.standaloneLive?std::max(mrs::Tick{1},static_cast<mrs::Tick>(std::ceil(14*mrs::ppq/beatWidth))):spacingForGrid(beatWidth),[&](mrs::Tick tick,mrs::MusicalPosition pos){emit(tick,true,pos.beat==1);});
+    }
+    // Lane coordinates are viewport-relative, just like the fixed keyboard.
+    template<class Emit> void visitLaneGrid(int viewX,int width,Emit emit) const{
+        const auto first=std::max(mrs::Tick{0},static_cast<mrs::Tick>(std::floor(static_cast<double>(viewX)/beatWidth*mrs::ppq)));
+        const auto last=std::min(timelineEnd,static_cast<mrs::Tick>(std::ceil(static_cast<double>(viewX+std::max(0,width-railWidth()))/beatWidth*mrs::ppq)));
+        visitTimeGrid(first,last,[&](mrs::Tick tick,bool meter,bool bar){emit(juce::roundToInt(timelineX(tick))-viewX,meter,bar);});
+    }
     bool quantizeKeyHeld{},grooveKeyHeld{};
     void releaseQuantizeKey(){if(!juce::KeyPress::isKeyCurrentlyDown('Q'))quantizeKeyHeld=false;}
     void quantize(){
@@ -360,14 +374,12 @@ public:
                 }
             }
         }
-        const double px=std::max(1.,gridSpec.step())/mrs::ppq*beatWidth;
-        if(px>=3.){
-            const int first=static_cast<int>(std::floor((bounds.getX()-railWidth())/px))-1,last=static_cast<int>(std::ceil((bounds.getRight()-railWidth())/px))+1;
-            const auto alpha=snapGrid?1.f:.55f;
-            const auto gridInk=juce::Colour(0xff30363c).withMultipliedAlpha(alpha),gridInkBeat=juce::Colour(0xff4a525a).withMultipliedAlpha(alpha);
-            for(int i=first;i<=last;++i){const auto tick=gridSpec.position(i);if(tick<0)continue;if(tick>timelineEnd)break;const auto x=xAt(tick);g.setColour(tick%mrs::ppq==0?gridInkBeat:gridInk);g.drawVerticalLine(static_cast<int>(x),ruler,static_cast<float>(getHeight()));}
-        }
-        const auto gridProject=owner.project();const auto gridFirst=std::max(mrs::Tick{0},static_cast<mrs::Tick>((bounds.getX()-railWidth())/beatWidth*mrs::ppq));const auto gridLast=std::min(timelineEnd,static_cast<mrs::Tick>((bounds.getRight()-railWidth())/beatWidth*mrs::ppq));const auto gridSpacing=std::max(mrs::Tick{1},static_cast<mrs::Tick>(std::ceil(14*mrs::ppq/beatWidth)));visitMeterGrid(gridProject->time,gridFirst,gridLast,gridSpacing,[&](mrs::Tick tick,mrs::MusicalPosition pos){g.setColour(juce::Colour(pos.beat==1?outline:separatorColour));g.drawVerticalLine(static_cast<int>(xAt(tick)),ruler,static_cast<float>(getHeight()));});
+        const auto gridFirst=std::max(mrs::Tick{0},static_cast<mrs::Tick>(std::floor(static_cast<double>(bounds.getX()-railWidth())/beatWidth*mrs::ppq)));
+        const auto gridLast=std::min(timelineEnd,static_cast<mrs::Tick>(std::ceil(static_cast<double>(bounds.getRight()-railWidth())/beatWidth*mrs::ppq)));
+        visitTimeGrid(gridFirst,gridLast,[&](mrs::Tick tick,bool meter,bool bar){
+            const auto ink=juce::Colour(meter?(bar?outline:separatorColour):0xff30363c).withMultipliedAlpha(meter||snapGrid?1.f:.55f);
+            g.setColour(ink);g.drawVerticalLine(juce::roundToInt(xAt(tick)),ruler,static_cast<float>(getHeight()));
+        });
         g.saveState();g.reduceClipRegion(juce::Rectangle<int>(keyboardX+railWidth(),headerY+ruler,getWidth()-keyboardX-railWidth(),getHeight()-headerY-ruler));
         for(const auto& c:ghostClips){
             const auto& midi=*c.midi;
@@ -391,7 +403,7 @@ public:
         }
         g.restoreState();
         if(drums)paintDrumRail(g,keyboardX,headerY+ruler);else paintKeyboard(g,keyboardX,headerY+ruler);
-        g.setColour(juce::Colour(surface));g.fillRect(keyboardX,headerY,getWidth(),ruler);const auto p=owner.project();const auto visibleFirst=std::max(mrs::Tick{0},static_cast<mrs::Tick>((bounds.getX()-railWidth())/beatWidth*mrs::ppq));const auto visibleLast=std::min(timelineEnd,static_cast<mrs::Tick>((bounds.getRight()-railWidth())/beatWidth*mrs::ppq));int lastLabel=keyboardX+railWidth()-64;visitMeterGrid(p->time,visibleFirst,visibleLast,std::max(mrs::Tick{1},static_cast<mrs::Tick>(std::ceil(14*mrs::ppq/beatWidth))),[&](mrs::Tick tick,mrs::MusicalPosition pos){const int x=static_cast<int>(xAt(tick));if(x-lastLabel>=32){g.setColour(juce::Colours::lightgrey);g.drawText(juce::String(pos.bar)+":"+juce::String(pos.beat),x+3,headerY,60,ruler,juce::Justification::centredLeft);lastLabel=x;}});
+        g.setColour(juce::Colour(surface));g.fillRect(keyboardX,headerY,getWidth(),ruler);const auto p=owner.project();const auto visibleFirst=std::max(mrs::Tick{0},static_cast<mrs::Tick>((bounds.getX()-railWidth())/beatWidth*mrs::ppq));const auto visibleLast=std::min(timelineEnd,static_cast<mrs::Tick>((bounds.getRight()-railWidth())/beatWidth*mrs::ppq));int lastLabel=keyboardX+railWidth()-64;visitMeterGrid(p->time,visibleFirst,visibleLast,spacingForGrid(beatWidth),[&](mrs::Tick tick,mrs::MusicalPosition pos){const int x=static_cast<int>(xAt(tick));if(x-lastLabel>=32){g.setColour(juce::Colours::lightgrey);g.drawText(juce::String(pos.bar)+":"+juce::String(pos.beat),x+3,headerY,60,ruler,juce::Justification::centredLeft);lastLabel=x;}});
         if(drums&&foldAllDrums&&hasDrumGroups()){
             const auto button=drumFoldButtonBounds().toFloat();
             drawCard(g,button,juce::Colour(raised));
@@ -418,7 +430,7 @@ public:
             const auto p=owner.project();
             const auto raw=std::clamp(static_cast<mrs::Tick>(std::llround((e.position.x-railWidth())/beatWidth*mrs::ppq)),mrs::Tick{0},mrs::max_tick);
             // Ruler positions are global ticks, unlike note positions inside a clip.
-            const auto tick=snapGrid?std::clamp(gridSpec.snap(raw),mrs::Tick{0},mrs::max_tick):raw;
+            const auto tick=snapGrid?std::clamp(snapTime(raw),mrs::Tick{0},mrs::max_tick):raw;
             owner.run([&]{owner.app.seek(mrs::Timeline(p->time,p->sample_rate).to_samples(tick));});
             repaint();return;
         }
@@ -492,10 +504,10 @@ public:
         if(!beforeContext.empty()){dragPianoContext(e);return;}
         shiftRemove=false;notes=before;
         const auto dt=static_cast<mrs::Tick>(std::llround((e.position.x-origin.x)/beatWidth*mrs::ppq));const bool useSnap=snapGrid&&!e.mods.isShiftDown();
-        auto snapped=useSnap?gridSpec.snap(dt):dt;
+        auto snapped=useSnap?snapTime(dt):dt;
         if(gesture==1){
             if(!e.mods.isShiftDown()&&std::abs(e.position.x-origin.x)<12.f)snapped=0;
-            else if(useSnap){const auto anchor=std::find_if(before.begin(),before.end(),[&](const auto& n){return n.id==dragNote;});if(anchor!=before.end()){const auto global=clip.start+anchor->start-clip.source_offset;snapped=gridSpec.snap(global+dt)-global;}}
+            else if(useSnap){const auto anchor=std::find_if(before.begin(),before.end(),[&](const auto& n){return n.id==dragNote;});if(anchor!=before.end()){const auto global=clip.start+anchor->start-clip.source_offset;snapped=snapTime(global+dt)-global;}}
         }
         if(gesture==3){const int dv=static_cast<int>(std::lround((origin.y-e.position.y)*.7f));for(auto& n:notes)if(initialSelection.contains(n.id.value))n.velocity=juce::jlimit(1,127,n.velocity+dv);}
         else{
@@ -617,24 +629,38 @@ public:
         for(const auto& n:source)if(n.start-begin>mrs::max_tick-cursor||n.length>clip.source_offset+clip.length-(cursor+n.start-begin)){report("Pasted group must fit inside the MIDI clip");return;}
         auto next=notes;selected.clear();for(auto n:source){n.id=mrs::new_id();n.start=cursor+n.start-begin;selected.insert(n.id.value);next.push_back(n);}submit(std::move(next));
     }
+    mrs::Tick duplicateDelta(mrs::Tick first,mrs::Tick last,std::size_t count) const{
+        if(owner.standaloneLive)return last-first;
+        const auto p=owner.project();
+        const mrs::Timeline time(p->time,p->sample_rate);
+        return musicalDuplicateDelta(time,first,last,count,nextNoteGridDelta(visibleGridSpec(),first));
+    }
     void duplicate(){
         cancel();sync();if(!editable()||selected.empty())return;
         if(contextualSelection()&&hasContextSelection()){
-            mrs::Tick first=mrs::max_tick,last=-mrs::max_tick;
-            for(const auto& source:contextClips)for(const auto& n:source.midi->notes)if(selected.contains(n.id.value)&&noteEditableIn(n,*source.midi)){const auto tick=source.midi->start+n.start-source.midi->source_offset;first=std::min(first,tick);last=std::max(last,tick+n.length);}
-            if(first==mrs::max_tick)return;const auto offset=last-first;if(offset<1)return;
+            mrs::Tick first=mrs::max_tick,last=-mrs::max_tick;std::size_t count{};
+            for(const auto& source:contextClips)for(const auto& n:source.midi->notes)if(selected.contains(n.id.value)&&noteEditableIn(n,*source.midi)){const auto tick=source.midi->start+n.start-source.midi->source_offset;first=std::min(first,tick);last=std::max(last,tick+n.length);++count;}
+            if(first==mrs::max_tick)return;
+            const auto offset=duplicateDelta(first,last,count);if(offset<1)return;
             std::set<std::string> result;std::vector<BatchEdit> edits;
             for(const auto& source:contextClips){auto next=source.midi->notes;for(auto n:source.midi->notes)if(selected.contains(n.id.value)&&noteEditableIn(n,*source.midi)){
                 if(offset>source.midi->source_offset+source.midi->length-n.start-n.length){report("Duplicated group must fit inside each MIDI clip");return;}
-                n.id=mrs::new_id();n.start+=offset;result.insert(n.id.value);next.push_back(n);}
+                n.start+=offset;
+                if(std::ranges::any_of(next,[&](const auto& other){return other.start==n.start&&other.pitch==n.pitch&&other.channel==n.channel;})){report("Duplicated notes collide at the destination");return;}
+                n.id=mrs::new_id();result.insert(n.id.value);next.push_back(n);}
                 if(next!=source.midi->notes)edits.push_back({source,std::move(next)});
             }
             if(submitBatch(std::move(edits))){selected=std::move(result);repaintSelection();}return;
         }
-        mrs::Tick begin=mrs::max_tick,end{};for(const auto& n:notes)if((!drums||visible(n))&&selected.contains(n.id.value)){begin=std::min(begin,n.start);end=std::max(end,n.start+n.length);}
-        const auto delta=end-begin;if(delta<1)return;
+        mrs::Tick begin=mrs::max_tick,end{};std::size_t count{};for(const auto& n:notes)if((!drums||visible(n))&&selected.contains(n.id.value)){begin=std::min(begin,n.start);end=std::max(end,n.start+n.length);++count;}
+        if(!count)return;
+        const auto delta=duplicateDelta(clip.start+begin-clip.source_offset,clip.start+end-clip.source_offset,count);if(delta<1)return;
         for(const auto& n:notes)if((!drums||visible(n))&&selected.contains(n.id.value)&&delta>clip.source_offset+clip.length-n.start-n.length){report("Duplicated group must fit inside the MIDI clip");return;}
-        auto next=notes;std::set<std::string> result;for(auto n:notes)if((!drums||visible(n))&&selected.contains(n.id.value)){n.id=mrs::new_id();n.start+=delta;result.insert(n.id.value);next.push_back(n);}selected=std::move(result);submit(std::move(next));
+        auto next=notes;std::set<std::string> result;for(auto n:notes)if((!drums||visible(n))&&selected.contains(n.id.value)){
+            n.start+=delta;
+            if(std::ranges::any_of(next,[&](const auto& other){return other.start==n.start&&other.pitch==n.pitch&&other.channel==n.channel;})){report("Duplicated notes collide at the destination");return;}
+            n.id=mrs::new_id();result.insert(n.id.value);next.push_back(n);
+        }selected=std::move(result);submit(std::move(next));
     }
     void stepDrumRows(int direction){
         cancel();sync();if(!editable()||selected.empty())return;
@@ -755,7 +781,7 @@ private:
         const auto initial=trimSide<0?midi.start:end;
         const auto movement=static_cast<mrs::Tick>(std::llround((e.position.x-origin.x)/beatWidth*mrs::ppq));
         auto candidate=std::clamp(initial+movement,mrs::Tick{0},mrs::max_tick);
-        if(snapGrid&&!e.mods.isShiftDown())candidate=gridSpec.snap(candidate);
+        if(snapGrid&&!e.mods.isShiftDown())candidate=snapTime(candidate);
         trimPreview=trimSide<0?std::clamp(candidate,mrs::Tick{0},end-1):std::clamp(candidate,midi.start+1,mrs::max_tick);
         repaint();
     }
@@ -848,7 +874,7 @@ private:
             if(anchor==midi.notes.end())continue;
             anchorClip=&source;
             const auto edge=midi.start+anchor->start-midi.source_offset+(gesture==2?anchor->length:0);
-            if(useSnap)snapped=gridSpec.snap(edge+dt)-edge;
+            if(useSnap)snapped=snapTime(edge+dt)-edge;
             break;
         }
         mrs::MidiClip* destination=nullptr;
@@ -1174,7 +1200,7 @@ private:
         mrs::audio::RealtimeState state;if(gesture&&(owner.app.recording()||!owner.app.engine()->try_state(state)||(owner.standaloneLive&&state.playback==mrs::PlaybackState::playing)))cancel();repaint();if(!gesture){const auto previous=notes;const auto previousRows=rowProject;sync();if(isEnabled()&&(notes!=previous||(drums&&rowProject!=previousRows))&&changed)changed();}}
     void report(const juce::String& text){if(error)error(text);}
     bool editable(){if(id.value.empty())return false;mrs::audio::RealtimeState state;if(!owner.app.engine()->try_state(state)){report("Audio state updating; try again");return false;}if(owner.app.recording()){report("End recording before editing notes");return false;}if(owner.standaloneLive&&state.playback==mrs::PlaybackState::playing){report("Pause or stop before editing notes");return false;}return isEnabled();}
-    mrs::Tick position(float x) const{auto tick=static_cast<mrs::Tick>(std::llround((x-railWidth())/beatWidth*mrs::ppq));if(snapGrid)tick=gridSpec.snap(tick);return clip.source_offset+std::clamp(tick-clip.start,mrs::Tick{0},std::max(mrs::Tick{0},clip.length-1));}
+    mrs::Tick position(float x) const{auto tick=static_cast<mrs::Tick>(std::llround((x-railWidth())/beatWidth*mrs::ppq));if(snapGrid)tick=snapTime(tick);return clip.source_offset+std::clamp(tick-clip.start,mrs::Tick{0},std::max(mrs::Tick{0},clip.length-1));}
     int scrollX() const{if(auto* viewport=findParentComponentOfClass<juce::Viewport>())return viewport->getViewPositionX();return 0;}
     int scrollY() const{if(auto* viewport=findParentComponentOfClass<juce::Viewport>())return viewport->getViewPositionY();return 0;}
     bool insideActive(float x) const{return x>=railWidth()+static_cast<double>(clip.start)/mrs::ppq*beatWidth&&x<railWidth()+static_cast<double>(clip.start+clip.length)/mrs::ppq*beatWidth;}

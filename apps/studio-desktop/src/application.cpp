@@ -3200,6 +3200,56 @@ Id Application::duplicate_clip(const Id& id){
     edit_clip_command(DuplicateClip{id,duplicate});
     return duplicate;
 }
+std::vector<Id> Application::duplicate_clips_at_ticks(std::vector<Id> ids,Tick delta){
+    struct DuplicateGroup final:ICommand {
+        std::vector<Id> ids,created;Tick shift{};
+        std::string_view name()const override{return "Duplicate selected clips";}
+        void apply(Project& p)const override{
+            const Timeline time(p.time,p.sample_rate);
+            struct Destination {Id source,copy,track;Sample start;Tick tick;};
+            std::vector<Destination> destinations;
+            for(std::size_t index=0;index<ids.size();++index){
+                const auto c=std::ranges::find(p.clips,ids[index],&Clip::id);
+                require(c!=p.clips.end(),"Unknown source clip for duplication");
+                const auto origin=clip_start(*c,time);
+                const auto tick=c->midi?c->midi->start:time.to_ticks(origin);
+                require(shift>0&&tick<=max_tick-shift,"Duplicated clip exceeds timeline");
+                const auto targetTick=tick+shift;
+                const auto remainder=c->midi?Sample{0}:origin-time.to_samples(tick);
+                const auto target=time.to_samples(targetTick)+remainder;
+                require(target>=0&&target<=max_sample,"Duplicated clip exceeds timeline");
+                Sample end{};
+                if(c->midi){
+                    require(targetTick<=max_tick-c->midi->length,"Duplicated MIDI clip exceeds timeline");
+                    end=time.to_samples(targetTick+c->midi->length);
+                }else{
+                    const auto duration=clip_end(*c,time)-origin;
+                    require(duration>0&&target<=max_sample-duration,"Duplicated audio clip exceeds timeline");
+                    end=target+duration;
+                }
+                // Do not jump, overwrite or silently overlap an unrelated
+                // clip. Within the copied group, existing layering is retained.
+                for(const auto& other:p.clips)
+                    require(other.track!=c->track||clip_start(other,time)>=end||clip_end(other,time)<=target,
+                            "Duplicated clips overlap existing clips");
+                destinations.push_back({c->id,created[index],c->track,target,targetTick});
+            }
+            for(const auto& item:destinations){
+                DuplicateClip{item.source,item.copy,item.track,item.start}.apply(p);
+                // The command constructor uses samples for legacy drag/copy.
+                // D is explicitly tick-based; avoid any round-trip at tempo boundaries.
+                if(auto& clip=p.clips.back();clip.midi)clip.midi->start=item.tick;
+            }
+        }
+    } command;
+    require(!ids.empty(),"Select clips to duplicate");
+    std::set<std::string> unique;
+    for(const auto& id:ids)require(unique.insert(id.value).second,"Duplicate source clip");
+    command.ids=std::move(ids);command.shift=delta;
+    for(std::size_t i=0;i<command.ids.size();++i)command.created.push_back(new_id());
+    edit_clip_command(command);
+    return command.created;
+}
 Id Application::merge_midi_clips(std::vector<Id> ids){
     const auto merged=new_id();
     edit_clip_command(MergeMidiClips{std::move(ids),merged});
@@ -3345,6 +3395,9 @@ void Application::remove_sections(const std::vector<ArrangerSection>& expected){
 }
 Id Application::copy_section(const ArrangerSection& expected,Tick start){const auto id=new_id();edit_metadata(CopySection{expected,id,start});return id;}
 void Application::update_section(const ArrangerSection& expected,ArrangerSection value){edit_metadata(UpdateSection{expected,std::move(value)});}
+void Application::set_section_colors(const std::vector<ArrangerSection>& expected,std::uint32_t color){
+    auto values=expected;for(auto& s:values)s.color=color;edit_metadata(EditSectionGroup{expected,std::move(values)});
+}
 void Application::remove_section(const ArrangerSection& expected){
     require_not_recording();
     require(std::none_of(document_.section_patches.begin(),document_.section_patches.end(),[&](const auto& binding){return binding.section==expected.id;}),
@@ -3384,6 +3437,9 @@ Id Application::add_chord(std::string symbol, Tick start, Tick end, std::optiona
 }
 void Application::update_chord(const Chord& expected, Chord value) {
     edit_metadata(UpdateChord{expected,std::move(value)});
+}
+void Application::set_chord_colors(const std::vector<Chord>& expected,std::optional<std::uint32_t> color){
+    auto values=expected;for(auto& c:values)c.color=color;edit_metadata(EditChordGroup{expected,std::move(values)});
 }
 void Application::remove_chord(const Chord& expected) { edit_metadata(RemoveChord{expected}); }
 std::vector<Id> Application::transform_chords(const std::vector<Chord>& expected,Tick delta,bool copy){

@@ -232,7 +232,30 @@ void SectionTrack::removeSelected(){const auto values=selectedSections();if(valu
 void SectionTrack::splitSelected(mrs::Tick tick){owner.app.split_sections(selectedSections(),tick);}
 void SectionTrack::mouseDown(const juce::MouseEvent& e){
     grabKeyboardFocus();cancel();arrangement.chords->clearSelection();arrangement.keys->clearSelection();arrangement.meters->clearSelection();arrangement.tempos->clearSelection();arrangement.markers->clearSelection();owner.selectedClip.reset();owner.selectedClips.clear();
-    const auto item=sectionAt(e.position);if(e.mods.isPopupMenu()){owner.run([&]{edit(item,arrangement.chords->tickAt(e.position.x),e.getScreenPosition());});return;}
+    const auto item=sectionAt(e.position);if(e.mods.isPopupMenu()){
+        if(owner.standaloneLive||!item||!chosen.contains(item->id.value)||chosen.size()<2){
+            owner.run([&]{edit(item,arrangement.chords->tickAt(e.position.x),e.getScreenPosition());});return;
+        }
+        selected=item->id;const auto values=selectedSections();const auto captured=owner.project();
+        const auto color=std::make_shared<std::uint32_t>(item->color);
+        const auto cut=arrangement.chords->tickAt(e.position.x);
+        juce::PopupMenu menu;menu.setLookAndFeel(&owner.theme);const bool enabled=!owner.app.recording();
+        menu.addItem(1,"Duplicate selected sections (D)",enabled);
+        menu.addItem(2,"Remove selected sections",enabled);
+        menu.addItem(3,"Split selected sections",enabled);
+        menu.addSeparator();auto palette=std::make_unique<MenuColourPalette>(owner.theme,*color,color,false,owner.assetSkin()!=nullptr);
+        palette->setEnabled(enabled);menu.addCustomItem(10,std::move(palette),nullptr,"Section colors");
+        menu.showMenuAsync(studioPopupOptions(this,e.getScreenPosition()),[safe=juce::Component::SafePointer<SectionTrack>(this),values,captured,color,cut](int result){
+            if(!safe||!result)return;
+            safe->owner.run([&]{
+                if(safe->owner.project()!=captured||safe->selectedSections()!=values)throw std::runtime_error("Selection changed; reopen section menu");
+                if(result==1)safe->duplicateSelected();
+                else if(result==2)safe->removeSelected();
+                else if(result==3)safe->splitSelected(cut);
+                else if(result==10)safe->owner.app.set_section_colors(values,*color);
+            });safe->repaint();
+        });repaint();return;
+    }
     if(!e.mods.isLeftButtonDown()||e.x<Arrangement::left)return;
     if(owner.knifeMode&&item){selectOne(item->id);owner.run([&]{splitSelected(arrangement.chords->tickAt(e.position.x));});return;}
     if(!item){if(!e.mods.isShiftDown()){chosen.clear();selected.reset();}selectionBase=chosen;selectionOrigin=e.position;selecting=true;repaint();return;}

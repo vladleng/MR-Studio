@@ -1,5 +1,6 @@
 #pragma once
 #include "Desktop.h"
+#include "NoteGrid.h"
 #include <sstream>
 #include <set>
 namespace ui {
@@ -42,8 +43,9 @@ public:
         for(int i=2;i<5;++i){const int y=74+(i-2)*28;labels[static_cast<std::size_t>(i)].setBounds(6,y,76,24);}
         number.setBounds(82,74,w-76,24);position.setBounds(82,102,w-76,24);value.setBounds(82,130,w-76,24);
         selector.setBounds(6,162,w,24);snap.setBounds(6,190,w,24);
-        add.setBounds(6,218,w,24);apply.setBounds(6,246,(w-4)/2,24);remove.setBounds(10+(w-4)/2,246,(w-4)/2,24);
-        hint.setBounds(6,276,w,42);hint.setTooltip(hint.getText());
+        const int adjust=sharedGrid?28:0;
+        add.setBounds(6,218-adjust,w,24);apply.setBounds(6,246-adjust,(w-4)/2,24);remove.setBounds(10+(w-4)/2,246-adjust,(w-4)/2,24);
+        hint.setBounds(6,276-adjust,w,42);hint.setTooltip(hint.getText());
     }
     void selectCC(int cc){cancel();selection.clear();selected.reset();selector.setSelectedId(0,juce::dontSendNotification);kind.setSelectedId(2,juce::dontSendNotification);number.setText(juce::String(cc),false);number.setEnabled(true);apply.setEnabled(false);remove.setEnabled(false);graph.repaint();if(laneChanged)laneChanged();}
     int displayedCC() const{return kind.getSelectedId()==2?number.getText().getIntValue():-1;}
@@ -55,6 +57,11 @@ public:
     void paint(juce::Graphics& g) override{g.fillAll(juce::Colour(background));}
     bool keyPressed(const juce::KeyPress& key) override{if(key==juce::KeyPress::escapeKey){cancel();return true;}if(key.getModifiers().isCtrlDown()&&(key.getKeyCode()=='Z'||key.getKeyCode()=='Y')){cancel();owner.run([&]{if(key.getKeyCode()=='Y'||key.getModifiers().isShiftDown())owner.app.redo();else owner.app.undo();owner.refresh();});reload();return true;}if(key.getKeyCode()==juce::KeyPress::deleteKey){edit(2);return true;}return false;}
     static constexpr int timeViewRightInset=16;
+    void setSharedGrid(NoteGridSpec spec,bool enabled){
+        const bool firstShared=!sharedGrid;sharedGrid=spec;sharedSnap=enabled;
+        if(firstShared){snap.setVisible(false);if(form.getWidth()>0)layoutControls(form.getWidth());}
+        graph.repaint();
+    }
     void setTimeView(double first,double length,int keyboardWidth){viewFirst=first;viewLength=length;timeViewKeyboardWidth=keyboardWidth;if(!dragging&&!selecting){const auto p=owner.project();const auto at=std::find_if(p->clips.begin(),p->clips.end(),[&](const auto& c){return c.id==id;});if(at!=p->clips.end()&&at->midi&&*at->midi!=clip)reload();}graph.repaint();}
 private:
     friend void stateBusySmoke();
@@ -67,6 +74,7 @@ private:
         bool keyPressed(const juce::KeyPress& k) override{return owner.keyPressed(k);}
     } form{*this};
     double viewFirst{},viewLength{};int timeViewKeyboardWidth{};bool embedded{};
+    std::optional<NoteGridSpec> sharedGrid;bool sharedSnap{};
     struct Graph final : juce::Component {
         explicit Graph(ControllerPanel& p):owner(p),playhead([this]{if(owner.viewLength<=0)return juce::Rectangle<float>{};const auto r=owner.plot();const float x=static_cast<float>(r.getX()+(owner.owner.visualTick()-owner.clip.start+owner.clip.source_offset-owner.viewFirst)/owner.viewLength*r.getWidth());return x>=r.getX()&&x<r.getRight()?juce::Rectangle<float>{x,r.getY(),1.f,r.getHeight()}:juce::Rectangle<float>{};}){setWantsKeyboardFocus(true);setName("Controller lane");addAndMakeVisible(playhead);}
         ControllerPanel& owner;
@@ -96,7 +104,13 @@ private:
         return {static_cast<float>(left),26.f,static_cast<float>(graph.getWidth()-left-right),static_cast<float>(graph.getHeight())-52.f};
     }
     juce::Point<float> point(const mrs::MidiChannelEvent& e) const{auto r=plot();const double low=e.kind==5?-8192.:0.,range=e.kind==5?16383.:127.;return {r.getX()+static_cast<float>(static_cast<double>(e.start-(viewLength>0?viewFirst:clip.source_offset))/(viewLength>0?viewLength:clip.length))*r.getWidth(),r.getBottom()-static_cast<float>((mrs::midi_event_value(e)-low)/range)*r.getHeight()};}
-    mrs::Tick tickAt(float x) const{auto r=plot();const std::array<mrs::Tick,5> grids{0,mrs::ppq,mrs::ppq/2,mrs::ppq/4,mrs::ppq/8};const auto grid=grids[static_cast<std::size_t>(snap.getSelectedId()-1)];auto tick=static_cast<mrs::Tick>(std::llround((x-r.getX())/r.getWidth()*(viewLength>0?viewLength:clip.length)));if(grid)tick=static_cast<mrs::Tick>(std::llround(static_cast<double>(tick)/grid))*grid;return std::clamp(static_cast<mrs::Tick>(viewLength>0?viewFirst:clip.source_offset)+tick,clip.source_offset,clip.source_offset+clip.length);}
+    mrs::Tick tickAt(float x) const{auto r=plot();
+        if(sharedGrid&&viewLength>0){
+            auto tick=static_cast<mrs::Tick>(std::llround(viewFirst+(x-r.getX())/r.getWidth()*viewLength+clip.start-clip.source_offset));
+            if(sharedSnap)tick=sharedGrid->snap(tick);
+            return std::clamp(tick-clip.start+clip.source_offset,clip.source_offset,clip.source_offset+clip.length);
+        }
+        const std::array<mrs::Tick,5> grids{0,mrs::ppq,mrs::ppq/2,mrs::ppq/4,mrs::ppq/8};const auto grid=grids[static_cast<std::size_t>(snap.getSelectedId()-1)];auto tick=static_cast<mrs::Tick>(std::llround((x-r.getX())/r.getWidth()*(viewLength>0?viewLength:clip.length)));if(grid)tick=static_cast<mrs::Tick>(std::llround(static_cast<double>(tick)/grid))*grid;return std::clamp(static_cast<mrs::Tick>(viewLength>0?viewFirst:clip.source_offset)+tick,clip.source_offset,clip.source_offset+clip.length);}
     int valueAt(float y) const{const auto r=plot();const double low=kind.getSelectedId()==5?-8192.:0.,range=kind.getSelectedId()==5?16383.:127.;return static_cast<int>(std::llround(low+juce::jlimit(0.,1.,static_cast<double>((r.getBottom()-y)/r.getHeight()))*range));}
     struct Handle {std::size_t a,b;float fraction;};
     std::optional<Handle> handle;
@@ -176,7 +190,21 @@ private:
         events.push_back({lineEnd,b,2,channel.getSelectedId()-1,displayedCC(),valueAt(pos.y)});
     }
     mrs::Id lineStart,lineEnd;
-    void paintLane(juce::Graphics& g){g.fillAll(juce::Colour(surface));auto r=plot();g.setFont(owner.theme.font(11));g.setColour(juce::Colours::lightgrey);g.drawText(kind.getText()+" / ch "+juce::String(channel.getSelectedId())+" / # "+number.getText(),0,0,graph.getWidth(),20,juce::Justification::centred);for(int i=0;i<=4;++i){const float y=r.getY()+i*r.getHeight()/4;g.setColour(juce::Colours::lightgrey);const int v=kind.getSelectedId()==5?8191-static_cast<int>(std::lround(i*16383./4)):127-static_cast<int>(std::lround(i*127./4));g.drawText(juce::String(v),0,static_cast<int>(y)-8,40,16,juce::Justification::centredRight);const auto tick=static_cast<mrs::Tick>((viewLength>0?viewFirst:clip.source_offset)+(viewLength>0?viewLength:clip.length)*i/4);g.drawText(juce::String(static_cast<double>(tick+(viewLength>0?clip.start-clip.source_offset:0))/mrs::ppq,2),juce::jlimit(0,juce::jmax(0,graph.getWidth()-50),static_cast<int>(r.getX()+i*r.getWidth()/4)-18),graph.getHeight()-22,50,18,juce::Justification::centred);}g.saveState();g.reduceClipRegion(r.expanded(5).toNearestInt());drawPoints(g);g.restoreState();if(selecting){g.setColour(juce::Colours::skyblue.withAlpha(.12f));g.fillRect(selectionBox);g.setColour(juce::Colours::skyblue);g.drawRect(selectionBox,1.f);}if(graph.hasKeyboardFocus(true)){g.setColour(juce::Colours::skyblue);g.drawRect(graph.getLocalBounds(),1);}}
+    void paintSharedGrid(juce::Graphics& g,juce::Rectangle<float> r){
+        if(!sharedGrid||viewLength<=0||r.getWidth()<=0)return;
+        juce::Graphics::ScopedSaveState saved(g);g.reduceClipRegion(r.toNearestInt());
+        const auto gridOrigin=viewFirst+clip.start-clip.source_offset;
+        const auto first=std::max(mrs::Tick{0},static_cast<mrs::Tick>(std::floor(gridOrigin)));
+        const auto last=std::min(mrs::max_tick,static_cast<mrs::Tick>(std::ceil(gridOrigin+viewLength)));
+        const auto draw=[&](mrs::Tick tick,bool meter,bool bar){
+            const auto x=juce::roundToInt(r.getX()+(tick-gridOrigin)/viewLength*r.getWidth());
+            g.setColour(juce::Colour(meter?(bar?outline:separatorColour):0xff30363c).withMultipliedAlpha(meter||sharedSnap?1.f:.55f));
+            g.drawVerticalLine(x,r.getY(),r.getBottom());
+        };
+        visitNoteGrid(*sharedGrid,first,last,[&](mrs::Tick tick){draw(tick,false,false);});
+        visitMeterGrid(owner.project()->time,first,last,spacingForGrid(r.getWidth()*mrs::ppq/viewLength),[&](mrs::Tick tick,mrs::MusicalPosition pos){draw(tick,true,pos.beat==1);});
+    }
+    void paintLane(juce::Graphics& g){g.fillAll(juce::Colour(surface));auto r=plot();paintSharedGrid(g,r);g.setFont(owner.theme.font(11));g.setColour(juce::Colours::lightgrey);g.drawText(kind.getText()+" / ch "+juce::String(channel.getSelectedId())+" / # "+number.getText(),0,0,graph.getWidth(),20,juce::Justification::centred);for(int i=0;i<=4;++i){const float y=r.getY()+i*r.getHeight()/4;g.setColour(juce::Colours::lightgrey);const int v=kind.getSelectedId()==5?8191-static_cast<int>(std::lround(i*16383./4)):127-static_cast<int>(std::lround(i*127./4));g.drawText(juce::String(v),0,static_cast<int>(y)-8,40,16,juce::Justification::centredRight);const auto tick=static_cast<mrs::Tick>((viewLength>0?viewFirst:clip.source_offset)+(viewLength>0?viewLength:clip.length)*i/4);g.drawText(juce::String(static_cast<double>(tick+(viewLength>0?clip.start-clip.source_offset:0))/mrs::ppq,2),juce::jlimit(0,juce::jmax(0,graph.getWidth()-50),static_cast<int>(r.getX()+i*r.getWidth()/4)-18),graph.getHeight()-22,50,18,juce::Justification::centred);}g.saveState();g.reduceClipRegion(r.expanded(5).toNearestInt());drawPoints(g);g.restoreState();if(selecting){g.setColour(juce::Colours::skyblue.withAlpha(.12f));g.fillRect(selectionBox);g.setColour(juce::Colours::skyblue);g.drawRect(selectionBox,1.f);}if(graph.hasKeyboardFocus(true)){g.setColour(juce::Colours::skyblue);g.drawRect(graph.getLocalBounds(),1);}}
     void laneDown(const juce::MouseEvent& e){cancel();if(!e.mods.isLeftButtonDown()||!plot().expanded(5).contains(e.position))return;try{if(owner.app.recording())throw std::runtime_error("End recording before editing controllers");if(owner.standaloneLive&&owner.app.engine()->state().playback==mrs::PlaybackState::playing)throw std::runtime_error("Pause or stop before editing controllers");const auto p=owner.project();clip=current(*p);events=clip.events;origin=e.position;
         if(curves()&&e.mods.isShiftDown()&&!e.mods.isCtrlDown()&&
            std::ranges::none_of(events,[&](const auto& item){return matches(item)&&point(item).getDistanceFrom(origin)<9;})){

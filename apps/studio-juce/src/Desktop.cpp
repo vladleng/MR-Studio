@@ -3,6 +3,7 @@
 #include <juce_audio_formats/juce_audio_formats.h>
 #endif
 #include "MusicalGrid.h"
+#include "MusicalDuplicate.h"
 #include "MeterTrack.h"
 #include "KeyTrack.h"
 #include "Desktop.h"
@@ -1984,7 +1985,28 @@ void Desktop::action(int n){
     else if(n==45 && arrangement->markers->hasSelection()){arrangement->markers->duplicateSelected();}
     else if(n==45 && arrangement->sections->hasSelection()){arrangement->sections->duplicateSelected();}
     else if(n==45 && arrangement->chords->hasSelection()){arrangement->chords->duplicateSelected();}
-    else if(n==45 && selectedClip){activateClip(app.duplicate_clip(*selectedClip));}
+    else if(n==45 && selectedClip){
+        if(standaloneLive){activateClip(app.duplicate_clip(*selectedClip));}
+        else {
+            const auto p=project();const mrs::Timeline time(p->time,p->sample_rate);
+            std::vector<mrs::Id> ids;mrs::Tick first=mrs::max_tick,last{};
+            for(const auto& c:p->clips)if(c.id==selectedClip||selectedClips.contains(c.id.value)){
+                ids.push_back(c.id);
+                const auto start=mrs::clip_start(c,time),end=mrs::clip_end(c,time);
+                const auto at=c.midi?c.midi->start:time.to_ticks(start);
+                auto finish=c.midi?c.midi->start+c.midi->length:time.to_ticks(end);
+                if(!c.midi&&finish<mrs::max_tick&&time.to_samples(finish)<end)++finish;
+                first=std::min(first,at);last=std::max(last,finish);
+            }
+            if(!ids.empty()){
+                const auto delta=musicalDuplicateDelta(time,first,last,ids.size(),nextArrangerGridDelta(p->time,first,arrangement->displaySpacing()),true);
+                if(delta>0){
+                    const auto copies=app.duplicate_clips_at_ticks(std::move(ids),delta);
+                    activateClip(copies.front());selectedClips.clear();for(const auto& id:copies)selectedClips.insert(id.value);
+                }
+            }
+        }
+    }
     else if(n==52){std::vector<mrs::Id> ids;for(const auto& c:project()->clips)if(selectedClips.contains(c.id.value)||c.id==selectedClip)ids.push_back(c.id);activateClip(app.merge_midi_clips(std::move(ids)));}
     else if(n==46 && selectedClip){if(app.recording())throw std::runtime_error("Stop recording before changing loop");const auto p=project();const mrs::Timeline t(p->time,p->sample_rate);auto c=std::find_if(p->clips.begin(),p->clips.end(),[&](const auto& clip){return clip.id==*selectedClip;});if(c!=p->clips.end())app.services().transport->set_loop(mrs::LoopRange{mrs::clip_start(*c,t),mrs::clip_end(*c,t)});}
     else if(n==24 && arrangement->sections->hasSelection()){arrangement->sections->splitSelected(mrs::Timeline(project()->time,project()->sample_rate).to_ticks(app.engine()->state().sample));}
@@ -3374,7 +3396,7 @@ void Arrangement::updateTrim(mrs::Sample delta,bool useSnap){
 }
 mrs::Tick Arrangement::displaySpacing() const {
     double fastest=0;for(const auto& tempo:owner.project()->time.tempos)fastest=std::max(fastest,tempo.bpm);
-    return std::max(mrs::Tick{1},static_cast<mrs::Tick>(std::ceil(fastest*mrs::ppq*10/(60*pixelsPerSecond))));
+    return std::max(mrs::Tick{1},static_cast<mrs::Tick>(std::ceil(fastest*mrs::ppq*minimumGridPixels/(60*pixelsPerSecond))));
 }
 mrs::Tick Arrangement::snapTick(mrs::Tick tick) const {
     tick=std::clamp(tick,mrs::Tick{0},mrs::max_tick);
@@ -3452,7 +3474,7 @@ void Arrangement::paintGrid(juce::Graphics& g,float top,float bottom,bool labels
     const auto p=owner.project();const mrs::Timeline time(p->time,p->sample_rate);
     const auto rawTick=[&](double x){return time.to_ticks(static_cast<mrs::Sample>(std::clamp((x-left+horizontal)/pixelsPerSecond*p->sample_rate,0.,static_cast<double>(mrs::max_sample))));};
     const auto first=rawTick(left),last=rawTick(getWidth());int lastLabel=left-70;
-    const auto spacing=std::max(mrs::Tick{1},static_cast<mrs::Tick>(std::ceil(displaySpacing()*2.4)));
+    const auto spacing=displaySpacing();
     visitDisplayGrid(p->time,first,last,spacing,[&](mrs::Tick tick,mrs::MusicalPosition pos){const int x=left+juce::roundToInt(static_cast<double>(time.to_samples(tick))/p->sample_rate*pixelsPerSecond-horizontal);if(x<left)return;g.setColour(juce::Colour(pos.tick==0&&pos.beat==1?outline:separatorColour).withAlpha(pos.tick==0?1.f:.35f));g.drawVerticalLine(x,top,bottom);if(labels&&pos.tick==0&&x-lastLabel>=60){g.setColour(juce::Colours::lightgrey);g.drawText(juce::String(pos.bar)+":"+juce::String(pos.beat),x+2,0,58,20,juce::Justification::left);lastLabel=x;}});
 }
 namespace {
@@ -3734,7 +3756,7 @@ void Arrangement::clipMenu(mrs::Id id,juce::Point<int> point){
     auto ids=std::vector<mrs::Id>{};if(owner.selectedClips.contains(id.value)){for(const auto& item:p->clips)if(owner.selectedClips.contains(item.id.value))ids.push_back(item.id);}else{owner.activateClip(id);ids.push_back(id);}
     const auto color=std::make_shared<std::uint32_t>(c->color.value_or(owner.assetSkin()?ObjectPalette::defaultClip:0x294d7e));juce::PopupMenu menu;menu.setLookAndFeel(&owner.theme);const bool enabled=!owner.app.recording();
 #ifdef MRS_HAS_ARA
-    if(!c->midi)owner.addAraMenus(menu,id);
+    if(!c->midi&&ids.size()==1)owner.addAraMenus(menu,id);
 #endif
     if(!owner.standaloneLive&&owner.app.workspace()!=mrs::desktop::Workspace::live){
         const auto renderTrack=std::find_if(p->tracks.begin(),p->tracks.end(),[&](const auto& track){return track.id==c->track;});
@@ -3748,12 +3770,12 @@ void Arrangement::clipMenu(mrs::Id id,juce::Point<int> point){
             !renderTrack->input_monitor&&!p->freeze_for(c->track)&&p->ara_bindings.empty();
         menu.addItem(24,ids.size()>1?"Render selected clips in place":"Render in Place",canRender);
     }
-    if(!c->midi)menu.addItem(20,"Time / Pitch...",enabled&&owner.displayState().playback!=mrs::PlaybackState::playing);
+    if(!c->midi&&ids.size()==1)menu.addItem(20,"Time / Pitch...",enabled&&owner.displayState().playback!=mrs::PlaybackState::playing);
 #if defined(MRS_SEPARATION_UI)
-    if(!c->midi&&!owner.standaloneLive){menu.addItem(21,"Separate into Stems...",enabled);menu.addItem(22,"Separation results...",enabled);}
+    if(!c->midi&&!owner.standaloneLive&&ids.size()==1){menu.addItem(21,"Separate into Stems...",enabled);menu.addItem(22,"Separation results...",enabled);}
 #endif
 #if defined(MRS_TRANSCRIPTION_UI)
-    if(!c->midi&&!owner.standaloneLive)menu.addItem(23,"Convert this clip to MIDI...",enabled);
+    if(!c->midi&&!owner.standaloneLive&&ids.size()==1)menu.addItem(23,"Convert this clip to MIDI...",enabled);
 #endif
     menu.addItem(1,"Split selected clips (S)",enabled);menu.addItem(2,"Duplicate (D)",enabled);menu.addItem(3,"Merge MIDI clips (G)",enabled&&ids.size()>1);menu.addItem(4,"Delete selected clips",enabled);menu.addItem(5,"Default color",enabled);menu.addItem(6,"Rename selected clips...",enabled);menu.addSeparator();auto palette=std::make_unique<MenuColourPalette>(owner.theme,*color,color,true,owner.assetSkin()!=nullptr);palette->setEnabled(enabled);menu.addCustomItem(10,std::move(palette),nullptr,"Clip colors");
     const auto cut=sampleAt(static_cast<float>(getLocalPoint(nullptr,point).x));juce::Component::SafePointer<Arrangement> safe(this);
@@ -3769,7 +3791,7 @@ void Arrangement::clipMenu(mrs::Id id,juce::Point<int> point){
 #if defined(MRS_TRANSCRIPTION_UI)
         if(result==23){showTranscription(safe->owner,id,safe->transcriptionRange(id));return;}
 #endif
-        if(result==6){safe->owner.renameClips(ids);return;}if(result==10||result==5)safe->owner.app.set_clip_colors(ids,result==5?std::nullopt:std::optional<std::uint32_t>{*color});else if(result==1)safe->owner.app.split_clips(ids,cut);else if(result==2)safe->owner.app.duplicate_clip(ids.front());else if(result==3)safe->owner.activateClip(safe->owner.app.merge_midi_clips(ids));else if(result==4)safe->owner.app.remove_clips(ids);});});
+        if(result==6){safe->owner.renameClips(ids);return;}if(result==10||result==5)safe->owner.app.set_clip_colors(ids,result==5?std::nullopt:std::optional<std::uint32_t>{*color});else if(result==1)safe->owner.app.split_clips(ids,cut);else if(result==2){const auto current=safe->owner.project();std::vector<mrs::Id> chosen;for(const auto& item:current->clips)if(safe->owner.selectedClips.contains(item.id.value)||item.id==safe->owner.selectedClip)chosen.push_back(item.id);if(chosen!=ids)throw std::runtime_error("Selection changed; reopen clip menu");safe->owner.action(45);}else if(result==3)safe->owner.activateClip(safe->owner.app.merge_midi_clips(ids));else if(result==4)safe->owner.app.remove_clips(ids);});});
 }
 mrs::TranscriptionPlacement Arrangement::transcriptionRange(mrs::Id clip)const{
     mrs::TranscriptionPlacement p;if(selectedAudioRange&&selectedAudioRange->clip==clip&&selectedAudioRange->revision==owner.app.services().projects->state().revision){p.range_offset=selectedAudioRange->offset;p.range_length=selectedAudioRange->length;}return p;
@@ -4018,7 +4040,7 @@ void Arrangement::wheel(float delta,juce::ModifierKeys mods,float x,float y){
     }
     resized();repaint();
 }
-void Arrangement::mouseWheelMove(const juce::MouseEvent& e,const juce::MouseWheelDetails& w){wheel(w.deltaY,e.mods,e.position.x,e.position.y);}
+void Arrangement::mouseWheelMove(const juce::MouseEvent& e,const juce::MouseWheelDetails& w){const bool horizontal=std::abs(w.deltaX)>std::abs(w.deltaY);wheel(horizontal?w.deltaX:w.deltaY,horizontal?juce::ModifierKeys(e.mods.getRawFlags()|juce::ModifierKeys::shiftModifier):e.mods,e.position.x,e.position.y);}
 void Arrangement::mouseDoubleClick(const juce::MouseEvent& e){
     if(stretchDrag||owner.knifeMode||!e.mods.isLeftButtonDown())return;
     drag.reset();dragTrack.reset();dragGroup.clear();

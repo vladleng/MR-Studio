@@ -707,7 +707,7 @@ private:
         syncNoteColors();syncArrangerTools();roll.repaint();
         const auto spec=noteGridFromView();const bool enabled=gridSnapEnabled();
         if(roll.gridSpec!=spec||roll.snapGrid!=enabled){
-            controllerLane.cancelGesture();velocity.cancel();roll.setNoteGrid(spec,enabled);
+            controllerLane.cancelGesture();velocity.cancel();roll.setNoteGrid(spec,enabled);alignControllers();velocity.repaint();
         }
         noteGrid.setState(spec,enabled);
         gridSnap.setToggleState(enabled,juce::dontSendNotification);
@@ -763,7 +763,7 @@ private:
     struct VelocityPane final:juce::Component {
         MidiClipPanel& panel;
         void mouseWheelMove(const juce::MouseEvent& e,const juce::MouseWheelDetails& w) override{
-            if(e.mods.isCtrlDown()&&e.mods.isShiftDown()){
+            if(e.mods.isShiftDown()||std::abs(w.deltaX)>std::abs(w.deltaY)){
                 cancel();panel.roll.mouseWheelMove(e.getEventRelativeTo(&panel.roll),w);return;
             }
             juce::Component::mouseWheelMove(e,w);
@@ -798,10 +798,19 @@ private:
                 for(const auto& n:items)if(panel.roll.noteDisplayedIn(n,*source.midi))visit(source,n);
             }
         }
+        void rollGrid(juce::Graphics& g){
+            juce::Graphics::ScopedSaveState saved(g);
+            g.reduceClipRegion(panel.roll.railWidth(),0,std::max(0,panel.viewport.getViewWidth()-panel.roll.railWidth()),getHeight());
+            panel.roll.visitLaneGrid(panel.viewport.getViewPositionX(),panel.viewport.getViewWidth(),[&](int pixel,bool meter,bool bar){
+                g.setColour(juce::Colour(meter?(bar?outline:separatorColour):0xff30363c).withMultipliedAlpha(meter||panel.roll.snapGrid?1.f:.55f));
+                g.drawVerticalLine(pixel,1.f,static_cast<float>(getHeight()));
+            });
+        }
         void paint(juce::Graphics& g) override{
             g.fillAll(juce::Colour(surface));g.setColour(juce::Colour(outline));g.drawHorizontalLine(0,0.f,static_cast<float>(getWidth()));
             g.setFont(panel.owner.theme.font(12));g.setColour(juce::Colours::lightgrey);g.drawText(panel.roll.drums?"Velocity":"Vel.",panel.roll.drums?10:4,0,panel.roll.railWidth()-(panel.roll.drums?20:8),getHeight(),juce::Justification::centredLeft);
             if(!panel.roll.isEnabled())return;
+            rollGrid(g);
             visitNotes([&](const auto& source,const auto& n){
                 const auto x=xForNote(n,*source.midi);if(!visibleHandle(x))return;
                 const auto found=originalVelocity.find(n.id.value);
@@ -1125,7 +1134,7 @@ private:
     juce::TextButton fullScreen{"Full screen"},zoomIn{"Zoom +"},zoomOut{"Zoom -"},copy{"Copy"},paste{"Paste"},selectAll{"Select all"},musical{"Musical edit..."},controllers{"Controllers"},attach{"Attach"},details{"Note details"};
     void deferFullScreen(){juce::Component::SafePointer<MidiClipPanel> safe(this);juce::MessageManager::callAsync([safe]{if(!safe)return;safe->roll.cancel();safe->controllerLane.cancelGesture();if(!safe->fullScreenActive){safe->returnAttached=static_cast<bool>(safe->getProperties()["mrs-attached"]);if(safe->returnAttached){safe->owner.attachClipEditor(safe,safe->hostClip,false,false);safe->owner.view.editorAttached=true;}if(auto* w=safe->findParentComponentOfClass<EditorWindow>()){safe->fullScreenActive=true;w->onClose=[safe]{if(!safe)return;if(safe->fullScreenActive){if(auto* host=safe->findParentComponentOfClass<EditorWindow>())host->setFullScreen(false);safe->fullScreenActive=false;if(safe->returnAttached){safe->owner.attachClipEditor(safe,safe->hostClip,true,false);safe->setVisible(false);}safe->resized();}safe->owner.setWorkspace(mrs::desktop::Workspace::arrange);};w->setFullScreen(true);safe->resized();}}else{if(auto* w=safe->findParentComponentOfClass<EditorWindow>())w->setFullScreen(false);safe->fullScreenActive=false;if(safe->returnAttached)safe->owner.attachClipEditor(safe,safe->hostClip,true,false);safe->resized();}});}
     void deferAttach(){juce::Component::SafePointer<MidiClipPanel> safe(this);juce::MessageManager::callAsync([safe]{if(safe){safe->roll.cancel();safe->controllerLane.cancelGesture();if(safe->fullScreenActive){if(auto* w=safe->findParentComponentOfClass<EditorWindow>())w->setFullScreen(false);safe->fullScreenActive=false;}safe->owner.attachClipEditor(safe,safe->hostClip,!static_cast<bool>(safe->getProperties()["mrs-attached"]));}});}
-    void alignControllers(){artLane.update();if(musicalLanes.isVisible())musicalLanes.repaint();if(viewport.getWidth()<=0)return;controllerLane.setTimeView(roll.clip.source_offset-roll.clip.start+static_cast<double>(viewport.getViewPositionX())/roll.beatWidth*mrs::ppq,juce::jmax(1,viewport.getWidth()-roll.railWidth()-ControllerPanel::timeViewRightInset)/roll.beatWidth*mrs::ppq,roll.railWidth());}
+    void alignControllers(){artLane.update();if(musicalLanes.isVisible())musicalLanes.repaint();if(viewport.getWidth()<=0)return;if(!owner.standaloneLive)controllerLane.setSharedGrid(roll.visibleGridSpec(),roll.snapGrid);controllerLane.setTimeView(roll.clip.source_offset-roll.clip.start+static_cast<double>(viewport.getViewPositionX())/roll.beatWidth*mrs::ppq,juce::jmax(1,viewport.getWidth()-roll.railWidth()-ControllerPanel::timeViewRightInset)/roll.beatWidth*mrs::ppq,roll.railWidth());}
     void wheel(float delta,juce::ModifierKeys mods,float x,float y){roll.cancel();const auto vx=viewport.getViewPositionX(),vy=viewport.getViewPositionY();if(mods.isCtrlDown()){if(mods.isShiftDown()){const float before=roll.beatWidth;roll.beatWidth=juce::jlimit(24.f,384.f,before*std::pow(1.25f,delta*4));roll.sync();viewport.setViewPosition(juce::jmax(0,static_cast<int>((x-roll.railWidth())*roll.beatWidth/before-(x-vx-roll.railWidth()))),vy);}else{const float before=roll.rowHeight;roll.rowHeight=juce::jlimit(8.f,static_cast<float>(maxRowHeight),before+std::round(delta*24));roll.sync();viewport.setViewPosition(vx,juce::jmax(0,static_cast<int>((y-PianoRoll::ruler)*roll.rowHeight/before-(y-vy-PianoRoll::ruler))));}}else if(mods.isShiftDown())viewport.setViewPosition(juce::jmax(0,vx-static_cast<int>(delta*160)),vy);else viewport.setViewPosition(vx,juce::jmax(0,vy-static_cast<int>(delta*128)));alignControllers();}
     void zoom(float factor){const auto x=viewport.getViewPositionX();roll.cancel();roll.beatWidth=juce::jlimit(24.f,384.f,roll.beatWidth*factor);roll.sync();viewport.setViewPosition(static_cast<int>(x*factor),viewport.getViewPositionY());alignControllers();}
     juce::ComboBox selector;
@@ -1195,6 +1204,17 @@ void noteGridChecks(MidiClipPanel& editor,Desktop& d){
     auto mouse=[](juce::Component& c,juce::Point<float> p,int mods){return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),p,juce::ModifierKeys(mods),1,0,0,0,0,&c,&c,juce::Time::getCurrentTime(),p,juce::Time::getCurrentTime(),1,true);};
     const NoteGridSpec defaultGrid,tripletEighth{8,0,NoteGridSpec::Shape::triplet},swingEighth{8,60,NoteGridSpec::Shape::swing};
     const NoteGridSpec septupletEighth{8,0,NoteGridSpec::Shape::septuplet},lastGrid{16,100,NoteGridSpec::Shape::swing};
+    for(const auto& chosenSpec:{defaultGrid,tripletEighth,swingEighth,septupletEighth,lastGrid}){
+        for(const auto scale:{24.,40.,96.,384.}){
+            const auto effective=visibleNoteGrid(chosenSpec,scale);
+            check(effective.divisor<=chosenSpec.divisor&&effective.shape==chosenSpec.shape&&effective.swing==chosenSpec.swing,"adaptive display preserves explicit note shape and swing");
+            std::vector<mrs::Tick> lines;
+            visitNoteGrid(effective,0,16*mrs::ppq,[&](auto tick){lines.push_back(tick);});
+            for(mrs::Tick tick=0;tick<15*mrs::ppq;tick+=137)
+                check(std::ranges::find(lines,effective.snap(tick))!=lines.end(),"adaptive MIDI Snap lands on a visible line");
+        }
+    }
+    check(visibleNoteGrid(defaultGrid,24.).divisor==8&&visibleNoteGrid(defaultGrid,40.)==defaultGrid,"sixteenth lines reappear with their Snap step");
     const auto& choices=noteGridChoices();
     check(choices.size()==27&&choices.front().divisor==1&&choices.back()==lastGrid,"note grid lists every size including swing");
     check(NoteGridSpec{16,0,NoteGridSpec::Shape::straight}.snap(mrs::ppq/4-30)==mrs::ppq/4,"straight grid snaps to the nearest sixteenth");
@@ -1204,6 +1224,22 @@ void noteGridChecks(MidiClipPanel& editor,Desktop& d){
     check(septupletEighth.position(7)==4*mrs::ppq,"7:8 septuplet returns to the shared PPQ boundary");
     check(swingEighth.snap(swingEighth.position(501)+20)==swingEighth.position(501),"swing snap remains aligned late in the song");
     check(canonicalNoteGrid({16,37,NoteGridSpec::Shape::swing}).swing==37,"exact swing percentage is retained");
+    {
+        mrs::TimeMap meter;meter.meters={{1,4,4},{3,6,8},{5,3,4}};
+        const mrs::Timeline time(meter,48000);
+        const auto step=mrs::ppq/4,offset=mrs::Tick{37};
+        check(nextNoteGridDelta(defaultGrid,mrs::ppq+offset)==step,"single duplicate keeps offset at next sixteenth");
+        check(nextNoteGridDelta(swingEighth,swingEighth.position(1)+offset)==swingEighth.position(2)-swingEighth.position(1),"swing duplicate follows displaced lines");
+        check(musicalDuplicateDelta(time,offset,offset+step,1,step)==step,"single D uses visible grid");
+        check(musicalDuplicateDelta(time,offset,offset+step,2,step)==mrs::ppq,"short group repeats after quarter");
+        check(musicalDuplicateDelta(time,offset,offset+mrs::ppq+1,2,step)==2*mrs::ppq,"group repeats after half bar");
+        check(musicalDuplicateDelta(time,offset,offset+3*mrs::ppq,2,step)==4*mrs::ppq,"three-quarter span repeats after whole bar");
+        check(musicalDuplicateDelta(time,8*mrs::ppq+offset,8*mrs::ppq+offset+2*mrs::ppq,2,step)==3*mrs::ppq,"group respects 6/8 measure");
+        check(musicalDuplicateDelta(time,4*mrs::ppq+offset,11*mrs::ppq+offset,2,step)==7*mrs::ppq,"multibar repetition follows actual meter change");
+        check(musicalDuplicateDelta(time,offset,offset+mrs::ppq,1,step,true)==mrs::ppq,"long single clip never overlaps itself");
+        check(nextArrangerGridDelta(meter,mrs::ppq+offset,step)==step,"arranger same sixteenth step");
+    }
+
     {
         mrs::MidiClip clip;clip.start=mrs::ppq+30;clip.source_offset=120;clip.length=4*mrs::ppq;
         mrs::MidiNote a;a.id=mrs::new_id();a.start=350;a.length=100;a.pitch=64;a.velocity=73;a.channel=3;
@@ -1480,6 +1516,43 @@ static void harmonyGuideRowsSmoke(){
     d.view.midiShowHarmonyGuide=false;
 }
 void noteGridSmoke(){
+    {
+        Desktop d(true);d.app.new_project();d.app.disconnect();
+        const auto track=d.app.add_instrument_track("Musical duplicate");
+        const auto id=d.app.create_midi_clip(track,0,8*mrs::ppq);
+        const mrs::MidiNote a{mrs::new_id(),37,100,60,74,0},b{mrs::new_id(),mrs::ppq+37,100,62,81,0};
+        d.app.set_midi_notes(id,{a,b});
+        MidiClipPanel editor(d,id);editor.setSize(1500,680);
+        editor.roll.beatWidth=96;editor.applyNoteGrid(NoteGridSpec{},true);
+        editor.roll.sync();editor.roll.selected={a.id.value};
+        const auto before=d.project();
+        editor.roll.keyPressed(juce::KeyPress('D'));
+        const auto expected=a.start+mrs::ppq/4;
+        auto getNotes=[&]{const auto p=d.project();return std::ranges::find(p->clips,id,&mrs::Clip::id)->midi->notes;};
+        auto notes=getNotes();
+        auto copied=std::ranges::find(notes,expected,&mrs::MidiNote::start);
+        if(notes.size()!=3||copied==notes.end()||copied->velocity!=a.velocity||copied->length!=a.length||copied->id==a.id)
+            throw std::runtime_error("D duplicate single note preserves its offset and metadata");
+        if(!d.app.undo()||*d.project()!=*before)throw std::runtime_error("D single undo");
+        editor.roll.sync();editor.roll.selected={a.id.value,b.id.value};editor.roll.keyPressed(juce::KeyPress('D'));notes=getNotes();
+        if(notes.size()!=4||std::ranges::find(notes,a.start+2*mrs::ppq,&mrs::MidiNote::start)==notes.end()||
+           std::ranges::find(notes,b.start+2*mrs::ppq,&mrs::MidiNote::start)==notes.end())
+            throw std::runtime_error("D duplicate group uses half-bar period");
+        if(!d.app.undo()||*d.project()!=*before)throw std::runtime_error("D group undo");
+        const auto clipsTrack=d.app.add_instrument_track("Duplicate clips");
+        const auto firstClip=d.app.create_midi_clip(clipsTrack,37,mrs::ppq/2);
+        const auto secondClip=d.app.create_midi_clip(clipsTrack,mrs::ppq+37,mrs::ppq/2);
+        d.arrangement->pixelsPerSecond=192;
+        d.activateClip(firstClip);d.selectedClips={firstClip.value,secondClip.value};
+        const auto clipBefore=d.project();d.action(45);
+        const auto clipAfter=d.project();
+        if(clipAfter->clips.size()!=clipBefore->clips.size()+2||d.selectedClips.size()!=2)
+            throw std::runtime_error("D arranger duplicates whole selected group and selects copies");
+        for(const auto start:{2*mrs::ppq+37,3*mrs::ppq+37})
+            if(std::ranges::none_of(clipAfter->clips,[&](const auto& c){return c.track==clipsTrack&&c.midi&&c.midi->start==start&&d.selectedClips.contains(c.id.value);}))
+                throw std::runtime_error("D arranger group preserves offset");
+        if(!d.app.undo()||*d.project()!=*clipBefore)throw std::runtime_error("D arranger group undo");
+    }
     harmonyGuideRowsSmoke();
     controllerScrollSmoke();
     midiEditorWorkflowSmoke();
@@ -1564,7 +1637,24 @@ void noteGridSmoke(){
             check(*d.project()==*before&&bool(lane.groupPlan)==valid,"Group drag preview is atomic and non-destructive");
             lane.mouseUp(pointer(end,start,flags,true));
         };
-        selectGroup();moveGroup(0,3*mrs::ppq,0,0,true);
+        selectGroup();
+        const auto rightClick=juce::Point<float>{static_cast<float>(lane.timelineX(0)+8),40.f};
+        lane.mouseDown(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),rightClick,
+            juce::ModifierKeys(juce::ModifierKeys::rightButtonModifier),1,0,0,0,0,&lane,&lane,
+            juce::Time::getCurrentTime(),rightClick,juce::Time::getCurrentTime(),1,false));
+        check(lane.group.size()==2&&!lane.selection,"Right click selected articulation preserves the marquee");
+        juce::PopupMenu::dismissAllActiveMenus();
+        lane.changeSelected(lane.group,[](mrs::ArticulationEvent& ev){ev.color=0x123456u;});
+        const auto colouredEvents=events(left);
+        check(colouredEvents.size()==2&&colouredEvents[0].color==0x123456u&&colouredEvents[1].color==0x123456u&&
+              events(right)==std::vector{obstacle}&&d.project()->tracks.back().articulations==map,
+              "Group color changes selected events only; map and other events unchanged");
+        juce::PopupMenu resetMenu;
+        auto resetColors=lane.laneMenu(resetMenu,colouredEvents.front(),{});
+        resetColors(1003);
+        check(events(left)==std::vector{first,second},"Group reset restores map colors");
+        check(d.app.undo()&&events(left)==colouredEvents&&d.app.undo()&&*d.project()==*baseline,"One Undo per group color edit");
+        editor.roll.sync();selectGroup();moveGroup(0,3*mrs::ppq,0,0,true);
         auto shiftedFirst=first;shiftedFirst.start=3*mrs::ppq;
         auto shiftedSecond=second;shiftedSecond.start=0;
         check(events(left)==std::vector{shiftedFirst}&&events(right)==std::vector{shiftedSecond,obstacle},
@@ -2093,7 +2183,7 @@ void articulationSmoke(){
     lane.mouseUp(down);
     auto events=[&]{return d.project()->clips.front().midi->articulations;};
     check(!dialHost->isVisible()&&events()[2].velocity==1,"Momentary velocity drag");
-    check(lane.keyPressed(juce::KeyPress('D'))&&events().size()==5&&events()[3].velocity==1&&events()[3].start==5*mrs::ppq,"D copies velocity");
+    check(lane.keyPressed(juce::KeyPress('D'))&&events().size()==5&&events()[3].velocity==1&&events()[3].start==3*mrs::ppq+mrs::ppq/4,"D copies velocity at next visible grid line");
     check(lane.keyPressed(juce::KeyPress(juce::KeyPress::deleteKey))&&events().size()==4,"delete duplicate");
     lane.mouseUp(gesture(3,0,30,juce::ModifierKeys::altModifier));
     check(events().size()==5&&events()[3].lane==1&&events()[3].velocity==1,"Alt drag copies across lanes");
@@ -2119,11 +2209,12 @@ void articulationSmoke(){
     check(events().size()==4&&otherMidi().articulations.size()==2,"copy to unselected clip");
     lane.mouseUp(gesture(10,0,127,mods));
     check(otherMidi().articulations.back().velocity==1&&events()[2].velocity==0,"independent velocity in second clip");
-    check(lane.keyPressed(juce::KeyPress('D'))&&otherMidi().articulations.size()==2,"duplicate cannot overrun clip edge");
+    check(lane.keyPressed(juce::KeyPress('D'))&&otherMidi().articulations.size()==3&&otherMidi().articulations.back().start==mrs::ppq+mrs::ppq/4,"D retains actual sixteenth step even for long events");
+    check(d.app.undo(),"undo single next-step duplicate");artEditor.roll.sync();
     lane.mouseUp(gesture(12,-96,0,0,0));
     check(otherMidi().articulations.back().length==mrs::ppq,"resize in second clip");
     check(lane.keyPressed(juce::KeyPress('D'))&&otherMidi().articulations.size()==3&&
-          otherMidi().articulations.back().start==2*mrs::ppq,"duplicate in second clip");
+          otherMidi().articulations.back().start==mrs::ppq+mrs::ppq/4,"duplicate in second clip");
     check(d.app.undo(),"undo duplicate");artEditor.roll.sync();
     artEditor.roll.selected={adjacentNote.value};lane.update();
     check(!lane.findChildWithID("art-assign"),"old assignment button removed");
@@ -2183,7 +2274,7 @@ void articulationSmoke(){
         check(lane.keyPressed(juce::KeyPress('D'))&&events().size()==12,"duplicate six events across four rows");
         auto copies=events();
         for(std::size_t i=0;i<marked.size();++i){
-            auto expected=marked[i];expected.start+=3*mrs::ppq;
+            auto expected=marked[i];expected.start+=4*mrs::ppq;
             check(copies[i+marked.size()]==expected,"duplicate preserves lanes and timing");
         }
         check(otherMidi().notes.size()==1&&d.project()->clips.front().midi->notes.size()==1,"notes untouched");
@@ -2613,12 +2704,23 @@ void controllerScrollSmoke(){
     auto aligned=[&]{const auto noteX=roll.getX()+editor.viewport.getX()+roll.noteRect(note).getX();const auto pointX=lane.getX()+graph.getX()+lane.point(point).x;check(std::abs(noteX-pointX)<.1f,"controller/note pixels share timeline");};
     aligned();const int x=viewport.getViewPositionX(),y=viewport.getViewPositionY();scroll(0,-.5f,juce::ModifierKeys::shiftModifier);check(viewport.getViewPositionX()==x+80&&viewport.getViewPositionY()==y,"lane Shift-wheel pans shared time");aligned();
     scroll(0,.5f,juce::ModifierKeys::shiftModifier);check(viewport.getViewPositionX()==x,"lane wheel pans both directions");scroll(-.5f,0,0);check(viewport.getViewPositionX()==x+80,"native horizontal wheel pans shared time");aligned();
+    const auto noteTick=7*mrs::ppq+mrs::ppq/4;
+    const auto testX=roll.timelineX(noteTick)-viewport.getViewPositionX();
+    check(lane.tickAt(testX)==roll.snapTime(noteTick)-roll.clip.start+roll.clip.source_offset,"controller Snap follows note grid at scrolled trimmed offset");
     const float timeScale=roll.beatWidth;const double anchor=lane.viewFirst+lane.viewLength*.5;scroll(0,.25f,juce::ModifierKeys::ctrlModifier|juce::ModifierKeys::shiftModifier);check(roll.beatWidth>timeScale,"lane Ctrl-Shift-wheel time zoom");check(std::abs(anchor-lane.viewFirst-lane.viewLength*.5)<=mrs::ppq/roll.beatWidth,"time zoom keeps pointer anchor");aligned();
     for(juce::Component* pane:std::array<juce::Component*,2>{&editor.artLane,&editor.velocity}){
         juce::MouseWheelDetails w{};w.deltaY=.25f;
         const auto scale=roll.beatWidth;
         pane->mouseWheelMove(mouse(*pane,{300,40},juce::ModifierKeys::ctrlModifier|juce::ModifierKeys::shiftModifier),w);
         check(roll.beatWidth>scale,"bottom pane Ctrl Shift zoom");aligned();
+        const auto panX=viewport.getViewPositionX(),panY=viewport.getViewPositionY();
+        w.deltaY=-.25f;
+        pane->mouseWheelMove(mouse(*pane,{300,40},juce::ModifierKeys::shiftModifier),w);
+        check(viewport.getViewPositionX()==panX+40&&viewport.getViewPositionY()==panY,"bottom pane Shift-wheel scrolls shared timeline");aligned();
+        w.deltaY=0;w.deltaX=.25f;
+        pane->mouseWheelMove(mouse(*pane,{300,40},0),w);
+        check(viewport.getViewPositionX()==panX&&viewport.getViewPositionY()==panY,"bottom pane native horizontal wheel scrolls shared timeline");aligned();
+
     }
     const int oldY=viewport.getViewPositionY(),oldX=viewport.getViewPositionX();scroll(0,-.25f,0);check(viewport.getViewPositionX()==oldX&&viewport.getViewPositionY()>oldY,"plain lane wheel keeps vertical scroll");
     const float rows=roll.rowHeight;scroll(0,.25f,juce::ModifierKeys::ctrlModifier);check(roll.rowHeight>rows,"lane Ctrl-wheel keeps vertical zoom");aligned();
@@ -2923,7 +3025,7 @@ void pianoRoll214Smoke(){
     selectGroup();roll.keyPressed(juce::KeyPress(juce::KeyPress::upKey,juce::ModifierKeys(shift),0));check(state()[0].pitch==72&&state()[1].pitch==76&&state()[0].start==base[0].start,"Shift Up moves group one octave");undo(base);
     selectGroup();roll.keyPressed(juce::KeyPress(juce::KeyPress::downKey,juce::ModifierKeys(shift|ctrl),0));check(state().size()==5&&state()[3].pitch==48&&state()[4].pitch==52&&state()[3].id!=base[0].id,"Ctrl Shift Down copies group one octave");undo(base);
     auto bounded=base;bounded[1].pitch=125;d.app.set_midi_notes(clipId,bounded);roll.sync();roll.selected={bounded[0].id.value,bounded[1].id.value};const auto boundRevision=rev();roll.transpose(12,true);check(state()==bounded&&rev()==boundRevision&&roll.selected.size()==2,"Octave copy rejects out of range group atomically");d.app.set_midi_notes(clipId,base);
-    selectGroup();roll.duplicate();check(state().size()==5&&state()[3].start==7*mrs::ppq&&state()[4].start==8*mrs::ppq,"D duplicate follows selected group span");undo(base);
+    selectGroup();roll.duplicate();check(state().size()==5&&state()[3].start==8*mrs::ppq&&state()[4].start==9*mrs::ppq,"D duplicate follows musical group span");undo(base);
     selectGroup();roll.copy();roll.cursor=10*mrs::ppq;roll.paste();check(state().size()==5&&state()[3].start==10*mrs::ppq&&state()[4].start==11*mrs::ppq,"Clipboard paste keeps relative note positions");undo(base);
     selectGroup();roll.cursor=15*mrs::ppq;const auto pasteRevision=rev();roll.paste();check(state()==base&&rev()==pasteRevision&&roll.selected.size()==2,"Out of bounds paste rejects whole group");
     selectGroup();roll.keyPressed(juce::KeyPress('3'));check(roll.splitTool&&editor.split.getToggleState(),"Split tool shortcut and toolbar agree");
