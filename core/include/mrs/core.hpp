@@ -22,7 +22,7 @@ inline constexpr Tick ppq = 960;
 inline constexpr std::size_t max_project_midi_notes = 32768;
 inline constexpr Tick max_tick = 1'000'000'000'000;
 inline constexpr Sample max_sample = 4'503'599'627'370'496;
-inline constexpr std::uint32_t schema_version = 70;
+inline constexpr std::uint32_t schema_version = 69;
 struct Id {
     std::string value;
     bool operator==(const Id&) const = default;
@@ -246,7 +246,6 @@ struct ArticulationEvent {
     std::string row;
     int lane{};
     int velocity{}; // Zero inherits the map. Only Momentary uses an override.
-    std::optional<std::uint32_t> color{}; // Unset inherits the articulation map row.
     bool operator==(const ArticulationEvent&) const = default;
 };
 struct Track {

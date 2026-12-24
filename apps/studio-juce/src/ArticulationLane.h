@@ -284,25 +284,20 @@ class ArticulationLane final : public juce::Component,public juce::SettableToolt
         if(!map)return {};
         auto picks=group;if(picks.empty()&&old)picks.push_back({selectedClip,*old});
         addRows(popup,*map,old?old->row:choice());
-        const auto found=old?std::ranges::find(map->rows,old->row,&mrs::Articulation::id):map->rows.end();
-        const auto color=std::make_shared<std::uint32_t>(old?old->color.value_or(found==map->rows.end()?0x414c58u:found->rgb):0x414c58u);
         if(old){
             popup.addSeparator();
             if(std::ranges::any_of(picks,[](const Pick& pick){return pick.event.velocity!=0;}))popup.addItem(1001,artText("Вернуть Velocity карты"));
             popup.addItem(1000,artText("Удалить выделенные блоки"));
             popup.addItem(1002,artText("Дублировать (D)"));
-            popup.addItem(1003,artText("Цвет карты"));
-            auto palette=std::make_unique<MenuColourPalette>(owner.theme,*color,color,false,owner.assetSkin()!=nullptr);
-            popup.addCustomItem(1004,std::move(palette),nullptr,"Articulation colors");
+
         }
         return [safe=juce::Component::SafePointer<ArticulationLane>(this),old,at,
-            p=source,clip=clipId,target=selectedClip,map,lane=active,picks,color](int result){
+            p=source,clip=clipId,target=selectedClip,map,lane=active,picks](int result){
             if(!safe||!result||safe->active!=lane||safe->clipId!=clip||safe->selectedClip!=target||p!=safe->owner.project())return;
             safe->source=p;
             if(result==1001&&old){if(!safe->changeSelected(picks,[](Event& ev){ev.velocity=0;}))return;for(const auto& pick:picks){auto ev=pick.event;ev.velocity=0;safe->remember(ev);}return;}
             if(result==1000){safe->editSelection(false);return;}
             if(result==1002){safe->editSelection(true);return;}
-            if(result==1003||result==1004){safe->changeSelected(picks,[&](Event& ev){ev.color=result==1003?std::nullopt:std::optional<std::uint32_t>{*color};});return;}
             if(result<=rowBase||result>rowBase+static_cast<int>(map->rows.size()))return;
             const auto& row=map->rows[static_cast<std::size_t>(result-rowBase-1)].id;
             if(at)safe->insertAt(target,*at,row);
@@ -467,7 +462,7 @@ public:
             if(it->start>=c.source_offset+c.length||it->lane<firstLane||it->lane>=lastLane)continue;
             const auto r=std::ranges::find(map.rows,it->row,&mrs::Articulation::id);
             const bool known=r!=map.rows.end(),moment=known&&r->momentary;
-            const auto ink=it->color?juce::Colour(0xff000000u|*it->color):juce::Colour(known?0xff000000u|r->rgb:secondaryText);
+            const auto ink=juce::Colour(known?0xff000000u|r->rgb:secondaryText);
             const int a=x(c,it->start),y=header+(it->lane-firstLane)*rowH;
             const int next=std::exchange(boundary[static_cast<std::size_t>(it->lane)],a);
             const int b=std::min(next,blockEnd(c,*it));

@@ -362,23 +362,7 @@ void articulations(){
     CHECK(std::ranges::find(wide.tracks,a,&Track::id)->articulation_lane_names==labels);
     CHECK(app.undo()&&app.snapshot().project==oldProject);
     CHECK(app.redo()&&app.snapshot().project==wide);
-    // Per-block colors are display-only and do not recolor the map row or its
-    // other events. The legacy wire remains unchanged when no override exists.
-    auto coloured=wide.clips.front().midi->articulations;
-    coloured.front().color=0x123456u;
-    app.edit_track_articulations(a,{{clip,coloured}});
-    const auto custom=app.snapshot().project;
-    CHECK(serialize(custom).starts_with("MRS_CORE_SNAPSHOT 70\n"));
-    CHECK(deserialize(serialize(custom))==custom);
-    CHECK(custom.tracks==wide.tracks&&custom.clips.back()==wide.clips.back());
-    CHECK(audio::compile_midi_clips(custom,std::array{a,b})==audio::compile_midi_clips(wide,std::array{a,b}));
-    CHECK(audio::compile_midi_events(custom,std::array{a,b})==audio::compile_midi_events(wide,std::array{a,b}));
-    CHECK(app.undo()&&app.snapshot().project==wide&&app.redo()&&app.snapshot().project==custom);
-    app.save_project(dir.path/"ArtColors.mrsproject");app.open_project(dir.path/"ArtColors.mrsproject");
-    CHECK(app.snapshot().project==custom);
-    auto invalid=custom;invalid.clips.front().midi->articulations.front().color=0x1000000u;
-    rejects([&]{serialize(invalid);});
-    CHECK(!deserialize(serialize(wide)).clips.front().midi->articulations.front().color);
+
 }
 void drum_maps() {
     Application app;

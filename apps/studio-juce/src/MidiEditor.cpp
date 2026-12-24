@@ -1644,16 +1644,13 @@ void noteGridSmoke(){
             juce::Time::getCurrentTime(),rightClick,juce::Time::getCurrentTime(),1,false));
         check(lane.group.size()==2&&!lane.selection,"Right click selected articulation preserves the marquee");
         juce::PopupMenu::dismissAllActiveMenus();
-        lane.changeSelected(lane.group,[](mrs::ArticulationEvent& ev){ev.color=0x123456u;});
-        const auto colouredEvents=events(left);
-        check(colouredEvents.size()==2&&colouredEvents[0].color==0x123456u&&colouredEvents[1].color==0x123456u&&
-              events(right)==std::vector{obstacle}&&d.project()->tracks.back().articulations==map,
-              "Group color changes selected events only; map and other events unchanged");
         juce::PopupMenu resetMenu;
-        auto resetColors=lane.laneMenu(resetMenu,colouredEvents.front(),{});
-        resetColors(1003);
-        check(events(left)==std::vector{first,second},"Group reset restores map colors");
-        check(d.app.undo()&&events(left)==colouredEvents&&d.app.undo()&&*d.project()==*baseline,"One Undo per group color edit");
+        auto resetVelocity=lane.laneMenu(resetMenu,first,{});
+        check(bool(resetVelocity),"Group Velocity reset menu");resetVelocity(1001);
+        auto inheritedFirst=first,inheritedSecond=second;inheritedFirst.velocity=0;inheritedSecond.velocity=0;
+        check(events(left)==std::vector{inheritedFirst,inheritedSecond}&&events(right)==std::vector{obstacle}&&
+              d.project()->tracks.back().articulations==map,"Group menu resets both Velocities without changing map or unselected events");
+        check(d.app.undo()&&*d.project()==*baseline,"One Undo per group Velocity reset");
         editor.roll.sync();selectGroup();moveGroup(0,3*mrs::ppq,0,0,true);
         auto shiftedFirst=first;shiftedFirst.start=3*mrs::ppq;
         auto shiftedSecond=second;shiftedSecond.start=0;
