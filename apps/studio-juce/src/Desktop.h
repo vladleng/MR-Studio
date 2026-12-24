@@ -36,6 +36,7 @@ class Strip;
 class TrackFolderHeader;
 class ChannelInspector;
 class Browser;
+class GrooveBrowser;
 class LibraryFoundationPanel;
 class FxPanel;
 class ProjectHome;
@@ -978,6 +979,7 @@ public:
     void showFiles(bool);
     void showAssistant();
     void showLibrary();
+    void showGrooves();
     juce::Component* assistantComponent() const{return assistant.get();}
     void navigate(const juce::File&);
     juce::StringArray selectedSamples() const;
@@ -1006,9 +1008,11 @@ private:
     juce::TextButton scanButton{"Scan VST3..."};
     juce::TextEditor search;
     juce::TextButton vstTab{"VST3"},filesTab{"Files"},parentFolder{"Up"},chooseFolder{"Folder..."};
-    juce::TextButton aiTab{"AI"},libraryTab{"Lib"},bookmarksButton{"Bookmarks"};
+    juce::TextButton aiTab{"AI"},libraryTab{"Lib"},groovesTab{"Grooves"},bookmarksButton{"Bookmarks"};
     std::unique_ptr<LibraryFoundationPanel> libraryPanel;
     bool libraryVisible{};
+    std::unique_ptr<GrooveBrowser> groovePanel;
+    bool groovesVisible{};
     std::unique_ptr<juce::Component> assistant;
     bool assistantVisible{};
     juce::TextEditor folderPath;

@@ -21,6 +21,7 @@
 #include "SeparationView.h"
 #endif
 #include "LibraryFoundationPanel.h"
+#include "GrooveBrowser.h"
 #include <MRTrackHeaderAssets.h>
 #include "ChannelBackgrounds.h"
 #include "MRControlBinding.h"
@@ -4215,6 +4216,7 @@ Browser::Browser(Desktop& d):owner(d){
     addAndMakeVisible(libraryTab);libraryTab.setComponentID("browser-library-tab");
     libraryTab.setTitle("MR Library WAV sources");libraryTab.setTooltip("Local WAV catalogue");
     libraryTab.onClick=[this]{showLibrary();};
+    addChildComponent(groovesTab);groovesTab.setVisible(!owner.standaloneLive);groovesTab.setComponentID("browser-grooves-tab");groovesTab.setTitle("Grooves library tab");groovesTab.setTooltip("Imported performance MIDI riffs");groovesTab.onClick=[this]{showGrooves();};
     addAndMakeVisible(locations);addAndMakeVisible(breadcrumbView);breadcrumbView.setViewedComponent(&breadcrumbBody,false);breadcrumbView.setScrollBarsShown(false,false);
     auto addLocation=[&](juce::String name,juce::File file){if(file.isDirectory()){locationPaths.push_back(file);locations.addItem(name,static_cast<int>(locationPaths.size()));}};
     addLocation("Desktop",juce::File::getSpecialLocation(juce::File::userDesktopDirectory));addLocation("Documents",juce::File::getSpecialLocation(juce::File::userDocumentsDirectory));
@@ -4305,7 +4307,7 @@ void Browser::timerCallback(){
 void Browser::visibilityChanged(){
     if(!isVisible()&&libraryVisible&&libraryPanel)libraryPanel->stopAudition();
 }
-void Browser::showFiles(bool files){if(libraryVisible&&libraryPanel)libraryPanel->stopAudition();filesVisible=files;libraryVisible=false;
+void Browser::showFiles(bool files){if(libraryVisible&&libraryPanel)libraryPanel->stopAudition();filesVisible=files;libraryVisible=false;groovesVisible=false;if(groovePanel)groovePanel->setVisible(false);groovesTab.setToggleState(false,juce::dontSendNotification);
     if(libraryPanel)libraryPanel->setVisible(false);
     libraryTab.setToggleState(false,juce::dontSendNotification);bookmarksButton.setVisible(files&&!owner.standaloneLive);locations.setVisible(files);breadcrumbView.setVisible(files);for(auto* component:{static_cast<juce::Component*>(&fileTree),static_cast<juce::Component*>(&folderPath),static_cast<juce::Component*>(&parentFolder),static_cast<juce::Component*>(&chooseFolder)})component->setVisible(files);
     assistantVisible=false;if(assistant)assistant->setVisible(false);aiTab.setToggleState(false,juce::dontSendNotification);
@@ -4338,8 +4340,20 @@ void Browser::showLibrary(){
     libraryPanel->setVisible(true);
     resized();repaint();
 }
+void Browser::showGrooves(){
+    if(owner.standaloneLive)return;
+    showFiles(false);groovesVisible=true;tree.setVisible(false);scanButton.setVisible(false);search.setVisible(false);
+    vstTab.setToggleState(false,juce::dontSendNotification);groovesTab.setToggleState(true,juce::dontSendNotification);
+    if(!groovePanel){juce::Component::SafePointer<Browser> safe(this);
+        const auto library=juce::File(juce::String(owner.prefsFile.parent_path().wstring().c_str())).getChildFile("Grooves");
+        groovePanel=std::make_unique<GrooveBrowser>(library,[safe](bool directory,std::function<void(const juce::File&)> picked){
+            if(safe)safe->owner.choose(juce::FileBrowserComponent::openMode|(directory?juce::FileBrowserComponent::canSelectDirectories:juce::FileBrowserComponent::canSelectFiles),std::move(picked),directory?"*":"*.briff");});
+        addChildComponent(groovePanel.get());groovePanel->setLookAndFeel(owner.assetLookAndFeel());
+    }
+    groovePanel->setVisible(true);resized();repaint();
+}
 void Browser::showAssistant(){showFiles(false);assistantVisible=true;if(!assistant){assistant=makeAiAssistant(owner);addChildComponent(assistant.get());}assistant->setVisible(true);tree.setVisible(false);scanButton.setVisible(false);search.setVisible(false);vstTab.setToggleState(false,juce::dontSendNotification);aiTab.setToggleState(true,juce::dontSendNotification);resized();repaint();}
-void Browser::resized(){vstTab.setBounds(8,0,32,28);filesTab.setBounds(42,0,32,28);aiTab.setBounds(76,0,32,28);libraryTab.setBounds(110,0,44,28);if(libraryPanel)libraryPanel->setBounds(4,30,getWidth()-8,getHeight()-34);if(assistant)assistant->setBounds(4,30,getWidth()-8,getHeight()-34);scanButton.setBounds(8,32,getWidth()-16,26);search.setBounds(8,64,getWidth()-16,26);tree.setBounds(8,98,getWidth()-16,getHeight()-122);
+void Browser::resized(){if(!owner.standaloneLive&&getWidth()<230){vstTab.setBounds(4,0,28,28);filesTab.setBounds(34,0,28,28);aiTab.setBounds(64,0,28,28);libraryTab.setBounds(94,0,31,28);groovesTab.setBounds(127,0,juce::jmax(1,getWidth()-131),28);}else{vstTab.setBounds(8,0,32,28);filesTab.setBounds(42,0,32,28);aiTab.setBounds(76,0,32,28);libraryTab.setBounds(110,0,44,28);groovesTab.setBounds(156,0,66,28);}if(groovePanel)groovePanel->setBounds(4,30,getWidth()-8,getHeight()-34);if(libraryPanel)libraryPanel->setBounds(4,30,getWidth()-8,getHeight()-34);if(assistant)assistant->setBounds(4,30,getWidth()-8,getHeight()-34);scanButton.setBounds(8,32,getWidth()-16,26);search.setBounds(8,64,getWidth()-16,26);tree.setBounds(8,98,getWidth()-16,getHeight()-122);
     locations.setBounds(8,32,getWidth()-132,26);parentFolder.setBounds(getWidth()-118,32,44,26);chooseFolder.setBounds(getWidth()-68,32,60,26);chooseFolder.setButtonText("...");
     auto pathRow=getLocalBounds().withY(64).withHeight(26).reduced(8,0);
     if(!owner.standaloneLive){

@@ -1,4 +1,4 @@
-#include "GrooveRiff.h"
+#include "GrooveRiffLibrary.h"
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -22,6 +22,17 @@ int main(int argc,char** argv){try{
     reject([]{riff::importAmple("<!DOCTYPE Riff [<!ENTITY x SYSTEM 'file:///etc/passwd'>]><Riff>&x;</Riff>","Unsafe");});
     reject([]{riff::importAmple("<Riff Time-Signature='4/4' Quantize='1/16'><Measure ID='1'><String ID='1'><Note Begin='0' End='0' Velocity='1'/></String></Measure></Riff>","Invalid");});
     reject([]{riff::decode("<MRGroove schema='2'/>");});reject([]{riff::importAmple(std::string(riff::maxSourceBytes+1,'x'),"Oversize");});
+    const auto temp=juce::File::getSpecialLocation(juce::File::tempDirectory).getNonexistentChildFile("mrs-groove-riff-test","");
+    struct Cleanup {juce::File folder;~Cleanup(){folder.deleteRecursively();}} cleanup{temp};
+    const auto sourceDir=temp.getChildFile("Source").getChildFile("Bass");check(sourceDir.createDirectory().wasOk(),"Create private fixture directory");
+    const auto fixture=sourceDir.getChildFile("Example.briff"),bad=sourceDir.getChildFile("Bad.briff");check(fixture.replaceWithText(legacyText)&&bad.replaceWithText("<bad/>"),"Write isolated fixtures");
+    const auto root=temp.getChildFile("Library");std::atomic<bool> cancel{false};
+    const auto tuning=riff::parseTuning("4=28");auto imported=riff::importLibrary(root,temp.getChildFile("Source"),tuning,cancel);check(imported.imported==1&&imported.failed==1&&imported.entries.size()==1,"Folder import or corrupt-file diagnostic");
+    check(imported.entries.front().riff.events.front().pitch==30&&imported.entries.front().folder.find("Bass")!=std::string::npos,"Folder hierarchy or profile lost");
+    check(fixture.loadFileAsString()==legacyText&&bad.loadFileAsString()=="<bad/>","Source file changed");
+    auto duplicate=riff::importLibrary(root,temp.getChildFile("Source"),tuning,cancel);check(duplicate.duplicates==1&&duplicate.imported==0&&duplicate.entries.size()==1,"Duplicate import");
+    auto reopened=riff::loadLibrary(root,cancel);check(reopened.entries.size()==1&&reopened.entries.front().riff==imported.entries.front().riff,"Library reopen");
+    reject([]{riff::parseTuning("4=28,4=40");});
     for(int i=1;i<argc;++i){std::ifstream input(argv[i],std::ios::binary);check(input.good(),"Sample not readable");const std::string bytes{std::istreambuf_iterator<char>(input),{}};auto r=riff::importAmple(bytes,"Private sample");check(riff::decode(riff::encode(r))==r,"Private sample round-trip");std::cout<<"Private sample "<<i<<": "<<r.events.size()<<" events, "<<r.chords.size()<<" chord regions, "<<r.warnings.size()<<" warnings, round-trip PASS\n";}
     std::cout<<"Groove riff contracts PASS\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
