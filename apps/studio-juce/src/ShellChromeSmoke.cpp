@@ -104,7 +104,7 @@ void interface212Smoke(){
     ViewSettings settings;settings.trackHeight=40;settings.pixelsPerSecond=.1;const auto decoded=ViewSettings::decode(settings.encode());require(decoded.trackHeight==40&&decoded.pixelsPerSecond==.1,"Zoom preference roundtrip");
     a.pixelsPerSecond=30;a.horizontal=0;d.setWorkspace(mrs::desktop::Workspace::arrange);a.resized();snapshot("interface212-compact");
     const auto gp=d.project();const mrs::Timeline time(gp->time,gp->sample_rate);const auto spacing=a.displaySpacing();
-    juce::Image grid(juce::Image::RGB,std::max(1,a.getWidth()),100,true,juce::SoftwareImageType{});
+    juce::Image grid(juce::Image::RGB,juce::jmax(1,a.getWidth()),100,true,juce::SoftwareImageType{});
     {juce::Graphics graphics(grid);a.paintGrid(graphics,20,100,false);}
     std::size_t visibleLines{};visitDisplayGrid(gp->time,0,time.to_ticks(static_cast<mrs::Sample>((a.getWidth()-Arrangement::left)/a.pixelsPerSecond*gp->sample_rate)),spacing,[&](auto tick,auto){
         const auto x=Arrangement::left+juce::roundToInt(static_cast<double>(time.to_samples(tick))/gp->sample_rate*a.pixelsPerSecond);
