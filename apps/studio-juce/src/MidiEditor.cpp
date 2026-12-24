@@ -1,3 +1,6 @@
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <set>
 #include "PianoRoll.h"
 #include "ArticulationLane.h"
