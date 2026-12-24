@@ -584,7 +584,7 @@ private:
                     saveMidiGroove(libraryPath,groove,replacedName);
                     if(safe&&!replacedName.empty()&&replacedName==safe->owner.view.lastMidiGroove.toStdString())
                         safe->rememberGroove(groove.name,safe->owner.view.midiGrooveParameters);
-                });
+                },roll.drums);
             content->restoreApplyChoice(owner.view.lastMidiGroove.toStdString(),owner.view.midiGrooveParameters);
             content->applyChoiceChanged=[safe](const std::string& named,int parameters){
                 if(safe)safe->rememberGroove(named,parameters);
@@ -2821,6 +2821,51 @@ void midiGrooveUiSmoke(){
     for(std::size_t i=1;i<beforePrecision.size();++i)
         check(editGrid.steps[i].timing==beforePrecision[i].timing&&editGrid.steps[i].duration==beforePrecision[i].duration&&
               editGrid.steps[i].velocity==beforePrecision[i].velocity,"#444 precise Timing leaves adjacent slots unchanged");
+    // Ctrl-wheel interacts with the actual viewport and changes only the
+    // horizontal projection, not the template's musical grid or attributes.
+    const auto zoomBefore=editGrid.steps;
+    juce::MouseWheelDetails zoomWheel{};zoomWheel.deltaY=1.f;
+    const auto ctrlFlags=juce::ModifierKeys::ctrlModifier;
+    for(int pass=0;pass<3;++pass){
+        const auto pointer=juce::Point<float>{static_cast<float>(restored.rows.getViewPositionX())+120.f,noteY};
+        editGrid.mouseWheelMove(event(pointer,pointer,ctrlFlags),zoomWheel);
+    }
+    check(editGrid.stepPixels()==320&&restored.rows.getViewPositionX()>0,
+          "#444 Ctrl-wheel expands the horizontal step width and scrolls the viewport");
+    const auto anchor=juce::Point<float>{static_cast<float>(restored.rows.getViewPositionX())+120.f,noteY};
+    editGrid.mouseWheelMove(event(anchor,anchor,ctrlFlags),zoomWheel);
+    check(editGrid.stepPixels()==640&&std::abs(static_cast<float>(restored.rows.getViewPositionX())-(anchor.x*2.f-120.f))<=1.f,
+          "#444 zoom preserves the timeline position under the pointer away from the bounds");
+    for(std::size_t i=0;i<zoomBefore.size();++i)
+        check(editGrid.steps[i].timing==zoomBefore[i].timing&&editGrid.steps[i].duration==zoomBefore[i].duration&&
+              editGrid.steps[i].velocity==zoomBefore[i].velocity,"#444 zoom never mutates the groove template");
+    // The widened grid also reduces real mouse-drag sensitivity, rather
+    // than merely scaling the artwork.
+    restored.rows.setViewPosition(0,0);
+    const auto zoomedBody=juce::Point<float>{320.f+29.f*640.f/240.f+3.f,noteY};
+    drag(zoomedBody,zoomedBody.translated(8.f,0.f));
+    check(editGrid.steps[0].timing==32&&editGrid.steps[0].duration==zoomBefore[0].duration&&
+          editGrid.steps[0].velocity==zoomBefore[0].velocity,"#444 high-zoom drag provides finer real Timing without changing other attributes");
+    editGrid.steps[0].timing=29;
+    zoomWheel.deltaY=-1.f;
+    for(int pass=0;pass<4;++pass){
+        const auto pointer=juce::Point<float>{static_cast<float>(restored.rows.getViewPositionX())+120.f,noteY};
+        editGrid.mouseWheelMove(event(pointer,pointer,ctrlFlags),zoomWheel);
+    }
+    check(editGrid.stepPixels()==decltype(restored.grid)::slotWidth,"#444 Ctrl-wheel returns to the default zoom");
+    editGrid.setDrumMode(true);
+    const auto drumPoint=juce::Point<float>{8.f+slot*.5f+static_cast<float>(*editGrid.steps[0].timing)*slot/static_cast<float>(mrs::ppq/4),
+        static_cast<float>(decltype(restored.grid)::notesTop+13)};
+    drag(drumPoint,drumPoint.translated(4.f,0.f));
+    check(editGrid.steps[0].timing==53&&editGrid.steps[0].duration==zoomBefore[0].duration&&
+          editGrid.steps[0].velocity==zoomBefore[0].velocity,"#444 Drum Grid diamond onset has its own timing hit target");
+    editGrid.steps[0].timing=-mrs::ppq/8;
+    const auto leftEdge=juce::Point<float>{8.f,static_cast<float>(decltype(restored.grid)::notesTop+13)};
+    drag(leftEdge,leftEdge.translated(2.f,0.f));
+    check(editGrid.steps[0].timing==-mrs::ppq/8+12&&editGrid.steps[0].duration==zoomBefore[0].duration&&
+          editGrid.steps[0].velocity==zoomBefore[0].velocity,"#444 first diamond remains fully reachable at the earliest offset");
+    editGrid.steps[0].timing=53;
+    editGrid.setDrumMode(false);
     check(restored.perform(),"#444 Edit replaces the named template");
     const auto edited=readMidiGrooves(path);
     check(edited.size()==1&&edited.front().steps[0].duration==editGrid.steps[0].duration&&
@@ -2843,42 +2888,56 @@ void midiGrooveUiSmoke(){
     auto choiceFixture=std::make_unique<MidiGroovePanel>(d.theme,captures,true,MidiGroovePanel::Capture{},
         [&](const auto&,bool,bool,bool){++explicitApplications;return true;},save);auto& choicePanel=*choiceFixture;
     choicePanel.restoreApplyChoice("Length only",4);
-    check(choicePanel.templateBox.getSelectedId()==2&&choicePanel.endNote.getToggleState()&&
+    check(choicePanel.browser.getSelectedRow()==1&&choicePanel.endNote.getToggleState()&&
           !choicePanel.timing.getToggleState()&&!choicePanel.velocity.getToggleState(),
           "#444 menu restores last groove and its flags");
     std::string remembered;int rememberedFlags=0;
     choicePanel.applyChoiceChanged=[&](const std::string& named,int parameters){remembered=named;rememberedFlags=parameters;};
-    check(choicePanel.previewView.isVisible()&&choicePanel.previewInfo.getText().contains("Source meter 6/8")&&
-          choicePanel.previewInfo.getText().contains("Grid 1/16"),
-          "#444 preview reports the stored source meter, actual grid and cycle");
-    choicePanel.previousGroove.onClick();
+    check(choicePanel.browser.isVisible()&&choicePanel.browser.getRowHeight()==46&&
+          choicePanel.getNumRows()==2&&choicePanel.grooveMetadata(captures.back()).contains("6/8")&&
+          choicePanel.grooveMetadata(captures.back()).contains("1/16"),
+          "#444 compact vertical list shows all grooves with their actual meter and grid");
+    choicePanel.browser.selectRow(0);
     check(remembered=="Hi-hat accents"&&rememberedFlags==4&&explicitApplications==0&&
-          choicePanel.previewInfo.getText().contains("4 steps")&&choicePanel.previewInfo.getText().contains("Source meter unknown"),
-          "#444 previous arrow remembers but does not apply; legacy meter remains unknown");
-    const auto patternImage=choicePanel.preview.createComponentSnapshot(choicePanel.preview.getLocalBounds(),true,1.f,juce::SoftwareImageType{});
-    const auto column=static_cast<float>(choicePanel.preview.getWidth()-2)/4.f;
-    const auto marked=1.f+column*.5f+static_cast<float>(static_cast<double>(*captures.front().steps.front().timing)/static_cast<double>(captures.front().grid))*column;
-    check(patternImage.isValid()&&patternImage.getPixelAt(juce::roundToInt(marked),37).getARGB()==ConceptSkin::selection,
-          "#444 preview paints the saved shifted timing marker");
-    check(patternImage.getPixelAt(juce::roundToInt(1.f+column*.5f),patternImage.getHeight()-7)!=
-          patternImage.getPixelAt(juce::roundToInt(1.f+column*1.5f),patternImage.getHeight()-7),
-          "#444 preview shows velocity at populated steps and leaves the empty slot without a bar");
-    const auto now=juce::Time::getCurrentTime();
-    const juce::Point<float> browserPoint{30.f,40.f};
-    const juce::MouseEvent previewWheel(juce::Desktop::getInstance().getMainMouseSource(),browserPoint,
-        juce::ModifierKeys{},1.f,0.f,0.f,0.f,0.f,&choicePanel.preview,&choicePanel.preview,now,browserPoint,now,0,false);
-    juce::MouseWheelDetails browseWheel{};browseWheel.deltaY=-1.f;
-    choicePanel.preview.mouseWheelMove(previewWheel,browseWheel);
-    check(choicePanel.templateBox.getSelectedId()==2&&remembered=="Length only"&&explicitApplications==0,
-          "#444 wheel over the pattern browses and does not apply");
-    choicePanel.previousGroove.onClick();
+          choicePanel.grooveMetadata(captures.front()).contains("4 steps")&&!captures.front().sourceMeter,
+          "#444 choosing a list row remembers it but does not apply; legacy meter remains unknown");
+    // Compare the actual row painter in both editor modes. Use the same
+    // stored pattern and verify a populated note/bar rather than a detached mock.
+    const auto rowImage=[&](bool drumPreview){
+        choicePanel.drums=drumPreview;
+        juce::Image image(juce::Image::ARGB,416,46,true,juce::SoftwareImageType{});
+        juce::Graphics graphics(image);choicePanel.paintListBoxItem(0,graphics,416,46,false);
+        return image;
+    };
+    const auto brickImage=rowImage(false);
+    const auto diamondImage=rowImage(true);
+    const auto mark=58.f+static_cast<float>(static_cast<double>(*captures.front().steps.front().timing)/static_cast<double>(captures.front().grid))*100.f;
+    check(brickImage.isValid()&&diamondImage.isValid()&&
+          brickImage.getPixelAt(juce::roundToInt(mark)+5,22)!=diamondImage.getPixelAt(juce::roundToInt(mark)+5,22),
+          "#444 Piano Roll shows note lengths while Drum Grid paints diamonds");
+    check(diamondImage.getPixelAt(juce::roundToInt(mark),41)!=diamondImage.getPixelAt(158,41)&&
+          choicePanel.previewOpacity(midi_groove::Step{0,127,{}})>choicePanel.previewOpacity(midi_groove::Step{0,1,{}}),
+          "#444 compact bars show populated velocity and note brightness follows accent strength");
+    choicePanel.browser.selectRow(1);
+    check(choicePanel.browser.getSelectedRow()==1&&remembered=="Length only"&&explicitApplications==0,
+          "#444 navigating the vertical list does not apply");
+    choicePanel.browser.selectRow(0);
     check(choicePanel.perform()&&explicitApplications==1,"#444 explicit Apply runs once after browsing");
     choicePanel.restoreApplyChoice("Missing groove",4);
     check(!choicePanel.perform()&&explicitApplications==1&&!choicePanel.confirm.isEnabled(),
           "#444 missing remembered default cannot apply another saved groove");
-    choicePanel.nextGroove.onClick();
-    check(choicePanel.templateBox.getSelectedId()==1&&explicitApplications==1,
-          "#444 explicit navigation from no choice selects without applying");
+    choicePanel.browser.selectRow(0);
+    check(choicePanel.browser.getSelectedRow()==0&&explicitApplications==1,
+          "#444 explicit list navigation from no choice selects without applying");
+    auto scrollLibrary=captures;
+    while(scrollLibrary.size()<16){auto extra=captures.front();extra.name="Groove "+std::to_string(scrollLibrary.size());scrollLibrary.push_back(std::move(extra));}
+    auto scrollFixture=std::make_unique<MidiGroovePanel>(d.theme,std::move(scrollLibrary),true,MidiGroovePanel::Capture{},
+        [&](const auto&,bool,bool,bool){++explicitApplications;return true;},save,true);
+    auto& scrollBrowser=scrollFixture->browser;
+    scrollBrowser.selectRow(0);
+    scrollBrowser.getViewport()->setViewPosition(0,6*scrollBrowser.getRowHeight());
+    check(scrollBrowser.getViewport()->getViewPositionY()>0&&scrollBrowser.getSelectedRow()==0&&explicitApplications==1,
+          "#444 scrolling a long list is vertical and does not change or apply the selection");
     choicePanel.setRemoveTemplate([&](const std::string& named){deleteMidiGroove(path,named);});
     std::string removed;
     choicePanel.templateRemoved=[&](const std::string& named){removed=named;};
@@ -2891,8 +2950,8 @@ void midiGrooveUiSmoke(){
           "#444 delete removes only the requested groove from the file");
     choicePanel.deleteSaved("Hi-hat accents");
     check(readMidiGrooves(path).empty(),"#444 deleting the last groove leaves a valid empty library");
-    check(!choicePanel.previousGroove.isEnabled()&&!choicePanel.nextGroove.isEnabled()&&
-          choicePanel.previewInfo.getText().contains("No groove selected")&&!choicePanel.perform(),
+    check(choicePanel.getNumRows()==0&&choicePanel.browser.getSelectedRow()<0&&
+          !choicePanel.confirm.isEnabled()&&!choicePanel.perform(),
           "#444 empty library offers no implicit choice or Apply");
 
     struct GrooveFixtureDirectory {
