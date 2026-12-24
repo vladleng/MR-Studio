@@ -204,7 +204,7 @@ private:
         }
         void paint(juce::Graphics& g) override{
             const auto ink=juce::Colour(secondaryText);
-            const auto accent=juce::Colour(ConceptSkin::selection);
+            const auto previewAccent=juce::Colour(ConceptSkin::selection);
             g.fillAll(juce::Colour(surface).darker(.12f));
             g.setFont(Theme::detailFont());
             if(!groove){
@@ -236,25 +236,25 @@ private:
                 g.drawText(juce::String(static_cast<int>(i)+1),juce::roundToInt(xpos),0,juce::roundToInt(cellWidth),16,juce::Justification::centred);
                 if(step.timing||step.duration||step.velocity){
                     if(step.duration){
-                        g.setColour(accent.withAlpha(step.timing?.68f:.32f));
+                        g.setColour(previewAccent.withAlpha(step.timing?.68f:.32f));
                         g.fillRect(shifted,noteY+10.f,juce::jmax(1.f,pixelEnd-shifted),6.f);
                     }
                     if(step.timing){
                         g.setColour(ink.withAlpha(.70f));
                         g.drawHorizontalLine(juce::roundToInt(noteY),juce::jmin(nominal,shifted),juce::jmax(nominal,shifted));
-                        g.setColour(accent);g.fillEllipse(shifted-3.f,noteY-3.f,6.f,6.f);
+                        g.setColour(previewAccent);g.fillEllipse(shifted-3.f,noteY-3.f,6.f,6.f);
                         if(cellWidth>=28.f){
                             const auto offset=(*step.timing>0?juce::String("+"):juce::String{})+juce::String(static_cast<juce::int64>(*step.timing));
                             g.setColour(ink);
                             g.drawText(offset,juce::roundToInt(xpos),50,juce::roundToInt(cellWidth),16,juce::Justification::centred);
                         }
                     }else{
-                        g.setColour(accent.withAlpha(.65f));g.drawEllipse(nominal-3.f,noteY-3.f,6.f,6.f,1.f);
+                        g.setColour(previewAccent.withAlpha(.65f));g.drawEllipse(nominal-3.f,noteY-3.f,6.f,6.f,1.f);
                     }
                     if(step.velocity){
                         const auto barHeight=1.f+static_cast<float>(*step.velocity-1)/126.f*(bottom-velocityY-1.f);
                         const auto barWidth=juce::jmin(12.f,cellWidth*.4f);
-                        g.setColour(accent.withAlpha(.78f));
+                        g.setColour(previewAccent.withAlpha(.78f));
                         g.fillRect(nominal-barWidth*.5f,bottom-barHeight,barWidth,barHeight);
                         if(cellWidth>=28.f){
                             g.setColour(ink);
