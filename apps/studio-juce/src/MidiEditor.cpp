@@ -1,8 +1,19 @@
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <set>
 #include "PianoRoll.h"
 #include "ArticulationLane.h"
 #include "ArticulationEditor.h"
 #include "MidiGroovePanel.h"
+#include "GraphiteWindow.h"
+// Native caption support includes windows.h; keep its legacy macros out of editor code.
+#ifdef near
+#undef near
+#endif
+#ifdef far
+#undef far
+#endif
 #include "MusicalGrid.h"
 #include "MusicalEdit.h"
 #include "ControllerEditor.h"
@@ -230,7 +241,7 @@ public:
             if(dynamic_cast<juce::TextEditor*>(c)||dynamic_cast<juce::ComboBox*>(c))return false;
         return roll.keyStateChanged(isKeyDown);
     }
-    void activate(mrs::Id next){velocity.cancel();id=next;hostClip=next;roll.activate(next);controllerLane.activate(next);showDetails=false;controllerLane.setVisible(owner.view.controllersOpen);restoreDrumMode();syncToolbarPreferences();reload();resized();}
+    void activate(mrs::Id next){closeGrooveWindow();velocity.cancel();id=next;hostClip=next;roll.activate(next);controllerLane.activate(next);showDetails=false;controllerLane.setVisible(owner.view.controllersOpen);restoreDrumMode();syncToolbarPreferences();reload();resized();}
     void focusClip(){
         if(roll.drums||!roll.contextualSelection())return;
         int y=viewport.getViewPositionY();
@@ -245,7 +256,8 @@ public:
         viewport.setViewPosition(std::max(0,x),std::max(0,y));
         if(roll.isShowing())roll.grabKeyboardFocus();
     }
-    ~MidiClipPanel() override{for(auto& knob:quantizeKnobs){knob.onEvent={};knob.slider.setLookAndFeel(nullptr);}velocity.cancel();roll.selectionChanged=nullptr;controllerLane.laneChanged=nullptr;sideViewport.setViewedComponent(nullptr,false);viewport.setViewedComponent(nullptr,false);setLookAndFeel(nullptr);}
+    void visibilityChanged() override{if(!isVisible())closeGrooveWindow();}
+    ~MidiClipPanel() override{closeGrooveWindow();for(auto& knob:quantizeKnobs){knob.onEvent={};knob.slider.setLookAndFeel(nullptr);}velocity.cancel();roll.selectionChanged=nullptr;controllerLane.laneChanged=nullptr;sideViewport.setViewedComponent(nullptr,false);viewport.setViewedComponent(nullptr,false);setLookAndFeel(nullptr);}
     void resized() override{
         const int sideWidth=juce::jlimit(156,196,getWidth()/4);
         const int footer=owner.standaloneLive?0:30;
@@ -324,6 +336,7 @@ private:
     friend void midiGrooveUiSmoke();
     friend class Desktop;
     Desktop& owner;mrs::Id id,hostClip;
+    std::unique_ptr<EditorWindow> grooveWindow;
     struct TrackPickerButton final:juce::TextButton {
         TrackPickerButton():juce::TextButton("MIDI track"){}
         std::function<void(int)> cycle;
@@ -425,7 +438,7 @@ private:
             if(!safe)return;
             if(id!=next)activate(next);
         }else{
-            velocity.cancel();controllerLane.cancelGesture();
+            closeGrooveWindow();velocity.cancel();controllerLane.cancelGesture();
             id={};roll.activateGap(requested);controllerLane.activate({});
             controllerLane.setVisible(false);
             showDetails=false;
@@ -501,6 +514,7 @@ private:
     }
     void setDrumMode(bool active,bool persist=true){
         if(roll.drums==active)return;
+        closeGrooveWindow();
         (roll.drums?drumsY:pianoY)=viewport.getViewPositionY();
         const auto x=viewport.getViewPositionX();
         roll.cancel();roll.sync();if(!roll.isEnabled())return;
@@ -530,25 +544,54 @@ private:
     juce::File grooveLibraryPath()const{
         return juce::File(juce::String((owner.prefsFile.parent_path()/"midi-grooves.txt").wstring().c_str()));
     }
-    void rememberGroove(const std::string& named,int parameters){
+    juce::String& rememberedGroove(bool forDrums){return forDrums?owner.view.lastDrumGroove:owner.view.lastMidiGroove;}
+    int& rememberedGrooveFlags(bool forDrums){return forDrums?owner.view.drumGrooveParameters:owner.view.midiGrooveParameters;}
+    void rememberGrooveFor(bool forDrums,const std::string& named,int parameters){
         const auto text=juce::String::fromUTF8(named.c_str());
-        if(text==owner.view.lastMidiGroove&&parameters==owner.view.midiGrooveParameters)return;
-        owner.view.lastMidiGroove=text;
-        owner.view.midiGrooveParameters=parameters;
+        if(text==rememberedGroove(forDrums)&&parameters==rememberedGrooveFlags(forDrums))return;
+        rememberedGroove(forDrums)=text;rememberedGrooveFlags(forDrums)=parameters;
         owner.saveSettings();
     }
+    void rememberGroove(const std::string& named,int parameters){rememberGrooveFor(roll.drums,named,parameters);}
+    void reconcileGrooveChoices(const midi_groove::Library& data,const std::string& prior={},const std::string& renamed={}){
+        for(const bool forDrums:{false,true}){
+            const auto kind=forDrums?midi_groove::Kind::drumGrid:midi_groove::Kind::pianoRoll;
+            auto named=rememberedGroove(forDrums).toStdString();
+            if(named.empty())continue;
+            if(!prior.empty()&&named==prior)named=renamed;
+            const auto found=std::ranges::find(data.grooves,named,&midi_groove::Groove::name);
+            if(found==data.grooves.end()||!midi_groove::visibleIn(*found,kind))named.clear();
+            rememberGrooveFor(forDrums,named,rememberedGrooveFlags(forDrums));
+        }
+    }
     void applyLastGroove(){
-        const auto named=owner.view.lastMidiGroove.toStdString();
-        const auto parameters=owner.view.midiGrooveParameters;
+        const auto named=rememberedGroove(roll.drums).toStdString();
+        const auto parameters=rememberedGrooveFlags(roll.drums);
         if(!parameters||named.empty()||!roll.hasGrooveSelection())return;
         try{
             const auto library=readMidiGrooves(grooveLibraryPath());
             const auto chosen=std::ranges::find(library,named,&midi_groove::Groove::name);
-            if(chosen==library.end()){rememberGroove({},parameters);return;}
+            const auto kind=roll.drums?midi_groove::Kind::drumGrid:midi_groove::Kind::pianoRoll;
+            if(chosen==library.end()||!midi_groove::visibleIn(*chosen,kind)){rememberGroove({},parameters);return;}
             roll.applyGroove(*chosen,(parameters&1)!=0,(parameters&2)!=0,(parameters&4)!=0);
         }catch(const std::exception& e){
             owner.message="MIDI Groove: "+juce::String::fromUTF8(e.what());owner.repaint();
         }
+    }
+    void rememberGrooveSize(){
+        if(!grooveWindow||!grooveWindow->getContentComponent())return;
+        const auto size=grooveWindow->getContentComponent()->getLocalBounds();
+        const auto w=juce::jlimit(540,1800,size.getWidth()),h=juce::jlimit(360,1200,size.getHeight());
+        if(w==owner.view.midiGrooveWidth&&h==owner.view.midiGrooveHeight)return;
+        owner.view.midiGrooveWidth=w;owner.view.midiGrooveHeight=h;
+        // A preference failure must not prevent closing an editor window.
+        try{owner.saveSettings();}catch(...){}
+    }
+    void closeGrooveWindow(){
+        if(!grooveWindow)return;
+        rememberGrooveSize();
+        grooveWindow->onClose={};grooveWindow->setLookAndFeel(nullptr);
+        grooveWindow.reset();
     }
     void setupGroovePanel(){
         addAndMakeVisible(grooveButton);
@@ -561,14 +604,23 @@ private:
     }
     void openGroovePanel(){
         try{
+            closeGrooveWindow();
             const auto libraryPath=grooveLibraryPath();
-            auto library=readMidiGrooves(libraryPath);
+            auto library=readMidiGrooveLibrary(libraryPath);
+            // Multiple editor windows may be open. Never silently overwrite
+            // another browser's newer library (including a newly added folder).
+            auto expected=std::make_shared<std::string>(midi_groove::encodeLibrary(library));
+            const auto ensureFresh=[libraryPath,expected]{
+                if(midi_groove::encodeLibrary(readMidiGrooveLibrary(libraryPath))!=*expected)
+                    throw std::runtime_error("MIDI Groove library changed. Reopen this window.");
+            };
             const auto store=owner.app.services().projects;
             const auto clipId=id;
             const auto revision=store->state().revision;
+            const bool forDrums=roll.drums;
             juce::Component::SafePointer<MidiClipPanel> safe(this);
-            const auto sessionValid=[safe,store,clipId,revision]{
-                return safe&&safe->id==clipId&&safe->owner.app.services().projects==store&&store->state().revision==revision;
+            const auto sessionValid=[safe,store,clipId,revision,forDrums]{
+                return safe&&safe->id==clipId&&safe->roll.drums==forDrums&&safe->owner.app.services().projects==store&&store->state().revision==revision;
             };
             const auto selected=roll.hasGrooveSelection();
             auto content=std::make_unique<MidiGroovePanel>(owner.theme,std::move(library),selected,
@@ -576,40 +628,57 @@ private:
                     if(!sessionValid())throw std::runtime_error("The project changed. Reopen MIDI Groove.");
                     return safe->roll.captureGroove(std::move(name),grid,count);
                 },
-                [safe,sessionValid](const auto& groove,bool timing,bool velocity,bool duration){
+                [safe,sessionValid,ensureFresh](const auto& groove,bool timing,bool velocity,bool duration){
                     if(!sessionValid())throw std::runtime_error("The project changed. Reopen MIDI Groove.");
+                    ensureFresh();
                     return safe->roll.applyGroove(groove,timing,velocity,duration);
                 },
-                [libraryPath,safe](const auto& groove,const std::string& replacedName){
+                [libraryPath,safe,expected,ensureFresh](const auto& groove,const std::string& replacedName){
+                    ensureFresh();
                     saveMidiGroove(libraryPath,groove,replacedName);
-                    if(safe&&!replacedName.empty()&&replacedName==safe->owner.view.lastMidiGroove.toStdString())
-                        safe->rememberGroove(groove.name,safe->owner.view.midiGrooveParameters);
-                });
-            content->restoreApplyChoice(owner.view.lastMidiGroove.toStdString(),owner.view.midiGrooveParameters);
-            content->applyChoiceChanged=[safe](const std::string& named,int parameters){
-                if(safe)safe->rememberGroove(named,parameters);
+                    const auto next=readMidiGrooveLibrary(libraryPath);
+                    *expected=midi_groove::encodeLibrary(next);
+                    if(safe)safe->reconcileGrooveChoices(next,replacedName,groove.name);
+                },forDrums);
+            content->libraryChanged=[libraryPath,safe,expected,ensureFresh](const midi_groove::Library& next){
+                ensureFresh();
+                const auto encoded=midi_groove::encodeLibrary(next);
+                writeMidiGrooveLibrary(libraryPath,next);
+                *expected=encoded;
+                if(safe)safe->reconcileGrooveChoices(next);
             };
-            content->setRemoveTemplate([libraryPath](const std::string& named){deleteMidiGroove(libraryPath,named);});
-            content->templateRemoved=[safe](const std::string& named){
-                if(safe&&named==safe->owner.view.lastMidiGroove.toStdString())
-                    safe->rememberGroove({},safe->owner.view.midiGrooveParameters);
+            content->restoreApplyChoice(rememberedGroove(forDrums).toStdString(),rememberedGrooveFlags(forDrums));
+            content->applyChoiceChanged=[safe,forDrums](const std::string& named,int parameters){
+                if(safe)safe->rememberGrooveFor(forDrums,named,parameters);
             };
-            auto* parent=grooveButton.getTopLevelComponent();
-            if(!parent)return;
+            content->setRemoveTemplate([libraryPath,safe,expected,ensureFresh](const std::string& named){
+                ensureFresh();deleteMidiGroove(libraryPath,named);
+                const auto next=readMidiGrooveLibrary(libraryPath);
+                *expected=midi_groove::encodeLibrary(next);
+                if(safe)safe->reconcileGrooveChoices(next);
+            });
+            content->setSize(owner.view.midiGrooveWidth,owner.view.midiGrooveHeight);
             auto* groovePanel=content.get();
-            auto& box=juce::CallOutBox::launchAsynchronously(std::move(content),
-                parent->getLocalArea(&grooveButton,grooveButton.getLocalBounds()),parent);
-            // The component owns the shared Studio popup surface, as the Note Grid popup does.
-            struct GrooveCalloutLook final:juce::LookAndFeel_V4 {
-                void drawCallOutBoxBackground(juce::CallOutBox&,juce::Graphics&,const juce::Path&,juce::Image&) override {}
-            };
-            static GrooveCalloutLook look;
-            box.setLookAndFeel(&look);
-            box.setArrowSize(0.f);
-            box.setDismissalMouseClicksAreAlwaysConsumed(true);
-            const juce::Component::SafePointer<juce::CallOutBox> popup(&box);
-            groovePanel->completed=[safe,popup]{
-                if(popup)popup->dismiss();
+            grooveWindow=std::make_unique<EditorWindow>(forDrums?"MIDI Groove / Drum Grid":"MIDI Groove / Piano Roll",content.release(),false);
+            auto& box=*grooveWindow;
+            box.setComponentID("midi-groove-window");
+            box.setLookAndFeel(&owner.theme);
+            box.setResizable(true,false);
+            const int windowBorderWidth=box.getWidth()-groovePanel->getWidth(),borderHeight=box.getHeight()-groovePanel->getHeight();
+            box.setResizeLimits(540+windowBorderWidth,360+borderHeight,1800+windowBorderWidth,1200+borderHeight);
+            // Open near the toolbar button, but keep the native window inside
+            // the monitor work area. Borders and corner resize in both axes.
+            auto bounds=box.getBounds().withPosition(grooveButton.getScreenBounds().getBottomLeft());
+            if(const auto* display=juce::Desktop::getInstance().getDisplays().getDisplayForRect(grooveButton.getScreenBounds())){
+                const auto area=display->userBounds.toNearestInt().reduced(8);
+                bounds.setSize(juce::jmin(bounds.getWidth(),area.getWidth()),juce::jmin(bounds.getHeight(),area.getHeight()));
+                bounds=bounds.constrainedWithin(area);
+            }
+            box.setBounds(bounds);
+            box.onClose=[safe]{if(safe)safe->rememberGrooveSize();};
+            box.setVisible(true);box.setOwner(*this);applyGraphiteWindowCaption(box);
+            groovePanel->completed=[safe]{
+                if(safe&&safe->grooveWindow)safe->grooveWindow->closeButtonPressed();
                 juce::MessageManager::callAsync([safe]{if(safe&&safe->roll.isShowing())safe->roll.grabKeyboardFocus();});
             };
         }catch(const std::exception& e){
@@ -2821,6 +2890,51 @@ void midiGrooveUiSmoke(){
     for(std::size_t i=1;i<beforePrecision.size();++i)
         check(editGrid.steps[i].timing==beforePrecision[i].timing&&editGrid.steps[i].duration==beforePrecision[i].duration&&
               editGrid.steps[i].velocity==beforePrecision[i].velocity,"#444 precise Timing leaves adjacent slots unchanged");
+    // Ctrl-wheel interacts with the actual viewport and changes only the
+    // horizontal projection, not the template's musical grid or attributes.
+    const auto zoomBefore=editGrid.steps;
+    juce::MouseWheelDetails zoomWheel{};zoomWheel.deltaY=1.f;
+    const auto ctrlFlags=juce::ModifierKeys::ctrlModifier;
+    for(int pass=0;pass<3;++pass){
+        const auto pointer=juce::Point<float>{static_cast<float>(restored.rows.getViewPositionX())+120.f,noteY};
+        editGrid.mouseWheelMove(event(pointer,pointer,ctrlFlags),zoomWheel);
+    }
+    check(editGrid.stepPixels()==320&&restored.rows.getViewPositionX()>0,
+          "#444 Ctrl-wheel expands the horizontal step width and scrolls the viewport");
+    const auto anchor=juce::Point<float>{static_cast<float>(restored.rows.getViewPositionX())+120.f,noteY};
+    editGrid.mouseWheelMove(event(anchor,anchor,ctrlFlags),zoomWheel);
+    check(editGrid.stepPixels()==640&&std::abs(static_cast<float>(restored.rows.getViewPositionX())-(anchor.x*2.f-120.f))<=1.f,
+          "#444 zoom preserves the timeline position under the pointer away from the bounds");
+    for(std::size_t i=0;i<zoomBefore.size();++i)
+        check(editGrid.steps[i].timing==zoomBefore[i].timing&&editGrid.steps[i].duration==zoomBefore[i].duration&&
+              editGrid.steps[i].velocity==zoomBefore[i].velocity,"#444 zoom never mutates the groove template");
+    // The widened grid also reduces real mouse-drag sensitivity, rather
+    // than merely scaling the artwork.
+    restored.rows.setViewPosition(0,0);
+    const auto zoomedBody=juce::Point<float>{320.f+29.f*640.f/240.f+3.f,noteY};
+    drag(zoomedBody,zoomedBody.translated(8.f,0.f));
+    check(editGrid.steps[0].timing==32&&editGrid.steps[0].duration==zoomBefore[0].duration&&
+          editGrid.steps[0].velocity==zoomBefore[0].velocity,"#444 high-zoom drag provides finer real Timing without changing other attributes");
+    editGrid.steps[0].timing=29;
+    zoomWheel.deltaY=-1.f;
+    for(int pass=0;pass<4;++pass){
+        const auto pointer=juce::Point<float>{static_cast<float>(restored.rows.getViewPositionX())+120.f,noteY};
+        editGrid.mouseWheelMove(event(pointer,pointer,ctrlFlags),zoomWheel);
+    }
+    check(editGrid.stepPixels()==decltype(restored.grid)::slotWidth,"#444 Ctrl-wheel returns to the default zoom");
+    editGrid.setDrumMode(true);
+    const auto drumPoint=juce::Point<float>{8.f+slot*.5f+static_cast<float>(*editGrid.steps[0].timing)*slot/static_cast<float>(mrs::ppq/4),
+        static_cast<float>(decltype(restored.grid)::notesTop+13)};
+    drag(drumPoint,drumPoint.translated(4.f,0.f));
+    check(editGrid.steps[0].timing==53&&editGrid.steps[0].duration==zoomBefore[0].duration&&
+          editGrid.steps[0].velocity==zoomBefore[0].velocity,"#444 Drum Grid diamond onset has its own timing hit target");
+    editGrid.steps[0].timing=-mrs::ppq/8;
+    const auto leftEdge=juce::Point<float>{8.f,static_cast<float>(decltype(restored.grid)::notesTop+13)};
+    drag(leftEdge,leftEdge.translated(2.f,0.f));
+    check(editGrid.steps[0].timing==-mrs::ppq/8+12&&editGrid.steps[0].duration==zoomBefore[0].duration&&
+          editGrid.steps[0].velocity==zoomBefore[0].velocity,"#444 first diamond remains fully reachable at the earliest offset");
+    editGrid.steps[0].timing=53;
+    editGrid.setDrumMode(false);
     check(restored.perform(),"#444 Edit replaces the named template");
     const auto edited=readMidiGrooves(path);
     check(edited.size()==1&&edited.front().steps[0].duration==editGrid.steps[0].duration&&
@@ -2843,42 +2957,60 @@ void midiGrooveUiSmoke(){
     auto choiceFixture=std::make_unique<MidiGroovePanel>(d.theme,captures,true,MidiGroovePanel::Capture{},
         [&](const auto&,bool,bool,bool){++explicitApplications;return true;},save);auto& choicePanel=*choiceFixture;
     choicePanel.restoreApplyChoice("Length only",4);
-    check(choicePanel.templateBox.getSelectedId()==2&&choicePanel.endNote.getToggleState()&&
+    check(choicePanel.browser.getSelectedRow()==1&&choicePanel.endNote.getToggleState()&&
           !choicePanel.timing.getToggleState()&&!choicePanel.velocity.getToggleState(),
           "#444 menu restores last groove and its flags");
     std::string remembered;int rememberedFlags=0;
     choicePanel.applyChoiceChanged=[&](const std::string& named,int parameters){remembered=named;rememberedFlags=parameters;};
-    check(choicePanel.previewView.isVisible()&&choicePanel.previewInfo.getText().contains("Source meter 6/8")&&
-          choicePanel.previewInfo.getText().contains("Grid 1/16"),
-          "#444 preview reports the stored source meter, actual grid and cycle");
-    choicePanel.previousGroove.onClick();
+    check(choicePanel.browser.isVisible()&&choicePanel.browser.getRowHeight()==46&&
+          choicePanel.getNumRows()==2&&choicePanel.grooveMetadata(captures.back()).contains("6/8")&&
+          choicePanel.grooveMetadata(captures.back()).contains("1/16"),
+          "#444 compact vertical list shows all grooves with their actual meter and grid");
+    choicePanel.browser.selectRow(0);
     check(remembered=="Hi-hat accents"&&rememberedFlags==4&&explicitApplications==0&&
-          choicePanel.previewInfo.getText().contains("4 steps")&&choicePanel.previewInfo.getText().contains("Source meter unknown"),
-          "#444 previous arrow remembers but does not apply; legacy meter remains unknown");
-    const auto patternImage=choicePanel.preview.createComponentSnapshot(choicePanel.preview.getLocalBounds(),true,1.f,juce::SoftwareImageType{});
-    const auto column=static_cast<float>(choicePanel.preview.getWidth()-2)/4.f;
-    const auto marked=1.f+column*.5f+static_cast<float>(static_cast<double>(*captures.front().steps.front().timing)/static_cast<double>(captures.front().grid))*column;
-    check(patternImage.isValid()&&patternImage.getPixelAt(juce::roundToInt(marked),37).getARGB()==ConceptSkin::selection,
-          "#444 preview paints the saved shifted timing marker");
-    check(patternImage.getPixelAt(juce::roundToInt(1.f+column*.5f),patternImage.getHeight()-7)!=
-          patternImage.getPixelAt(juce::roundToInt(1.f+column*1.5f),patternImage.getHeight()-7),
-          "#444 preview shows velocity at populated steps and leaves the empty slot without a bar");
-    const auto now=juce::Time::getCurrentTime();
-    const juce::Point<float> browserPoint{30.f,40.f};
-    const juce::MouseEvent previewWheel(juce::Desktop::getInstance().getMainMouseSource(),browserPoint,
-        juce::ModifierKeys{},1.f,0.f,0.f,0.f,0.f,&choicePanel.preview,&choicePanel.preview,now,browserPoint,now,0,false);
-    juce::MouseWheelDetails browseWheel{};browseWheel.deltaY=-1.f;
-    choicePanel.preview.mouseWheelMove(previewWheel,browseWheel);
-    check(choicePanel.templateBox.getSelectedId()==2&&remembered=="Length only"&&explicitApplications==0,
-          "#444 wheel over the pattern browses and does not apply");
-    choicePanel.previousGroove.onClick();
+          choicePanel.grooveMetadata(captures.front()).contains("4 steps")&&!captures.front().sourceMeter,
+          "#444 choosing a list row remembers it but does not apply; legacy meter remains unknown");
+    // Compare the actual row painter in both editor modes. Use the same
+    // stored pattern and verify a populated note/bar rather than a detached mock.
+    const auto rowImage=[&](bool drumPreview){
+        choicePanel.drums=drumPreview;
+        juce::Image image(juce::Image::ARGB,416,46,true,juce::SoftwareImageType{});
+        juce::Graphics graphics(image);choicePanel.paintListBoxItem(0,graphics,416,46,false);
+        return image;
+    };
+    const auto brickImage=rowImage(false);
+    const auto diamondImage=rowImage(true);
+    const auto mark=177.f+static_cast<float>(static_cast<double>(*captures.front().steps.front().timing)/static_cast<double>(captures.front().grid))*66.f;
+    check(brickImage.isValid()&&diamondImage.isValid()&&
+          brickImage.getPixelAt(juce::roundToInt(mark)+5,9)!=diamondImage.getPixelAt(juce::roundToInt(mark)+5,9),
+          "#444 Piano Roll shows note lengths while Drum Grid paints diamonds");
+    check(diamondImage.getPixelAt(juce::roundToInt(mark),41)!=diamondImage.getPixelAt(243,41)&&
+          choicePanel.previewOpacity(midi_groove::Step{0,127,{}})>choicePanel.previewOpacity(midi_groove::Step{0,1,{}}),
+          "#444 compact velocity stems show populated velocity and note brightness follows accent strength");
+    choicePanel.browser.selectRow(1);
+    check(choicePanel.browser.getSelectedRow()==1&&remembered=="Length only"&&explicitApplications==0,
+          "#444 navigating the vertical list does not apply");
+    choicePanel.browser.selectRow(0);
     check(choicePanel.perform()&&explicitApplications==1,"#444 explicit Apply runs once after browsing");
     choicePanel.restoreApplyChoice("Missing groove",4);
     check(!choicePanel.perform()&&explicitApplications==1&&!choicePanel.confirm.isEnabled(),
           "#444 missing remembered default cannot apply another saved groove");
-    choicePanel.nextGroove.onClick();
-    check(choicePanel.templateBox.getSelectedId()==1&&explicitApplications==1,
-          "#444 explicit navigation from no choice selects without applying");
+    choicePanel.browser.selectRow(0);
+    check(choicePanel.browser.getSelectedRow()==0&&explicitApplications==1,
+          "#444 explicit list navigation from no choice selects without applying");
+    auto scrollLibrary=captures;
+    while(scrollLibrary.size()<16){auto extra=captures.front();extra.name="Groove "+std::to_string(scrollLibrary.size());scrollLibrary.push_back(std::move(extra));}
+    auto scrollFixture=std::make_unique<MidiGroovePanel>(d.theme,std::move(scrollLibrary),true,MidiGroovePanel::Capture{},
+        [&](const auto&,bool,bool,bool){++explicitApplications;return true;},save,false);
+    auto& scrollBrowser=scrollFixture->browser;
+    scrollBrowser.selectRow(0);
+    scrollBrowser.getViewport()->setViewPosition(0,6*scrollBrowser.getRowHeight());
+    check(scrollBrowser.getViewport()->getViewPositionY()>0&&scrollBrowser.getSelectedRow()==0&&explicitApplications==1,
+          "#444 scrolling a long list is vertical and does not change or apply the selection");
+    const auto listWidth=scrollBrowser.getWidth(),listHeight=scrollBrowser.getHeight();
+    scrollFixture->setSize(820,550);
+    check(scrollBrowser.getWidth()>listWidth&&scrollBrowser.getHeight()>listHeight&&scrollBrowser.getRowHeight()==46,
+          "#444 resize gives the pattern more horizontal space and displays more rows");
     choicePanel.setRemoveTemplate([&](const std::string& named){deleteMidiGroove(path,named);});
     std::string removed;
     choicePanel.templateRemoved=[&](const std::string& named){removed=named;};
@@ -2891,9 +3023,76 @@ void midiGrooveUiSmoke(){
           "#444 delete removes only the requested groove from the file");
     choicePanel.deleteSaved("Hi-hat accents");
     check(readMidiGrooves(path).empty(),"#444 deleting the last groove leaves a valid empty library");
-    check(!choicePanel.previousGroove.isEnabled()&&!choicePanel.nextGroove.isEnabled()&&
-          choicePanel.previewInfo.getText().contains("No groove selected")&&!choicePanel.perform(),
+    check(choicePanel.getNumRows()==0&&choicePanel.browser.getSelectedRow()<0&&
+          !choicePanel.confirm.isEnabled()&&!choicePanel.perform(),
           "#444 empty library offers no implicit choice or Apply");
+
+    using Kind=midi_groove::Kind;
+    auto piano=captures.front();piano.name="Piano groove";piano.kind=Kind::pianoRoll;
+    auto drumsPreset=captures.back();drumsPreset.name="Drum groove";drumsPreset.kind=Kind::drumGrid;
+    auto legacy=piano;legacy.name="Legacy groove";legacy.kind=Kind::unassigned;
+    midi_groove::Library categorized{{piano,drumsPreset,legacy},{{Kind::drumGrid,"Drums folder"}}};
+    writeMidiGrooveLibrary(path,categorized);
+    auto categoryFixture=std::make_unique<MidiGroovePanel>(d.theme,readMidiGrooveLibrary(path),true,MidiGroovePanel::Capture{},
+        [&](const auto&,bool,bool,bool){++explicitApplications;return true;},save,false);
+    auto& categories=*categoryFixture;
+    categories.libraryChanged=[&](const auto& next){writeMidiGrooveLibrary(path,next);};
+    categories.setRemoveTemplate([&](const auto& named){deleteMidiGroove(path,named);});
+    check(categories.getNumRows()==2&&categories.getNameForRow(0)=="Piano groove"&&categories.getNameForRow(1)=="Legacy groove",
+        "#444 category filters typed grooves while preserving old unassigned templates");
+    check(categories.createFolder("Bass")&&categories.createFolder("Empty")&&categories.getNumRows()==5,
+        "#444 create named empty folders, including a root drop target");
+    const auto rowIndex=[&](const std::string& named){
+        for(int i=0;i<categories.getNumRows();++i)if(categories.getNameForRow(i)==juce::String::fromUTF8(named.c_str()))return i;
+        return -1;
+    };
+    const auto eventForRow=[&](int row,int initialRow){
+        const auto point=juce::Point<float>{36.f,(row+.5f)*categories.browser.getRowHeight()};
+        const auto down=juce::Point<float>{36.f,(initialRow+.5f)*categories.browser.getRowHeight()};
+        const auto now=juce::Time::getCurrentTime();
+        return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),point,
+            juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier),1.f,0.f,0.f,0.f,0.f,
+            &categories.browser,&categories.browser,now,down,now,1,row!=initialRow);
+    };
+    categories.setSize(780,600);categories.browser.getViewport()->setViewPosition(0,0);
+    const auto sourceRow=rowIndex("Piano groove"),folderRow=rowIndex("Bass");
+    check(sourceRow>=0&&folderRow>=0,"#444 drag source and empty folder remain visible");
+    categories.mouseDown(eventForRow(sourceRow,sourceRow));
+    categories.mouseDrag(eventForRow(folderRow,sourceRow));
+    categories.mouseUp(eventForRow(folderRow,sourceRow));
+    auto organized=readMidiGrooveLibrary(path);
+    check(organized.grooves.front().folder=="Bass"&&organized.folders.size()==3&&explicitApplications==1,
+        "#444 dragging to an empty folder persists classification without applying any MIDI");
+    check(categories.renameFolder("Bass","Keys")&&readMidiGrooveLibrary(path).grooves.front().folder=="Keys",
+        "#444 renaming folder updates references atomically");
+    categories.toggleFolder("Keys");
+    check(rowIndex("Piano groove")<0,"#444 folding a folder hides only its templates");
+    categories.toggleFolder("Keys");
+    check(rowIndex("Piano groove")>=0&&categories.moveGroove("Piano groove",{}),
+        "#444 unfolding and moving back to the library root");
+    check(categories.moveGroove("Legacy groove","Keys")&&readMidiGrooveLibrary(path).grooves.back().kind==Kind::pianoRoll,
+        "#444 dragging a legacy template into a category assigns the category without note changes");
+    // Selecting Edit and changing its type keeps the template but moves it to the other list.
+    categories.restoreApplyChoice("Piano groove",4);categories.edit.onClick();
+    categories.kindBox.setSelectedId(static_cast<int>(Kind::drumGrid),juce::sendNotificationSync);
+    check(categories.perform(),"#444 Edit changes the type while preserving the original musical data");
+    organized=readMidiGrooveLibrary(path);
+    check(organized.grooves.front().kind==Kind::drumGrid&&organized.grooves.front().steps[0].timing==piano.steps[0].timing&&
+          organized.grooves.front().steps[0].velocity==piano.steps[0].velocity&&organized.grooves.front().steps[0].duration==piano.steps[0].duration,
+        "#444 category and timing attributes survive file reopen");
+    // Reopen with saved folders and verify deletion moves contents, not deletes them.
+    auto drumCategoryFixture=std::make_unique<MidiGroovePanel>(d.theme,organized,true,MidiGroovePanel::Capture{},MidiGroovePanel::Apply{},save,true);
+    auto& drumCategories=*drumCategoryFixture;
+    check(drumCategories.getNumRows()==4&&drumCategories.getNameForRow(1)=="Piano groove"&&drumCategories.getNameForRow(2)=="Drum groove",
+        "#444 Drum Grid sees only drum-category templates and its own folder");
+    auto pianoCategoryFixture=std::make_unique<MidiGroovePanel>(d.theme,organized,true,MidiGroovePanel::Capture{},MidiGroovePanel::Apply{},save,false);
+    auto& pianoCategories=*pianoCategoryFixture;
+    pianoCategories.libraryChanged=[&](const auto& next){writeMidiGrooveLibrary(path,next);};
+    pianoCategories.setRemoveTemplate([&](const auto& named){deleteMidiGroove(path,named);});
+    check(pianoCategories.deleteFolder("Keys")&&readMidiGrooveLibrary(path).grooves.back().folder.empty()&&readMidiGrooveLibrary(path).grooves.size()==3,
+        "#444 folder deletion never deletes its templates");
+    deleteMidiGroove(path,"Drum groove");
+    check(readMidiGrooveLibrary(path).folders.size()==2,"#444 deleting a groove preserves empty folders");
 
     struct GrooveFixtureDirectory {
         juce::File root;
@@ -2901,12 +3100,21 @@ void midiGrooveUiSmoke(){
     } fixture{juce::File::getSpecialLocation(juce::File::tempDirectory).getNonexistentChildFile("mrs-groove-key","")};
     check(fixture.root.createDirectory().wasOk(),"#444 isolated shortcut fixture");
     d.prefsFile=std::filesystem::path(fixture.root.getChildFile("preferences.json").getFullPathName().toWideCharPointer());
-    auto preset=captures.back();preset.steps.front().timing=7;preset.steps.front().velocity=110;
+    auto preset=captures.back();preset.steps.front().timing=7;preset.steps.front().velocity=110;preset.kind=Kind::pianoRoll;
+    auto drumPreset=preset;drumPreset.name="Drum length";drumPreset.kind=Kind::drumGrid;drumPreset.steps.front().duration=84;
     saveMidiGroove(editor.grooveLibraryPath(),preset);
-    editor.rememberGroove("Length only",4);
+    saveMidiGroove(editor.grooveLibraryPath(),drumPreset);
+    editor.rememberGrooveFor(false,"Length only",4);
+    editor.rememberGrooveFor(true,"Drum length",4);
+    d.view.midiGrooveWidth=640;d.view.midiGrooveHeight=440;
     const auto persisted=ViewSettings::decode(d.view.encode());
-    check(persisted.lastMidiGroove=="Length only"&&persisted.midiGrooveParameters==4,
-          "#444 shortcut preferences survive restart");
+    check(persisted.lastMidiGroove=="Length only"&&persisted.midiGrooveParameters==4&&
+          persisted.lastDrumGroove=="Drum length"&&persisted.drumGrooveParameters==4&&
+          persisted.midiGrooveWidth==640&&persisted.midiGrooveHeight==440,
+          "#444 independent category preferences and window size survive restart");
+    const auto legacyPreferences=ViewSettings::decode("{\"version\":1,\"lastMidiGroove\":\"Legacy groove\",\"midiGrooveParameters\":2}");
+    check(legacyPreferences.lastDrumGroove=="Legacy groove"&&legacyPreferences.drumGrooveParameters==2,
+          "#444 legacy shared choice migrates without losing flags");
     d.view=persisted;
     const auto originalNote=mrs::MidiNote{mrs::new_id(),100,20,42,73,0};
     d.app.set_midi_notes(clip,{originalNote});editor.roll.sync();
@@ -2915,16 +3123,29 @@ void midiGrooveUiSmoke(){
           "#444 shortcut with no selection is a no-op");
     editor.roll.selected={originalNote.id.value};
     check(editor.roll.keyPressed(juce::KeyPress('G')),"#444 G applies from the Drum Grid");
-    editor.roll.sync();auto longer=originalNote;longer.length=42;
+    editor.roll.sync();auto longer=originalNote;longer.length=84;
     check(editor.roll.notes.size()==1&&editor.roll.notes.front()==longer&&d.app.undo(),
-          "#444 G applies only the remembered flags and supports undo");
-    editor.setDrumMode(false,false);editor.roll.sync();editor.roll.selected={originalNote.id.value};
+          "#444 Drum Grid G applies its own remembered groove and supports undo");
+    editor.setDrumMode(false,false);editor.roll.sync();editor.roll.selected={originalNote.id.value};longer.length=42;
     check(editor.roll.keyPressed(juce::KeyPress('G'))&&editor.roll.notes.front()==longer&&d.app.undo(),
-          "#444 G also applies from Piano Roll");
-    deleteMidiGroove(editor.grooveLibraryPath(),"Length only");
+          "#444 Piano Roll G applies its independent remembered groove");
+    editor.rememberGrooveFor(false,"Drum length",4);
     editor.roll.sync();editor.roll.selected={originalNote.id.value};
     check(editor.roll.keyPressed(juce::KeyPress('G'))&&editor.roll.notes.front()==originalNote&&d.view.lastMidiGroove.isEmpty(),
-          "#444 stale deleted selection clears without applying a substitute");
+          "#444 a hidden other-category template is never applied");
+    editor.rememberGrooveFor(false,"Length only",4);
+    deleteMidiGroove(editor.grooveLibraryPath(),"Length only");
+    check(editor.roll.keyPressed(juce::KeyPress('G'))&&editor.roll.notes.front()==originalNote&&d.view.lastMidiGroove.isEmpty()&&d.view.lastDrumGroove=="Drum length",
+          "#444 stale deleted selection clears without changing the other category");
+    editor.openGroovePanel();
+    check(editor.grooveWindow&&editor.grooveWindow->isVisible(),"#444 browser opens an actual resizable window");
+    editor.grooveWindow->setContentComponentSize(740,480);
+    editor.grooveWindow->closeButtonPressed();
+    check(d.view.midiGrooveWidth==740&&d.view.midiGrooveHeight==480,"#444 closing remembers the actual resized browser");
+    editor.openGroovePanel();
+    check(editor.grooveWindow&&editor.grooveWindow->getContentComponent()->getWidth()==740&&
+          editor.grooveWindow->getContentComponent()->getHeight()==480,"#444 reopening restores the resized browser");
+    editor.closeGrooveWindow();
 
     check(path.replaceWithText("damaged archive"),"#444 damaged archive fixture");
     bool refused=false;

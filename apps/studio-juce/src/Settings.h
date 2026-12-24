@@ -46,6 +46,10 @@ struct ViewSettings {
     bool midiFollowPlayhead{},midiResumePlayback{true},midiQuantizeOpen{};
     juce::String lastMidiGroove;
     int midiGrooveParameters{3}; // Timing=1, Velocity=2, End Note=4.
+    juce::String lastDrumGroove;
+    int drumGrooveParameters{3};
+    // Content dimensions of the shared Groove browser, independent of musical data.
+    int midiGrooveWidth{600},midiGrooveHeight{420};
     bool midiShowSections{},midiShowChords{},midiVelocityOpen{},midiShowHarmonyGuide{}; // Studio UI preferences, not project data.
     int midiVelocityHeight{62}, midiControllerHeight{180};
     // Piano roll / drum grid snap grid: note value divisor, shape and swing
@@ -137,6 +141,10 @@ struct ViewSettings {
         object->setProperty("midiQuantizeOpen",midiQuantizeOpen);
         object->setProperty("lastMidiGroove",lastMidiGroove);
         object->setProperty("midiGrooveParameters",midiGrooveParameters);
+        object->setProperty("lastDrumGroove",lastDrumGroove);
+        object->setProperty("drumGrooveParameters",drumGrooveParameters);
+        object->setProperty("midiGrooveWidth",midiGrooveWidth);
+        object->setProperty("midiGrooveHeight",midiGrooveHeight);
         object->setProperty("midiShowSections",midiShowSections);object->setProperty("midiShowChords",midiShowChords);object->setProperty("midiShowHarmonyGuide",midiShowHarmonyGuide);object->setProperty("midiVelocityOpen",midiVelocityOpen);
         object->setProperty("midiVelocityHeight",midiVelocityHeight); object->setProperty("midiControllerHeight",midiControllerHeight);
         object->setProperty("midiGridDivisor",midiGridDivisor); object->setProperty("midiGridShape",midiGridShape);
@@ -244,6 +252,17 @@ struct ViewSettings {
             const auto settings=static_cast<int>(value["midiGrooveParameters"]);
             if(settings>=0&&settings<=7)result.midiGrooveParameters=settings;
         }
+        // A pre-category preference was shared; keep it available in both
+        // editors until the next explicit choice. An explicitly empty value
+        // must not fall back after a category-specific deletion.
+        result.lastDrumGroove=value["lastDrumGroove"].isString()?value["lastDrumGroove"].toString():result.lastMidiGroove;
+        result.drumGrooveParameters=result.midiGrooveParameters;
+        if(value["drumGrooveParameters"].isInt()){
+            const auto flags=static_cast<int>(value["drumGrooveParameters"]);
+            if(flags>=0&&flags<=7)result.drumGrooveParameters=flags;
+        }
+        if(value["midiGrooveWidth"].isInt())result.midiGrooveWidth=juce::jlimit(540,1800,static_cast<int>(value["midiGrooveWidth"]));
+        if(value["midiGrooveHeight"].isInt())result.midiGrooveHeight=juce::jlimit(360,1200,static_cast<int>(value["midiGrooveHeight"]));
         if(value["midiShowSections"].isBool())result.midiShowSections=static_cast<bool>(value["midiShowSections"]);
         if(value["midiVelocityOpen"].isBool())result.midiVelocityOpen=static_cast<bool>(value["midiVelocityOpen"]);
         if(value["midiShowChords"].isBool())result.midiShowChords=static_cast<bool>(value["midiShowChords"]);
