@@ -4040,7 +4040,7 @@ void Arrangement::wheel(float delta,juce::ModifierKeys mods,float x,float y){
     }
     resized();repaint();
 }
-void Arrangement::mouseWheelMove(const juce::MouseEvent& e,const juce::MouseWheelDetails& w){const bool horizontal=std::abs(w.deltaX)>std::abs(w.deltaY);wheel(horizontal?w.deltaX:w.deltaY,horizontal?juce::ModifierKeys(e.mods.getRawFlags()|juce::ModifierKeys::shiftModifier):e.mods,e.position.x,e.position.y);}
+void Arrangement::mouseWheelMove(const juce::MouseEvent& e,const juce::MouseWheelDetails& w){const bool horizontalWheel=std::abs(w.deltaX)>std::abs(w.deltaY);wheel(horizontalWheel?w.deltaX:w.deltaY,horizontalWheel?juce::ModifierKeys(e.mods.getRawFlags()|juce::ModifierKeys::shiftModifier):e.mods,e.position.x,e.position.y);}
 void Arrangement::mouseDoubleClick(const juce::MouseEvent& e){
     if(stretchDrag||owner.knifeMode||!e.mods.isLeftButtonDown())return;
     drag.reset();dragTrack.reset();dragGroup.clear();
