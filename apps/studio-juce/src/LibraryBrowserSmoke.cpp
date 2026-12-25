@@ -28,6 +28,18 @@ void grooveBrowserSmoke(){
     browser->setSize(192,400);
     requireTest(GrooveBrowser::rowPreviewBounds(180,58).getHeight()==37.f,"One-line Groove title frees thirteen pixels for notes");
     requireTest(browser->getTooltipForRow(0).contains("Single note | 4/4 | ")&&browser->getTooltipForRow(0).contains("90.0 BPM"),"One-line Groove title retains metadata in tooltip");
+    { // Unknown technique is a warning, not a blocker; unresolved pitch is
+      // genuinely blocked. Both are distinguished by an actual row tooltip.
+        auto& riff=browser->entries.front().riff;auto original=riff;
+        riff.events.front().articulation="unmapped:Test technique";
+        riff.warnings={"Unsupported source technique: Test technique"};
+        browser->tooltipRow=-1;
+        const auto warning=browser->getTooltipForRow(0);
+        requireTest(warning.contains("Preview available with warnings")&&warning.contains("Test technique")&&!GrooveBrowser::hasUnresolvedPitch(riff),"Groove tooltip names unsupported technique while allowing preview");
+        riff.events.front().kind=groove_riff::EventKind::unresolved;riff.events.front().pitch.reset();browser->tooltipRow=-1;
+        requireTest(browser->getTooltipForRow(0).contains("Preview blocked")&&GrooveBrowser::hasUnresolvedPitch(riff),"Groove tooltip distinguishes unresolved pitch blocker");
+        riff=std::move(original);browser->tooltipRow=-1;
+    }
     browser->list.selectRow(0);requireTest(browser->list.keyPressed(juce::KeyPress(juce::KeyPress::spaceKey))&&playing&&starts==1,"Space did not preview selected riff without a track map");requireTest(browser->list.keyPressed(juce::KeyPress(juce::KeyPress::spaceKey))&&playing&&starts==1,"Held Space must not retrigger preview");browser->list.keyStateChanged(false);requireTest(browser->list.keyPressed(juce::KeyPress(juce::KeyPress::spaceKey))&&!playing&&stops==1,"Space did not stop preview");browser->list.keyStateChanged(false);
     // Inspect a completed software raster, not an active Direct2D drawing context.
     juce::Image preview(juce::Image::ARGB,180,26,true,juce::SoftwareImageType{});

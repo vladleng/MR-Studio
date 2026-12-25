@@ -74,6 +74,18 @@ int main(int argc,char** argv){try{
     auto slideIn=slide;slideIn.events.front().legato="slide-in";
     const auto inPrep=riff::prepareProfile(slideIn,Profile::ampleMetal,riff::profileMap(Profile::ampleMetal),0,true);
     check(inPrep.playable()&&inPrep.midi.articulations.front().row=="ks27"&&inPrep.midi.articulations.front().start==0,"Slide In uses onset and documented switch");
+    // Isolated synthetic controls exercise root FX and explicit Leg markers,
+    // a modern source curve and a discrete hold; the source metadata round-trips.
+    const auto controlRiff=riff::importAmple(R"(<Riff Ver="2.1" PPQBase="480" Time-Signature="4/4" Measures="1"><String ID="3"><Note Begin="60" End="120" NoteID="42" Fret="2" Velocity="64" Articulation="SI"/></String><Note Begin="180" End="200" Articulation="Scratch 1" FX="1" Velocity="78"/><Note Begin="240" End="260" Leg="1" LegType="SO" Velocity="64"/><Note Begin="300" End="320" Articulation="Unknown FX" FX="1" Velocity="64"/><cc-1.Mod><p tick="0" value="10" curveType="stair"/><p tick="60" value="50" curveType="curve" curvePointTickProp="0.5" curvePointValueProp="0.4"/><p tick="120" value="70" curveType="stair"/></cc-1.Mod><cc-64.Hold><p tick="20" value="127" curveType="stair"/><p tick="80" value="0" curveType="stair"/></cc-64.Hold><cc-Bend><p tick="10" value="0" curveType="curve"/><p tick="40" value="64" curveType="stair"/><p tick="90" value="0" curveType="stair"/></cc-Bend></Riff>)","Controls");
+    check(controlRiff.events.size()==4&&controlRiff.controls.size()==8&&riff::decode(riff::encode(controlRiff))==controlRiff,"Root FX, legato and source controller metadata round-trip");
+    check(riff::role("SI")=="slide-in"&&riff::profilePitch(Profile::ampleBass,"slap")==31&&riff::profilePitch(Profile::ampleBass,"pop")==33&&riff::profilePitch(Profile::ampleBass,"tap")==32&&riff::profilePitch(Profile::ampleBass,"staccato")==30,"Documented bass keyswitches");
+    const auto withControls=riff::prepareProfile(controlRiff,Profile::ampleBass,riff::profileMap(Profile::ampleBass),3,true);
+    check(withControls.playable()&&withControls.midi.notes.size()==1&&withControls.midi.articulations.size()==3&&!withControls.warnings.empty(),"Unsupported root effect must not block playable notes");
+    auto eventAt=[&](mrs::Tick at,int kind,int key,int value){return std::ranges::any_of(withControls.midi.events,[&](const auto& e){return e.start==at&&e.kind==kind&&e.channel==3&&e.data1==key&&e.data2==value;});};
+    check(eventAt(0,2,1,10)&&eventAt(119,2,1,10)&&eventAt(120,2,1,50)&&eventAt(240,2,1,70),"Continuous CC endpoints and stair hold");
+    check(eventAt(40,2,64,127)&&eventAt(160,2,64,0)&&eventAt(20,5,0,64)&&eventAt(180,5,0,64),"Hold and centered Bend events");
+    const auto controlsDrop=riff::prepareProfile(controlRiff,Profile::ampleBass,{},3);
+    check(controlsDrop.playable()&&controlsDrop.midi.notes.size()==1&&controlsDrop.midi.events==withControls.midi.events,"Mapless import preserves the exact same controller schedule");
     for(int i=1;i<argc;++i){std::ifstream input(argv[i],std::ios::binary);check(input.good(),"Sample not readable");const std::string bytes{std::istreambuf_iterator<char>(input),{}};auto r=riff::importAmple(bytes,"Private sample");check(riff::decode(riff::encode(r))==r,"Private sample round-trip");std::cout<<"Private sample "<<i<<": "<<r.events.size()<<" events, "<<r.chords.size()<<" chord regions, "<<r.warnings.size()<<" warnings, round-trip PASS\n";}
     std::cout<<"Groove riff contracts PASS\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

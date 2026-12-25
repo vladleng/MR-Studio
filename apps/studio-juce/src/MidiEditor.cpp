@@ -173,7 +173,9 @@ public:
         }
         addAndMakeVisible(viewport);viewport.setViewedComponent(&roll,false);viewport.setScrollBarsShown(true,true);
         controllerLane.toFront(false);addAndMakeVisible(divider);addAndMakeVisible(blockDivider);
-        for(std::size_t i=0;i<quickCC.size();++i){auto& b=quickCC[i];const int cc=ccNumbers[i];divider.addAndMakeVisible(b);b.setButtonText("CC"+juce::String(cc));b.setTitle("Show controller "+juce::String(cc)+" lane");b.setComponentID("controller-cc"+juce::String(cc));b.getProperties().set("channelFont",true);b.onClick=[this,cc]{roll.cancel();controllerLane.selectCC(cc);};}
+        for(std::size_t i=0;i<quickCC.size();++i){auto& b=quickCC[i];divider.addChildComponent(b);b.setComponentID("controller-lane-"+juce::String(static_cast<int>(i)+1));b.getProperties().set("channelFont",true);b.onClick=[this,i]{if(i<controllerKeys.size()){roll.cancel();controllerLane.selectLane(controllerKeys[i]);}};}
+        divider.addChildComponent(controllerMenu);controllerMenu.setComponentID("controller-populated-lanes");controllerMenu.setTitle("Select a controller in this MIDI clip");controllerMenu.setTextWhenNothingSelected("Controllers");
+        controllerMenu.getProperties().set("channelFont",true);controllerMenu.onChange=[this]{const int at=controllerMenu.getSelectedId()-1;if(at>=0&&at<static_cast<int>(controllerKeys.size())){roll.cancel();controllerLane.selectLane(controllerKeys[static_cast<std::size_t>(at)]);}};
         controllerLane.laneChanged=[this]{updateQuickCC();};updateQuickCC();
         addAndMakeVisible(noteGrid);noteGrid.setState(noteGridFromView(),gridSnapEnabled());roll.setNoteGrid(noteGrid.spec(),noteGrid.snapEnabled());noteGrid.onClick=[this]{chooseNoteGrid();};
         for(auto* b:{&zoomIn,&zoomOut,&copy,&paste,&selectAll,&musical,&controllers,&attach,&details,&fullScreen})addAndMakeVisible(b);
@@ -1011,8 +1013,9 @@ private:
         kit::MRKnob{{"midi-quantize-velocity","Velocity",kit::Unit::percent,0,100,0,1,kit::Mapping::linear,0},kit::KnobSize::mini}
     }};
     juce::Component sideBody;juce::Viewport sideViewport;
-    static constexpr std::array<int,3> ccNumbers{1,11,64};
-    std::array<juce::TextButton,3> quickCC;
+    std::array<juce::TextButton,8> quickCC;
+    juce::ComboBox controllerMenu;
+    std::vector<ControllerPanel::LaneKey> controllerKeys;
     int laneHeight{180}, velocityHeight{62};
     juce::Point<int> lastRollExtent;
     struct Divider final : juce::Component {
@@ -1027,7 +1030,45 @@ private:
         int height() const {return total ? owner.velocity.getHeight()+owner.controllerLane.getHeight()*owner.controllerLane.isVisible() : owner.controllerLane.getHeight();}
         void apply(int h) { if(total) owner.setBlockHeight(h); else owner.setLaneHeight(h); }
     } divider{*this},blockDivider{*this,true};
-    void updateQuickCC(){for(std::size_t i=0;i<quickCC.size();++i)quickCC[i].setToggleState(controllerLane.displayedCC()==ccNumbers[i],juce::dontSendNotification);}
+    juce::String quickControllerName(ControllerPanel::LaneKey key) const{
+        const bool duplicate=std::count_if(controllerKeys.begin(),controllerKeys.end(),[&](const auto& k){return k.type==key.type&&k.number==key.number;})>1;
+        return duplicate||key.channel!=0?ControllerPanel::laneLabel(key):ControllerPanel::laneName(key);
+    }
+    void layoutControllerSelectors(){
+        // Leave the central resize grip and its hit region free even at narrow widths.
+        const int right=std::max(0,(divider.getWidth()+160)/2-24);
+        const int menuWidth=std::min(172,std::max(0,right-8));
+        int x=4;
+        std::size_t shown=0;
+        for(std::size_t i=0;i<quickCC.size();++i){
+            if(i>=controllerKeys.size())break;
+            const auto width=std::clamp(20+static_cast<int>(quickControllerName(controllerKeys[i]).length())*6,56,192);
+            const bool last=i+1==controllerKeys.size();
+            if(x+width+(last?0:menuWidth+4)>right)break;
+            quickCC[i].setBounds(x,2,width,18);x+=width+4;++shown;
+        }
+        for(std::size_t i=0;i<quickCC.size();++i){quickCC[i].setVisible(i<shown);if(i>=shown)quickCC[i].setBounds(0,0,0,0);}
+        const bool overflow=shown<controllerKeys.size();
+        controllerMenu.setVisible(overflow&&menuWidth>0);
+        if(overflow)controllerMenu.setBounds(x,2,std::max(0,std::min(menuWidth,right-x)),18);
+    }
+    void updateQuickCC(){
+        auto keys=controllerLane.populatedLanes();
+        if(keys!=controllerKeys){
+            controllerKeys=std::move(keys);controllerMenu.clear(juce::dontSendNotification);
+            for(std::size_t i=0;i<controllerKeys.size();++i)controllerMenu.addItem(ControllerPanel::laneTooltip(controllerKeys[i]),static_cast<int>(i)+1);
+        }
+        const auto active=controllerLane.currentLane();
+        int selected=0;
+        for(std::size_t i=0;i<controllerKeys.size();++i)if(controllerKeys[i]==active)selected=static_cast<int>(i)+1;
+        for(std::size_t i=0;i<quickCC.size();++i){
+            auto& b=quickCC[i];const bool exists=i<controllerKeys.size();
+            if(exists){b.setButtonText(quickControllerName(controllerKeys[i]));b.setTooltip(ControllerPanel::laneTooltip(controllerKeys[i]));b.setTitle(ControllerPanel::laneTooltip(controllerKeys[i]));}
+            b.setToggleState(exists&&static_cast<int>(i)+1==selected,juce::dontSendNotification);
+        }
+        controllerMenu.setSelectedId(selected,juce::dontSendNotification);controllerMenu.setTextWhenNothingSelected("Controllers ("+juce::String(static_cast<int>(controllerKeys.size()))+")");
+        layoutControllerSelectors();
+    }
     // Outer and inner padding (8 px each), 20 px label, 28 px value and 40 px dial.
     static constexpr int rollTop=36,dividerHeight=22,maxRowHeight=48,quantizePanelHeight=104,musicalLaneHeight=22;
     juce::TextButton showSections{"Sections"},showChords{"Chords"},pianoVelocity{"Velocity"},harmonyGuide,clipArranger;
@@ -1175,7 +1216,7 @@ private:
         if(showLane){
             controllerLane.setBounds(rollArea.removeFromBottom(ccHeight));
             divider.setBounds(rollArea.removeFromBottom(dividerHeight));
-            for(std::size_t i=0;i<quickCC.size();++i)quickCC[i].setBounds(4+static_cast<int>(i)*52,2,48,18);
+            layoutControllerSelectors();
         }
         if(showVelocity){
             const int scrollbar=roll.getWidth()>width?viewport.getScrollBarThickness():0;
@@ -3202,7 +3243,8 @@ void noteEditorLayoutSmoke(){
     editor.setLaneHeight(-100);check(lane.getHeight()==90,"controller pane minimum graph height");
     vp.setViewPosition(scroll);
     editor.setLaneHeight(220);
-    for(std::size_t i=0;i<editor.quickCC.size();++i){editor.quickCC[i].onClick();check(lane.displayedCC()==editor.ccNumbers[i]&&lane.matches(events[i]),"quick CC selects correct lane");for(std::size_t j=0;j<editor.quickCC.size();++j)check(editor.quickCC[j].getToggleState()==(i==j),"CC button state follows lane");}
+    check(editor.controllerKeys.size()==3&&editor.quickCC[0].getButtonText()=="Modulation"&&editor.quickCC[1].getButtonText()=="Expression"&&editor.quickCC[2].getButtonText()=="Sustain","named lanes derive from actual clip controllers");
+    for(std::size_t i=0;i<editor.controllerKeys.size();++i){editor.quickCC[i].onClick();check(lane.currentLane()==editor.controllerKeys[i]&&lane.matches(events[i]),"quick CC selects correct lane");for(std::size_t j=0;j<editor.quickCC.size();++j)check(editor.quickCC[j].getToggleState()==(i==j),"CC button state follows lane");}
     lane.kind.setSelectedId(5,juce::sendNotificationSync);for(auto& b:editor.quickCC)check(!b.getToggleState(),"pitch bend clears CC toggle");
     lane.setEnabled(false);check(!lane.controlsContent().isEnabled(),"reparented controller form follows disabled state");lane.setEnabled(true);
     lane.selectCC(1);auto p=lane.point(events.front());lane.graph.mouseDown(mouse(lane.graph,p,p,juce::ModifierKeys::leftButtonModifier));lane.graph.mouseDrag(mouse(lane.graph,p.translated(50,-10),p,juce::ModifierKeys::leftButtonModifier));editor.quickCC[1].onClick();lane.graph.mouseUp(mouse(lane.graph,p,p,0));check(!lane.dragging&&lane.events==events,"switch CC cancels controller preview without commit");
@@ -3242,6 +3284,26 @@ void noteEditorLayoutSmoke(){
     check(std::any_of(roll.notes.begin(),roll.notes.end(),[&](const auto& note){return note.id==lowest.id&&note.pitch==0&&note.start==lowest.start+mrs::ppq/4;}),
           "lowest note can be moved with the controller pane open");
     d.app.undo();check(*d.project()==before,"Undo restores the lowest note and preserves controllers");
+    // Real populated-lane catalogue, including arbitrary CCs and independent MIDI channels.
+    auto many=events;
+    for(int cc:{2,4,7,10,71,74,91,93,105}){auto e=events.front();e.id=mrs::new_id();e.data1=cc;many.push_back(e);}
+    auto secondChannel=events.front();secondChannel.id=mrs::new_id();secondChannel.channel=2;many.push_back(secondChannel);
+    for(int type:{3,4,5,6}){auto e=events.front();e.id=mrs::new_id();e.kind=type;e.data1=type==6?60:0;e.data2=type==5?64:70;if(type==3||type==4)e.data2=0;many.push_back(e);}
+    auto repeated=events.front();repeated.id=mrs::new_id();repeated.start+=mrs::ppq;many.push_back(repeated);
+    d.app.set_midi_events(id,many);editor.alignControllers();
+    check(editor.controllerKeys.size()==17&&editor.controllerMenu.getNumItems()==17&&editor.controllerMenu.isVisible(),"controller overflow contains all distinct populated lanes, not all individual events");
+    const auto chooseLane=[&](ControllerPanel::LaneKey key){const auto it=std::find(editor.controllerKeys.begin(),editor.controllerKeys.end(),key);check(it!=editor.controllerKeys.end(),"expected populated lane exists");editor.controllerMenu.setSelectedId(static_cast<int>(it-editor.controllerKeys.begin())+1,juce::sendNotificationSync);check(lane.currentLane()==key,"overflow selection changes graph type, channel and number");};
+    chooseLane({2,2,1});check(lane.matches(secondChannel),"same CC on another channel selects independently");
+    chooseLane({5,0,0});check(lane.matches(many[many.size()-3]),"Pitch Bend graph is selected");
+    chooseLane({2,0,105});check(ControllerPanel::laneName(lane.currentLane())=="CC 105","unknown CC uses number");
+    const auto other=d.app.create_midi_clip(track,20*mrs::ppq,4*mrs::ppq);
+    auto expression=events[1];expression.id=mrs::new_id();expression.start=0;d.app.set_midi_events(other,{expression});
+    editor.activate(other);
+    check(editor.controllerKeys.size()==1&&lane.currentLane()==ControllerPanel::keyFor(expression)&&editor.quickCC[0].getButtonText()=="Expression","new clip replaces previous catalogue and selects populated lane");
+    lane.selectCC(100);lane.position.setText("0");lane.value.setText("42");lane.add.onClick();
+    check(editor.controllerKeys.size()==2&&std::find(editor.controllerKeys.begin(),editor.controllerKeys.end(),ControllerPanel::LaneKey{2,0,100})!=editor.controllerKeys.end(),"adding manual CC updates named catalogue");
+    editor.activate(id);check(editor.controllerKeys.size()==17,"switching back restores original controller catalogue");
+
 }
 
 void pianoRoll214Smoke(){

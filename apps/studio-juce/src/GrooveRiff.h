@@ -43,6 +43,10 @@ struct SourceChord {
     Fields source;
     bool operator==(const SourceChord&) const = default;
 };
+struct SourceControl {
+    std::string lane; Tick start{}; Fields source;
+    bool operator==(const SourceControl&) const = default;
+};
 struct Riff {
     std::string name, sourceFormat, sourceVersion, key;
     int numerator{}, denominator{};
@@ -53,6 +57,7 @@ struct Riff {
     Fields source;
     std::vector<Event> events;
     std::vector<SourceChord> chords;
+    std::vector<SourceControl> controls;
     std::vector<std::string> warnings;
     bool operator==(const Riff&) const = default;
 };
@@ -81,16 +86,17 @@ inline std::unique_ptr<juce::XmlElement> boundedXml(std::string_view bytes,std::
 }
 inline std::pair<int,int> fraction(std::string_view s){const auto slash=s.find('/');require(slash!=std::string_view::npos,"Missing riff fraction");return {integer(s.substr(0,slash),1,64),integer(s.substr(slash+1),1,256)};}
 inline Tick tick(double value){require(value>=0&&value<=static_cast<double>(maxTicks),"Riff timing outside bounds");return static_cast<Tick>(std::llround(value));}
-inline void warn(Riff& r,std::string s){if(std::find(r.warnings.begin(),r.warnings.end(),s)==r.warnings.end())r.warnings.push_back(std::move(s));}
-inline std::string role(const std::string& v){if(v=="Sus"||v=="Sustain")return "sustain";if(v=="PM"||v=="Palm Mute")return "palm-mute";if(v=="DN"||v=="Dead Note")return "dead-note";if(v=="Slap Left")return "slap-left";if(v=="Slap Right")return "slap-right";if(v=="Legato Slide"||v=="LS")return "legato-slide";if(v=="Slide In"||v=="Slide In from below")return "slide-in";if(v=="Slide Out"||v=="Slide Out downwards")return "slide-out";if(v=="1/4 Slide Out")return "slide-out-quarter";if(v=="1/8 Slide Out")return "slide-out-eighth";if(v=="HP"||v=="Hammer-On/Pull-Off")return "hammer-on-pull-off";if(v=="NH"||v=="Natural Harmonic"||v=="Natural Harmonics")return "natural-harmonic";if(v.empty()||v=="No Legato")return {};return "unmapped:"+v;}
+inline void warn(Riff& r,std::string s){if(std::find(r.warnings.begin(),r.warnings.end(),s)!=r.warnings.end())return;if(r.warnings.size()<127)r.warnings.push_back(std::move(s));else if(r.warnings.size()==127)r.warnings.push_back("Additional source warnings retained in event metadata");}
+inline std::string role(const std::string& v){if(v=="Sus"||v=="Sustain")return "sustain";if(v=="PM"||v=="Palm Mute")return "palm-mute";if(v=="DN"||v=="Dead Note")return "dead-note";if(v=="Slap Left")return "slap-left";if(v=="Slap Right")return "slap-right";if(v=="Legato Slide"||v=="LS")return "legato-slide";if(v=="SI")return "slide-in";if(v=="STA"||v=="Sta"||v=="Staccato")return "staccato";if(v=="Slap")return "slap";if(v=="Pop")return "pop";if(v=="Tap")return "tap";if(v=="Acc")return "accent";if(v=="Scratch 1")return "scratch-1";if(v=="Scratch 2")return "scratch-2";if(v=="FX Slide 1")return "fx-slide-1";if(v=="FX Slide 2")return "fx-slide-2";if(v=="FX Slide 3")return "fx-slide-3";if(v=="FX Slide 4")return "fx-slide-4";if(v=="Slide In"||v=="Slide In from below")return "slide-in";if(v=="Slide Out"||v=="Slide Out downwards")return "slide-out";if(v=="1/4 Slide Out")return "slide-out-quarter";if(v=="1/8 Slide Out")return "slide-out-eighth";if(v=="HP"||v=="Hammer-On/Pull-Off")return "hammer-on-pull-off";if(v=="NH"||v=="Natural Harmonic"||v=="Natural Harmonics")return "natural-harmonic";if(v.empty()||v=="No Legato")return {};return "unmapped:"+v;}
 inline bool isUnpitched(const std::string& v){return v=="slap-left"||v=="slap-right";}
 inline void validateProfile(const SourceProfile& p){require(p.name.size()<=512&&p.openStrings.size()<=16,"Invalid source profile");for(const auto& [id,pitch]:p.openStrings)require(id>=0&&id<=15&&pitch>=0&&pitch<=127,"Invalid source string tuning");}
 inline void validate(const Riff& r){
     validateProfile(r.profile);require(!r.name.empty()&&r.name.size()<=512&&r.length>0&&r.length<=maxTicks&&r.numerator>=1&&r.numerator<=64&&r.denominator>=1&&r.denominator<=64&&(r.denominator&(r.denominator-1))==0,"Invalid riff header");
     require(!r.tempo||(std::isfinite(*r.tempo)&&*r.tempo>=1&&*r.tempo<=1000),"Invalid riff tempo");
     require(r.loopStart.has_value()==r.loopEnd.has_value()&&(!r.loopStart||(*r.loopStart>=0&&*r.loopEnd>*r.loopStart&&*r.loopEnd<=r.length)),"Invalid riff loop");
-    require(r.events.size()<=maxEvents&&r.chords.size()<=4096,"Riff exceeds event capacity");
+    require(r.events.size()<=maxEvents&&r.chords.size()<=4096&&r.controls.size()<=8192,"Riff exceeds event capacity");
     for(const auto& e:r.events){require(e.start>=0&&e.end>e.start&&e.end<=r.length&&e.velocity>=0&&e.velocity<=127&&(!e.releaseVelocity||(*e.releaseVelocity>=0&&*e.releaseVelocity<=127))&&(!e.pitch||(*e.pitch>=0&&*e.pitch<=127))&&((e.kind==EventKind::note)==e.pitch.has_value()),"Invalid riff event");require(!e.stringId||(*e.stringId>=0&&*e.stringId<=15),"Invalid string ID");require(!e.fret||(*e.fret>=0&&*e.fret<=96),"Invalid fret");}
+    for(const auto& c:r.controls)require(c.lane.starts_with("cc-")&&c.lane.size()<=128&&c.start>=0&&c.start<=r.length,"Invalid source control");
     for(const auto& c:r.chords)require(c.start>=0&&c.end>c.start&&c.end<=r.length&&(!c.root.empty()||!c.symbol.empty()),"Invalid source chord");
 }
 inline Riff importAmple(std::string_view bytes,std::string name,SourceProfile profile={}){
@@ -111,10 +117,20 @@ inline Riff importAmple(std::string_view bytes,std::string name,SourceProfile pr
         // Preserve Duration-Percentage verbatim instead of assuming DSP semantics.
         if(e.source.contains("NoteID"))e.pitch=optionalInt(e.source,"NoteID",0,127);
         else if(e.fret&&stringId){auto tuning=r.profile.openStrings.find(*stringId);if(tuning!=r.profile.openStrings.end()){const int pitch=tuning->second+*e.fret;require(pitch<=127,"Resolved note outside MIDI range");e.pitch=pitch;}}
-        e.kind=e.pitch?EventKind::note:(isUnpitched(e.articulation)&&!e.fret?EventKind::unpitched:EventKind::unresolved);
+        // FX and Leg flags identify source control/technique events, not musical pitches.
+        // Root legato markers may carry no articulation name, but never require tuning.
+        const bool sourceEffect=!e.pitch&&!stringId&&(get(e.source,"FX")=="1"||get(e.source,"Leg")=="1");
+        if(sourceEffect&&get(e.source,"Leg")=="1"){
+            const auto legType=get(e.source,"LegType");
+            e.articulation=legType=="SO"?"slide-out-marker":legType=="BZ"?"buzz-marker":"unmapped:Leg "+legType;
+        }
+        e.kind=e.pitch?EventKind::note:((sourceEffect||isUnpitched(e.articulation))&&!e.fret?EventKind::unpitched:EventKind::unresolved);
         if(e.kind==EventKind::unresolved)warn(r,"Source pitch unresolved: select the original tuning/profile before playback");
         if(e.articulation.starts_with("unmapped:")||e.legato.starts_with("unmapped:"))warn(r,"Unmapped articulation or legato retained");
-        if(!e.source.contains("Articulation"))warn(r,"Missing source articulation");
+        for(const auto& technique:{e.articulation,e.legato})if(technique.starts_with("unmapped:")&&r.warnings.size()<120)warn(r,"Unsupported technique: "+technique.substr(9));
+        if(sourceEffect&&e.articulation.empty())warn(r,"FX without a known type retained without pitch");
+        if(!e.legato.empty()&&!e.articulation.empty()&&e.articulation!="sustain"&&r.warnings.size()<120)warn(r,"Combined technique requires mapping: "+e.articulation+"+"+e.legato);
+        if(!e.source.contains("Articulation")&&!sourceEffect)warn(r,"Missing source articulation");
         require(e.end>e.start,"Invalid BRiff note duration");r.events.push_back(std::move(e));
     };
     auto addString=[&](const juce::XmlElement& node,Tick base){
@@ -124,6 +140,25 @@ inline Riff importAmple(std::string_view bytes,std::string name,SourceProfile pr
     for(const auto* node:root->getChildIterator()){
         if(node->hasTagName("String")){require(ppqFormat,"Expected legacy Measure container");addString(*node,0);}
         else if(node->hasTagName("Measure")){require(!ppqFormat,"Unexpected Measure in PPQ riff");const auto id=integer(node->getStringAttribute("ID").toStdString(),1,4096);measures=std::max(measures,id);for(const auto* lane:node->getChildIterator()){if(lane->hasTagName("String"))addString(*lane,measureTicks*(id-1));else if(lane->hasTagName("Note"))addEvent(*lane,measureTicks*(id-1),{});else throw std::invalid_argument("Unsupported measure child");}}
+        else if(node->hasTagName("Note")&&ppqFormat)addEvent(*node,0,{});
+        else if(ppqFormat&&node->getTagName().startsWith("cc-")){
+            const auto lane=node->getTagName().toStdString();
+            require(lane.size()<=128&&!node->getNumAttributes(),"Unsupported BRiff automation container");
+            for(const auto* point:node->getChildIterator()){
+                require(point->hasTagName("p")&&!point->getFirstChildElement()&&r.controls.size()<8192,"Unsupported BRiff control point");
+                auto fields=attributes(*point);
+                auto at=position(fields,"tick",0,true);
+                const auto type=get(fields,"curveType");
+                if(lane=="cc-Bend")warn(r,"Pitch Bend source scale is not documented; signed range approximated");
+                else{
+                    const auto code=std::string_view(lane).substr(3,lane.find('.',3)==std::string::npos?std::string::npos:lane.find('.',3)-3);
+                    try{integer(code,0,127);}catch(const std::exception&){warn(r,"Unsupported controller retained: "+lane);}
+                }
+                if(type=="curve"&&(fields.contains("curvePointTickProp")||fields.contains("curvePointValueProp")))warn(r,"Custom "+lane+" curve retained; playback uses linear approximation");
+                if(type!="curve"&&type!="stair")warn(r,"Unknown "+lane+" curve type retained: "+type);
+                r.controls.push_back({lane,at,std::move(fields)});
+            }
+        }
         else if(node->hasTagName("Chord")){require(ppqFormat&&!node->getFirstChildElement(),"Unsupported BRiff chord container");SourceChord c;c.source=attributes(*node);c.start=position(c.source,"Begin",0,true);c.end=position(c.source,"End",0,false);c.root=get(c.source,"RootNote");c.quality=get(c.source,"ChordType");c.bass=get(c.source,"BassNote");require(r.chords.size()<4096,"Too many riff chords");r.chords.push_back(std::move(c));}
         else throw std::invalid_argument("Unsupported BRiff XML element");
     }
@@ -141,21 +176,23 @@ inline void putOptional(juce::XmlElement& e,const char* key,const std::optional<
 inline void putTick(juce::XmlElement& e,const char* key,Tick value){e.setAttribute(key,juce::String(static_cast<juce::int64>(value)));}
 inline Tick readTick(const juce::XmlElement& e,const char* key){const auto s=e.getStringAttribute(key).toStdString();Tick value{};const auto [end,ec]=std::from_chars(s.data(),s.data()+s.size(),value);require(!s.empty()&&end==s.data()+s.size()&&ec==std::errc{}&&value>=0&&value<=maxTicks,"Invalid canonical riff tick");return value;}
 inline std::string encode(const Riff& r){
-    validate(r);juce::XmlElement root("MRGroove");root.setAttribute("schema",1);root.setAttribute("name",string(r.name));root.setAttribute("format",string(r.sourceFormat));root.setAttribute("sourceVersion",string(r.sourceVersion));root.setAttribute("key",string(r.key));root.setAttribute("numerator",r.numerator);root.setAttribute("denominator",r.denominator);putTick(root,"length",r.length);if(r.tempo)root.setAttribute("tempo",*r.tempo);if(r.loopStart){putTick(root,"loopStart",*r.loopStart);putTick(root,"loopEnd",*r.loopEnd);}storeFields(root,r.source);
+    validate(r);juce::XmlElement root("MRGroove");root.setAttribute("schema",r.controls.empty()?1:2);root.setAttribute("name",string(r.name));root.setAttribute("format",string(r.sourceFormat));root.setAttribute("sourceVersion",string(r.sourceVersion));root.setAttribute("key",string(r.key));root.setAttribute("numerator",r.numerator);root.setAttribute("denominator",r.denominator);putTick(root,"length",r.length);if(r.tempo)root.setAttribute("tempo",*r.tempo);if(r.loopStart){putTick(root,"loopStart",*r.loopStart);putTick(root,"loopEnd",*r.loopEnd);}storeFields(root,r.source);
     auto* profile=root.createNewChildElement("Profile");profile->setAttribute("name",string(r.profile.name));for(const auto& [id,pitch]:r.profile.openStrings){auto* item=profile->createNewChildElement("String");item->setAttribute("id",id);item->setAttribute("pitch",pitch);}
     for(const auto& c:r.chords){auto* node=root.createNewChildElement("Chord");putTick(*node,"start",c.start);putTick(*node,"end",c.end);node->setAttribute("root",string(c.root));node->setAttribute("quality",string(c.quality));node->setAttribute("bass",string(c.bass));node->setAttribute("symbol",string(c.symbol));storeFields(*node,c.source);}
     for(const auto& e:r.events){auto* node=root.createNewChildElement("Event");putTick(*node,"start",e.start);putTick(*node,"end",e.end);node->setAttribute("kind",static_cast<int>(e.kind));node->setAttribute("velocity",e.velocity);putOptional(*node,"pitch",e.pitch);putOptional(*node,"stringId",e.stringId);putOptional(*node,"fret",e.fret);putOptional(*node,"offVelocity",e.releaseVelocity);node->setAttribute("articulation",string(e.articulation));node->setAttribute("legato",string(e.legato));storeFields(*node,e.source);}
+    for(const auto& c:r.controls){auto* control=root.createNewChildElement("Control");control->setAttribute("lane",string(c.lane));putTick(*control,"start",c.start);storeFields(*control,c.source);}
     for(const auto& w:r.warnings)root.createNewChildElement("Warning")->setAttribute("text",string(w));
     auto output=root.toString().toStdString();require(output.size()<=maxStoredBytes,"Canonical riff exceeds storage limit");return output;
 }
 inline Riff decode(std::string_view source){
-    auto root=boundedXml(source,maxStoredBytes);require(root->hasTagName("MRGroove")&&root->getStringAttribute("schema")=="1","Unsupported MR Groove schema");const auto h=attributes(*root);Riff r;r.name=get(h,"name");r.sourceFormat=get(h,"format");r.sourceVersion=get(h,"sourceVersion");r.key=get(h,"key");r.numerator=integer(get(h,"numerator"),1,64);r.denominator=integer(get(h,"denominator"),1,64);r.length=readTick(*root,"length");if(h.contains("tempo"))r.tempo=number(get(h,"tempo"),1,1000);if(h.contains("loopStart")||h.contains("loopEnd")){r.loopStart=readTick(*root,"loopStart");r.loopEnd=readTick(*root,"loopEnd");}r.source=readFields(*root);bool profileRead{};
+    auto root=boundedXml(source,maxStoredBytes);require(root->hasTagName("MRGroove")&&(root->getStringAttribute("schema")=="1"||root->getStringAttribute("schema")=="2"),"Unsupported MR Groove schema");const auto h=attributes(*root);Riff r;r.name=get(h,"name");r.sourceFormat=get(h,"format");r.sourceVersion=get(h,"sourceVersion");r.key=get(h,"key");r.numerator=integer(get(h,"numerator"),1,64);r.denominator=integer(get(h,"denominator"),1,64);r.length=readTick(*root,"length");if(h.contains("tempo"))r.tempo=number(get(h,"tempo"),1,1000);if(h.contains("loopStart")||h.contains("loopEnd")){r.loopStart=readTick(*root,"loopStart");r.loopEnd=readTick(*root,"loopEnd");}r.source=readFields(*root);bool profileRead{};
     for(const auto* node:root->getChildIterator()){
         if(node->hasTagName("Source"))continue;
         const auto f=attributes(*node);
         if(node->hasTagName("Profile")){require(!profileRead,"Duplicate riff source profile");profileRead=true;r.profile.name=get(f,"name");for(const auto* lane:node->getChildIterator()){require(lane->hasTagName("String")&&!lane->getFirstChildElement(),"Invalid source profile node");auto a=attributes(*lane);require(r.profile.openStrings.emplace(integer(get(a,"id"),0,15),integer(get(a,"pitch"),0,127)).second,"Duplicate source string");}}
         else if(node->hasTagName("Chord")){require(r.chords.size()<4096,"Too many canonical chords");SourceChord c;c.start=readTick(*node,"start");c.end=readTick(*node,"end");c.root=get(f,"root");c.quality=get(f,"quality");c.bass=get(f,"bass");c.symbol=get(f,"symbol");c.source=readFields(*node);r.chords.push_back(std::move(c));}
         else if(node->hasTagName("Event")){require(r.events.size()<maxEvents,"Too many canonical events");Event e;e.start=readTick(*node,"start");e.end=readTick(*node,"end");e.kind=static_cast<EventKind>(integer(get(f,"kind"),0,2));e.velocity=integer(get(f,"velocity"),0,127);e.pitch=optionalInt(f,"pitch",0,127);e.stringId=optionalInt(f,"stringId",0,15);e.fret=optionalInt(f,"fret",0,96);e.releaseVelocity=optionalInt(f,"offVelocity",0,127);e.articulation=get(f,"articulation");e.legato=get(f,"legato");e.source=readFields(*node);r.events.push_back(std::move(e));}
+        else if(node->hasTagName("Control")){require(root->getStringAttribute("schema")=="2"&&r.controls.size()<8192,"Too many canonical controls");r.controls.push_back({get(f,"lane"),readTick(*node,"start"),readFields(*node)});}
         else if(node->hasTagName("Warning")){require(r.warnings.size()<128,"Too many riff warnings");r.warnings.push_back(get(f,"text"));}
         else throw std::invalid_argument("Unknown canonical riff node");
     }
@@ -170,6 +207,7 @@ inline Riff decode(std::string_view source){
         }
         if(upgraded&&std::none_of(r.events.begin(),r.events.end(),[](const Event& e){return e.articulation.starts_with("unmapped:")||e.legato.starts_with("unmapped:");}))
             std::erase(r.warnings,std::string("Unmapped articulation or legato retained"));
+        if(upgraded)std::erase_if(r.warnings,[&](const std::string& w){return w.starts_with("Unsupported technique: ")&&!role(w.substr(23)).starts_with("unmapped:");});
     }
     validate(r);return r;
 }

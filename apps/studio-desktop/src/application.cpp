@@ -3153,8 +3153,8 @@ bool Application::preview_riff(const Id& track,MidiClip midi,const std::optional
     Track source;source.id=track;source.name=t->name;source.kind=TrackKind::instrument;source.midi_channel=t->midi_channel;source.midi_output_channel=t->midi_output_channel;source.articulations=map;preview.tracks.push_back(std::move(source));
     midi.start=0;midi.source_offset=0;require(midi.length>0&&midi.length<=max_tick,"Invalid riff preview range");for(auto& n:midi.notes)n.id=new_id();for(auto& e:midi.events)e.id=new_id();
     Clip clip;clip.id=new_id();clip.track=track;clip.name="Groove preview";clip.smart_arranger_enabled=false;clip.midi=std::move(midi);preview.clips.push_back(std::move(clip));preview.validate();
-    const std::array<Id,1> tracks{track};auto notes=audio::compile_midi_clips(preview,tracks);const auto length=Timeline(preview.time,preview.sample_rate).to_samples(preview.clips.front().midi->length);
-    return engine_->start_riff_preview(static_cast<std::size_t>(at-mixer_tracks_.begin()),std::move(notes.front()),length);
+    const std::array<Id,1> tracks{track};auto notes=audio::compile_midi_clips(preview,tracks);auto controls=audio::compile_midi_events(preview,tracks);const auto length=Timeline(preview.time,preview.sample_rate).to_samples(preview.clips.front().midi->length);
+    return engine_->start_riff_preview(static_cast<std::size_t>(at-mixer_tracks_.begin()),std::move(notes.front()),length,std::move(controls.front()));
 }
 Id Application::import_riff_clip(const Id& track,Tick start,std::string name,MidiClip midi,const std::optional<ArticulationMap>& map){
     require_not_playing();require_not_recording();const auto p=services_.projects->state().project;const auto t=std::ranges::find(p->tracks,track,&Track::id);
