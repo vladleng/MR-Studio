@@ -1469,7 +1469,67 @@ void state_snapshot(){
     while(!done){RealtimeState snapshot{PlaybackState::paused,123,LoopRange{12,34},56,78};if(engine->try_state(snapshot)){++successes;if(snapshot.sample%128||snapshot.play_start!=0||snapshot.loop||snapshot.count_remaining)++bad;}else if(snapshot.sample!=123||snapshot.loop!=LoopRange(12,34)||snapshot.play_start!=56||snapshot.count_remaining!=78||snapshot.playback!=PlaybackState::paused)++bad;}
     producer.join();CHECK(bad==0);CHECK(engine->try_state(head)&&head.sample==50000*128);CHECK(successes>0);
 }
+void momentary_restore(){
+    using namespace mrs::processing;
+    MidiPlayback player;MidiBuffer buffer;
+    auto render=[&](Sample at,std::uint32_t frames){buffer.clear();allocation_check::count=0;allocation_check::frees=0;allocation_check::enabled=true;const auto ok=player.render(at,frames,true,buffer);allocation_check::enabled=false;CHECK(ok&&allocation_check::count==0&&allocation_check::frees==0);};
+    auto count=[&](std::uint32_t at,MidiKind kind,std::uint8_t channel,std::uint8_t pitch,std::uint8_t velocity){return std::count(buffer.view().begin(),buffer.view().end(),MidiEvent{at,kind,channel,pitch,velocity});};
+    // Same physical channel: adjacent and overlapping holds across rows.
+    player.prepare({{0,8,24,80,0,false,NoteRole::latch,0,500},
+                    {10,60,26,70,0,false,NoteRole::momentary,1,500},
+                    {30,80,27,73,0,false,NoteRole::momentary,2,500},
+                    {80,100,26,72,0,false,NoteRole::momentary,1,500},
+                    {40,48,25,90,0,false,NoteRole::latch,0,500},
+                    {0,8,23,63,1,false,NoteRole::latch,0,500},
+                    {15,50,29,69,1,false,NoteRole::momentary,1,500},
+                    {100,130,50,78,0}});
+    render(0,120);
+    CHECK(count(60,MidiKind::note_on,0,25,90)==0&&count(80,MidiKind::note_on,0,25,90)==0);
+    CHECK(count(50,MidiKind::note_on,1,23,63)==1&&count(100,MidiKind::note_on,1,23,63)==0);
+    const auto off=std::find(buffer.view().begin(),buffer.view().end(),MidiEvent{100,MidiKind::note_off,0,26,0});
+    CHECK(off!=buffer.view().end()&&std::distance(off,buffer.view().end())>=3);
+    CHECK((*(off+1)==MidiEvent{100,MidiKind::note_on,0,25,90}));
+    CHECK((*(off+2)==MidiEvent{100,MidiKind::note_on,0,50,78}));
+    CHECK(count(108,MidiKind::note_off,0,25,0)==1);
+    render(55,1);CHECK(count(0,MidiKind::note_on,0,25,90)==1&&count(0,MidiKind::note_on,0,26,70)==1&&count(0,MidiKind::note_on,0,27,73)==1);
+    render(100,1);CHECK(count(0,MidiKind::note_on,0,25,90)==1&&count(0,MidiKind::note_on,0,50,78)==1);
+    render(110,1);CHECK(count(0,MidiKind::note_on,0,25,90)==1&&count(0,MidiKind::note_on,0,50,78)==1);
+    player.prepare({{0,4,24,80,0,false,NoteRole::latch,0,100},
+                    {0,4,25,81,0,false,NoteRole::latch,3,100},
+                    {10,40,26,82,0,false,NoteRole::momentary,3,100},
+                    {40,50,50,100,0}});
+    render(0,60);CHECK(count(40,MidiKind::note_on,0,25,81)==1&&count(40,MidiKind::note_on,0,24,80)==0);
+    // Slide In/Out uses a different Momentary key. It restores the actual
+    // preceding latch, not specifically Sustain or Palm Mute.
+    player.prepare({{0,4,25,81,0,false,NoteRole::latch,0,100},
+                    {10,40,27,82,0,false,NoteRole::momentary,1,100},
+                    {40,50,53,100,0}});
+    render(0,60);CHECK(count(40,MidiKind::note_off,0,27,0)==1&&count(40,MidiKind::note_on,0,25,81)==1&&count(40,MidiKind::note_on,0,53,100)==1);
+    // Explicit keyswitch channel: a later authored latch on a separate lane
+    // supersedes the earlier channel default, even with no same-lane latch.
+    player.prepare({{0,4,24,80,3,false,NoteRole::latch,0,100},
+                    {5,9,25,81,3,false,NoteRole::latch,3,100},
+                    {10,40,26,82,3,false,NoteRole::momentary,1,100},
+                    {40,50,50,100,0}});
+    render(0,60);CHECK(count(40,MidiKind::note_on,3,25,81)==1&&count(40,MidiKind::note_on,3,24,80)==0);
+    player.prepare({{0,4,24,80,0,false,NoteRole::latch,0,40},
+                    {10,40,26,82,0,false,NoteRole::momentary,0,40},
+                    {10,40,29,83,1,false,NoteRole::momentary,0,40}});
+    render(0,60);CHECK(count(40,MidiKind::note_on,0,24,80)==0&&count(40,MidiKind::note_on,1,24,80)==0);
+    player.prepare({{0,4,24,80,0,false,NoteRole::latch,0,100},
+                    {10,40,26,82,0,false,NoteRole::momentary,0,100},
+                    {40,44,25,91,0,false,NoteRole::latch,0,100}});
+    render(0,60);CHECK(count(40,MidiKind::note_on,0,25,91)==1&&count(40,MidiKind::note_on,0,24,80)==0);
+    Project project;project.id=new_id();project.title="Articulation test";Track track;track.id=new_id();track.name="Test instrument";track.kind=TrackKind::instrument;
+    track.articulations=ArticulationMap{"Test","sus",0,10,{{"sus","Sustain",0,24,80,-1,false},{"pm","Palm mute",0,26,90,-1,true}}};project.tracks={track};
+    Clip clip;clip.id=new_id();clip.track=track.id;clip.name="Test";clip.midi=MidiClip{0,2*ppq,0,{{new_id(),0,ppq,50,90,0},{new_id(),ppq,ppq,51,91,0}}};
+    clip.midi->articulations={{0,ppq,"pm",1,0}};clip.midi->articulation_lanes=2;project.clips={clip};project.validate();
+    player.prepare(compile_midi_clips(project,std::array{track.id}).front());
+    const auto boundary=Timeline(project.time,project.sample_rate).to_samples(ppq);
+    render(0,static_cast<std::uint32_t>(boundary+1));CHECK(count(static_cast<std::uint32_t>(boundary),MidiKind::note_on,0,24,80)==1);
+}
 void riff_preview(){
+    momentary_restore();
     using namespace mrs::processing;
     struct GrooveSynth final:IProcessor{
         std::array<float,2048> held{};
@@ -1484,6 +1544,14 @@ void riff_preview(){
         auto engine=std::make_shared<AudioEngine>();RenderGraph graph;graph.mixer.resize(2);graph.inserts={synth(),synth()};graph.live_midi={true,true};engine->prepare({48000,0,2,128,17,workers},graph);std::array<float,256> out{};
         const auto pump=[&]{allocation_check::count=0;allocation_check::frees=0;allocation_check::enabled=true;engine->process(nullptr,out.data(),128);allocation_check::enabled=false;CHECK(allocation_check::count==0&&allocation_check::frees==0);};
         CHECK(engine->start_riff_preview(0,{{21,77,60,127,0}},100));pump();for(int frame=0;frame<128;++frame)CHECK(out[static_cast<std::size_t>(frame)*2]==(frame>=21&&frame<77?.25f:0.f));pump();CHECK(!engine->riff_preview_playing());
+        // The real preview mailbox uses the same scheduler, on both worker counts.
+        // This synthetic processor counts each held MIDI key, including switches.
+        CHECK(engine->start_riff_preview(0,{{0,8,24,127,0,false,NoteRole::latch,0,100},{16,48,26,127,0,false,NoteRole::momentary,1,100},{48,64,50,127,0}},100));
+        pump();for(int frame=0;frame<128;++frame){
+            const auto expected=(frame<8||(frame>=16&&frame<48)||(frame>=56&&frame<64))?.25f:frame>=48&&frame<56?.50f:0.f;
+            CHECK(out[static_cast<std::size_t>(frame)*2]==expected);
+        }
+        pump();CHECK(!engine->riff_preview_playing());
         CHECK(engine->start_riff_preview(0,{{0,1000,60,127,0}},1000));pump();CHECK(out.back()==.25f);engine->stop_riff_preview();pump();CHECK(out.back()==0&&!engine->riff_preview_playing());
         CHECK(engine->start_riff_preview(0,{{0,1000,60,127,0}},1000));pump();CHECK(out.back()==.25f);CHECK(engine->start_riff_preview(1,{{0,1000,61,127,0}},1000));pump();CHECK(out.back()==.25f);CHECK(engine->enqueue({ControlKind::play}));pump();CHECK(out.back()==0&&!engine->riff_preview_playing());
     }

@@ -57,6 +57,23 @@ int main(int argc,char** argv){try{
     auto dedup=riff::importLibrary(dnRoot,dnSource,{},cancel);check(dedup.duplicates==1&&dedup.imported==0&&dedup.entries.size()==1&&dedup.entries.front().riff==dead,"Updated importer must not duplicate existing DN library files");
     riff::writeOverrides(temp.getChildFile("Mappings"),deadMap,{{"unmapped:DN","dn"}});
     check(riff::readOverrides(temp.getChildFile("Mappings"),deadMap)==riff::Overrides{{"dead-note","dn"}},"Existing explicit DN mappings remain compatible");
+    using Profile=riff::InstrumentProfile;
+    check(riff::profilePitch(Profile::ampleBass,"palm-mute")==26&&riff::profilePitch(Profile::ampleMetal,"legato-slide")==25,"Verified vendor pitch mapping");
+    mrs::ArticulationMap renamed{"Destination","",10,30,{{"pm","Arbitrary user name",0,26,83,2,true}}};
+    auto profileDrop=riff::prepareProfile(resolved,Profile::ampleBass,renamed,0);check(profileDrop.playable()&&profileDrop.midi.notes.front().pitch==30&&profileDrop.midi.notes.front().velocity==72&&profileDrop.midi.articulations.front().row=="pm","Absolute pitch match regardless label and dedicated switch channel");
+    auto mapless=riff::prepareProfile(resolved,Profile::ampleBass,{},0);check(mapless.playable()&&mapless.midi.notes.size()==1&&mapless.midi.articulations.empty()&&!mapless.warnings.empty(),"Mapless transfer keeps pitched note");
+    renamed.rows.push_back({"dup","Same switch",0,26,71,2,true});auto ambiguous=riff::prepareProfile(resolved,Profile::ampleBass,renamed,0);check(ambiguous.playable()&&ambiguous.midi.notes.size()==1&&ambiguous.midi.articulations.empty()&&!ambiguous.warnings.empty(),"Ambiguous same-pitch rows fall back to note");
+    renamed.rows.back().channel=-1;auto byChannel=riff::prepareProfile(resolved,Profile::ampleBass,renamed,0);check(byChannel.playable()&&byChannel.midi.articulations.front().row=="dup","Unique channel breaks duplicate pitch tie");
+    auto partial=riff::prepareProfile(mixed,Profile::ampleBass,deadMap,0);check(partial.playable()&&partial.midi.notes.size()==2&&partial.midi.articulations.size()==1&&!partial.warnings.empty(),"Partial map retains all pitched events and recognizes only proven switch");
+    auto audition=riff::prepareProfile(resolved,Profile::ampleBass,riff::profileMap(Profile::ampleBass),0,true);check(audition.playable()&&audition.midi.articulations.front().row=="ks26"&&audition.midi.notes.front().velocity==72,"Transient profile preview without project map");
+    auto effectAudition=riff::prepareProfile(effect,Profile::ampleBass,riff::profileMap(Profile::ampleBass),0,true);check(effectAudition.playable()&&effectAudition.midi.notes.empty()&&effectAudition.midi.articulations.front().row=="ks92"&&effectAudition.midi.articulations.front().velocity==80,"Documented unpitched FX uses switch only and source velocity");
+    auto noEffect=riff::prepareProfile(effect,Profile::ampleBass,{},0);check(!noEffect.playable()&&!noEffect.warnings.empty(),"Missing unpitched FX never invents musical notes");
+    const auto slide=riff::importAmple(R"(<Riff Ver="2.1" PPQBase="480" Time-Signature="4/4" Measures="1"><String ID="3"><Note Begin="0" End="60" NoteID="42" Fret="2" Velocity="64" Articulation="Sus" Legato="Slide Out"/></String></Riff>)","Isolated slide");
+    const auto slidePrep=riff::prepareProfile(slide,Profile::ampleBass,riff::profileMap(Profile::ampleBass),0,true);
+    check(slidePrep.playable()&&slidePrep.midi.notes.front().start==0&&slidePrep.midi.notes.front().length==120&&slidePrep.midi.articulations.front().row=="ks27"&&slidePrep.midi.articulations.front().start==60&&slidePrep.midi.articulations.front().length==60,"Documented Slide Out at note midpoint");
+    auto slideIn=slide;slideIn.events.front().legato="slide-in";
+    const auto inPrep=riff::prepareProfile(slideIn,Profile::ampleMetal,riff::profileMap(Profile::ampleMetal),0,true);
+    check(inPrep.playable()&&inPrep.midi.articulations.front().row=="ks27"&&inPrep.midi.articulations.front().start==0,"Slide In uses onset and documented switch");
     for(int i=1;i<argc;++i){std::ifstream input(argv[i],std::ios::binary);check(input.good(),"Sample not readable");const std::string bytes{std::istreambuf_iterator<char>(input),{}};auto r=riff::importAmple(bytes,"Private sample");check(riff::decode(riff::encode(r))==r,"Private sample round-trip");std::cout<<"Private sample "<<i<<": "<<r.events.size()<<" events, "<<r.chords.size()<<" chord regions, "<<r.warnings.size()<<" warnings, round-trip PASS\n";}
     std::cout<<"Groove riff contracts PASS\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
