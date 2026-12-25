@@ -33,14 +33,95 @@ inline LibraryResult loadLibrary(const juce::File& root,const std::atomic<bool>&
 // Diagnostics are derived from the importer, not source content. Ignore
 // warning wording/order changes for deduplication, but preserve all source
 // timing, controller metadata, notes and chords in the equality contract.
-inline bool equivalentSource(Riff a,Riff b){a.warnings.clear();b.warnings.clear();return a==b;}
-inline LibraryResult importLibrary(const juce::File& root,const juce::File& source,const SourceProfile& profile,const std::atomic<bool>& cancel){
-    LibraryResult result;require(source!=root&&!source.isAChildOf(root)&&!root.isAChildOf(source)&&!source.isSymbolicLink(),"Select a source outside the Groove library");validateProfile(profile);
+inline bool equivalentSource(Riff a,Riff b){
+    a.warnings.clear();b.warnings.clear();
+    // The tuning label is entered text, not music or source instrument data.
+    // Numeric open-string pitches still participate in the equality contract.
+    a.profile.name.clear();b.profile.name.clear();return a==b;
+}
+// Only request open-string pitches that could resolve an actually sounding
+// event. Explicit FX and silent source events do not need a tuning prompt.
+using MissingOpenStrings=std::map<int,int>; // string ID -> largest missing fret
+inline MissingOpenStrings missingOpenStrings(const Riff& riff){
+    MissingOpenStrings result;
+    for(const auto& event:riff.events)if(event.kind==EventKind::unresolved&&event.stringId&&event.fret&&event.velocity&&
+        !string(get(event.source,"Muted")).equalsIgnoreCase("true"))
+        result[*event.stringId]=std::max(result[*event.stringId],*event.fret);
+    return result;
+}
+struct TuningRequest {juce::File file;MissingOpenStrings strings;};
+struct TuningScan {std::vector<TuningRequest> requests;bool cancelled{},limited{};};
+using TuningAssignments=std::map<juce::File,SourceProfile>;
+inline void validateTuningSource(const juce::File& root,const juce::File& source){
+    require(source!=root&&!source.isAChildOf(root)&&!root.isAChildOf(source)&&!source.isSymbolicLink(),"Select a source outside the Groove library");
+}
+// Read-only bounded preflight, before any library directory is created. Broken
+// files are diagnosed by the ordinary importer; no tuning can repair bad XML.
+inline TuningScan scanSourceTuning(const juce::File& root,const juce::File& source,const std::atomic<bool>& cancel){
+    TuningScan result;validateTuningSource(root,source);
+    std::size_t visited{},bytes{};
+    const auto inspect=[&](const juce::File& file){
+        if(cancel.load()){result.cancelled=true;return;}
+        if(++visited>maxLibraryItems){result.limited=true;return;}
+        try{
+            const auto input=readBoundedFile(file,maxSourceBytes);
+            if(input.size()>maxLibraryBytes-bytes){result.limited=true;return;}
+            bytes+=input.size();
+            const auto riff=importAmple(input,file.getFileNameWithoutExtension().toStdString());
+            auto missing=missingOpenStrings(riff);
+            if(!missing.empty())result.requests.push_back({file,std::move(missing)});
+        }catch(const std::exception&){/* The import pass reports malformed files. */}
+    };
+    if(source.isDirectory()){
+        for(const auto& item:juce::RangedDirectoryIterator(source,true,"*",juce::File::findFiles,juce::File::FollowSymlinks::no)){
+            if(cancel.load()){result.cancelled=true;break;}
+            if(result.limited)break;
+            const auto file=item.getFile();if(file.hasFileExtension("briff"))inspect(file);
+        }
+    }else if(source.hasFileExtension("briff"))inspect(source);
+    else throw std::invalid_argument("Select a BRiff file or folder");
+    if(cancel.load())result.cancelled=true;
+    std::sort(result.requests.begin(),result.requests.end(),[](const auto& a,const auto& b){return a.file.getFullPathName()<b.file.getFullPathName();});
+    return result;
+}
+inline void validateMissingTuning(const SourceProfile& profile,const MissingOpenStrings& missing){
+    require(profile.openStrings.size()==missing.size(),"Enter exactly the requested source string IDs");
+    for(const auto& [id,fret]:missing){
+        const auto found=profile.openStrings.find(id);
+        require(found!=profile.openStrings.end()&&found->second+fret<=127,"Missing string ID or pitch/fret outside MIDI range");
+    }
+}
+inline bool canResolvePriorImport(Riff previous,const Riff& next){
+    if(previous.events.size()!=next.events.size())return false;
+    bool improved{};
+    for(std::size_t i=0;i<previous.events.size();++i){
+        auto& old=previous.events[i];const auto& replacement=next.events[i];
+        if(old.kind==EventKind::unresolved&&old.stringId&&old.fret&&replacement.kind==EventKind::note&&replacement.pitch){
+            old.kind=replacement.kind;old.pitch=replacement.pitch;improved=true;
+        }
+    }
+    if(!improved)return false;
+    for(const auto& [id,pitch]:previous.profile.openStrings){
+        const auto at=next.profile.openStrings.find(id);
+        if(at==next.profile.openStrings.end()||at->second!=pitch)return false;
+    }
+    previous.profile=next.profile;
+    return equivalentSource(std::move(previous),next);
+}
+inline LibraryResult importLibrary(const juce::File& root,const juce::File& source,const SourceProfile& profile,const std::atomic<bool>& cancel,
+                                   const TuningAssignments* assignments=nullptr){
+    LibraryResult result;validateTuningSource(root,source);validateProfile(profile);
     std::size_t visited{},totalBytes{};
     auto importOne=[&](const juce::File& file,const juce::String& folder){
         if(cancel.load()){result.cancelled=true;return;}if(++visited>maxLibraryItems){result.limited=true;return;}
         try{
-            auto input=readBoundedFile(file,maxSourceBytes);auto riff=importAmple(input,file.getFileNameWithoutExtension().toStdString(),profile);auto encoded=encode(riff);if(totalBytes+encoded.size()>maxLibraryBytes){result.limited=true;return;}
+            auto sourceProfile=profile;
+            if(assignments)if(const auto at=assignments->find(file);at!=assignments->end())sourceProfile=at->second;
+            auto input=readBoundedFile(file,maxSourceBytes);auto riff=importAmple(input,file.getFileNameWithoutExtension().toStdString(),sourceProfile);
+            // File content may have changed since preflight; never silently
+            // write a newly unresolved sounding pitch in contextual mode.
+            if(assignments)require(missingOpenStrings(riff).empty(),"Source tuning changed; reimport with the missing string pitches");
+            auto encoded=encode(riff);if(totalBytes+encoded.size()>maxLibraryBytes){result.limited=true;return;}
             auto destination=safeFolder(root,folder);auto stem=juce::File::createLegalFileName(string(riff.name)).substring(0,120);if(stem.isEmpty())stem="Groove";
             auto target=destination.getChildFile(stem+".mrgroove");
             // Same content in the same folder is an idempotent import. Never
@@ -48,8 +129,12 @@ inline LibraryResult importLibrary(const juce::File& root,const juce::File& sour
             int suffix=2;while(target.exists()){if(!target.isSymbolicLink()&&target.existsAsFile()){
                 // A stored legacy semantic role may decode to the same current
                 // riff although the XML bytes differ. Preserve the existing file.
-                try{const auto existing=readBoundedFile(target,maxStoredBytes);if(existing==encoded||equivalentSource(decode(existing),riff)){++result.duplicates;return;}}
+                bool upgrade=false;
+                try{const auto existing=readBoundedFile(target,maxStoredBytes);const auto decoded=decode(existing);if(existing==encoded||equivalentSource(decoded,riff)){++result.duplicates;return;}upgrade=canResolvePriorImport(decoded,riff);}
                 catch(const std::exception&){/* Preserve a corrupt/different file and import under a unique name. */}
+                if(upgrade){
+                    juce::TemporaryFile temporary(target);require(temporary.getFile().replaceWithData(encoded.data(),encoded.size())&&temporary.overwriteTargetFileWithTemporary(),"Cannot update previously unresolved riff");totalBytes+=encoded.size();++result.imported;return;
+                }
             }require(suffix<=10000,"Too many duplicate riff names");target=destination.getChildFile(stem+" ("+juce::String(suffix++)+").mrgroove");}
             juce::TemporaryFile temporary(target);require(temporary.getFile().replaceWithData(encoded.data(),encoded.size())&&!target.exists()&&temporary.overwriteTargetFileWithTemporary(),"Cannot save imported riff");totalBytes+=encoded.size();++result.imported;
         }catch(const std::exception& e){recordError(result,file,e.what());}

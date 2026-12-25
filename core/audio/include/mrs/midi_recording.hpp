@@ -13,10 +13,10 @@ public:
     static constexpr std::size_t default_take_events=8144;
     static constexpr std::size_t max_take_events=8176;
     static constexpr std::size_t max_controller_keys=64;
-    struct Entry {Sample sample{};processing::MidiEvent event;bool cut{};};
+    struct Entry {Sample sample{};processing::MidiEvent event;bool cut{};std::optional<RiffNoteHarmony> riff_source{};bool riff_service{};};
     explicit MidiRecorder(Sample start,std::size_t note_limit=max_take_notes,std::size_t event_limit=default_take_events,std::vector<std::uint16_t> existing_keys={},
                           std::optional<LoopRange> loop={});
-    void capture(Sample,processing::MidiEvent) noexcept;
+    void capture(Sample,processing::MidiEvent,const std::optional<RiffNoteHarmony>& source={},bool service=false) noexcept;
     void cut(Sample sample) noexcept;
     bool replay(Sample position,std::uint32_t frames,bool wrap,processing::MidiBuffer&) noexcept;
     void advance(Sample end) noexcept {end_.store(end);}

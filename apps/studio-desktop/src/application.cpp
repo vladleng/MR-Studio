@@ -2396,13 +2396,15 @@ void Application::set_track_prelisten(const Id& id,double percent,int division){
     const auto old_percent=track_prelisten(id);const auto old_division=prelisten_division(id);
     track_prelisten_[id.value]=percent;prelisten_divisions_[id.value]=division;
     midi_route_revision_=~std::uint64_t{};
+    const bool riff_clips=std::ranges::any_of(project->clips,[&](const auto& clip){
+        return clip.track==id&&clip.midi&&clip.midi->riff_adapt_enabled&&!clip.muted;});
     const bool arranged_clips=std::ranges::any_of(project->smart_arrangers,[&](const auto& arranger){
         return arranger.enabled&&arranger.lead==id&&arranger.input==SmartArrangerInput::track;
     })&&std::ranges::any_of(project->clips,[&](const auto& clip){
         return clip.track==id&&clip.midi&&clip.smart_arranger_enabled&&!clip.muted;
     });
     try {
-        if(arranged_clips&&!recording()&&device_)rebuild_audio(true);
+        if((arranged_clips||riff_clips)&&!recording()&&device_)rebuild_audio(true);
         publish_midi_routes();
     }catch(...){
         track_prelisten_[id.value]=old_percent;prelisten_divisions_[id.value]=old_division;
@@ -3055,7 +3057,7 @@ void bake_bass_notes(const Project& p,MidiClip& midi,const SmartArranger& bass,
     const auto left=midi.source_offset,right=left+midi.length;
     for(auto& note:midi.notes){
         const auto begin=std::max(note.start,left),end=std::min(note.start+note.length,right);
-        if(begin<end&&!(bass.bass_root_chromatic&&keys[note.channel][note.pitch])){
+        if(begin<end&&!note.service&&!(bass.bass_root_chromatic&&keys[note.channel][note.pitch])){
             const auto on=time.to_samples(midi.start+begin-left);
             const auto degree=audio::bass_context_degree(harmony.at(on),note.pitch,bass.settings.key,
                 bass.bass_minimum_pitch(),bass.bass_chromatic,bass.bass_tessitura,bass.bass_root_chromatic);
@@ -3079,6 +3081,7 @@ void Application::set_clip_smart_arranger_enabled(const Id& id,bool enabled){
             const auto at=std::ranges::find(p.clips,clip,&Clip::id);
             require(at!=p.clips.end()&&at->midi,"Smart Arranger requires a MIDI clip");
             if(at->smart_arranger_enabled==enabled)return;
+            if(enabled&&at->midi->riff_adapt_enabled)throw std::invalid_argument("Disable Riff Adapt before enabling legacy Smart Arranger");
             if(enabled&&at->midi->bass_degree_source){
                 at->midi->notes=std::move(*at->midi->bass_degree_source);
                 at->midi->bass_degree_source.reset();
@@ -3098,6 +3101,90 @@ void Application::set_clip_smart_arranger_enabled(const Id& id,bool enabled){
         if(clip!=p->clips.end()){command.keys=instrument_articulation_keys(clip->track);command.advance_ticks=prelisten_ticks(clip->track);}
     }
     command.enabled=enabled;
+    edit_clip_command(command);
+}
+void Application::set_riff_source_chords(const Id& id,std::vector<SourceChordMarker> markers){
+    require(workspace_!=Workspace::live&&!performance_plan_,"Riff Adapt is Studio-only");
+    struct Command final:ICommand {
+        Id clip;std::vector<SourceChordMarker> markers;
+        std::string_view name()const override{return "Edit riff source chords";}
+        void apply(Project& p)const override{
+            const auto at=std::ranges::find(p.clips,clip,&Clip::id);
+            require(at!=p.clips.end()&&at->midi,"Select a MIDI clip");
+            if(at->midi->source_chords!=markers){
+                const auto marker_at=[](const std::vector<SourceChordMarker>& values,Tick tick)->std::optional<SourceChordMarker>{
+                    const auto next=std::ranges::upper_bound(values,tick,{},&SourceChordMarker::start);
+                    if(next==values.begin()||tick>=std::prev(next)->end)return {};
+                    return *std::prev(next);
+                };
+                for(auto& note:at->midi->notes){
+                    const auto old=marker_at(at->midi->source_chords,note.start),next=marker_at(markers,note.start);
+                    const bool unchanged=(!old&&!next)||(old&&next&&old->symbol==next->symbol&&
+                        old->harmony==next->harmony&&old->key==next->key&&old->next_harmony==next->next_harmony);
+                    if(!unchanged){note.riff_literal=false;note.riff_source.reset();}
+                }
+                at->midi->source_chords=markers;
+                if(std::ranges::none_of(markers,[](const auto& m){return m.harmony.has_value();})){
+                    at->midi->riff_adapt_enabled=false;
+                    for(auto& note:at->midi->notes){note.riff_source.reset();note.riff_literal=false;}
+                }
+            }
+        }
+    } command;command.clip=id;command.markers=std::move(markers);
+    std::ranges::sort(command.markers,{},&SourceChordMarker::start);
+    edit_clip_command(command);
+}
+void Application::set_clip_riff_adapt_enabled(const Id& id,bool enabled){
+    require(workspace_!=Workspace::live&&!performance_plan_,"Riff Adapt is Studio-only");
+    const auto p=services_.projects->state().project;
+    const auto at=std::ranges::find(p->clips,id,&Clip::id);
+    require(at!=p->clips.end()&&at->midi,"Select a MIDI clip");
+    if(at->midi->riff_adapt_enabled==enabled)return;
+    if(enabled)require(std::ranges::any_of(at->midi->source_chords,[](const auto& marker){return marker.harmony.has_value();}),"Assign a source chord before enabling Riff Adapt");
+    const auto track=std::ranges::find(p->tracks,at->track,&Track::id);
+    require(track!=p->tracks.end()&&!track->midi_drum_mode,"Riff Adapt requires a melodic MIDI track");
+    if(enabled&&at->smart_arranger_enabled&&
+        (audio::bass_arranger(*p,at->track)||std::ranges::any_of(p->smart_arrangers,[&](const SmartArranger& a){return a.enabled&&a.lead==at->track;})))
+        throw std::invalid_argument("Convert legacy Smart Arranger clip to actual MIDI before Riff Adapt");
+    struct Command final:ICommand {
+        Id clip;bool enabled{};processing::ArticulationKeys keys{};
+        std::string_view name()const override{return enabled?"Enable Riff Adapt":"Disable Riff Adapt";}
+        void apply(Project& p)const override{
+            const auto at=std::ranges::find(p.clips,clip,&Clip::id);
+            require(at!=p.clips.end()&&at->midi,"Select a MIDI clip");
+            at->midi->riff_adapt_enabled=enabled;
+            if(enabled){
+                at->smart_arranger_enabled=false; // ordinary pitches, never the legacy degree route
+                for(auto& n:at->midi->notes)if(!n.riff_source&&keys[n.channel][n.pitch]){n.service=true;n.riff_literal=false;}
+            }
+        }
+    } command;command.clip=id;command.enabled=enabled;
+    if(enabled)command.keys=instrument_articulation_keys(at->track);
+    edit_clip_command(command);
+}
+std::vector<MidiNote> Application::adapted_riff_notes(const Id& id)const{
+    const auto p=services_.projects->state().project;
+    const auto at=std::ranges::find(p->clips,id,&Clip::id);
+    require(at!=p->clips.end()&&at->midi,"Select a MIDI clip");
+    return audio::adapt_riff_notes(*p,*at,prelisten_ticks(at->track));
+}
+void Application::apply_clip_riff_adapt(const Id& id){
+    require(workspace_!=Workspace::live&&!performance_plan_,"Riff Adapt is Studio-only");
+    const auto p=services_.projects->state().project;
+    const auto at=std::ranges::find(p->clips,id,&Clip::id);
+    require(at!=p->clips.end()&&at->midi&&at->midi->riff_adapt_enabled,"Enable Riff Adapt first");
+    struct Command final:ICommand {
+        Id clip;double advance{};
+        std::string_view name()const override{return "Apply Riff Adapt to MIDI";}
+        void apply(Project& p)const override{
+            const auto at=std::ranges::find(p.clips,clip,&Clip::id);
+            require(at!=p.clips.end()&&at->midi&&at->midi->riff_adapt_enabled,"Select an enabled Riff Adapt clip");
+            at->midi->notes=audio::adapt_riff_notes(p,*at,advance);
+            at->midi->riff_adapt_enabled=false;at->smart_arranger_enabled=false;
+            at->midi->source_chords.clear();at->midi->bass_degree_source.reset();
+            for(auto& n:at->midi->notes){n.riff_literal=false;n.riff_source.reset();}
+        }
+    } command;command.clip=id;command.advance=prelisten_ticks(at->track);
     edit_clip_command(command);
 }
 // Preserve the legacy flag on loaded/copied clips. New Bass clips always
@@ -3137,24 +3224,48 @@ bool Application::audition_note(const Id& track,int pitch,int velocity,int chann
     const auto at=std::find(mixer_tracks_.begin(),mixer_tracks_.end(),track);if(at==mixer_tracks_.end())return false;
     return engine_->enqueue_audition_midi({engine_->midi_generation(),static_cast<std::size_t>(at-mixer_tracks_.begin()),{0,on?processing::MidiKind::note_on:processing::MidiKind::note_off,static_cast<std::uint8_t>(channel),static_cast<std::uint8_t>(pitch),static_cast<std::uint8_t>(velocity)},0,on?0U:release_ms});
 }
-bool Application::preview_riff(const Id& track,MidiClip midi,const std::optional<ArticulationMap>& map){
-    require_not_playing();require_not_recording();require(!export_active()&&audio_running(),"Connect audio before previewing a groove");
+bool Application::preview_riff(const Id& track,MidiClip midi,const std::optional<ArticulationMap>& map,audio::RiffPreviewOptions options){
+    if(!options.sync)require_not_playing();
+    require_not_recording();require(!export_active()&&audio_running(),"Connect audio before previewing a groove");
     const auto p=services_.projects->state().project;const auto t=std::ranges::find(p->tracks,track,&Track::id);
     require(t!=p->tracks.end()&&t->kind==TrackKind::instrument&&!t->inserts.empty()&&!p->freeze_for(track),"Select an unfrozen instrument track with a loaded instrument");
     const auto at=std::ranges::find(mixer_tracks_,track);require(at!=mixer_tracks_.end(),"Instrument route unavailable");
+    const auto index=static_cast<std::size_t>(at-mixer_tracks_.begin());
+    if(options.sync){
+        require(workspace_!=Workspace::live&&!performance_plan_,"Sync preview is available in Studio only");
+        require(engine_->riff_preview_sync_available(index),"Sync preview requires an instrument track without arranged controller or articulation state");
+        options.next_bar=engine_->state().playback==PlaybackState::playing;
+    }
     if(map)map->validate();
-    // Same prepared MIDI scheduler used for normal clips, with a private tempo
-    // map at the current project playhead. No project mutation, device restart,
-    // secondary plugin instance, or new audio backend.
-    Project preview;preview.id=new_id();preview.title="Groove preview";preview.sample_rate=engine_->config().sample_rate;
+    // The existing MIDI scheduler compiles at a constant reference tempo in
+    // Sync, so every authored tick remains exact. The device callback maps
+    // this reference directly onto the project tempo map. Autonomous preview
+    // retains its existing constant tempo from the current playhead.
+    Project preview;preview.id=new_id();preview.title="Groove preview";preview.sample_rate=options.sync?audio::RiffPreview::sync_reference_rate:engine_->config().sample_rate;
     const Timeline timeline(p->time,p->sample_rate);const auto tick=timeline.to_ticks(engine_->state().sample);
     auto tempo=std::upper_bound(p->time.tempos.begin(),p->time.tempos.end(),tick,[](Tick position,const TempoPoint& point){return position<point.tick;});
-    preview.time.tempos={{0,tempo==p->time.tempos.begin()?120.0:(tempo-1)->bpm}};
+    preview.time.tempos={{0,options.sync||tempo==p->time.tempos.begin()?120.0:(tempo-1)->bpm}};
     Track source;source.id=track;source.name=t->name;source.kind=TrackKind::instrument;source.midi_channel=t->midi_channel;source.midi_output_channel=t->midi_output_channel;source.articulations=map;preview.tracks.push_back(std::move(source));
     midi.start=0;midi.source_offset=0;require(midi.length>0&&midi.length<=max_tick,"Invalid riff preview range");for(auto& n:midi.notes)n.id=new_id();for(auto& e:midi.events)e.id=new_id();
     Clip clip;clip.id=new_id();clip.track=track;clip.name="Groove preview";clip.smart_arranger_enabled=false;clip.midi=std::move(midi);preview.clips.push_back(std::move(clip));preview.validate();
     const std::array<Id,1> tracks{track};auto notes=audio::compile_midi_clips(preview,tracks);auto controls=audio::compile_midi_events(preview,tracks);const auto length=Timeline(preview.time,preview.sample_rate).to_samples(preview.clips.front().midi->length);
-    return engine_->start_riff_preview(static_cast<std::size_t>(at-mixer_tracks_.begin()),std::move(notes.front()),length,std::move(controls.front()));
+    if(options.sync){
+        const bool stateful=!controls.front().empty()||std::ranges::any_of(notes.front(),[](const auto& note){return note.role!=audio::NoteRole::music||note.service;});
+        require(engine_->riff_preview_sync_available(index,stateful),"Choose an empty instrument track for a groove with articulations or controllers in Sync mode");
+    }
+    const bool joint_start=options.sync&&!options.next_bar;
+    // Preserve the usual stretch/ARA/live-router preparation when starting
+    // the project from an idle transport. Starting preview itself does not
+    // restart the device or modify the project.
+    if(joint_start)prepare_transport_play(true);
+    const auto current=std::ranges::find(mixer_tracks_,track);
+    require(current!=mixer_tracks_.end(),"Instrument route unavailable");
+    const bool ok=engine_->start_riff_preview(static_cast<std::size_t>(current-mixer_tracks_.begin()),std::move(notes.front()),length,std::move(controls.front()),options);
+    // Publish the prepared request before Play so the device cannot advance
+    // the project head before its synchronized preview is ready. A callback
+    // arriving before the Play command simply keeps the request waiting.
+    if(ok&&joint_start){try{transport_->play();}catch(...){stop_riff_preview();throw;}}
+    return ok;
 }
 Id Application::import_riff_clip(const Id& track,Tick start,std::string name,MidiClip midi,const std::optional<ArticulationMap>& map){
     require_not_playing();require_not_recording();const auto p=services_.projects->state().project;const auto t=std::ranges::find(p->tracks,track,&Track::id);
@@ -3558,7 +3669,7 @@ void project_mixer(const Project* project,audio::RenderGraph& result,std::vector
 }
 void project_midi(const Application& app,const Project* p,audio::RenderGraph& graph,const std::vector<Id>& mixer_tracks,
                   const audio::ClickSettings& click,bool arrangers=true){
-    const Timeline time(p->time,p->sample_rate);graph.click_time=p->time;graph.click=click;graph.midi_events=audio::compile_midi_events(*p,mixer_tracks);graph.midi_notes=audio::compile_midi_clips(*p,mixer_tracks);
+    const Timeline time(p->time,p->sample_rate);graph.click_time=p->time;graph.click=click;graph.midi_events=audio::compile_midi_events(*p,mixer_tracks);graph.midi_notes=audio::compile_midi_clips(*p,mixer_tracks,app.prelisten_schedule(mixer_tracks),arrangers);
     if(arrangers){
         // Resolve VST3 keyswitches during graph preparation, never in the callback.
         for(std::size_t i=0;i<mixer_tracks.size();++i){
@@ -3606,7 +3717,9 @@ const audio::SmartVoicingRoute* Application::smart_voicing_route() const {
 }
 bool Application::has_arranged_clip_playback(const Project& project) const {
     return workspace_!=Workspace::live && !performance_plan_ &&
-        (smart_voicing_route() || std::ranges::any_of(project.smart_arrangers,[](const SmartArranger& arranger){
+        (smart_voicing_route() || std::ranges::any_of(project.clips,[](const Clip& clip){
+            return clip.midi&&clip.midi->riff_adapt_enabled&&!clip.muted;}) ||
+        std::ranges::any_of(project.smart_arrangers,[](const SmartArranger& arranger){
             return arranger.enabled && arranger.lead && arranger.input==SmartArrangerInput::track;
         }));
 }
@@ -3641,7 +3754,7 @@ void Application::set_smart_voicing_preview(std::optional<audio::SmartVoicingRou
         require(assigned,"Choose at least one Smart Voicing destination");
     }
     if(device_){
-        auto plan=engine_->prepare_timing(*project,mixer_tracks_,false,route?&*route:nullptr);
+        auto plan=engine_->prepare_timing(*project,mixer_tracks_,false,route?&*route:nullptr,prelisten_schedule(mixer_tracks_));
         bool swapped=false;
         try {
             device_->stop();engine_->quiesce();
@@ -4913,7 +5026,8 @@ void Application::stop_library_preview() noexcept {engine_->stop_library_preview
 audio::AudioEngine::LibraryPreviewState Application::library_preview_state() const noexcept {
     return engine_->library_preview_state();
 }
-void Application::play() { require(!export_active(),"Audio export in progress");require(audio_running(),"connect audio or choose Offline clock first");stop_riff_preview();
+void Application::play(){prepare_transport_play(false);transport_->play();}
+void Application::prepare_transport_play(bool joint_riff_start) { require(!export_active(),"Audio export in progress");require(audio_running(),"connect audio or choose Offline clock first");if(!joint_riff_start)stop_riff_preview();
     if(!stretch_ready(true)){
         if(stretch_publication_failed_)throw std::runtime_error(stretch_status_.message);
         throw std::invalid_argument("Time / pitch is not ready. Wait for preparation, apply again after cancellation, or reopen a changed source.");
@@ -4924,8 +5038,8 @@ void Application::play() { require(!export_active(),"Audio export in progress");
     if(workspace_!=Workspace::live&&!performance_plan_&&!recording()&&engine_->state().playback!=PlaybackState::playing&&
        std::ranges::any_of(services_.projects->state().project->smart_arrangers,[](const auto& value){
            return value.enabled&&value.lead&&value.input==SmartArrangerInput::track;
-       }))engine_->reset_live_router();
-    transport_->play(); }
+       }))engine_->reset_live_router(joint_riff_start);
+}
 void Application::set_click_settings(audio::ClickSettings settings){settings.validate();require_not_recording();if(settings==click_settings_)return;const auto mapped = mapped_click(settings, active_outputs());require(engine_->enqueue({audio::ControlKind::click,mapped.control_flags(),settings.level}),"transport control queue full");click_settings_=settings;}
 void Application::pause() { require(!export_active(),"Audio export in progress");stop_riff_preview();if (recording()) (void)stop_recording(); else transport_->pause(); }
 void Application::stop() { require(!export_active(),"Audio export in progress");stop_riff_preview();if (recording()) (void)stop_recording(); transport_->stop(); }
@@ -5246,16 +5360,57 @@ bool Application::stop_recording() {
                 }
                 return *it->second.midi;
             };
+            // Existing source ranges are not silently replaced by overdubs.
+            // Every degree-mode attack carries its exact source chord, so even
+            // a new note over a different authored source remains adaptive;
+            // literal attacks over marked ranges must not be reinterpreted.
+            const auto marker_at=[](const std::vector<SourceChordMarker>& markers,Tick tick)->const SourceChordMarker*{
+                const auto next=std::ranges::upper_bound(markers,tick,{},&SourceChordMarker::start);
+                if(next==markers.begin()||tick>=std::prev(next)->end)return nullptr;
+                return &*std::prev(next);
+            };
             for(auto n:take.notes){
                 const auto onset=std::max(take.start,sourceZero+n.start);
                 const auto end=sourceZero+n.start+n.length;
                 if(end<=onset)continue;
                 auto& dest=destination(onset);
-                n.start=onset-dest.start+dest.source_offset;n.length=end-onset;
+                const auto destOnset=onset-dest.start+dest.source_offset;
+                if(!n.riff_source&&!n.service&&marker_at(dest.source_chords,destOnset))n.riff_literal=true;
+                n.start=destOnset;n.length=end-onset;
                 dest.length=std::max(dest.length,end-dest.start);
                 dest.notes.push_back(n);
                 dest.bass_degree_source.reset();
             }
+            // Fill the complete captured source intervals against the final
+            // clip bounds, including rests and extensions from later notes.
+            // Only fill source gaps, leaving earlier authored context intact.
+            const auto fill_source=[&](MidiClip& dest,std::size_t old_notes){
+                const auto offset=sourceZero-dest.start+dest.source_offset;
+                const auto left=dest.source_offset,right=left+dest.length;
+                std::vector<SourceChordMarker> additions;
+                const auto add=[&](const SourceChordMarker& source,Tick begin,Tick finish){
+                    if(begin>=finish||dest.source_chords.size()+additions.size()>=max_riff_source_chords)return;
+                    auto marker=source;marker.start=begin;marker.end=finish;
+                    for(std::size_t index=0;index<old_notes;++index){auto& old=dest.notes[index];
+                        if(!old.riff_source&&!old.service&&old.start>=begin&&old.start<finish)old.riff_literal=true;}
+                    additions.push_back(std::move(marker));
+                };
+                for(const auto& source:take.source_chords){
+                    auto begin=std::max(left,source.start+offset);
+                    const auto finish=std::min(right,source.end+offset);
+                    if(begin>=finish)continue;
+                    for(const auto& existingRange:dest.source_chords){
+                        if(existingRange.end<=begin)continue;
+                        if(existingRange.start>=finish)break;
+                        add(source,begin,std::min(finish,existingRange.start));
+                        begin=std::max(begin,existingRange.end);
+                        if(begin>=finish)break;
+                    }
+                    add(source,begin,finish);
+                }
+                dest.source_chords.insert(dest.source_chords.end(),additions.begin(),additions.end());
+                std::ranges::sort(dest.source_chords,{},&SourceChordMarker::start);
+            };
             for(auto e:take.events){
                 const auto tick=std::clamp(sourceZero+e.start,take.start,takeEnd-1);
                 auto& dest=destination(tick);
@@ -5264,10 +5419,12 @@ bool Application::stop_recording() {
             }
             for(auto& entry:changed){
                 auto& dest=entry.second;
+                const auto prior=std::ranges::find(project.clips,dest.id,&Clip::id);
+                fill_source(*dest.midi,prior->midi->notes.size());
                 std::ranges::stable_sort(dest.midi->events,{},&MidiChannelEvent::start);
                 overdubs.push_back(std::move(dest));
             }
-            for(auto& entry:gaps)clips.push_back(std::move(entry.second));
+            for(auto& entry:gaps){fill_source(*entry.second.midi,0);clips.push_back(std::move(entry.second));}
         }
         bool empty()const{return clips.empty()&&overdubs.empty();}
         void apply(Project& p) const override {
@@ -5312,7 +5469,13 @@ bool Application::stop_recording() {
             } catch (const std::exception& e) { failure=e.what(); }
         }
         const auto project=services_.projects->state().project;const Timeline time(project->time,project->sample_rate);
-        for(const auto& capture:midi_sessions){if(capture.recorder->end()<=recording_visible_start_)continue;auto data=capture.recorder->finish(time);if(capture.recorder->fault())recording_error_="MIDI recording interrupted (input/queue/capacity); captured prefix retained";if(data.notes.empty()&&data.events.empty())continue;const auto visible=time.to_ticks(recording_visible_start_);data.source_offset=visible-data.start;data.length=std::max(Tick{1},data.length-data.source_offset);data.start=visible;Clip clip;clip.id=new_id();clip.track=capture.track;clip.name=capture.recorder->loop()?"MIDI recording":"MIDI take";clip.smart_arranger_enabled=use_clip_arranger(*project,capture.track);clip.midi=std::move(data);command.addMidi(*project,std::move(clip),instrument_articulation_keys(capture.track),prelisten_ticks(capture.track));}
+        for(const auto& capture:midi_sessions){if(capture.recorder->end()<=recording_visible_start_)continue;auto data=capture.recorder->finish(time);if(capture.recorder->fault())recording_error_="MIDI recording interrupted (input/queue/capacity); captured prefix retained";if(data.notes.empty()&&data.events.empty())continue;const auto visible=time.to_ticks(recording_visible_start_);data.source_offset=visible-data.start;data.length=std::max(Tick{1},data.length-data.source_offset);data.start=visible;Clip clip;clip.id=new_id();clip.track=capture.track;clip.name=capture.recorder->loop()?"MIDI recording":"MIDI take";clip.smart_arranger_enabled=use_clip_arranger(*project,capture.track);const auto keys=instrument_articulation_keys(capture.track);
+            if(std::ranges::any_of(data.notes,[](const MidiNote& note){return note.riff_source.has_value();})){
+                const auto* bass=audio::bass_arranger(*project,capture.track);
+                data.source_chords=audio::capture_riff_source_chords(*project,data,prelisten_ticks(capture.track),bass?bass->settings.key:std::nullopt);
+            }
+            for(auto& n:data.notes)if(!n.riff_source&&keys[n.channel][n.pitch]){n.service=true;n.riff_literal=false;}
+            clip.midi=std::move(data);command.addMidi(*project,std::move(clip),keys,prelisten_ticks(capture.track));}
         // Capture sinks have been detached by preparing an empty render graph.
         // A voice-only transition cannot restore that graph's mixer, inserts or MIDI.
         // Rebuild the complete graph while retaining the existing insert runtimes.

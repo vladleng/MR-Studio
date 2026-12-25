@@ -1,5 +1,6 @@
 #include "legacy_midi_snapshot.hpp"
 #include <mrs/desktop.hpp>
+#include <mrs/musical.hpp>
 #include <mrs/vst3.hpp>
 #include <mrs/ahead_renderer.hpp>
 #include <iostream>
@@ -25,6 +26,13 @@ void capture(){
  Project p;p.id=new_id();Track t;t.id=new_id();t.kind=TrackKind::instrument;t.name="Keys";p.tracks={t};Clip c;c.id=new_id();c.track=t.id;c.name="Take";c.midi=clip;p.clips={c};p.validate();CHECK(deserialize(serialize(p))==p);ProjectStore store(p);store.execute(DuplicateClip{c.id,new_id()});CHECK(store.state().project->clips[1].midi->events[0].id!=clip.events[0].id);CHECK(store.undo());
  auto old=without_midi_outputs(serialize(p));auto at=old.find("MIDIEVENTS ");const auto end=old.find("MARKERS",at);old.erase(at,end-at);old.replace(0,std::string("MRS_CORE_SNAPSHOT 14").size(),"MRS_CORE_SNAPSHOT 12");auto migrated=deserialize(old);CHECK(migrated.clips[0].midi->events.empty()&&migrated.clips[0].midi->notes==clip.notes);
  auto notes=compile_midi_clips(p,std::span<const Id>(&t.id,1));auto events=compile_midi_events(p,std::span<const Id>(&t.id,1));MidiPlayback playback;playback.prepare(notes[0],events[0]);MidiBuffer buffer;probe=true;CHECK(playback.render(13000,100,true,buffer));probe=false;CHECK(allocations==0);CHECK(std::any_of(buffer.view().begin(),buffer.view().end(),[](const auto& e){return e.kind==MidiKind::pitch_bend&&e.data2==80;}));buffer.clear();CHECK(playback.render(13100,100,false,buffer));CHECK(std::any_of(buffer.view().begin(),buffer.view().end(),[](const auto& e){return e.kind==MidiKind::cc&&e.data1==64&&e.data2==0;}));
+ MidiRecorder source(0);
+ RiffNoteHarmony captured{*parse_chord_harmony("Cm"),SmartVoicingKey{0,0x5AD},parse_chord_harmony("F7")};
+ probe=true;source.capture(0,{0,MidiKind::note_on,0,48,100},captured);source.capture(240,{0,MidiKind::note_off,0,48,0});
+ source.capture(300,{0,MidiKind::note_on,0,52,80});source.capture(540,{0,MidiKind::note_off,0,52,0});
+ source.capture(600,{0,MidiKind::note_on,0,26,70},{},true);source.capture(840,{0,MidiKind::note_off,0,26,0});
+ source.advance(960);probe=false;CHECK(allocations==0);
+ const auto roles=source.finish(time);CHECK(roles.notes.size()==3&&roles.notes[0].riff_source==captured&&!roles.notes[0].riff_literal&&roles.notes[1].riff_literal&&roles.notes[2].service&&!roles.notes[2].riff_literal);
  MidiRecorder dense(0);for(std::size_t i=0;i<MidiRecorder::capacity+1;++i)dense.capture(static_cast<Sample>(i),{0,MidiKind::cc,0,1,1});CHECK(dense.fault());
 }
 void preview(){MidiRecorder recorder(0);std::atomic<bool> done{};std::thread producer([&]{for(int i=0;i<2000;++i){recorder.capture(i*24,{0,MidiKind::note_on,0,60,100});recorder.capture(i*24+12,{0,MidiKind::note_off,0,60,0});recorder.advance(i*24+24);}done.store(true,std::memory_order_release);});bool valid=true;do{const auto take=recorder.preview(Timeline(TimeMap{},48000));valid=valid&&take.notes.size()<=2000&&std::all_of(take.notes.begin(),take.notes.end(),[](const auto& n){return n.pitch==60&&n.velocity==100&&n.length>0;});}while(!done.load(std::memory_order_acquire));producer.join();CHECK(valid);const auto before=recorder.preview(Timeline(TimeMap{},48000)),after=recorder.finish(Timeline(TimeMap{},48000));CHECK(before.notes.size()==after.notes.size()&&before.length==after.length);}
@@ -118,6 +126,11 @@ void bass_take(const NativeInsert& fx,int strings,bool chromatic){
     std::vector<MidiNote> expected;
     const auto strike=[&](std::uint8_t key,int pitch,bool change=false){
         const auto start=engine->state().sample;
+        const bool service=route.articulation_keys[0][key];
+        const auto sourceContext=arranger_harmony_at(project,time.to_ticks(start),app.prelisten_ticks(track));
+        std::optional<RiffNoteHarmony> source;
+        if(route.bass_record_degrees&&!service&&sourceContext.chord)
+            source=RiffNoteHarmony{*sourceContext.chord,mode.settings.key?mode.settings.key:sourceContext.key,sourceContext.next};
         router.input(0,{0,MidiKind::note_on,0,key,95},0,harmony.at(start),start);
         pump();
         const int monitored=app.take_instrument_output_note(track);
@@ -128,7 +141,7 @@ void bass_take(const NativeInsert& fx,int strings,bool chromatic){
         router.input(0,{0,MidiKind::note_off,0,key,0},0,harmony.at(end),end);
         pump();pump();
         CHECK(std::abs(out.back())<.01f);
-        expected.push_back({new_id(),time.to_ticks(start),time.to_ticks(end)-time.to_ticks(start),pitch,95,0});
+        expected.push_back({new_id(),time.to_ticks(start),time.to_ticks(end)-time.to_ticks(start),pitch,95,0,service,!source&&!service,source});
     };
     strike(36,36);
     if(!chromatic){
@@ -174,6 +187,8 @@ void bass_take(const NativeInsert& fx,int strings,bool chromatic){
     CHECK(app.stop_recording());
     const auto take=app.snapshot().project.clips.front();
     CHECK(!take.smart_arranger_enabled&&!take.midi->bass_degree_source&&take.midi->notes.size()==expected.size());
+    CHECK(!take.midi->source_chords.empty()&&!take.midi->riff_adapt_enabled);
+    CHECK(take.midi->notes.back().riff_literal&&!take.midi->notes.back().riff_source);
     for(std::size_t i=0;i<expected.size();++i){
         expected[i].id=take.midi->notes[i].id;
         CHECK(take.midi->notes[i]==expected[i]);

@@ -1,4 +1,5 @@
 #include <mrs/midi_playback.hpp>
+#include <mrs/smart_voicing.hpp>
 #include <algorithm>
 #include <bitset>
 #include <stdexcept>
@@ -29,10 +30,13 @@ void preserve_drum_attacks(std::vector<PlaybackMidiNote>& notes){
     }
 }
 }
-std::vector<std::vector<PlaybackMidiNote>> compile_midi_clips(const Project& p,std::span<const Id> tracks){
+std::vector<std::vector<PlaybackMidiNote>> compile_midi_clips(const Project& p,std::span<const Id> tracks,std::span<const double> prelisten_ticks,bool riff_adapt){
+    if(!prelisten_ticks.empty()&&prelisten_ticks.size()!=tracks.size())throw std::invalid_argument("Riff Adapt pre-listen schedule size mismatch");
     const Timeline time(p.time,p.sample_rate);std::vector<std::vector<PlaybackMidiNote>> result(tracks.size());
     for(const auto& clip:p.clips)if(clip.midi&&!clip.muted){const auto& m=*clip.midi;(void)time.to_samples(m.start);(void)time.to_samples(m.start+m.length);const auto at=std::find(tracks.begin(),tracks.end(),clip.track);if(at==tracks.end())throw std::invalid_argument("missing MIDI mixer track");auto& notes=result[static_cast<std::size_t>(at-tracks.begin())];
-        for(const auto& n:m.notes){const auto begin=std::max(n.start,m.source_offset),end=std::min(n.start+n.length,m.source_offset+m.length);if(begin>=end)continue;const auto a=time.to_samples(m.start+begin-m.source_offset),b=time.to_samples(m.start+end-m.source_offset);if(b<=a)continue;notes.push_back({a,b,static_cast<std::uint8_t>(n.pitch),static_cast<std::uint8_t>(n.velocity),static_cast<std::uint8_t>(n.channel),clip.smart_arranger_enabled});}
+        const bool adapting=riff_adapt&&m.riff_adapt_enabled;
+        const auto adapted=adapting?adapt_riff_notes(p,clip,prelisten_ticks.empty()?0.:prelisten_ticks[static_cast<std::size_t>(at-tracks.begin())]):std::vector<MidiNote>{};
+        for(const auto& n:adapting?adapted:m.notes){const auto begin=std::max(n.start,m.source_offset),end=std::min(n.start+n.length,m.source_offset+m.length);if(begin>=end)continue;const auto a=time.to_samples(m.start+begin-m.source_offset),b=time.to_samples(m.start+end-m.source_offset);if(b<=a)continue;notes.push_back({a,b,static_cast<std::uint8_t>(n.pitch),static_cast<std::uint8_t>(n.velocity),static_cast<std::uint8_t>(n.channel),clip.smart_arranger_enabled&&!adapting&&!n.service,NoteRole::music,0,max_sample,n.service});}
     }
     for(const auto& track:p.tracks)if(track.midi_drum_mode){
         const auto at=std::find(tracks.begin(),tracks.end(),track.id);
@@ -142,14 +146,14 @@ std::vector<std::vector<PlaybackMidiEvent>> compile_midi_events(const Project& p
         std::array<bool,16> channels{},bend{};for(const auto& e:m.events){if(e.kind==2&&e.data1==64)channels[static_cast<std::size_t>(e.channel)]=true;if(e.kind==5)bend[static_cast<std::size_t>(e.channel)]=true;}
         for(std::size_t ch=0;ch<channels.size();++ch)if(channels[ch])lane.push_back({time.to_samples(m.start+m.length),{0,MidiKind::cc,static_cast<std::uint8_t>(ch),64,0},2U});
         for(std::size_t ch=0;ch<bend.size();++ch)if(bend[ch])lane.push_back({time.to_samples(m.start+m.length),{0,MidiKind::pitch_bend,static_cast<std::uint8_t>(ch),0,64},2U});
-        for(std::size_t i=first;i<lane.size();++i)lane[i].smart_arranger_enabled=c.smart_arranger_enabled;
+        for(std::size_t i=first;i<lane.size();++i)lane[i].smart_arranger_enabled=c.smart_arranger_enabled&&!m.riff_adapt_enabled;
     }
     for(const auto& lane:result){MidiPlayback check;check.prepare({},lane);}return result;
 }
 void MidiPlayback::prepare(std::vector<PlaybackMidiNote> notes,std::vector<PlaybackMidiEvent> controls){
     if(notes.size()>max_project_midi_notes)throw std::invalid_argument("MIDI playback supports 32768 notes per track");
     for(const auto& n:notes)if(n.start<0||n.end<=n.start||n.end>max_sample||n.channel>15||n.pitch>127||n.velocity<1||n.velocity>127)throw std::invalid_argument("invalid playback MIDI note");
-    has_momentary_=false;latches_.clear();
+    has_momentary_=false;has_service_=std::ranges::any_of(notes,[](const auto& note){return note.service;});latches_.clear();
     std::array<std::vector<const PlaybackMidiNote*>,16> moments;
     for(const auto& n:notes){
         if(n.role==NoteRole::music)continue;
@@ -244,6 +248,19 @@ void MidiPlayback::prepare(std::vector<PlaybackMidiNote> notes,std::vector<Playb
     if(control_keys_.size()>64)throw std::invalid_argument("MIDI playback supports 64 distinct channel controls per track");
     control_lanes_.assign(control_keys_.size(),{});for(const auto& e:controls_){const auto key=static_cast<std::uint16_t>((static_cast<int>(e.event.kind)*16+e.event.channel)*128+((e.event.kind==MidiKind::cc||e.event.kind==MidiKind::poly_pressure)?e.event.data1:0));const auto at=std::find(control_keys_.begin(),control_keys_.end(),key)-control_keys_.begin();control_lanes_[static_cast<std::size_t>(at)].push_back(e);}
     forget();cursor_=0;control_cursor_=0;
+}
+bool MidiPlayback::preview_conflict(Sample begin,Sample end) const noexcept{
+    if(has_preview_control_conflict())return true;
+    // Any interval starting strictly before end and ending at or after begin (including a boundary Note Off)
+    // conflicts, including an already held note. O(log n), no callback copies.
+    const auto at=std::lower_bound(notes_.begin(),notes_.end(),end,[](const auto& note,Sample sample){return note.start<sample;});
+    auto left=chase_leaves_,right=left+static_cast<std::size_t>(at-notes_.begin());
+    while(left<right){
+        if(left&1u){if(chase_ends_[left]>=begin)return true;++left;}
+        if(right&1u){--right;if(chase_ends_[right]>=begin)return true;}
+        left/=2;right/=2;
+    }
+    return false;
 }
 bool MidiPlayback::emit(processing::MidiEvent e,processing::MidiBuffer& buffer) noexcept{
     const auto key=static_cast<std::uint16_t>(e.channel*128+e.data1);

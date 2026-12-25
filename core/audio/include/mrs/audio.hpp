@@ -322,6 +322,8 @@ public:
         std::uint64_t router_epoch{}; // generated monitor events are scoped to this reset epoch
         bool suppress_monitor{}; // retain the original input in the recorder
         bool record_routed{}; // Bass input: one event for both capture and monitoring
+        std::optional<RiffNoteHarmony> riff_source{};
+        bool riff_service{};
     };
     // Single non-RT MIDI bridge producer, device callback consumer. No graph access here.
     bool enqueue_live_midi(const LiveMidi& message) noexcept {
@@ -345,17 +347,26 @@ public:
     }
     // Message-thread producer only; independent of the driver bridge SPSC. Audition is not recorded.
     bool enqueue_audition_midi(const LiveMidi& event) noexcept {if(audition_midi_queue_.push(event))return true;++midi_dropped_;midi_panic_=true;return false;}
-    bool start_riff_preview(std::size_t track,std::vector<PlaybackMidiNote> notes,Sample length,std::vector<PlaybackMidiEvent> controls={}){return riff_preview_.start(track,std::move(notes),length,midi_generation(),std::move(controls));}
+    bool riff_preview_sync_available(std::size_t track,bool stateful=false) const noexcept;
+    bool start_riff_preview(std::size_t track,std::vector<PlaybackMidiNote> notes,Sample length,std::vector<PlaybackMidiEvent> controls={},RiffPreviewOptions options={}){
+        if(options.sync){
+            const bool stateful=!controls.empty()||std::ranges::any_of(notes,[](const auto& note){return note.role!=NoteRole::music||note.service;});
+            if(!riff_preview_sync_available(track,stateful))return false;
+        }
+        return riff_preview_.start(track,std::move(notes),length,midi_generation(),std::move(controls),options,last_manual_sent_.load(std::memory_order_acquire));
+    }
     void stop_riff_preview() noexcept{riff_preview_.stop();}
     bool riff_preview_playing() const noexcept{return riff_preview_.playing();}
+    RiffPreviewState riff_preview_state() const noexcept{return riff_preview_.state();}
     void midi_panic() noexcept {midi_panic_=true;}
     void midi_overflow() noexcept {++midi_dropped_;midi_panic_=true;midi_record_fault_=true;}
     void midi_input_lost() noexcept {midi_panic_=true;midi_record_fault_=true;}
     std::uint64_t midi_generation() const noexcept {return midi_generation_.load();}
     std::uint64_t midi_router_epoch() const noexcept {return midi_router_epoch_.load(std::memory_order_relaxed);}
-    void reset_live_router() noexcept {
+    void reset_live_router(bool joint_riff_start=false) noexcept {
         ++midi_router_epoch_;
-        midi_panic_=true;
+        if(joint_riff_start)midi_reset_for_joint_riff_=true;
+        else midi_panic_=true;
     }
     std::uint64_t midi_dropped() const noexcept {return midi_dropped_.load();}
     AudioEngine();
@@ -503,7 +514,7 @@ private:
     bool routed_monitor_seen_{}; // callback-owned since the last discontinuity
     std::array<std::atomic<std::uint64_t>,max_mixer_tracks> live_note_activity_{};
     std::uint64_t live_note_serial_{}; // single MIDI bridge producer
-    std::atomic<bool> midi_panic_{},midi_record_fault_{};
+    std::atomic<bool> midi_panic_{},midi_record_fault_{},midi_reset_for_joint_riff_{};
     LibraryPreviewStream& preview_stream();
     std::unique_ptr<LibraryPreviewStream> library_preview_;
     std::atomic<LibraryPreviewStream*> library_preview_ptr_{nullptr};

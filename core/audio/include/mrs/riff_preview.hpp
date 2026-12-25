@@ -2,46 +2,181 @@
 #include <mrs/midi_playback.hpp>
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <memory>
 #include <vector>
 
 namespace mrs::audio {
+struct RiffPreviewOptions {
+    bool loop{},sync{};
+    // When joining running playback, wait for the next bar. A joint start
+    // from stopped transport disables this flag and uses the actual head.
+    bool next_bar{true};
+};
+struct RiffPreviewState {bool playing{},waiting{};double progress{};};
+struct RiffPreviewClock {
+    bool playing{},busy{};
+    Sample position{};
+    double quarter{},quarters_per_frame{};
+    processing::MeterContext meter;
+    std::optional<LoopRange> loop;
+};
 // Single control producer / device consumer, analogous to prepared velocity
 // publication. All scheduler tables and owners are allocated/reclaimed outside
 // the callback. A new request supersedes a pending one, never an active owner.
 class RiffPreview {
-    struct Plan {MidiPlayback playback;std::size_t track{};Sample length{},position{};std::uint64_t generation{};std::atomic<bool> retired{};};
+    struct Plan {
+        MidiPlayback playback;
+        std::size_t track{};
+        Sample length{},position{},expected_transport{-1};
+        std::uint64_t generation{},cycle{},request_serial{};
+        RiffPreviewOptions options;
+        double origin_quarter{},start_quarter{};
+        bool scheduled{},started{},stateful{};
+        std::atomic<bool> retired{};
+    };
 public:
-    bool start(std::size_t track,std::vector<PlaybackMidiNote> notes,Sample length,std::uint64_t generation,std::vector<PlaybackMidiEvent> controls={}){
+    // 48kHz at 120 BPM represents every MIDI tick exactly (25 samples/tick).
+    static constexpr unsigned sync_reference_rate=48000;
+    static constexpr double sync_samples_per_quarter=sync_reference_rate/2.;
+    bool start(std::size_t track,std::vector<PlaybackMidiNote> notes,Sample length,std::uint64_t generation,std::vector<PlaybackMidiEvent> controls={},RiffPreviewOptions options={},std::uint64_t request_serial=0){
         if((notes.empty()&&controls.empty())||length<=0||length>max_sample)return false;
         std::erase_if(owners_,[](const auto& owner){return owner->retired.load(std::memory_order_acquire);});
         if(owners_.size()>=4)return false;
-        auto plan=std::make_unique<Plan>();plan->track=track;plan->length=length;plan->generation=generation;plan->playback.prepare(std::move(notes),std::move(controls));auto* next=plan.get();owners_.push_back(std::move(plan));retire(pending_.exchange(next,std::memory_order_acq_rel));return true;
+        auto plan=std::make_unique<Plan>();plan->track=track;plan->length=length;plan->generation=generation;plan->options=options;plan->request_serial=request_serial;
+        plan->stateful=!controls.empty()||std::ranges::any_of(notes,[](const auto& note){return note.role!=NoteRole::music||note.service;});plan->playback.prepare(std::move(notes),std::move(controls));auto* next=plan.get();owners_.push_back(std::move(plan));retire(pending_.exchange(next,std::memory_order_acq_rel));return true;
     }
     void stop() noexcept{retire(pending_.exchange(&stopToken_,std::memory_order_acq_rel));}
-    bool playing() const noexcept{const auto* next=pending_.load(std::memory_order_acquire);return next?next!=&stopToken_:activeFlag_.load(std::memory_order_acquire);}
+    RiffPreviewState state() const noexcept{
+        const auto* next=pending_.load(std::memory_order_acquire);
+        if(next)return next==&stopToken_?RiffPreviewState{}:RiffPreviewState{true,true,0.};
+        const auto value=state_.load(std::memory_order_acquire);
+        return {(value&playing_bit)!=0,(value&waiting_bit)!=0,static_cast<double>(value&progress_mask)/progress_mask};
+    }
+    bool playing() const noexcept{return state().playing;}
     // Called only when the device is quiescent (prepare/reset).
-    void reset() noexcept{pending_.store(nullptr,std::memory_order_relaxed);active_=nullptr;activeFlag_.store(false,std::memory_order_relaxed);owners_.clear();}
+    void reset() noexcept{pending_.store(nullptr,std::memory_order_relaxed);active_=nullptr;publish(false,false,0.);cancelled_=false;owners_.clear();}
     // The existing engine panic/graph replacement owns physical note cleanup.
     void discard() noexcept{retire(pending_.exchange(nullptr,std::memory_order_acq_rel));finish();}
     void invalidateTrack(std::size_t track) noexcept{retire(pending_.exchange(nullptr,std::memory_order_acq_rel));if(active_&&active_->track==track)finish();}
-    template<class Allow> bool render(std::vector<processing::MidiBuffer>& buffers,std::uint32_t frames,std::uint64_t generation,bool transportBusy,Allow allow) noexcept{
-        if(!active_&&!pending_.load(std::memory_order_acquire))return true;
-        auto* next=pending_.exchange(nullptr,std::memory_order_acquire);bool ok=true;
-        if(active_&&(next||transportBusy||active_->generation!=generation||active_->position>=active_->length||!allow(active_->track))){
+    // Explicit transport stop/seek/pause is distinguishable from a natural
+    // project loop wrap. Clean up the audition in the next device chunk.
+    void cancel_from_transport(std::uint64_t serial) noexcept{
+        // A preview requested *after* this queued transport action is newer.
+        // Retain it unless the control producer concurrently replaced it.
+        auto* next=pending_.exchange(nullptr,std::memory_order_acq_rel);
+        if(next){
+            if(next==&stopToken_||next->request_serial>=serial){Plan* empty=nullptr;if(!pending_.compare_exchange_strong(empty,next,std::memory_order_acq_rel))retire(next);}
+            else retire(next);
+        }
+        if(active_&&active_->request_serial<serial)cancelled_=true;
+    }
+    template<class Allow,class Conflict,class Fault> void render(std::vector<processing::MidiBuffer>& buffers,std::uint32_t frames,std::uint64_t generation,const RiffPreviewClock& clock,Allow allow,Conflict conflict,Fault fault) noexcept{
+        if(!active_&&!pending_.load(std::memory_order_acquire)){cancelled_=false;return;}
+        auto* next=pending_.exchange(nullptr,std::memory_order_acquire);
+        const auto valid=[&](const Plan& p){return p.generation==generation&&p.track<buffers.size()&&allow(p.track,p.options.sync,p.stateful);};
+        auto clean=[&](Plan& p,std::uint32_t offset){
             // Old graph already panicked on generation change. Never inject old
             // track's Note Off into the new graph.
-            if(active_->generation==generation&&active_->track<buffers.size())
-                ok=active_->playback.render(active_->position,frames,false,buffers[active_->track],true);
-            finish();
+            if(!p.started||p.generation!=generation||p.track>=buffers.size())return true;
+            processing::MidiBuffer temp;
+            if(!p.playback.render(p.position,1,false,temp,true))return false;
+            for(auto event:temp.view()){event.offset=offset;if(!buffers[p.track].push(event))return false;}
+            return true;
+        };
+        auto end=[&](std::uint32_t offset){
+            const auto track=active_->track;
+            const bool ok=clean(*active_,offset);finish();
+            if(!ok){buffers[track].clear();fault(track);}
+            return ok;
+        };
+        if(active_&&(next||cancelled_||!valid(*active_)||(!active_->options.sync&&clock.busy)||
+                     (active_->options.sync&&active_->started&&!clock.playing)))end(0);
+        cancelled_=false;
+        if(next&&next!=&stopToken_){if(valid(*next)&&(!clock.busy||next->options.sync)){active_=next;publish(true,true,0.);}else retire(next);}
+        if(!active_)return;
+        auto& p=*active_;
+        std::uint32_t base{};
+        if(p.options.sync){
+            if(!clock.playing){publish(true,true,0.);return;}
+            if(!std::isfinite(clock.quarter)||!std::isfinite(clock.quarters_per_frame)||clock.quarters_per_frame<=0.){end(0);return;}
+            if(p.expected_transport>=0&&p.expected_transport!=clock.position){
+                // A project loop starts a fresh phrase if Loop is enabled;
+                // otherwise (including an unrelated discontinuity) stop.
+                if(!p.options.loop||!clock.loop||p.expected_transport!=clock.loop->end||clock.position!=clock.loop->start){end(0);return;}
+                if(!clean(p,0)){const auto track=p.track;finish();buffers[track].clear();fault(track);return;}
+                p.position=0;p.cycle=0;p.origin_quarter=clock.quarter;p.start_quarter=clock.quarter;p.scheduled=p.started=true;
+            }
+            p.expected_transport=clock.position+frames;
+            if(!p.scheduled){
+                p.start_quarter=clock.quarter;
+                if(p.options.next_bar&&clock.meter.valid)p.start_quarter=clock.meter.bar_quarter+clock.meter.numerator*4./clock.meter.denominator;
+                p.scheduled=true;
+            }
+            if(!p.started){
+                const auto until=(std::max)(0.,(p.start_quarter-clock.quarter)/clock.quarters_per_frame);
+                if(until>=frames-.5){publish(true,true,0.);return;}
+                base=static_cast<std::uint32_t>(std::llround(until));
+                // Quantize the launch to the closest actual device frame, not
+                // a late UI timer; thereafter use absolute transport quarters.
+                p.origin_quarter=clock.quarter+base*clock.quarters_per_frame;
+                p.started=true;
+            }
+            if(conflict(p.track,clock.position+base,clock.position+frames)){end(base);return;}
+        }else p.started=true;
+        const double speed=p.options.sync?clock.quarters_per_frame*sync_samples_per_quarter:1.;
+        // Bounded by physical frames; a pathological sub-frame riff cannot
+        // spin or flood the callback. Reject it instead of stretching it.
+        if(static_cast<double>(p.length)/speed<1.){const auto track=p.track;end(base);fault(track);return;}
+        auto phase=[&](std::uint32_t at){return p.options.sync?
+            (clock.quarter+at*clock.quarters_per_frame-p.origin_quarter)*sync_samples_per_quarter-static_cast<double>(p.cycle)*static_cast<double>(p.length):static_cast<double>(p.position);};
+        // Each segment uses the *same* prepared playback scheduler as clips.
+        // In Sync its reference offsets are projected back into device frames.
+        // The absolute musical origin avoids per-repeat rounding drift across
+        // fractional sample lengths and tempo changes.
+        for(std::uint32_t segments=0;base<frames;++segments){
+            if(segments>frames){const auto track=p.track;finish();buffers[track].clear();fault(track);return;}
+            const double head=phase(base);
+            const double until=(static_cast<double>(p.length)-head)/speed;
+            const bool boundary=until<=static_cast<double>(frames-base)+.5;
+            const auto count=boundary?static_cast<std::uint32_t>(std::clamp(std::llround(until),0LL,static_cast<long long>(frames-base))):frames-base;
+            if(count){
+                // Exclusive virtual endpoint: retain events whose nearest
+                // physical frame belongs to the next device chunk instead of
+                // rounding them to the last frame of this chunk.
+                const auto exclusive=std::ceil(head+(static_cast<double>(count)-.5)*speed);
+                const auto end_pos=boundary?p.length:static_cast<Sample>(std::clamp(exclusive,static_cast<double>(p.position),static_cast<double>(p.length)));
+                if(end_pos>p.position){
+                    processing::MidiBuffer temp;
+                    if(!p.playback.render(p.position,static_cast<std::uint32_t>(end_pos-p.position),true,temp)){const auto track=p.track;finish();buffers[track].clear();fault(track);return;}
+                    for(auto event:temp.view()){
+                        const auto offset=std::clamp(std::llround((static_cast<double>(p.position)+event.offset-head)/speed),0LL,static_cast<long long>(count-1));
+                        event.offset=base+static_cast<std::uint32_t>(offset);
+                        if(!buffers[p.track].push(event)){const auto track=p.track;finish();buffers[track].clear();fault(track);return;}
+                    }
+                    p.position=end_pos;
+                }
+                base+=count;
+            }
+            if(boundary&&base<frames){
+                if(!p.options.loop){end(base);return;}
+                if(!clean(p,base)){const auto track=p.track;finish();buffers[track].clear();fault(track);return;}
+                p.position=0;++p.cycle;
+            }
         }
-        if(next&&next!=&stopToken_){if(ok&&!transportBusy&&next->generation==generation&&next->track<buffers.size()&&allow(next->track)){active_=next;activeFlag_.store(true,std::memory_order_release);}else retire(next);}
-        if(active_){ok=active_->playback.render(active_->position,frames,true,buffers[active_->track])&&ok;active_->position=(std::min)(max_sample,active_->position+frames);if(!ok)finish();}
-        return ok;
+        // At an exact physical chunk boundary, Note Off/reset is emitted at
+        // offset zero of the next chunk before restarting; no dropped sample.
+        const auto rendered_phase=p.options.sync?phase(frames):static_cast<double>(p.position);
+        const auto length=static_cast<double>(p.length);
+        publish(true,false,p.options.loop&&p.position==p.length?0.:rendered_phase/length);
     }
 private:
+    static constexpr std::uint32_t playing_bit=1u<<31,waiting_bit=1u<<30,progress_mask=(1u<<30)-1;
+    void publish(bool playing,bool waiting,double progress) noexcept{
+        state_.store((playing?playing_bit:0u)|(waiting?waiting_bit:0u)|static_cast<std::uint32_t>(std::clamp(progress,0.,1.)*progress_mask),std::memory_order_release);
+    }
     void retire(Plan* plan) noexcept{if(plan&&plan!=&stopToken_)plan->retired.store(true,std::memory_order_release);}
-    void finish() noexcept{auto* old=active_;active_=nullptr;activeFlag_.store(false,std::memory_order_release);retire(old);}
-    std::vector<std::unique_ptr<Plan>> owners_;Plan stopToken_;std::atomic<Plan*> pending_{};Plan* active_{};std::atomic<bool> activeFlag_{};
+    void finish() noexcept{auto* old=active_;active_=nullptr;publish(false,false,0.);retire(old);}
+    std::vector<std::unique_ptr<Plan>> owners_;Plan stopToken_;std::atomic<Plan*> pending_{};Plan* active_{};std::atomic<std::uint32_t> state_{};bool cancelled_{};
 };
 } // namespace mrs::audio

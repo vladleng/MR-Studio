@@ -1569,6 +1569,76 @@ void riff_preview(){
         engine->stop_riff_preview();pump();CHECK(out.back()==0&&!engine->riff_preview_playing());
         CHECK(engine->start_riff_preview(0,{{0,1000,60,127,0}},1000));pump();CHECK(out.back()==.25f);engine->stop_riff_preview();pump();CHECK(out.back()==0&&!engine->riff_preview_playing());
         CHECK(engine->start_riff_preview(0,{{0,1000,60,127,0}},1000));pump();CHECK(out.back()==.25f);CHECK(engine->start_riff_preview(1,{{0,1000,61,127,0}},1000));pump();CHECK(out.back()==.25f);CHECK(engine->enqueue({ControlKind::play}));pump();CHECK(out.back()==0&&!engine->riff_preview_playing());
+        // Standalone loop keeps the exact length and restarts within a chunk.
+        CHECK(engine->enqueue({ControlKind::stop}));pump();
+        CHECK(engine->start_riff_preview(0,{{0,25,60,127,0}},40,{},RiffPreviewOptions{true,false}));pump();
+        for(int frame=0;frame<128;++frame)CHECK(out[static_cast<std::size_t>(frame)*2]==(frame%40<25?.25f:0.f));
+        const auto standalone=engine->riff_preview_state();CHECK(standalone.playing&&!standalone.waiting&&std::abs(standalone.progress-.2)<1e-8);
+        pump();for(int frame=0;frame<128;++frame)CHECK(out[static_cast<std::size_t>(frame)*2]==((128+frame)%40<25?.25f:0.f));
+        engine->stop_riff_preview();pump();CHECK(!engine->riff_preview_playing()&&out.back()==0.f);
+
+        // The second instrument is real timeline accompaniment. The riff is
+        // projected from the musical reference, including an in-block tempo
+        // change, and repeats at the corresponding musical boundary.
+        graph.midi_notes={ {},{{0,10000,67,127,0}} };
+        graph.tempos={{0,120,0.},{80,240,80./RiffPreview::sync_samples_per_quarter}};
+        engine->prepare({48000,0,2,128,17,workers},graph);
+        // The application publishes the request before Play. If a device
+        // callback arrives first, both clocks stay still until joint launch.
+        engine->reset_live_router(true);
+        CHECK(engine->start_riff_preview(0,{{0,32,60,127,0}},64,{},RiffPreviewOptions{true,true,false}));pump();
+        CHECK(engine->riff_preview_state().waiting&&engine->state().sample==0&&out.back()==0.f);
+        CHECK(engine->enqueue({ControlKind::play}));pump();
+        for(int frame=0;frame<128;++frame){const auto has_riff=frame<32||(frame>=64&&frame<88)||(frame>=104&&frame<120);CHECK(out[static_cast<std::size_t>(frame)*2]==(has_riff?.50f:.25f));}
+        const auto sync=engine->riff_preview_state();CHECK(sync.playing&&!sync.waiting&&std::abs(sync.progress-.75)<1e-8);
+        engine->stop_riff_preview();pump();CHECK(!engine->riff_preview_playing()&&engine->state().playback==PlaybackState::playing);
+        for(float sample:out)CHECK(sample==.25f);
+        // Explicit seek cancels preview, including its MIDI/CC state, but
+        // permits timeline accompaniment to continue at the new head.
+        CHECK(engine->start_riff_preview(0,{{0,1000,60,127,0}},1000,{},RiffPreviewOptions{true,true,false}));pump();CHECK(out.back()==.50f);
+        CHECK(engine->enqueue({ControlKind::seek,500}));pump();CHECK(!engine->riff_preview_playing()&&out.back()==.25f);
+
+        // Join an already playing 1/64 project: the next bar is exactly sample
+        // 1500 at 120 BPM. The waiting playhead has no synthetic clock motion.
+        graph.tempos={{0,120,0.}};graph.click_time.meters={{1,1,64}};graph.meters.clear();
+        engine->prepare({48000,0,2,128,17,workers},graph);
+        CHECK(engine->enqueue({ControlKind::seek,1300}));CHECK(engine->enqueue({ControlKind::play}));pump();
+        CHECK(engine->start_riff_preview(0,{{0,32,60,127,0}},64,{},RiffPreviewOptions{false,true,true}));
+        // Callback starts at 1428, so the first attack is at offset 72.
+        pump();for(int frame=0;frame<128;++frame)CHECK(out[static_cast<std::size_t>(frame)*2]==(frame>=72&&frame<104?.50f:.25f));
+        const auto joining=engine->riff_preview_state();CHECK(joining.playing&&!joining.waiting&&std::abs(joining.progress-.875)<1e-8);
+        pump();CHECK(!engine->riff_preview_playing());
+
+        // Note-only clips elsewhere are allowed. Stop before a conflicting
+        // chunk and let its actual timeline note play; never combine keys.
+        graph.midi_notes[0]={{92,180,61,127,0}};
+        engine->prepare({48000,0,2,128,17,workers},graph);
+        CHECK(engine->riff_preview_sync_available(0));CHECK(!engine->riff_preview_sync_available(0,true));
+        CHECK(!engine->start_riff_preview(0,{{0,20,24,90,0,false,NoteRole::latch,0,200}},200,{},RiffPreviewOptions{true,true,false}));
+        CHECK(!engine->start_riff_preview(0,{{0,20,60,90,0}},200,{{0,{0,MidiKind::cc,0,11,100}}},RiffPreviewOptions{true,true,false}));
+        CHECK(engine->enqueue({ControlKind::play}));
+        CHECK(engine->start_riff_preview(0,{{0,200,60,127,0}},200,{},RiffPreviewOptions{true,true,false}));pump();
+        CHECK(out.front()==.50f&&out.back()==.50f&&!engine->riff_preview_playing());
+        for(float sample:out)CHECK(sample<=.50f&&sample>=.25f); // no duplicate note on selected instrument
+        // Authored controller or latch state is rejected conservatively. It
+        // may persist in the existing plugin even between timeline clips.
+        graph.midi_events.resize(2);graph.midi_events[0]={{0,{0,MidiKind::cc,0,11,100}}};
+        engine->prepare({48000,0,2,128,17,workers},graph);
+        CHECK(!engine->riff_preview_sync_available(0));CHECK(!engine->start_riff_preview(0,{{0,200,60,127,0}},200,{},RiffPreviewOptions{true,true,false}));
+        graph.midi_events[0].clear();graph.midi_notes[0]={{0,8,24,90,0,false,NoteRole::latch,0,100}};
+        engine->prepare({48000,0,2,128,17,workers},graph);CHECK(!engine->riff_preview_sync_available(0));
+        graph.midi_notes[0]={{0,8,24,90,0,false,NoteRole::music,0,max_sample,true}};
+        engine->prepare({48000,0,2,128,17,workers},graph);CHECK(!engine->riff_preview_sync_available(0));
+
+        // A transport loop wrap begins a fresh preview phrase and does not
+        // carry the previous loop's note/CC state into its next pass.
+        graph.midi_notes[0].clear();graph.click_time.meters={{1,4,4}};graph.inserts={synth(),synth()};
+        engine->prepare({48000,0,2,128,17,workers},graph);
+        CHECK(engine->enqueue({ControlKind::loop,0,70}));CHECK(engine->enqueue({ControlKind::play}));
+        CHECK(engine->start_riff_preview(0,{{0,25,60,127,0}},40,{},RiffPreviewOptions{true,true,false}));pump();
+        for(int frame=0;frame<128;++frame)CHECK(out[static_cast<std::size_t>(frame)*2]==((frame%70)%40<25?.50f:.25f));
+        CHECK(engine->riff_preview_playing());CHECK(engine->enqueue({ControlKind::stop}));pump();CHECK(!engine->riff_preview_playing()&&out.back()==0.f);
+
     }
 }
 int main(int argc, char** argv) {

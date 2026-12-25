@@ -110,7 +110,7 @@ public:
         };
         addAndMakeVisible(sideViewport);sideViewport.setViewedComponent(&sideBody,false);sideViewport.setScrollBarsShown(true,false);
         if(!owner.standaloneLive){
-            addChildComponent(musicalLanes);musicalLanes.setComponentID("midi-musical-lanes");musicalLanes.setInterceptsMouseClicks(false,false);
+            addChildComponent(musicalLanes);musicalLanes.setComponentID("midi-musical-lanes");musicalLanes.setInterceptsMouseClicks(true,false);
             for(auto* b:{&showSections,&showChords,&pianoVelocity}){sideBody.addAndMakeVisible(*b);b->getProperties().set("channelFont",true);b->setWantsKeyboardFocus(false);}
             showSections.setComponentID("midi-show-sections");showSections.setTitle("Show Sections");showSections.setTooltip("Show or hide Sections");
             showChords.setComponentID("midi-show-chord-track");showChords.setTitle("Show Chord Track");showChords.setTooltip("Show or hide Chord Track");
@@ -164,10 +164,27 @@ public:
                 const auto p=owner.project();
                 const auto at=std::ranges::find(p->clips,id,&mrs::Clip::id);
                 if(at==p->clips.end()||!at->midi)return;
-                const bool enabled=!at->smart_arranger_enabled;
                 const auto clipId=at->id;
                 roll.cancel();controllerLane.cancelGesture();velocity.cancel();
-                owner.run([&]{owner.app.set_clip_smart_arranger_enabled(clipId,enabled);});
+                if(riffAdaptControl){
+                    if(at->smart_arranger_enabled&&mrs::audio::bass_arranger(*p,at->track)){
+                        sourceLaneRequested=clipId;updateMusicalLanes();
+                        sourceChordMenu(clipArranger,clipArranger.getLocalBounds().getCentre(),at->midi->source_offset);
+                        return;
+                    }
+                    if(!at->midi->riff_adapt_enabled&&std::ranges::none_of(at->midi->source_chords,[](const auto& marker){return marker.harmony.has_value();})){
+                        sourceLaneRequested=clipId;updateMusicalLanes();
+                        const auto sourceStart=at->midi->source_offset;
+                        const auto marker=std::ranges::find_if(at->midi->source_chords,[&](const auto& c){return c.end>sourceStart&&c.start<sourceStart+at->midi->length;});
+                        editSourceChord(marker==at->midi->source_chords.end()?sourceStart:std::max(sourceStart,marker->start),false);
+                        return;
+                    }
+                    const bool enabled=!at->midi->riff_adapt_enabled;
+                    owner.run([&]{owner.app.set_clip_riff_adapt_enabled(clipId,enabled);});
+                }else{
+                    const bool enabled=!at->smart_arranger_enabled;
+                    owner.run([&]{owner.app.set_clip_smart_arranger_enabled(clipId,enabled);});
+                }
                 roll.sync();reload();
             };
         }
@@ -337,6 +354,7 @@ private:
     friend void midiEditorWorkflowSmoke();
     friend void midiGrooveUiSmoke();
     friend class Desktop;
+    friend void bassPianoRollToolsSmoke(Desktop&,const mrs::Id&);
     Desktop& owner;mrs::Id id,hostClip;
     std::unique_ptr<EditorWindow> grooveWindow;
     struct TrackPickerButton final:juce::TextButton {
@@ -1077,7 +1095,82 @@ private:
     void showPrelisten(double value){
         prelisten.setTooltip("Pre-listen  "+juce::String(value*mrs::desktop::max_prelisten,2)+"%  (0–25%)");
     }
-    bool trackHasArranger{};
+    bool trackHasArranger{},riffAdaptControl{},bassSourceLane{};
+    std::optional<mrs::Id> sourceLaneRequested;
+    static constexpr int sourceLaneHeight=18;
+    bool sourceChordsVisible() const{
+        return !owner.standaloneLive&&owner.app.workspace()!=mrs::desktop::Workspace::live&&!roll.drums&&!id.value.empty()&&
+            (bassSourceLane||!roll.clip.source_chords.empty()||roll.clip.riff_adapt_enabled||sourceLaneRequested==id);
+    }
+    void editSourceChord(mrs::Tick at,bool insert){
+        const auto p=owner.project();const auto found=std::ranges::find(p->clips,id,&mrs::Clip::id);
+        if(found==p->clips.end()||!found->midi||owner.app.recording()||p->freeze_for(found->track))return;
+        const auto midi=*found->midi;const auto first=midi.source_offset,last=first+midi.length;
+        at=std::clamp(at,first,last-1);
+        auto markers=midi.source_chords;
+        const auto selected=std::ranges::find_if(markers,[&](const auto& c){return c.start<=at&&at<c.end;});
+        const auto existing=selected!=markers.end()?std::optional<mrs::SourceChordMarker>{*selected}:std::nullopt;
+        if(existing&&at==existing->start)insert=false;
+        auto begin=existing&&!insert?std::max(first,existing->start):at;
+        auto end=existing?std::min(last,existing->end):last;
+        if(!existing)for(const auto& c:markers)if(c.start>begin)end=std::min(end,c.start);
+        if(begin>=end)return;
+        const auto global=[&](mrs::Tick t){return midi.start+t-first;};
+        const auto clipId=id;const auto store=owner.app.services().projects;
+        juce::Component::SafePointer<MidiClipPanel> safe(this);
+        showRiffSourceChordSelector(owner,*this,existing?existing->symbol:"",existing?existing->harmony:std::nullopt,global(begin),global(end),
+            [safe,clipId,store,midi,existing,insert,at](std::string symbol,std::optional<mrs::ChordHarmony> harmony,mrs::Tick globalBegin,mrs::Tick globalEnd){
+                if(!safe||safe->id!=clipId||store!=safe->owner.app.services().projects)return;
+                const auto latestProject=safe->owner.project();const auto latestClip=std::ranges::find(latestProject->clips,clipId,&mrs::Clip::id);
+                if(latestClip==latestProject->clips.end()||!latestClip->midi||*latestClip->midi!=midi)throw std::runtime_error("MIDI clip changed; reopen Source Chord Selector");
+                if(globalBegin<midi.start||globalEnd>midi.start+midi.length||globalBegin>=globalEnd)throw std::invalid_argument("Source chord must be inside the clip");
+                const auto acceptedBegin=midi.source_offset+globalBegin-midi.start,acceptedEnd=midi.source_offset+globalEnd-midi.start;
+                auto next=midi.source_chords;
+                if(existing){
+                    const auto i=std::ranges::find(next,*existing);
+                    if(i==next.end())throw std::runtime_error("Source chord changed");
+                    auto before=*i,after=*i;next.erase(i);
+                    // Preserve the inaccessible portions of a trimmed source and the left side of a split.
+                    before.end=insert?at:std::min(existing->end,midi.source_offset);
+                    after.start=std::max(existing->start,midi.source_offset+midi.length);
+                    if(before.end>before.start)next.push_back(before);
+                    if(after.end>after.start)next.push_back(after);
+                }
+                next.push_back({acceptedBegin,acceptedEnd,std::move(symbol),harmony});
+                std::sort(next.begin(),next.end(),[](const auto& a,const auto& b){return a.start<b.start;});
+                safe->owner.app.set_riff_source_chords(clipId,std::move(next));
+                safe->sourceLaneRequested=clipId;
+            });
+    }
+    void sourceChordMenu(juce::Component& lane,juce::Point<int> point,mrs::Tick at){
+        const auto p=owner.project();const auto found=std::ranges::find(p->clips,id,&mrs::Clip::id);
+        if(found==p->clips.end()||!found->midi||owner.app.recording()||p->freeze_for(found->track))return;
+        const auto expected=*found->midi;
+        const auto selected=std::ranges::find_if(expected.source_chords,[&](const auto& c){return c.start<=at&&at<c.end;});
+        const auto existing=selected!=expected.source_chords.end()?std::optional<mrs::SourceChordMarker>{*selected}:std::nullopt;
+        juce::PopupMenu menu;menu.setLookAndFeel(&owner.theme);
+        menu.addItem(1,existing?"Edit source chord...":"Add source chord...");
+        if(existing){
+            menu.addItem(2,"Insert source chord at cursor...",at>existing->start);
+            menu.addItem(3,"Remove source chord");
+        }
+        menu.addSeparator();menu.addItem(4,"Apply Riff Adapt to MIDI",expected.riff_adapt_enabled);
+        const bool legacyBass=found->smart_arranger_enabled&&mrs::audio::bass_arranger(*p,found->track)!=nullptr;
+        if(legacyBass)menu.addItem(5,"Convert legacy Bass clip to actual MIDI");
+        const auto clipId=id;const auto store=owner.app.services().projects;
+        juce::Component::SafePointer<MidiClipPanel> safe(this);
+        menu.showMenuAsync(studioPopupOptions(&lane,lane.localPointToGlobal(point)),[safe,clipId,store,expected,existing,at](int result){
+            if(!safe||!result||safe->id!=clipId||store!=safe->owner.app.services().projects)return;
+            const auto latestProject=safe->owner.project();const auto latestClip=std::ranges::find(latestProject->clips,clipId,&mrs::Clip::id);
+            if(latestClip==latestProject->clips.end()||!latestClip->midi||*latestClip->midi!=expected)return;
+            if(result==1||result==2){safe->editSourceChord(at,result==2);return;}
+            safe->owner.run([&]{
+                if(result==3&&existing){auto next=expected.source_chords;std::erase(next,*existing);safe->owner.app.set_riff_source_chords(clipId,std::move(next));}
+                if(result==4)safe->owner.app.apply_clip_riff_adapt(clipId);
+                if(result==5)safe->owner.app.set_clip_smart_arranger_enabled(clipId,false);
+            });
+        });
+    }
     void syncClipArrangerAvailability(){
         clipArranger.setEnabled(trackHasArranger&&!owner.app.recording()&&owner.displayState().playback!=mrs::PlaybackState::playing);
     }
@@ -1089,11 +1182,16 @@ private:
         const bool bass=valid&&std::ranges::any_of(p->smart_arrangers,[&](const auto& a){
             return a.type==mrs::SmartArrangerType::bass&&a.lead==at->track;
         });
-        trackHasArranger=valid&&!bass&&!p->freeze_for(at->track)&&std::ranges::any_of(p->smart_arrangers,[&](const auto& a){
-            return a.enabled&&a.lead==at->track;
+        const bool nonBass=valid&&std::ranges::any_of(p->smart_arrangers,[&](const auto& a){
+            return a.type!=mrs::SmartArrangerType::bass&&a.lead==at->track;
         });
-        const bool visibilityChanged=harmonyGuide.isVisible()!=valid||clipArranger.isVisible()!=(valid&&!bass);
-        harmonyGuide.setVisible(valid);clipArranger.setVisible(valid&&!bass);
+        riffAdaptControl=valid&&(bass||!nonBass||at->midi->riff_adapt_enabled||!at->midi->source_chords.empty());
+        bassSourceLane=bass;
+        trackHasArranger=valid&&!p->freeze_for(at->track)&&(riffAdaptControl||std::ranges::any_of(p->smart_arrangers,[&](const auto& a){
+            return a.enabled&&a.lead==at->track;
+        }));
+        const bool visibilityChanged=harmonyGuide.isVisible()!=valid||clipArranger.isVisible()!=valid;
+        harmonyGuide.setVisible(valid);clipArranger.setVisible(valid);
         prelisten.setVisible(valid);prelistenBase.setVisible(valid);prelistenLabel.setVisible(valid);
         if(valid){
             prelistenBase.setSelectedId(owner.app.prelisten_division(at->track),juce::dontSendNotification);
@@ -1106,11 +1204,14 @@ private:
         harmonyGuide.setToggleState(owner.view.midiShowHarmonyGuide,juce::dontSendNotification);
         syncClipArrangerAvailability();
         if(valid){
-            const auto enabled=trackHasArranger&&at->smart_arranger_enabled;
+            const auto enabled=riffAdaptControl?at->midi->riff_adapt_enabled:trackHasArranger&&at->smart_arranger_enabled;
             clipArranger.setToggleState(enabled,juce::dontSendNotification);
-            clipArranger.setTooltip(!trackHasArranger?"Enable Smart Arranger on this track first.":
-                    "Enable or bypass Smart Arranger for this clip only.");
+            clipArranger.setTitle(riffAdaptControl?"Riff Adapt for this MIDI clip":"Smart Arranger for this MIDI clip");
+            clipArranger.setTooltip(riffAdaptControl?
+                    "Adapt this riff to project chords without changing source notes. Set source chords first; right-click their lane to Apply.":
+                    !trackHasArranger?"Enable Smart Arranger on this track first.":"Enable or bypass Smart Arranger for this clip only.");
         }
+        updateMusicalLanes();
         if(visibilityChanged)resized();
     }
     void updateVelocityVisibility(){
@@ -1121,12 +1222,13 @@ private:
     }
     bool sectionsVisible() const{return !owner.standaloneLive&&owner.view.midiShowSections;}
     bool chordsVisible() const{return !owner.standaloneLive&&owner.view.midiShowChords;}
-    int musicalHeaderHeight() const{return musicalLaneHeight*(static_cast<int>(sectionsVisible())+static_cast<int>(chordsVisible()));}
+    int sourceLaneTop() const{return musicalLaneHeight*(static_cast<int>(sectionsVisible())+static_cast<int>(chordsVisible()));}
+    int musicalHeaderHeight() const{return sourceLaneTop()+(sourceChordsVisible()?sourceLaneHeight:0);}
     int musicalHeaderTop() const{return rollTop+(quantizePanel.isVisible()&&!owner.standaloneLive?quantizePanelHeight:0);}
     int editorRollTop() const{return musicalHeaderTop()+musicalHeaderHeight();}
     void updateMusicalLanes(){
         if(owner.standaloneLive)return;
-        const bool changed=showSections.getToggleState()!=sectionsVisible()||showChords.getToggleState()!=chordsVisible();
+        const bool changed=showSections.getToggleState()!=sectionsVisible()||showChords.getToggleState()!=chordsVisible()||musicalLanes.getHeight()!=musicalHeaderHeight();
         showSections.setToggleState(sectionsVisible(),juce::dontSendNotification);
         showChords.setToggleState(chordsVisible(),juce::dontSendNotification);
         musicalLanes.setVisible(musicalHeaderHeight()>0);
@@ -1138,6 +1240,34 @@ private:
     struct MusicalLanes final:juce::Component{
         MidiClipPanel& editor;
         explicit MusicalLanes(MidiClipPanel& e):editor(e){}
+        bool hitTest(int x,int y) override{
+            if(!editor.sourceChordsVisible()||x<editor.roll.railWidth()||x>=editor.viewport.getViewWidth()||y<editor.sourceLaneTop())return false;
+            const auto& m=editor.roll.clip;
+            const auto tick=globalTick(static_cast<float>(x),false);
+            return tick>=m.start&&tick<m.start+m.length;
+        }
+        mrs::Tick globalTick(float x,bool snap) const{
+            const auto raw=std::clamp(static_cast<mrs::Tick>(std::llround((x-editor.roll.railWidth()+editor.viewport.getViewPositionX())/editor.roll.beatWidth*mrs::ppq)),mrs::Tick{0},mrs::max_tick);
+            return snap&&editor.roll.snapGrid?editor.roll.snapTime(raw):raw;
+        }
+        mrs::Tick sourceTick(const juce::MouseEvent& e) const{
+            const auto& m=editor.roll.clip;
+            // Clicking a marker selects its real (unsnapped) span; insertion follows the grid.
+            const auto raw=std::clamp(globalTick(e.position.x,false),m.start,m.start+m.length-1)-m.start+m.source_offset;
+            if(std::ranges::any_of(m.source_chords,[&](const auto& c){return c.start<=raw&&raw<c.end;}))return raw;
+            return std::clamp(globalTick(e.position.x,!e.mods.isShiftDown()),m.start,m.start+m.length-1)-m.start+m.source_offset;
+        }
+        void mouseDown(const juce::MouseEvent& e) override{
+            if(e.mods.isPopupMenu())editor.sourceChordMenu(*this,e.getPosition(),sourceTick(e));
+        }
+        void mouseDoubleClick(const juce::MouseEvent& e) override{
+            if(!e.mods.isPopupMenu())editor.editSourceChord(sourceTick(e),false);
+        }
+        void mouseWheelMove(const juce::MouseEvent& e,const juce::MouseWheelDetails& w) override{
+            const auto translated=e.getEventRelativeTo(&editor.roll);
+            const auto anchored=translated.withNewPosition(juce::Point<float>{translated.position.x,editor.viewport.getViewPositionY()+editor.viewport.getViewHeight()*.5f});
+            editor.roll.mouseWheelMove(anchored,w);
+        }
         juce::Rectangle<float> span(mrs::Tick start,mrs::Tick end,int row) const{
             const auto xAt=[&](mrs::Tick t){return editor.roll.railWidth()+static_cast<float>(static_cast<double>(t)/mrs::ppq)*editor.roll.beatWidth-editor.viewport.getViewPositionX();};
             const float x=xAt(start);
@@ -1170,7 +1300,28 @@ private:
                 lane(row,rail>80?"Sections":"Sec.",p->sections,[](const auto& s){return juce::String::fromUTF8(s.name.c_str());},[](const auto& s){return s.color;});
                 row+=musicalLaneHeight;
             }
-            if(editor.chordsVisible())lane(row,rail>80?"Chord Track":"Chord",p->chords,[](const auto& c){return juce::String::fromUTF8(c.symbol.c_str());},[](const auto& c){return c.color.value_or(0x414c58u);});
+            if(editor.chordsVisible()){lane(row,rail>80?"Chord Track":"Chord",p->chords,[](const auto& c){return juce::String::fromUTF8(c.symbol.c_str());},[](const auto& c){return c.color.value_or(0x414c58u);});row+=musicalLaneHeight;}
+            if(editor.sourceChordsVisible()){
+                const auto& m=editor.roll.clip;
+                const juce::Rectangle<int> plot{rail,row,std::max(0,right-rail),sourceLaneHeight};
+                g.setColour(juce::Colour(panel));g.fillRect(0,row,getWidth(),sourceLaneHeight);
+                g.setColour(juce::Colour(secondaryText).withAlpha(.8f));g.drawText("Src.",2,row,std::max(0,rail-4),sourceLaneHeight,juce::Justification::centredLeft,true);
+                juce::Graphics::ScopedSaveState saved(g);g.reduceClipRegion(plot);
+                const auto range=span(m.start,m.start+m.length,row).withHeight(sourceLaneHeight-2.f).getIntersection(plot.toFloat());
+                g.setColour(juce::Colour(secondaryText).withAlpha(.08f));g.fillRect(range);
+                if(m.source_chords.empty()){
+                    g.setColour(juce::Colour(secondaryText).withAlpha(.68f));
+                    g.drawText("Double-click to add source chord",range.toNearestInt().reduced(3,0),juce::Justification::centredLeft,true);
+                }
+                for(const auto& c:m.source_chords){
+                    const auto begin=std::max(m.source_offset,c.start),end=std::min(m.source_offset+m.length,c.end);
+                    if(end<=begin)continue;
+                    const auto rect=span(m.start+begin-m.source_offset,m.start+end-m.source_offset,row).withHeight(sourceLaneHeight-2.f).getIntersection(plot.toFloat());
+                    if(rect.isEmpty())continue;
+                    g.setColour(juce::Colour(secondaryText).withAlpha(.18f));g.fillRoundedRectangle(rect,2.f);
+                    g.setColour(juce::Colour(secondaryText).withAlpha(.9f));g.drawText(juce::String::fromUTF8(c.symbol.c_str()),rect.toNearestInt().reduced(3,0),juce::Justification::centredLeft,true);
+                }
+            }
         }
     } musicalLanes{*this};
     int clampLaneHeight(int height) const{
@@ -1266,7 +1417,7 @@ private:
         if(operation!=0&&(index<0||index>=static_cast<int>(notes.size())))throw std::runtime_error("Select a note");
         auto at=next.end();if(operation!=0){at=std::find_if(next.begin(),next.end(),[&](const auto& n){return n.id==notes[static_cast<std::size_t>(index)].id;});if(at==next.end()||(roll.drums&&!roll.noteVisible(*at)))throw std::runtime_error("Note is no longer visible; reopen its drum group");}
         int selected=index+1;
-        if(operation==2){next.erase(at);}else{mrs::MidiNote n;n.id=operation==0?mrs::new_id():at->id;const auto pitch=number(0),start=number(1),length=number(2),vel=number(3),channel=number(4);
+        if(operation==2){next.erase(at);}else{mrs::MidiNote n=operation==0?mrs::MidiNote{}:*at;n.id=operation==0?mrs::new_id():at->id;const auto pitch=number(0),start=number(1),length=number(2),vel=number(3),channel=number(4);
             if(pitch<0||pitch>127||std::floor(pitch)!=pitch||vel<1||vel>127||std::floor(vel)!=vel||channel<1||channel>16||std::floor(channel)!=channel||start<0||start>static_cast<double>(mrs::max_tick)/mrs::ppq||length<=0||length>static_cast<double>(mrs::max_tick)/mrs::ppq)throw std::runtime_error("Note values are outside their allowed ranges");
             n.pitch=static_cast<int>(pitch);n.channel=static_cast<int>(channel)-1;if(roll.drums&&!roll.drumAddressVisible(n))throw std::runtime_error("Choose a visible drum row and channel");n.velocity=static_cast<int>(vel);n.start=static_cast<mrs::Tick>(std::llround(start*mrs::ppq));n.length=static_cast<mrs::Tick>(std::llround(length*mrs::ppq));if(operation==0){next.push_back(n);selected=static_cast<int>(next.size());}else *at=n;
         }
@@ -1286,24 +1437,27 @@ void bassPianoRollToolsSmoke(Desktop& d,const mrs::Id& id){
     auto* guide=find(find,bassClipPanel,"piano-harmony-guide");
     const auto project=d.project();
     bassClipPanel.setSize(900,480);
-    check(clipMode&&!clipMode->isVisible()&&!clipMode->isEnabled(),"Bass has no clip switch");
+    check(clipMode&&clipMode->isVisible()&&clipMode->getTitle().contains("Riff Adapt"),"Bass clip has an independent Riff Adapt switch");
     check(guide&&guide->isVisible()&&guide->getParentComponent()==&bassClipPanel&&
           guide->getProperties()["mrHostIcon"].toString().isNotEmpty(),"Harmony colours remains available");
     const auto previous=d.view.midiShowHarmonyGuide;
     guide->onClick();
     check(guide->getToggleState()!=previous&&ViewSettings::decode(d.view.encode()).midiShowHarmonyGuide!=previous&&
           *d.project()==*project,"Harmony colours is a persistent view setting, not a MIDI edit");
-    clipMode->onClick();
-    check(*d.project()==*project,"Hidden Bass control cannot reinterpret MIDI");
     guide->onClick();
+    const auto source=std::ranges::find(project->clips,id,&mrs::Clip::id)->midi.value();
+    d.app.set_riff_source_chords(id,{{source.source_offset,source.source_offset+source.length,"C",mrs::parse_chord_harmony("C")}});
+    bassClipPanel.roll.sync();bassClipPanel.syncToolbarPreferences();bassClipPanel.setSize(901,480);
+    check(bassClipPanel.sourceChordsVisible()&&bassClipPanel.musicalLanes.getHeight()>=18,"Source chord strip visible and placed above note grid");
+    check(d.app.undo(),"Source marker supports Undo");
+    bassClipPanel.roll.sync();bassClipPanel.syncToolbarPreferences();
     const auto plainTrack=d.app.add_instrument_track("No Smart Arranger");
     const auto plainClip=d.app.create_midi_clip(plainTrack,0,mrs::ppq);
     bassClipPanel.activate(plainClip);
-    check(clipMode->isVisible()&&!clipMode->isEnabled()&&!clipMode->getToggleState()&&guide->isVisible(),
-          "Smart Arranger icon is disabled on a track without Smart Arranger");
+    check(clipMode->isVisible()&&!clipMode->getToggleState()&&guide->isVisible()&&clipMode->getTitle().contains("Riff Adapt"),
+          "Literal imported MIDI can get source chords even without a track arranger");
     const auto plainProject=d.project();
-    clipMode->onClick();
-    check(*d.project()==*plainProject,"A disabled Smart Arranger icon cannot edit the clip");
+    check(!std::ranges::find(plainProject->clips,plainClip,&mrs::Clip::id)->midi->riff_adapt_enabled,"A new clip is never adapted implicitly");
 }
 
 // Note grid: complete value list, swing displacement, palette hit testing and

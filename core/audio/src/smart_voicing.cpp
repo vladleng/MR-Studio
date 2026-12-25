@@ -241,6 +241,240 @@ LiveVoicingTimeline::Harmony arranger_harmony_at(const Project& project,Tick tic
     return harmony_at_tick(project,timeline,tick,advance_ticks);
 }
 
+// Source and destination both use the same Harma Waves functional policy,
+ // not inferred chord guesses. The recorded pitch is always the source of truth.
+namespace {
+int pitch_class(int value){return (value%12+12)%12;}
+int nearest_delta(int value){const auto pc=pitch_class(value);return pc>=6?pc-12:pc;}
+struct RiffDegreeMap {
+    std::array<int,7> pitch{};
+    std::array<int,7> priority{};
+};
+RiffDegreeMap riff_degrees(const LiveVoicingTimeline::Harmony& harmony){
+    RiffDegreeMap map;
+    // The white-row mapping calls the existing functional analysis, including
+    // altered tensions of dominants resolving to minor vs. major.
+    constexpr std::array<int,7> white{0,2,4,5,7,9,11};
+    constexpr std::array<int,7> priority{8,3,7,2,6,1,5};
+    for(std::size_t i=0;i<white.size();++i){
+        const auto degree=bass_context_degree(harmony,60+white[i],{},-1,true,-1,false);
+        map.pitch[i]=pitch_class(degree.pitch-harmony.chord->root);
+        map.priority[i]=priority[i]+(degree.role==BassRole::core?16:degree.role==BassRole::extension?8:0);
+    }
+    const auto mask=harmony.chord->intervals;
+    const auto has=[&](int n){return (mask&(1u<<n))!=0;};
+    if(has(13)&&!has(14)){map.pitch[1]=1;map.priority[1]+=8;}
+    if(has(15)&&!has(14)&&!has(13)){map.pitch[1]=3;map.priority[1]+=8;}
+    if(has(18)&&!has(17)){map.pitch[3]=6;map.priority[3]+=8;}
+    if(has(20)&&!has(21)){map.pitch[5]=8;map.priority[5]+=8;}
+    if(!has(3)&&!has(4)){
+        if(has(2))map.pitch[2]=2;
+        else if(has(5))map.pitch[2]=5;
+    }
+    return map;
+}
+int riff_note_pitch(int pitch,const LiveVoicingTimeline::Harmony& source,
+                    const LiveVoicingTimeline::Harmony& target,const RiffDegreeMap& from,const RiffDegreeMap& to,
+                    int floor,bool& structural){
+    structural=true;
+    if(!source.chord||!target.chord)return pitch;
+    const bool unchanged=source.chord==target.chord&&source.key==target.key&&source.next==target.next;
+    const auto root=source.chord->root;
+    const auto relative=pitch_class(pitch-root);
+    int delta=nearest_delta(target.chord->root-root);
+    // An explicitly authored slash bass is a separate structural role.
+    if(source.chord->bass&&*source.chord->bass!=root&&pitch_class(pitch)==*source.chord->bass&&target.chord->bass){
+        delta=nearest_delta(*target.chord->bass-*source.chord->bass);
+    }else{
+        std::optional<std::size_t> best;
+        for(std::size_t i=0;i<from.pitch.size();++i)
+            if(from.pitch[i]==relative&&(!best||from.priority[i]>from.priority[*best]))best=i;
+        if(best){
+            delta+=nearest_delta(to.pitch[*best]-from.pitch[*best]);
+        }else{
+            structural=false;
+            // Keep a chromatic note's exact semitone interval from the
+            // nearest uniquely identifiable degree; ambiguous approaches keep
+            // their source relative chromatic interval rather than snapping.
+            std::optional<std::size_t> near;
+            int distance=2;
+            bool ambiguous=false;
+            for(std::size_t i=0;i<from.pitch.size();++i){
+                const int d=std::abs(nearest_delta(relative-from.pitch[i]));
+                if(d<distance){distance=d;near=i;ambiguous=false;}
+                else if(near&&d==distance&&from.pitch[i]!=from.pitch[*near])ambiguous=true;
+            }
+            if(near&&!ambiguous)delta+=nearest_delta(to.pitch[*near]-from.pitch[*near]);
+        }
+    }
+    if(unchanged)return pitch;
+    int result=pitch+delta;
+    while(result<std::max(0,floor))result+=12;
+    while(result>127)result-=12;
+    return result;
+}
+}
+std::vector<SourceChordMarker> capture_riff_source_chords(const Project& project,const MidiClip& clip,
+    double advance_ticks,const std::optional<SmartVoicingKey>& key_override){
+    const Timeline timeline(project.time,project.sample_rate);
+    const auto start=clip.start,finish=start+clip.length;
+    std::vector<Tick> boundaries{start,finish};
+    const auto add=[&](Tick tick){if(tick>start&&tick<finish)boundaries.push_back(tick);};
+    for(std::size_t i=0;i<project.chords.size();++i){
+        const auto& chord=project.chords[i];add(chord.start);add(chord.end);
+        if(i+1<project.chords.size())add(prelisten_start(chord,project.chords[i+1],advance_ticks));
+    }
+    for(const auto& key:project.keys)add(timeline.to_ticks({key.bar,1,0}));
+    std::ranges::sort(boundaries);boundaries.erase(std::unique(boundaries.begin(),boundaries.end()),boundaries.end());
+    std::vector<SourceChordMarker> result;
+    for(std::size_t i=0;i+1<boundaries.size();++i){
+        const auto tick=boundaries[i];
+        const auto context=harmony_at_tick(project,timeline,tick,advance_ticks);
+        if(!context.chord)continue; // do not invent a chord for a gap
+        const auto next=std::upper_bound(project.chords.begin(),project.chords.end(),tick,
+            [](Tick t,const Chord& chord){return t<chord.start;});
+        const auto active=next!=project.chords.end()&&next!=project.chords.begin()&&
+            tick>=prelisten_start(*std::prev(next),*next,advance_ticks)?next:std::prev(next);
+        SourceChordMarker marker{clip.source_offset+tick-start,clip.source_offset+boundaries[i+1]-start,
+            active->symbol,context.chord,key_override?key_override:context.key,context.next};
+        if(!result.empty()&&result.back().end==marker.start&&result.back().symbol==marker.symbol&&
+            result.back().harmony==marker.harmony&&result.back().key==marker.key&&result.back().next_harmony==marker.next_harmony)
+            result.back().end=marker.end;
+        else if(result.size()<max_riff_source_chords)result.push_back(std::move(marker));
+        else break; // Note-specific captured harmony remains exact beyond the marker limit.
+    }
+    // The bridge captured the exact harmonic context of each actual attack.
+    // If Pre-listen changed mid-take, refine the displayed marker lane rather
+    // than pretending the final Pre-listen setting was used throughout.
+    // Distinct loop passes can have different contexts at the same tick;
+    // their immutable note-level provenance keeps both correct.
+    std::vector<const MidiNote*> source_notes;
+    for(const auto& note:clip.notes)if(note.riff_source&&note.start+note.length>clip.source_offset&&note.start<clip.source_offset+clip.length)
+        source_notes.push_back(&note);
+    std::stable_sort(source_notes.begin(),source_notes.end(),[](auto a,auto b){return a->start<b->start;});
+    Tick last_attack=-1;
+    for(std::size_t index=0;index<source_notes.size();++index){
+        const auto& note=*source_notes[index];const auto& actual=*note.riff_source;
+        const auto at=std::max(note.start,clip.source_offset);
+        if(at==last_attack)continue;
+        last_attack=at;
+        auto next=std::ranges::upper_bound(result,at,{},&SourceChordMarker::start);
+        auto active=next!=result.begin()&&at<std::prev(next)->end?std::prev(next):result.end();
+        if(active!=result.end()&&active->harmony==actual.chord&&active->key==actual.key&&active->next_harmony==actual.next)continue;
+        Tick end=active!=result.end()?active->end:next==result.end()?clip.source_offset+clip.length:next->start;
+        for(std::size_t following=index+1;following<source_notes.size();++following)
+            if(source_notes[following]->start>at){end=std::min(end,source_notes[following]->start);break;}
+        if(end<=at||result.size()+2>max_riff_source_chords)continue;
+        // Match authored spelling, never infer a chord from the pitches.
+        const auto absolute=clip.start+at-clip.source_offset;
+        const Chord* exact=nullptr;Tick distance=max_tick;
+        for(const auto& chord:project.chords)if(chord_harmony(chord)==actual.chord){
+            const auto delta=absolute<chord.start?chord.start-absolute:absolute>=chord.end?absolute-chord.end+1:Tick{0};
+            if(delta<distance){distance=delta;exact=&chord;}
+        }
+        SourceChordMarker marker{at,end,exact?exact->symbol:"Captured chord",actual.chord,actual.key,actual.next};
+        if(active!=result.end()){
+            const auto original=*active;
+            const auto offset=static_cast<std::size_t>(active-result.begin());
+            std::vector<SourceChordMarker> replacement;
+            if(original.start<at){auto left=original;left.end=at;replacement.push_back(std::move(left));}
+            replacement.push_back(std::move(marker));
+            if(end<original.end){auto right=original;right.start=end;replacement.push_back(std::move(right));}
+            result.erase(active);
+            result.insert(result.begin()+static_cast<std::ptrdiff_t>(offset),replacement.begin(),replacement.end());
+        }else result.insert(next,std::move(marker));
+    }
+    std::vector<SourceChordMarker> merged;
+    for(auto marker:result){
+        if(!merged.empty()&&merged.back().end==marker.start&&merged.back().symbol==marker.symbol&&
+            merged.back().harmony==marker.harmony&&merged.back().key==marker.key&&merged.back().next_harmony==marker.next_harmony)
+            merged.back().end=marker.end;
+        else merged.push_back(std::move(marker));
+    }
+    return merged;
+}
+std::vector<MidiNote> adapt_riff_notes(const Project& p,const Clip& clip,double advance_ticks){
+    if(!clip.midi)return {};
+    const auto& m=*clip.midi;
+    auto notes=m.notes;
+    if(!m.riff_adapt_enabled||m.source_chords.empty())return notes;
+    const Timeline time(p.time,p.sample_rate);
+    const LiveVoicingTimeline target(p,advance_ticks);
+    const auto track=std::ranges::find(p.tracks,clip.track,&Track::id);
+    const auto* bass=bass_arranger(p,clip.track);
+    if(track!=p.tracks.end()&&track->midi_drum_mode)return notes;
+    std::vector<bool> eligible(notes.size()),chromatic(notes.size());
+    const auto floor=bass?bass->bass_minimum_pitch():-1;
+    std::optional<LiveVoicingTimeline::Harmony> previous_from,previous_to;
+    RiffDegreeMap from_degrees,to_degrees;
+    for(std::size_t i=0;i<notes.size();++i){
+        auto& note=notes[i];
+        if(note.service||note.riff_literal||note.start+note.length<=m.source_offset||note.start>=m.source_offset+m.length)continue;
+        if(!note.riff_source&&track!=p.tracks.end()&&track->articulations&&std::ranges::any_of(track->articulations->rows,[&](const auto& row){
+            return row.pitch==note.pitch&&(row.channel<0||row.channel==note.channel);}))continue;
+        // A trimmed attack's original role is anchored to the source note's
+        // actual onset, even when playback begins midway through that note.
+        LiveVoicingTimeline::Harmony from;
+        if(note.riff_source){
+            const auto& captured=*note.riff_source;
+            from={captured.chord,captured.next,captured.key};
+        }else{
+            const auto following=std::ranges::upper_bound(m.source_chords,note.start,{},&SourceChordMarker::start);
+            if(following==m.source_chords.begin())continue;
+            const auto& source=*std::prev(following);
+            if(note.start>=source.end||!source.harmony)continue;
+            from={source.harmony,source.next_harmony,source.key};
+            if(!from.next&&following!=m.source_chords.end())from.next=following->harmony;
+        }
+        const auto onset=std::max(Tick{0},m.start+note.start-m.source_offset);
+        auto to=target.at(time.to_samples(onset));
+        if(bass&&bass->settings.key)to.key=bass->settings.key;
+        if(!to.chord)continue;
+        if(previous_from!=from){from_degrees=riff_degrees(from);previous_from=from;}
+        if(previous_to!=to){to_degrees=riff_degrees(to);previous_to=to;}
+        bool structural{};
+        note.pitch=riff_note_pitch(note.pitch,from,to,from_degrees,to_degrees,floor,structural);
+        eligible[i]=true;chromatic[i]=!structural;
+    }
+    // When a source chromatic approach resolves by a half-step into an
+    // existing following structural note, keep that actual gesture after
+    // adaptation. Do not generate any new notes or infer a missing chord.
+    std::vector<std::size_t> order(notes.size());
+    for(std::size_t i=0;i<order.size();++i)order[i]=i;
+    std::ranges::stable_sort(order,[&](std::size_t a,std::size_t b){
+        return std::pair{m.notes[a].channel,m.notes[a].start}<std::pair{m.notes[b].channel,m.notes[b].start};});
+    for(std::size_t at=0;at+1<order.size();++at){
+        const auto i=order[at],j=order[at+1];
+        const auto& original=m.notes[i];const auto& next=m.notes[j];
+        const int interval=original.pitch-next.pitch;
+        if(!eligible[i]||!chromatic[i]||!eligible[j]||chromatic[j]||
+            next.start<=original.start||next.start>original.start+original.length+ppq||
+            original.channel!=next.channel||std::abs(interval)!=1)continue;
+        const int approached=notes[j].pitch+interval;
+        if(approached>=std::max(0,floor)&&approached<=127)notes[i].pitch=approached;
+    }
+    // Protect known note-based switches: do not introduce a new pitch
+    // collision with a service event or another explicitly reserved row.
+    // Choose the closest safe octave, or preserve the authored pitch.
+    std::array<std::array<bool,128>,16> reserved{};
+    for(const auto& note:m.notes)if(note.service&&note.channel>=0&&note.channel<16&&note.pitch>=0&&note.pitch<128)reserved[note.channel][note.pitch]=true;
+    if(track!=p.tracks.end()&&track->articulations)for(const auto& row:track->articulations->rows){
+        if(row.channel<0){for(auto& channel:reserved)channel[row.pitch]=true;}
+        else reserved[row.channel][row.pitch]=true;
+    }
+    for(std::size_t i=0;i<notes.size();++i){
+        auto& note=notes[i];
+        if(!eligible[i]||note.channel<0||note.channel>=16||note.pitch<0||note.pitch>=128||note.pitch==m.notes[i].pitch||!reserved[note.channel][note.pitch])continue;
+        const auto candidate=note.pitch;
+        note.pitch=m.notes[i].pitch;
+        for(int octave=12;octave<128;octave+=12){
+            if(candidate+octave<=127&&!reserved[note.channel][candidate+octave]){note.pitch=candidate+octave;break;}
+            if(candidate-octave>=std::max(0,floor)&&!reserved[note.channel][candidate-octave]){note.pitch=candidate-octave;break;}
+        }
+    }
+    return notes;
+}
+
 std::optional<ChordHarmony> prelisten_harmony(const Project& project,Tick tick,double advance_ticks){
     const auto& chords=project.chords;
     const auto next=std::upper_bound(chords.begin(),chords.end(),tick,
@@ -397,7 +631,7 @@ SmartVoicingParts compile_melody(const Project& project, const SmartVoicingSetti
     struct Input {Tick start,end;const MidiNote* note;};
     std::vector<Input> notes;
     const auto collect = [&](const Clip& source_clip) {
-        if (!source_clip.midi || source_clip.muted || !source_clip.smart_arranger_enabled || (whole_track ? source_clip.track : source_clip.id) != source) return;
+        if (!source_clip.midi || source_clip.muted || !source_clip.smart_arranger_enabled || source_clip.midi->riff_adapt_enabled || (whole_track ? source_clip.track : source_clip.id) != source) return;
         const auto& clip = *source_clip.midi;
         std::array<std::vector<std::pair<Tick,bool>>,16> pedal_changes;
         std::array<std::vector<Tick>,16> pedal_releases;
