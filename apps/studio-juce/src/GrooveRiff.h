@@ -82,7 +82,7 @@ inline std::unique_ptr<juce::XmlElement> boundedXml(std::string_view bytes,std::
 inline std::pair<int,int> fraction(std::string_view s){const auto slash=s.find('/');require(slash!=std::string_view::npos,"Missing riff fraction");return {integer(s.substr(0,slash),1,64),integer(s.substr(slash+1),1,256)};}
 inline Tick tick(double value){require(value>=0&&value<=static_cast<double>(maxTicks),"Riff timing outside bounds");return static_cast<Tick>(std::llround(value));}
 inline void warn(Riff& r,std::string s){if(std::find(r.warnings.begin(),r.warnings.end(),s)==r.warnings.end())r.warnings.push_back(std::move(s));}
-inline std::string role(const std::string& v){if(v=="Sus"||v=="Sustain")return "sustain";if(v=="PM"||v=="Palm Mute")return "palm-mute";if(v=="Slap Left")return "slap-left";if(v=="Slap Right")return "slap-right";if(v=="Legato Slide")return "legato-slide";if(v=="Slide Out")return "slide-out";if(v=="Hammer-On/Pull-Off")return "hammer-on-pull-off";if(v.empty()||v=="No Legato")return {};return "unmapped:"+v;}
+inline std::string role(const std::string& v){if(v=="Sus"||v=="Sustain")return "sustain";if(v=="PM"||v=="Palm Mute")return "palm-mute";if(v=="DN"||v=="Dead Note")return "dead-note";if(v=="Slap Left")return "slap-left";if(v=="Slap Right")return "slap-right";if(v=="Legato Slide")return "legato-slide";if(v=="Slide Out")return "slide-out";if(v=="Hammer-On/Pull-Off")return "hammer-on-pull-off";if(v.empty()||v=="No Legato")return {};return "unmapped:"+v;}
 inline bool isUnpitched(const std::string& v){return v=="slap-left"||v=="slap-right";}
 inline void validateProfile(const SourceProfile& p){require(p.name.size()<=512&&p.openStrings.size()<=16,"Invalid source profile");for(const auto& [id,pitch]:p.openStrings)require(id>=0&&id<=15&&pitch>=0&&pitch<=127,"Invalid source string tuning");}
 inline void validate(const Riff& r){
@@ -159,6 +159,17 @@ inline Riff decode(std::string_view source){
         else if(node->hasTagName("Warning")){require(r.warnings.size()<128,"Too many riff warnings");r.warnings.push_back(get(f,"text"));}
         else throw std::invalid_argument("Unknown canonical riff node");
     }
-    require(profileRead,"Missing riff profile");validate(r);return r;
+    require(profileRead,"Missing riff profile");
+    // Previously imported Ample DN events used an unmapped role. Upgrade only
+    // this now-supported source role on read; never rewrite or discard source data.
+    if(r.sourceFormat=="ample.briff.ppq"||r.sourceFormat=="ample.briff.grid"){
+        bool upgraded{};
+        for(auto& e:r.events){
+            if(e.articulation=="unmapped:DN"||e.articulation=="unmapped:Dead Note"){e.articulation="dead-note";upgraded=true;}
+        }
+        if(upgraded&&std::none_of(r.events.begin(),r.events.end(),[](const Event& e){return e.articulation.starts_with("unmapped:")||e.legato.starts_with("unmapped:");}))
+            std::erase(r.warnings,std::string("Unmapped articulation or legato retained"));
+    }
+    validate(r);return r;
 }
 } // namespace ui::groove_riff

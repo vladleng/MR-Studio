@@ -39,6 +39,24 @@ int main(int argc,char** argv){try{
     map.rows.push_back({"slap","Slap Left",0,45,91,-1,true});auto fx=riff::prepare(effect,map,{},0);check(fx.playable()&&fx.midi.notes.empty()&&fx.midi.articulations.front().row=="slap","Unpitched effect maps only to articulation");
     map.rows.push_back({"second","Palm Mute",0,34,85,-1,true});check(!riff::prepare(resolved,map,{},0).playable(),"Ambiguous articulation must not guess");
     riff::Overrides overrides{{"palm-mute","second"}};riff::writeOverrides(temp.getChildFile("Mappings"),map,overrides);check(riff::readOverrides(temp.getChildFile("Mappings"),map)==overrides,"Manual matching persistence");check(riff::prepare(resolved,map,overrides,0).midi.articulations.front().row=="second","Manual row override");auto revised=map;revised.rows.back().pitch=35;check(riff::readOverrides(temp.getChildFile("Mappings"),revised).empty(),"Changed map must not inherit stale override");
+    // Ample DN denotes Dead Note, not an unknown instruction. Keep the
+    // original NoteID and map the technique through the actual instrument map.
+    const auto deadText=R"(<Riff Ver="2.1" PPQBase="480" Time-Signature="4/4" Measures="1"><String ID="3"><Note Begin="0" End="60" NoteID="42" Fret="2" Velocity="64" Articulation="DN" Legato="No Legato"/></String></Riff>)";
+    const auto dead=riff::importAmple(deadText,"Dead note");
+    check(dead.events.front().articulation=="dead-note"&&dead.events.front().pitch==42&&dead.warnings.empty(),"Ample DN must be recognized");
+    mrs::ArticulationMap deadMap;deadMap.name="Dead target";deadMap.rows.push_back({"dn","Dead Note",0,26,70,-1,false});
+    const auto preparedDead=riff::prepare(dead,deadMap,{},0);
+    check(preparedDead.playable()&&preparedDead.midi.notes.front().pitch==42&&preparedDead.midi.articulations.front().row=="dn","Dead Note should use target map without changing pitch or velocity");
+    check(!riff::prepare(dead,std::nullopt,{},0).playable(),"Missing target technique must not silently flatten");
+    auto oldDead=dead;oldDead.events.front().articulation="unmapped:DN";oldDead.warnings.push_back("Unmapped articulation or legato retained");
+    check(riff::decode(riff::encode(oldDead))==dead,"Already imported Dead Notes upgrade in place");
+    auto oldMixed=oldDead;auto unknown=oldMixed.events.front();unknown.articulation="unmapped:Other";unknown.source["Articulation"]="Other";oldMixed.events.push_back(unknown);
+    auto mixed=riff::decode(riff::encode(oldMixed));check(mixed.events.front().articulation=="dead-note"&&!mixed.warnings.empty()&&!riff::prepare(mixed,deadMap,{},0).playable(),"Unknown technique still requires mapping");
+    const auto dnSource=sourceDir.getChildFile("Dead note.briff");check(dnSource.replaceWithText(deadText),"Write DN fixture");auto dnRoot=temp.getChildFile("DeadLibrary");
+    auto dnFolder=riff::safeFolder(dnRoot,sourceDir.getFileName());auto oldFile=dnFolder.getChildFile("Dead note.mrgroove");check(oldFile.replaceWithText(riff::string(riff::encode(oldDead))),"Write old DN library");
+    auto dedup=riff::importLibrary(dnRoot,dnSource,{},cancel);check(dedup.duplicates==1&&dedup.imported==0&&dedup.entries.size()==1&&dedup.entries.front().riff==dead,"Updated importer must not duplicate existing DN library files");
+    riff::writeOverrides(temp.getChildFile("Mappings"),deadMap,{{"unmapped:DN","dn"}});
+    check(riff::readOverrides(temp.getChildFile("Mappings"),deadMap)==riff::Overrides{{"dead-note","dn"}},"Existing explicit DN mappings remain compatible");
     for(int i=1;i<argc;++i){std::ifstream input(argv[i],std::ios::binary);check(input.good(),"Sample not readable");const std::string bytes{std::istreambuf_iterator<char>(input),{}};auto r=riff::importAmple(bytes,"Private sample");check(riff::decode(riff::encode(r))==r,"Private sample round-trip");std::cout<<"Private sample "<<i<<": "<<r.events.size()<<" events, "<<r.chords.size()<<" chord regions, "<<r.warnings.size()<<" warnings, round-trip PASS\n";}
     std::cout<<"Groove riff contracts PASS\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

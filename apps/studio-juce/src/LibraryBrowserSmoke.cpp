@@ -14,6 +14,20 @@ void grooveBrowserSmoke(){
     auto project=std::make_shared<mrs::Project>();mrs::Track track;track.id=mrs::new_id();track.name="Target";track.kind=mrs::TrackKind::instrument;track.articulations=mrs::ArticulationMap{"Map","sus",10,30,{{"sus","Sustain",0,24,71,-1,false}}};project->tracks.push_back(track);bool playing{};int starts{},stops{};
     auto browser=std::make_unique<GrooveBrowser>(library,[](bool,auto){},[&]{return GrooveBrowser::Target{project,track.id};},[&](const mrs::Id& id,mrs::MidiClip clip,const std::optional<mrs::ArticulationMap>& map){requireTest(id==track.id&&map==track.articulations&&clip.notes.size()==1&&clip.notes.front().pitch==48&&clip.notes.front().start==34&&clip.articulations.front().row=="sus","Preview prepared clip and target");++starts;playing=true;return true;},[&]{++stops;playing=false;},[&]{return playing;});
     browser->setSize(192,400);browser->work.wait();browser->timerCallback();browser->refreshTarget();requireTest(browser->getNumRows()==1&&browser->getLocalBounds().contains(browser->playButton.getBounds())&&browser->getLocalBounds().contains(browser->list.getBounds()),"Compact Groove browser bounds");
+    for(int width:{192,260,440,600,960}){
+        browser->setSize(width,400);
+        const std::array<const juce::Component*,13> controls{&browser->importFile,&browser->importFolder,&browser->cancelButton,&browser->search,&browser->folders,&browser->tuning,&browser->sourceProfiles,&browser->list,&browser->status,&browser->targetLabel,&browser->targetMaps,&browser->mapping,&browser->playButton};
+        for(std::size_t i=0;i<controls.size();++i){
+            requireTest(browser->getLocalBounds().contains(controls[i]->getBounds())&&!controls[i]->getBounds().isEmpty(),"Groove header controls fit responsive browser");
+            for(std::size_t j=i+1;j<controls.size();++j)requireTest(!controls[i]->getBounds().intersects(controls[j]->getBounds()),"Groove header controls do not overlap");
+        }
+        requireTest(browser->folders.getY()==browser->search.getY()&&browser->folders.getWidth()<=150,"Folders and search share compact row");
+        if(width>=440)requireTest(browser->sourceProfiles.getY()==browser->tuning.getY()&&browser->sourceProfiles.getWidth()<=232&&browser->tuning.getWidth()<=220,"Wide browser groups source tuning controls");
+        if(width>=600)requireTest(browser->targetLabel.getY()==browser->targetMaps.getY()&&browser->targetLabel.getWidth()<=220&&browser->targetMaps.getWidth()<=210,"Wide browser groups instrument controls");
+    }
+    browser->setSize(192,400);
+    requireTest(GrooveBrowser::rowPreviewBounds(180,58).getHeight()==37.f,"One-line Groove title frees thirteen pixels for notes");
+    requireTest(browser->getTooltipForRow(0).contains("Single note | 4/4 | ")&&browser->getTooltipForRow(0).contains("90.0 BPM"),"One-line Groove title retains metadata in tooltip");
     browser->list.selectRow(0);browser->togglePreview();requireTest(playing&&starts==1,"Preview button did not play selected riff");browser->togglePreview();requireTest(!playing&&stops==1,"Stop button did not stop preview");
     // Inspect a completed software raster, not an active Direct2D drawing context.
     juce::Image preview(juce::Image::ARGB,180,26,true,juce::SoftwareImageType{});

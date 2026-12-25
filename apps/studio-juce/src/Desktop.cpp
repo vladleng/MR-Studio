@@ -4080,14 +4080,31 @@ void Arrangement::fileDragMove(const juce::StringArray& files,int x,int y){
 }
 void Arrangement::fileDragExit(const juce::StringArray&){{std::lock_guard lock(dropMutex);++dropGeneration;dropRequested=false;pendingDropFiles.clear();dropWaves.clear();}dropFiles.clear();dropParts.clear();dropPoint.reset();playhead.setVisible(true);playhead.update();repaint();}
 void Arrangement::itemDragMove(const SourceDetails& s){
+    if(s.description.toString()=="mrs-groove-riff"){
+        grooveDropPoint.reset();
+        if(s.localPosition.x>=left&&getLocalBounds().contains(s.localPosition)){
+            if(const auto destination=midiDropTarget(s.localPosition.y)){
+                const auto p=owner.project();const auto track=std::ranges::find(p->tracks,*destination,&mrs::Track::id);
+                if(track!=p->tracks.end()&&!p->freeze_for(*destination)&&owner.browser->grooveDragMapMatches(*track))grooveDropPoint=s.localPosition;
+            }
+        }
+        repaint();return;
+    }
 #ifdef MRS_HAS_ARA
     araDropClip.reset();if(owner.isAraPluginDrag(s.description)){const auto id=clipAt(s.localPosition.toFloat());if(id){const auto p=owner.project();if(std::any_of(p->clips.begin(),p->clips.end(),[&](const auto& c){return c.id==*id&&!c.midi;}))araDropClip=id;}}repaint();
 #endif
     if(s.description.toString()=="mrs-sample-files")fileDragMove(owner.browser->selectedSamples(),s.localPosition.x,s.localPosition.y);
     if(s.description.toString()=="mrs-library-wav")fileDragMove(owner.browser->selectedLibrarySamples(),s.localPosition.x,s.localPosition.y);}
-void Arrangement::itemDragExit(const SourceDetails&){araDropClip.reset();fileDragExit({});repaint();}
+void Arrangement::itemDragExit(const SourceDetails&){grooveDropPoint.reset();araDropClip.reset();fileDragExit({});repaint();}
 std::vector<juce::Rectangle<float>> Arrangement::midiDropRects() const {
-    std::vector<juce::Rectangle<float>> result;if(!dropPoint)return result;const auto p=owner.project();const mrs::Timeline time(p->time,p->sample_rate);const auto tick=midiDropTick(dropPoint->x);const auto target=midiDropTarget(dropPoint->y);int next=static_cast<int>(p->tracks.size());
+    std::vector<juce::Rectangle<float>> result;
+    if(grooveDropPoint){
+        const auto p=owner.project();const mrs::Timeline time(p->time,p->sample_rate);const auto tick=midiDropTick(grooveDropPoint->x),duration=owner.browser->grooveDragLength();const auto target=midiDropTarget(grooveDropPoint->y);
+        if(!target||duration<=0||duration>mrs::max_tick-tick)return result;
+        const auto start=time.to_samples(tick),end=time.to_samples(tick+duration);const auto row=trackAt(static_cast<float>(grooveDropPoint->y));
+        result.push_back({static_cast<float>(left+static_cast<double>(start)/p->sample_rate*pixelsPerSecond-horizontal),static_cast<float>(headerHeight()+trackY(row)-vertical+1),std::max(2.f,static_cast<float>(static_cast<double>(end-start)/p->sample_rate*pixelsPerSecond)),static_cast<float>(trackHeight-2)});return result;
+    }
+    if(!dropPoint)return result;const auto p=owner.project();const mrs::Timeline time(p->time,p->sample_rate);const auto tick=midiDropTick(dropPoint->x);const auto target=midiDropTarget(dropPoint->y);int next=static_cast<int>(p->tracks.size());
     for(std::size_t i=0;i<dropParts.size();++i){int row=next++;if(i==0&&target){--next;row=trackAt(static_cast<float>(dropPoint->y));}if(dropParts[i].midi.length>mrs::max_tick-tick)continue;const auto begin=time.to_samples(tick),end=time.to_samples(tick+dropParts[i].midi.length);result.push_back({static_cast<float>(left+static_cast<double>(begin)/p->sample_rate*pixelsPerSecond-horizontal),static_cast<float>(headerHeight()+trackY(row)-vertical+1),std::max(2.f,static_cast<float>(static_cast<double>(end-begin)/p->sample_rate*pixelsPerSecond)),static_cast<float>(trackHeight-2)});}
     return result;
 }
@@ -4180,12 +4197,17 @@ bool Arrangement::isInterestedInDragSource(const SourceDetails& details){
         (text=="mrs-sample-files"&&!owner.browser->selectedSamples().isEmpty())||
         (text=="mrs-library-wav"&&!owner.browser->selectedLibrarySamples().isEmpty());
 }
-void Arrangement::itemDropped(const SourceDetails& details){if(!getLocalBounds().contains(details.localPosition)||details.localPosition.y<headerHeight())return;
-    araDropClip.reset();repaint();
+void Arrangement::itemDropped(const SourceDetails& details){
     if(details.description.toString()=="mrs-groove-riff"){
-        if(const auto destination=midiDropTarget(details.localPosition.y);destination&&owner.browser->hasGrooveDrag())owner.browser->dropGroove(*destination,midiDropTick(details.localPosition.x));
-        return;
+        grooveDropPoint.reset();repaint();
+        if(!owner.browser->hasGrooveDrag())return;
+        if(getLocalBounds().contains(details.localPosition)&&details.localPosition.x>=left){
+            if(const auto destination=midiDropTarget(details.localPosition.y)){owner.browser->dropGroove(*destination,midiDropTick(details.localPosition.x));return;}
+        }
+        owner.browser->grooveDropFeedback("Drop on the timeline of an instrument track",true);return;
     }
+    if(!getLocalBounds().contains(details.localPosition)||details.localPosition.y<headerHeight())return;
+    araDropClip.reset();repaint();
 #ifdef MRS_HAS_ARA
     if(details.description.toString().startsWith("ara2:")||details.description.toString().startsWith("vst3:")){
         const auto id=clipAt(details.localPosition.toFloat());if(id){const auto p=owner.project();if(std::any_of(p->clips.begin(),p->clips.end(),[&](const auto& c){return c.id==*id&&!c.midi;})){owner.dropAraPlugin(*id,details.description);return;}}
@@ -4360,9 +4382,16 @@ void Browser::showGrooves(){
     groovePanel->setVisible(true);resized();repaint();
 }
 bool Browser::hasGrooveDrag() const{return groovePanel&&groovePanel->hasDrag();}
+mrs::Tick Browser::grooveDragLength() const{return groovePanel?groovePanel->dragLength():0;}
+bool Browser::grooveDragMapMatches(const mrs::Track& track) const{return groovePanel&&groovePanel->dragMapMatches(track);}
+void Browser::grooveDropFeedback(const juce::String& text,bool cancel){if(groovePanel){groovePanel->dropFeedback(text);if(cancel)groovePanel->clearDrag();}}
 void Browser::dropGroove(const mrs::Id& target,mrs::Tick tick){
-    if(!groovePanel||!groovePanel->hasDrag())return;owner.run([&]{const auto project=owner.project();const auto track=std::ranges::find(project->tracks,target,&mrs::Track::id);if(track==project->tracks.end()||track->kind!=mrs::TrackKind::instrument)throw std::runtime_error("Drop the groove on an instrument track");
-        auto drop=groovePanel->takeDrag(*track);owner.closeEditors();const auto id=owner.app.import_riff_clip(target,tick,std::move(drop.name),std::move(drop.midi),drop.map);owner.refresh();owner.activateClip(id);});
+    if(!groovePanel||!groovePanel->hasDrag())return;
+    if(owner.app.export_active()){grooveDropFeedback("Wait until export completes",true);return;}
+    bool committed=false;
+    owner.run([&]{const auto project=owner.project();const auto track=std::ranges::find(project->tracks,target,&mrs::Track::id);if(track==project->tracks.end()||track->kind!=mrs::TrackKind::instrument)throw std::runtime_error("Drop the groove on an instrument track");
+        auto drop=groovePanel->takeDrag(*track);owner.closeEditors();const auto id=owner.app.import_riff_clip(target,tick,std::move(drop.name),std::move(drop.midi),drop.map);owner.refresh();owner.activateClip(id);committed=true;});
+    grooveDropFeedback(committed?juce::String("Groove added"):owner.message,true);
 }
 void Browser::showAssistant(){showFiles(false);assistantVisible=true;if(!assistant){assistant=makeAiAssistant(owner);addChildComponent(assistant.get());}assistant->setVisible(true);tree.setVisible(false);scanButton.setVisible(false);search.setVisible(false);vstTab.setToggleState(false,juce::dontSendNotification);aiTab.setToggleState(true,juce::dontSendNotification);resized();repaint();}
 void Browser::resized(){if(!owner.standaloneLive&&getWidth()<230){vstTab.setBounds(4,0,28,28);filesTab.setBounds(34,0,28,28);aiTab.setBounds(64,0,28,28);libraryTab.setBounds(94,0,31,28);groovesTab.setBounds(127,0,juce::jmax(1,getWidth()-131),28);}else{vstTab.setBounds(8,0,32,28);filesTab.setBounds(42,0,32,28);aiTab.setBounds(76,0,32,28);libraryTab.setBounds(110,0,44,28);groovesTab.setBounds(156,0,66,28);}if(groovePanel)groovePanel->setBounds(4,30,getWidth()-8,getHeight()-34);if(libraryPanel)libraryPanel->setBounds(4,30,getWidth()-8,getHeight()-34);if(assistant)assistant->setBounds(4,30,getWidth()-8,getHeight()-34);scanButton.setBounds(8,32,getWidth()-16,26);search.setBounds(8,64,getWidth()-16,26);tree.setBounds(8,98,getWidth()-16,getHeight()-122);

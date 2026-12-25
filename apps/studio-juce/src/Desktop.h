@@ -918,6 +918,7 @@ private:
     juce::StringArray dropFiles;
     std::vector<mrs::MidiPart> dropParts;
     std::optional<juce::Point<int>> dropPoint;
+    std::optional<juce::Point<int>> grooveDropPoint;
     std::optional<mrs::Id> araDropClip;
     // Cache per track/snapshot: the miniatures need the same map rows as Drum Grid,
     // but arrangement repaints must not rebuild map rows for every visible clip.
@@ -981,6 +982,9 @@ public:
     void showLibrary();
     void showGrooves();
     bool hasGrooveDrag() const;
+    mrs::Tick grooveDragLength() const;
+    bool grooveDragMapMatches(const mrs::Track&) const;
+    void grooveDropFeedback(const juce::String&,bool cancel=false);
     void dropGroove(const mrs::Id&,mrs::Tick);
     juce::Component* assistantComponent() const{return assistant.get();}
     void navigate(const juce::File&);

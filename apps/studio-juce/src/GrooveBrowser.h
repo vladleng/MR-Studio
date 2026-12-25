@@ -24,8 +24,33 @@ public:
     ~GrooveBrowser() override{stopPreview();stopTimer();cancel->store(true);list.setModel(nullptr);if(work.valid())work.wait();}
     const groove_riff::LibraryEntry* selected() const{const auto i=list.getSelectedRow();return i>=0&&i<static_cast<int>(visible.size())?&entries[visible[static_cast<std::size_t>(i)]]:nullptr;}
     void resized() override{
-        auto area=getLocalBounds().reduced(4);auto controls=area.removeFromTop(26);auto half=controls.getWidth()/3;importFile.setBounds(controls.removeFromLeft(half).reduced(1));importFolder.setBounds(controls.removeFromLeft(half).reduced(1));cancelButton.setBounds(controls.reduced(1));
-        sourceProfiles.setBounds(area.removeFromTop(26).reduced(1));tuning.setBounds(area.removeFromTop(26).reduced(1));folders.setBounds(area.removeFromTop(26).reduced(1));search.setBounds(area.removeFromTop(26).reduced(1));targetLabel.setBounds(area.removeFromTop(20).reduced(1));auto mapRow=area.removeFromTop(26);playButton.setBounds(mapRow.removeFromRight(45).reduced(1));mapping.setBounds(mapRow.removeFromRight(50).reduced(1));targetMaps.setBounds(mapRow.reduced(1));status.setBounds(area.removeFromBottom(28).reduced(2));list.setBounds(area.reduced(1));
+        auto area=getLocalBounds().reduced(4);
+        auto actionRow=area.removeFromTop(26);
+        auto controls=actionRow.removeFromLeft(std::min(300,actionRow.getWidth()));
+        const auto third=controls.getWidth()/3;
+        importFile.setBounds(controls.removeFromLeft(third).reduced(1));importFolder.setBounds(controls.removeFromLeft(third).reduced(1));cancelButton.setBounds(controls.reduced(1));
+        auto filterRow=area.removeFromTop(26);
+        folders.setBounds(filterRow.removeFromLeft(std::min(150,filterRow.getWidth()/2)).reduced(1));
+        search.setBounds(filterRow.reduced(1));
+        auto sourceRow=area.removeFromTop(26);
+        if(sourceRow.getWidth()>=384){
+            sourceProfiles.setBounds(sourceRow.removeFromLeft(std::min(232,sourceRow.getWidth()/2)).reduced(1));
+            tuning.setBounds(sourceRow.removeFromLeft(std::min(220,sourceRow.getWidth())).reduced(1));
+        }else{
+            sourceProfiles.setBounds(sourceRow.removeFromLeft(std::min(232,sourceRow.getWidth())).reduced(1));
+            auto tuningRow=area.removeFromTop(26);
+            tuning.setBounds(tuningRow.removeFromLeft(std::min(220,tuningRow.getWidth())).reduced(1));
+        }
+        auto mapRow=area.removeFromTop(26);
+        if(mapRow.getWidth()>=500){
+            targetLabel.setBounds(mapRow.removeFromLeft(std::min(220,mapRow.getWidth()-305)).reduced(1));
+        }else{
+            targetLabel.setBounds(mapRow.removeFromLeft(std::min(220,mapRow.getWidth())).reduced(1));
+            mapRow=area.removeFromTop(26);
+        }
+        auto mapControls=mapRow.removeFromLeft(std::min(305,mapRow.getWidth()));
+        playButton.setBounds(mapControls.removeFromRight(45).reduced(1));mapping.setBounds(mapControls.removeFromRight(50).reduced(1));targetMaps.setBounds(mapControls.reduced(1));
+        status.setBounds(area.removeFromBottom(28).reduced(2));list.setBounds(area.reduced(1));
     }
     void visibilityChanged() override{if(isShowing()){reloadTargetMaps();refreshTarget();}else stopPreview();}
     std::optional<mrs::ArticulationMap> selectedMap() const{if(savedMap)return savedMap;if(const auto* t=targetTrack())return t->articulations;return {};}
@@ -34,22 +59,40 @@ public:
     void selectedRowsChanged(int) override {stopPreview();mapping.setEnabled(selected()!=nullptr&&selectedMap().has_value());playButton.setEnabled(selected()!=nullptr&&targetTrack()!=nullptr);}
     void stopPreview(){if(previewActive&&previewStop)previewStop();previewActive=false;playButton.setButtonText("Play");}
     bool hasDrag() const{return draggedRiff.has_value();}
+    mrs::Tick dragLength() const{return draggedRiff?draggedRiff->length:0;}
+    void clearDrag(){draggedRiff.reset();draggedMap.reset();}
+    void dropFeedback(const juce::String& text){status.setText(text,juce::dontSendNotification);status.setTooltip(text);}
+    bool dragMapMatches(const mrs::Track& track) const{return !draggedMap||!track.articulations||draggedMap==track.articulations;}
     struct Drop {std::string name;mrs::MidiClip midi;std::optional<mrs::ArticulationMap> map;};
     Drop takeDrag(const mrs::Track& track){
-        stopPreview();groove_riff::require(draggedRiff.has_value(),"No Groove drag source");auto riff=std::move(*draggedRiff);draggedRiff.reset();
-        const auto map=draggedMap?draggedMap:track.articulations;
-        groove_riff::require(map==track.articulations,"Assign the selected target articulation map to the destination track first");
+        stopPreview();groove_riff::require(draggedRiff.has_value(),"No Groove drag source");auto riff=std::move(*draggedRiff);
+        const auto map=draggedMap?draggedMap:track.articulations;clearDrag();
+        groove_riff::require(!track.articulations||map==track.articulations,"Destination track has a different articulation map; choose its map or assign the selected one first");
         auto prepared=prepareFor(riff,track,map);if(!prepared.playable())throw std::runtime_error(prepared.blockers.front());
         return {std::move(riff.name),std::move(prepared.midi),map};
     }
-    juce::var getDragSourceDescription(const juce::SparseSet<int>& rows) override {if(rows.size()!=1)return {};const int index=rows[0];if(index<0||index>=getNumRows())return {};stopPreview();draggedRiff=entries[visible[static_cast<std::size_t>(index)]].riff;draggedMap=savedMap;return juce::var("mrs-groove-riff");}
+    juce::var getDragSourceDescription(const juce::SparseSet<int>& rows) override {if(rows.size()!=1)return {};const int index=rows[0];if(index<0||index>=getNumRows())return {};stopPreview();draggedRiff=entries[visible[static_cast<std::size_t>(index)]].riff;draggedMap=savedMap;dropFeedback("Drag onto an instrument track");return juce::var("mrs-groove-riff");}
+    bool mayDragToExternalWindows() const override{return false;} // private internal riff payload, not a file drag
     int getNumRows() override{return static_cast<int>(visible.size());}
     void paintListBoxItem(int index,juce::Graphics& g,int width,int height,bool selectedRow) override{
         if(index<0||index>=getNumRows())return;const auto& entry=entries[visible[static_cast<std::size_t>(index)]];const auto& riff=entry.riff;
-        g.fillAll(juce::Colour(selectedRow?accent:index%2?surface:contentSurface).withAlpha(selectedRow?.40f:1.f));g.setColour(juce::Colour(primaryText));g.setFont(Theme::browserFont().boldened());g.drawFittedText(groove_riff::string(riff.name),6,1,width-12,16,juce::Justification::centredLeft,1);
-        g.setColour(juce::Colour(secondaryText));g.setFont(Theme::browserFont());auto metadata=juce::String(riff.numerator)+"/"+juce::String(riff.denominator)+" | "+juce::String(static_cast<double>(riff.length)/mrs::ppq,1)+" beats";if(riff.tempo)metadata+=" | "+juce::String(*riff.tempo,1)+" BPM";if(!riff.key.empty())metadata+=" | "+groove_riff::string(riff.key);if(!riff.warnings.empty())metadata+="  !";g.drawFittedText(metadata,6,17,width-12,13,juce::Justification::centredLeft,1);
-        paintPreview(g,riff,juce::Rectangle<float>{6.f,31.f,static_cast<float>(std::max(1,width-12)),static_cast<float>(std::max(1,height-34))});
+        g.fillAll(juce::Colour(selectedRow?accent:index%2?surface:contentSurface).withAlpha(selectedRow?.40f:1.f));
+        auto titleArea=juce::Rectangle<int>{6,1,std::max(1,width-12),16};
+        if(!riff.warnings.empty()){
+            g.setColour(juce::Colour(secondaryText));g.setFont(Theme::browserFont().boldened());
+            g.drawText("!",titleArea.removeFromRight(12),juce::Justification::centred,false);
+        }
+        g.setColour(juce::Colour(primaryText));g.setFont(Theme::browserFont());
+        g.drawFittedText(rowTitle(riff),titleArea,juce::Justification::centredLeft,1);
+        paintPreview(g,riff,rowPreviewBounds(width,height));
     }
+    static juce::String rowTitle(const groove_riff::Riff& riff){
+        auto title=groove_riff::string(riff.name)+" | "+juce::String(riff.numerator)+"/"+juce::String(riff.denominator)+" | "+juce::String(static_cast<double>(riff.length)/mrs::ppq,1)+" beats";
+        if(riff.tempo)title+=" | "+juce::String(*riff.tempo,1)+" BPM";
+        if(!riff.key.empty())title+=" | "+groove_riff::string(riff.key);
+        return title;
+    }
+    static juce::Rectangle<float> rowPreviewBounds(int width,int height){return {6.f,18.f,static_cast<float>(std::max(1,width-12)),static_cast<float>(std::max(1,height-21))};}
     static void paintPreview(juce::Graphics& g,const groove_riff::Riff& riff,juce::Rectangle<float> area){
         if(riff.length<=0||area.isEmpty())return;g.setColour(juce::Colour(panel));g.fillRoundedRectangle(area,2.f);area=area.reduced(2.f);if(area.isEmpty())return;
         // Real timing and pitch contour, not the one-row Groove template view.
@@ -57,7 +100,7 @@ public:
         const auto beatCount=riff.length/mrs::ppq;g.setColour(juce::Colour(secondaryText).withAlpha(.12f));if(beatCount<=64)for(mrs::Tick pos=mrs::ppq;pos<riff.length;pos+=mrs::ppq)g.drawVerticalLine(static_cast<int>(area.getX()+static_cast<float>(pos)*scale),area.getY(),area.getBottom());
         juce::Graphics::ScopedSaveState saved(g);g.reduceClipRegion(area.toNearestInt());for(const auto& e:riff.events){const float x=area.getX()+static_cast<float>(e.start)*scale;const float w=std::max(1.2f,static_cast<float>(e.end-e.start)*scale);const float y=e.pitch?area.getY()+(high==low?(pitchedHeight-height)*.5f:static_cast<float>(high-*e.pitch)*(pitchedHeight-height)/static_cast<float>(high-low)):area.getBottom()-3.f;g.setColour(juce::Colour(e.pitch?accent:secondaryText).withAlpha(.40f+.60f*static_cast<float>(e.velocity)/127.f));g.fillRoundedRectangle(x,y,w,e.pitch?height:2.f,.7f);}
     }
-    juce::String getTooltipForRow(int row) override{if(row<0||row>=getNumRows())return {};const auto& e=entries[visible[static_cast<std::size_t>(row)]];auto out=groove_riff::string(e.riff.name)+"\n"+groove_riff::string(e.folder);for(const auto& warning:e.riff.warnings)out+="\n"+groove_riff::string(warning);return out;}
+    juce::String getTooltipForRow(int row) override{if(row<0||row>=getNumRows())return {};const auto& e=entries[visible[static_cast<std::size_t>(row)]];auto out=rowTitle(e.riff)+"\n"+groove_riff::string(e.folder);for(const auto& warning:e.riff.warnings)out+="\n"+groove_riff::string(warning);return out;}
 private:
     friend void grooveBrowserSmoke();
     void reloadTargetMaps(){

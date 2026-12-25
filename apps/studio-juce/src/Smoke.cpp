@@ -1,4 +1,5 @@
 #include "MeterTrack.h"
+#include "GrooveBrowser.h"
 #include "KeyTrack.h"
 #include <mrs/wav_resample.hpp>
 #include "MusicalGrid.h"
@@ -820,6 +821,43 @@ void wavDrop263Smoke(){
     check(a.pendingWavDropRects().empty()&&*d.project()==beforeCancel&&d.app.wav_import_status().message.starts_with("WAV import failed:"),"Failed import removes loading clips and preserves the project");
     a.filesDropped(files,x,y);d.app.new_project();
     check(a.pendingWavDropRects().empty()&&d.project()->clips.empty(),"Pending import cannot enter another project");
+    // Use the real Browser/Arrangement dispatch, not just GrooveBrowser::takeDrag.
+    const auto source=root.getChildFile("Groove.briff"),library=root.getChildFile("Grooves");
+    check(source.replaceWithText(R"(<Riff Ver="2.1" PPQBase="480" Time-Signature="4/4" Measures="1"><String ID="2"><Note Begin="17" End="61" NoteID="48" Velocity="65" Articulation="Sus"/></String></Riff>)"),"Write isolated Groove note");
+    const std::atomic<bool> cancel{false};check(groove_riff::importLibrary(library,source,{},cancel).imported==1,"Import drag fixture");
+    const mrs::ArticulationMap grooveMap{"Groove test","sus",10,30,{{"sus","Sustain",0,24,71,-1,false}}};
+    const auto mapDir=root.getChildFile("ArticulationMaps");check(mapDir.createDirectory().wasOk()&&mapDir.getChildFile("Target.mrart").replaceWithText(groove_riff::string(mrs::serialize_articulations(grooveMap))),"Save isolated target articulation profile");
+    const auto track=d.app.add_instrument_track("Groove target");d.setSize(1200,900);d.setVisible(true);d.refresh(true);
+    d.browser->groovePanel=std::make_unique<GrooveBrowser>(library,[](bool,auto){},[&]{return GrooveBrowser::Target{d.project(),track};},[](const auto&,auto,const auto&){return false;},[]{},[]{return false;});
+    auto* grooveView=d.browser->groovePanel.get();d.browser->addChildComponent(grooveView);d.browser->showGrooves();
+    juce::ListBox* grooveList=nullptr;for(auto* child:grooveView->getChildren())if(auto* box=dynamic_cast<juce::ListBox*>(child))grooveList=box;
+    check(grooveList&&juce::DragAndDropContainer::findParentDragContainerFor(grooveList)==static_cast<juce::DragAndDropContainer*>(&d),"Groove ListBox uses native Desktop drag container");
+    for(int dispatch=0;dispatch<1000&&grooveView->getNumRows()==0;++dispatch){MSG msg{};while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){TranslateMessage(&msg);DispatchMessageW(&msg);}juce::Thread::sleep(2);}
+    check(grooveView->getNumRows()==1,"Groove browser loads its imported source");
+    juce::ComboBox* targetSelector=nullptr;
+    for(auto* child:grooveView->getChildren())if(auto* combo=dynamic_cast<juce::ComboBox*>(child);combo&&combo->getTitle()=="Target instrument articulation map")targetSelector=combo;
+    check(targetSelector&&targetSelector->getNumItems()==2,"Saved target profile appears in browser");
+    targetSelector->setSelectedId(2,juce::sendNotificationSync);
+    check(!grooveList->getListBoxModel()->mayDragToExternalWindows(),"Groove drag remains inside Studio");
+    grooveList->selectRow(0);auto drag=[&](juce::Point<int> targetPoint){return juce::DragAndDropTarget::SourceDetails(grooveList->getListBoxModel()->getDragSourceDescription(grooveList->getSelectedRows()),grooveList,targetPoint);};
+    const auto beforeGroove=*d.project();const auto beforeRevision=d.app.services().projects->state().revision;
+    const auto point=juce::Point<int>{513,a.headerHeight()+20};
+    auto details=drag(point);check(a.isInterestedInDragSource(details),"Arrangement accepts Groove ListBox payload");
+    auto* actualTarget=static_cast<juce::DragAndDropTarget*>(nullptr);
+    const auto unresolved=juce::DragAndDropTarget::SourceDetails(details.description,grooveList,{});
+    for(auto* hit=d.getComponentAt(d.arrangeArea.getTopLeft()+point);hit;hit=hit->getParentComponent())if(auto* candidate=dynamic_cast<juce::DragAndDropTarget*>(hit);candidate&&candidate->isInterestedInDragSource(unresolved)){actualTarget=candidate;break;}
+    check(actualTarget==&a,"JUCE recognizes Arrangement as Groove drop target");
+    a.itemDragMove(details);check(a.midiDropRects().size()==1&&a.midiDropRects().front().getWidth()>2.f,"Groove drag shows duration-matched placement ghost");
+    const auto tick=mrs::Timeline(beforeGroove.time,beforeGroove.sample_rate).to_ticks(a.sampleAt(static_cast<float>(point.x)));
+    a.itemDropped(details);
+    check(d.project()->clips.size()==1&&!d.browser->hasGrooveDrag()&&a.midiDropRects().empty(),"Groove drop creates clip and clears drag");
+    const auto& clip=d.project()->clips.front();
+    check(clip.track==track&&clip.midi&&clip.midi->start==tick&&clip.midi->notes.size()==1&&clip.midi->notes.front().start==34&&clip.midi->notes.front().pitch==48&&d.app.services().projects->state().revision==beforeRevision+1,"Groove drop preserves exact MIDI and placement in one command");
+    const auto afterGroove=*d.project();const auto installed=std::ranges::find(afterGroove.tracks,track,&mrs::Track::id);
+    check(installed!=afterGroove.tracks.end()&&installed->articulations==grooveMap&&clip.midi->articulations.size()==1&&clip.midi->articulations.front().row=="sus","Drop installs selected map on previously unmapped track and preserves articulation");
+    check(d.app.undo()&&*d.project()==beforeGroove&&d.app.redo()&&*d.project()==afterGroove,"Groove drop and map assignment Undo/Redo");
+    a.itemDropped(drag({513,10}));check(!d.browser->hasGrooveDrag()&&*d.project()==afterGroove,"Invalid Groove destination does not mutate project or retain stale payload");
+    d.browser->showFiles(false);d.browser->groovePanel.reset();
 }
 
 void midiGrooveDropSmoke(const juce::File& fixture){

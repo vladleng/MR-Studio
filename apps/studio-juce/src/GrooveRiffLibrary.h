@@ -41,7 +41,12 @@ inline LibraryResult importLibrary(const juce::File& root,const juce::File& sour
             auto target=destination.getChildFile(stem+".mrgroove");
             // Same content in the same folder is an idempotent import. Never
             // overwrite an existing different riff or the original BRiff file.
-            int suffix=2;while(target.exists()){if(!target.isSymbolicLink()&&target.existsAsFile()&&target.getSize()==static_cast<juce::int64>(encoded.size())&&readBoundedFile(target,maxStoredBytes)==encoded){++result.duplicates;return;}require(suffix<=10000,"Too many duplicate riff names");target=destination.getChildFile(stem+" ("+juce::String(suffix++)+").mrgroove");}
+            int suffix=2;while(target.exists()){if(!target.isSymbolicLink()&&target.existsAsFile()){
+                // A stored legacy semantic role may decode to the same current
+                // riff although the XML bytes differ. Preserve the existing file.
+                try{const auto existing=readBoundedFile(target,maxStoredBytes);if(existing==encoded||decode(existing)==riff){++result.duplicates;return;}}
+                catch(const std::exception&){/* Preserve a corrupt/different file and import under a unique name. */}
+            }require(suffix<=10000,"Too many duplicate riff names");target=destination.getChildFile(stem+" ("+juce::String(suffix++)+").mrgroove");}
             juce::TemporaryFile temporary(target);require(temporary.getFile().replaceWithData(encoded.data(),encoded.size())&&!target.exists()&&temporary.overwriteTargetFileWithTemporary(),"Cannot save imported riff");totalBytes+=encoded.size();++result.imported;
         }catch(const std::exception& e){recordError(result,file,e.what());}
     };
