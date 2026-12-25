@@ -348,7 +348,7 @@ bool MidiPlayback::render_switches(Sample pos,std::uint32_t frames,bool playing,
     switch_count_=latches_.size();
     return true;
 }
-bool MidiPlayback::render(Sample position,std::uint32_t frames,bool playing,processing::MidiBuffer& buffer) noexcept{
+bool MidiPlayback::render(Sample position,std::uint32_t frames,bool playing,processing::MidiBuffer& buffer,bool reset_preview_controls) noexcept{
     const auto ingress=buffer.size;
     const bool discontinuity=position!=expected_||playing!=was_playing_;
     bool ok=true;
@@ -390,7 +390,7 @@ bool MidiPlayback::render(Sample position,std::uint32_t frames,bool playing,proc
             const auto key=control_keys_[lane];
             const auto& points=control_lanes_[lane];
             const auto& first=points.front();
-            if(first.event.kind==MidiKind::cc&&continuous_cc(first.event.data1)){
+            if(first.event.kind==MidiKind::cc&&continuous_cc(first.event.data1)&&!reset_preview_controls){
                 // Keep the last value on stop/pause. A manual stopped seek
                 // includes nodes exactly under the cursor, unlike playing
                 // where the event loop below delivers those nodes itself.

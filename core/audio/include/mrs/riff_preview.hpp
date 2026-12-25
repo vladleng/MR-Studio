@@ -12,11 +12,11 @@ namespace mrs::audio {
 class RiffPreview {
     struct Plan {MidiPlayback playback;std::size_t track{};Sample length{},position{};std::uint64_t generation{};std::atomic<bool> retired{};};
 public:
-    bool start(std::size_t track,std::vector<PlaybackMidiNote> notes,Sample length,std::uint64_t generation){
-        if(notes.empty()||length<=0||length>max_sample)return false;
+    bool start(std::size_t track,std::vector<PlaybackMidiNote> notes,Sample length,std::uint64_t generation,std::vector<PlaybackMidiEvent> controls={}){
+        if((notes.empty()&&controls.empty())||length<=0||length>max_sample)return false;
         std::erase_if(owners_,[](const auto& owner){return owner->retired.load(std::memory_order_acquire);});
         if(owners_.size()>=4)return false;
-        auto plan=std::make_unique<Plan>();plan->track=track;plan->length=length;plan->generation=generation;plan->playback.prepare(std::move(notes));auto* next=plan.get();owners_.push_back(std::move(plan));retire(pending_.exchange(next,std::memory_order_acq_rel));return true;
+        auto plan=std::make_unique<Plan>();plan->track=track;plan->length=length;plan->generation=generation;plan->playback.prepare(std::move(notes),std::move(controls));auto* next=plan.get();owners_.push_back(std::move(plan));retire(pending_.exchange(next,std::memory_order_acq_rel));return true;
     }
     void stop() noexcept{retire(pending_.exchange(&stopToken_,std::memory_order_acq_rel));}
     bool playing() const noexcept{const auto* next=pending_.load(std::memory_order_acquire);return next?next!=&stopToken_:activeFlag_.load(std::memory_order_acquire);}
@@ -32,7 +32,7 @@ public:
             // Old graph already panicked on generation change. Never inject old
             // track's Note Off into the new graph.
             if(active_->generation==generation&&active_->track<buffers.size())
-                ok=active_->playback.render(active_->position,frames,false,buffers[active_->track]);
+                ok=active_->playback.render(active_->position,frames,false,buffers[active_->track],true);
             finish();
         }
         if(next&&next!=&stopToken_){if(ok&&!transportBusy&&next->generation==generation&&next->track<buffers.size()&&allow(next->track)){active_=next;activeFlag_.store(true,std::memory_order_release);}else retire(next);}

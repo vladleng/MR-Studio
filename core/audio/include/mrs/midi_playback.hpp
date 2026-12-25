@@ -37,7 +37,8 @@ public:
     void swap_schedule(MidiPlayback& prepared, bool notes_changed, bool controls_changed) noexcept;
     void invalidate() noexcept {expected_=-1;}
     void forget() noexcept {switch_count_=0;active_count_=0;expected_=-1;was_playing_=false;}
-    bool render(Sample,std::uint32_t,bool,processing::MidiBuffer&) noexcept;
+    // Preview termination releases its temporary controller state; ordinary timeline stop keeps continuous CC.
+    bool render(Sample,std::uint32_t,bool,processing::MidiBuffer&,bool reset_preview_controls=false) noexcept;
 private:
     struct Event {Sample sample{};processing::MidiEvent midi;};
     std::vector<PlaybackMidiNote> notes_;

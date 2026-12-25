@@ -3,6 +3,7 @@
 #include "NoteGrid.h"
 #include <sstream>
 #include <set>
+#include <tuple>
 namespace ui {
 class ControllerPanel final : public juce::Component, private juce::Timer {
 public:
@@ -17,10 +18,10 @@ public:
         const std::array<juce::String,5> names{"Event type","Channel","CC / note #","Source beat","Value"};for(std::size_t i=0;i<labels.size();++i){labels[i].setText(names[i],juce::dontSendNotification);labels[i].setFont(owner.theme.font(12));addAndMakeVisible(labels[i]);}
         for(auto* field:{&number,&position,&value})field->setFont(owner.theme.font(13));hint.setFont(owner.theme.font(12));hint.setJustificationType(juce::Justification::topLeft);
         kind.onChange=channel.onChange=[this]{cancel();selection.clear();selected.reset();apply.setEnabled(false);remove.setEnabled(false);number.setEnabled(kind.getSelectedId()==2||kind.getSelectedId()==6);graph.repaint();if(laneChanged)laneChanged();};number.onTextChange=[this]{graph.repaint();if(laneChanged)laneChanged();};selector.onChange=[this]{cancel();loadSelected();if(selected)selection={selected->value};};
-        add.onClick=[this]{edit(0);};apply.onClick=[this]{edit(1);};remove.onClick=[this]{edit(2);};reload();setSize(900,500);startTimer(150);
+        add.onClick=[this]{edit(0);};apply.onClick=[this]{edit(1);};remove.onClick=[this]{edit(2);};reload();selectPopulatedLane();setSize(900,500);startTimer(150);
     }
     ~ControllerPanel() override{setLookAndFeel(nullptr);}
-    void activate(mrs::Id next){cancel();id=std::move(next);selected.reset();selection.clear();setEnabled(true);reload();}
+    void activate(mrs::Id next){cancel();id=std::move(next);selected.reset();selection.clear();setEnabled(true);reload();selectPopulatedLane();}
     void setEmbedded(){
         embedded=true;form.setName("Controller controls");
         for(auto* c:std::array<juce::Component*,11>{&kind,&channel,&number,&position,&value,&snap,&selector,&add,&apply,&remove,&hint})form.addAndMakeVisible(c);
@@ -47,7 +48,44 @@ public:
         add.setBounds(6,218-adjust,w,24);apply.setBounds(6,246-adjust,(w-4)/2,24);remove.setBounds(10+(w-4)/2,246-adjust,(w-4)/2,24);
         hint.setBounds(6,276-adjust,w,42);hint.setTooltip(hint.getText());
     }
-    void selectCC(int cc){cancel();selection.clear();selected.reset();selector.setSelectedId(0,juce::dontSendNotification);kind.setSelectedId(2,juce::dontSendNotification);number.setText(juce::String(cc),false);number.setEnabled(true);apply.setEnabled(false);remove.setEnabled(false);graph.repaint();if(laneChanged)laneChanged();}
+    struct LaneKey {
+        int type{},channel{},number{};
+        bool operator==(const LaneKey&) const=default;
+        bool operator<(const LaneKey& rhs) const{return std::tie(type,channel,number)<std::tie(rhs.type,rhs.channel,rhs.number);}
+    };
+    static LaneKey keyFor(const mrs::MidiChannelEvent& e){return {e.kind,e.channel,(e.kind==2||e.kind==6)?e.data1:0};}
+    LaneKey currentLane() const{return {kind.getSelectedId(),channel.getSelectedId()-1,(kind.getSelectedId()==2||kind.getSelectedId()==6)?number.getText().getIntValue():0};}
+    std::vector<LaneKey> populatedLanes() const{
+        std::set<LaneKey> unique;
+        for(const auto& e:events)unique.insert(keyFor(e));
+        return {unique.begin(),unique.end()};
+    }
+    static juce::String laneName(LaneKey key){
+        juce::String name;
+        if(key.type==2){
+            switch(key.number){
+            case 0:name="Bank Select";break;case 1:name="Modulation";break;case 2:name="Breath";break;case 4:name="Foot";break;
+            case 5:name="Portamento Time";break;case 6:name="Data Entry";break;case 7:name="Volume";break;case 8:name="Balance";break;
+            case 10:name="Pan";break;case 11:name="Expression";break;case 12:name="Effect 1";break;case 13:name="Effect 2";break;
+            case 32:name="Bank Select LSB";break;case 64:name="Sustain";break;case 65:name="Portamento";break;case 66:name="Sostenuto";break;
+            case 67:name="Soft Pedal";break;case 68:name="Legato";break;case 69:name="Hold 2";break;case 70:name="Sound Variation";break;
+            case 71:name="Resonance";break;case 72:name="Release";break;case 73:name="Attack";break;case 74:name="Brightness";break;
+            case 75:name="Decay";break;case 76:name="Vibrato Rate";break;case 77:name="Vibrato Depth";break;case 78:name="Vibrato Delay";break;
+            case 91:name="Reverb";break;case 92:name="Tremolo";break;case 93:name="Chorus";break;case 94:name="Celeste";break;case 95:name="Phaser";break;
+            default:name="CC "+juce::String(key.number);break;
+            }
+        }else if(key.type==3)name="Program Change";
+        else if(key.type==4)name="Channel Aftertouch";
+        else if(key.type==5)name="Pitch Bend";
+        else if(key.type==6)name="Poly Aftertouch "+juce::String(key.number);
+        else name="Controller";
+        return name;
+    }
+    static juce::String laneLabel(LaneKey key){return laneName(key)+" / Ch "+juce::String(key.channel+1);}
+    static juce::String laneTooltip(LaneKey key){return laneLabel(key)+(key.type==2?" (CC "+juce::String(key.number)+")":juce::String{});}
+    void selectLane(LaneKey key){cancel();selection.clear();selected.reset();selector.setSelectedId(0,juce::dontSendNotification);kind.setSelectedId(key.type,juce::dontSendNotification);channel.setSelectedId(key.channel+1,juce::dontSendNotification);number.setText(juce::String(key.number),false);number.setEnabled(key.type==2||key.type==6);apply.setEnabled(false);remove.setEnabled(false);graph.repaint();if(laneChanged)laneChanged();}
+    void selectCC(int cc){selectLane({2,channel.getSelectedId()-1,cc});}
+    void selectPopulatedLane(){const auto lanes=populatedLanes();if(!lanes.empty()&&std::find(lanes.begin(),lanes.end(),currentLane())==lanes.end())selectLane(lanes.front());}
     int displayedCC() const{return kind.getSelectedId()==2?number.getText().getIntValue():-1;}
     void cancelGesture(){cancel();}
     std::function<void()> laneChanged;
@@ -96,8 +134,8 @@ private:
     const mrs::MidiClip& current(const mrs::Project& p) const{const auto at=std::find_if(p.clips.begin(),p.clips.end(),[&](const auto& c){return c.id==id;});if(at==p.clips.end()||!at->midi)throw std::runtime_error("MIDI clip no longer exists");return *at->midi;}
     static double numberValue(const juce::TextEditor& field){std::istringstream in(field.getText().toStdString());in.imbue(std::locale::classic());double v{};if(!(in>>v)||!std::isfinite(v))throw std::invalid_argument("Enter a finite number");in>>std::ws;if(!in.eof())throw std::invalid_argument("Unexpected characters in field");return v;}
     bool matches(const mrs::MidiChannelEvent& e) const{const int n=number.getText().getIntValue();return e.kind==kind.getSelectedId()&&e.channel==channel.getSelectedId()-1&&((e.kind!=2&&e.kind!=6)||e.data1==n);}
-    void reload(){handle.reset();try{const auto p=owner.project();clip=current(*p);events=clip.events;selector.clear(juce::dontSendNotification);int chosen=0;for(std::size_t i=0;i<events.size();++i){const auto& e=events[i];selector.addItem("Beat "+juce::String(static_cast<double>(e.start)/mrs::ppq,3)+" | "+kind.getItemText(e.kind-2)+" | ch "+juce::String(e.channel+1)+" | # "+juce::String(e.data1)+" | value "+juce::String(mrs::midi_event_value(e)),static_cast<int>(i)+1);if(selected&&*selected==e.id)chosen=static_cast<int>(i)+1;}selector.setTextWhenNothingSelected(embedded?"Select event...":"All events - choose one, or add to the displayed lane");selector.setSelectedId(chosen,juce::dontSendNotification);if(!chosen)selected.reset();else loadSelected();std::erase_if(selection,[&](const auto& value){return std::none_of(events.begin(),events.end(),[&](const auto& e){return e.id.value==value;});});apply.setEnabled(selected.has_value());remove.setEnabled(selected.has_value()||!selection.empty());graph.repaint();hint.setText("Shift+drag: line. Drag hollow point: bend. Alt+click: straighten. Double click: add. Drag empty space: select.\nChoose an event above to show its lane. CC64: 0-63 off, 64-127 on. Program is MIDI 0-127.\nSource beats include trim offset. Ctrl+Z/Y in lane: Undo/Redo.",juce::dontSendNotification);}catch(const std::exception& e){hint.setText(juce::String::fromUTF8(e.what()),juce::dontSendNotification);setEnabled(false);}}
-    void loadSelected(){const int at=selector.getSelectedId()-1;if(at<0||at>=static_cast<int>(events.size()))return;const auto& e=events[static_cast<std::size_t>(at)];selected=e.id;kind.setSelectedId(e.kind,juce::dontSendNotification);channel.setSelectedId(e.channel+1,juce::dontSendNotification);number.setText(juce::String(e.kind==2||e.kind==6?e.data1:0));position.setText(juce::String(static_cast<double>(e.start)/mrs::ppq,6));value.setText(juce::String(mrs::midi_event_value(e)));number.setEnabled(e.kind==2||e.kind==6);apply.setEnabled(true);remove.setEnabled(true);graph.repaint();}
+    void reload(){handle.reset();try{const auto p=owner.project();clip=current(*p);events=clip.events;selector.clear(juce::dontSendNotification);int chosen=0;for(std::size_t i=0;i<events.size();++i){const auto& e=events[i];selector.addItem("Beat "+juce::String(static_cast<double>(e.start)/mrs::ppq,3)+" | "+kind.getItemText(e.kind-2)+" | ch "+juce::String(e.channel+1)+" | # "+juce::String(e.data1)+" | value "+juce::String(mrs::midi_event_value(e)),static_cast<int>(i)+1);if(selected&&*selected==e.id)chosen=static_cast<int>(i)+1;}selector.setTextWhenNothingSelected(embedded?"Select event...":"All events - choose one, or add to the displayed lane");selector.setSelectedId(chosen,juce::dontSendNotification);if(!chosen)selected.reset();else loadSelected();std::erase_if(selection,[&](const auto& value){return std::none_of(events.begin(),events.end(),[&](const auto& e){return e.id.value==value;});});apply.setEnabled(selected.has_value());remove.setEnabled(selected.has_value()||!selection.empty());graph.repaint();hint.setText("Shift+drag: line. Drag hollow point: bend. Alt+click: straighten. Double click: add. Drag empty space: select.\nChoose an event above to show its lane. CC64: 0-63 off, 64-127 on. Program is MIDI 0-127.\nSource beats include trim offset. Ctrl+Z/Y in lane: Undo/Redo.",juce::dontSendNotification);}catch(const std::exception& e){hint.setText(juce::String::fromUTF8(e.what()),juce::dontSendNotification);events.clear();selector.clear(juce::dontSendNotification);setEnabled(false);}if(laneChanged)laneChanged();}
+    void loadSelected(){const int at=selector.getSelectedId()-1;if(at<0||at>=static_cast<int>(events.size()))return;const auto& e=events[static_cast<std::size_t>(at)];selected=e.id;kind.setSelectedId(e.kind,juce::dontSendNotification);channel.setSelectedId(e.channel+1,juce::dontSendNotification);number.setText(juce::String(e.kind==2||e.kind==6?e.data1:0));position.setText(juce::String(static_cast<double>(e.start)/mrs::ppq,6));value.setText(juce::String(mrs::midi_event_value(e)));number.setEnabled(e.kind==2||e.kind==6);apply.setEnabled(true);remove.setEnabled(true);graph.repaint();if(laneChanged)laneChanged();}
     void edit(int operation){try{cancel();const auto p=owner.project();auto next=current(*p).events;auto at=std::find_if(next.begin(),next.end(),[&](const auto& e){return selected&&e.id==*selected;});if(operation!=0&&at==next.end()&&(operation!=2||selection.empty()))throw std::invalid_argument("Select an event");if(operation==2){std::erase_if(next,[&](const auto& e){return selection.contains(e.id.value)||(selected&&e.id==*selected);});selected.reset();selection.clear();}else{mrs::MidiChannelEvent e;e.id=operation==0?mrs::new_id():at->id;e.kind=kind.getSelectedId();e.channel=channel.getSelectedId()-1;const auto beat=numberValue(position),v=numberValue(value);if(beat<0||beat>static_cast<double>(mrs::max_tick)/mrs::ppq||v<-8192||v>8191||std::floor(v)!=v)throw std::invalid_argument("Position/value outside range");e.start=static_cast<mrs::Tick>(std::llround(beat*mrs::ppq));if(e.kind==2||e.kind==6){const auto n=numberValue(number);if(n<0||n>127||std::floor(n)!=n)throw std::invalid_argument("CC/note must be 0..127");e.data1=static_cast<int>(n);}mrs::set_midi_event_value(e,static_cast<int>(v));if(operation==0)next.push_back(e);else{if(e.kind==at->kind&&e.data1==at->data1&&e.channel==at->channel)e.bend=at->bend;*at=e;}selected=e.id;selection={e.id.value};}owner.app.set_midi_events(id,std::move(next));owner.refresh();reload();}catch(const std::exception& e){hint.setText(juce::String::fromUTF8(e.what()),juce::dontSendNotification);}}
     juce::Rectangle<float> plot() const{
         const int left=viewLength>0?timeViewKeyboardWidth:45,right=viewLength>0?timeViewRightInset:45;

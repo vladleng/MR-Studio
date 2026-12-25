@@ -36,7 +36,7 @@ inline void writeOverrides(const juce::File& root,const mrs::ArticulationMap& ma
 enum class InstrumentProfile { ampleBass, ampleMetal };
 inline std::optional<int> profilePitch(InstrumentProfile profile,const std::string& semantic){
     const bool metal=profile==InstrumentProfile::ampleMetal;
-    if(semantic=="sustain")return 24;
+    if(semantic=="sustain"||semantic=="accent")return 24;
     if(semantic=="palm-mute"||semantic=="dead-note")return metal?24:26;
     if(semantic=="legato-slide")return metal?25:28;
     if(semantic=="hammer-on-pull-off")return metal?26:29;
@@ -44,14 +44,26 @@ inline std::optional<int> profilePitch(InstrumentProfile profile,const std::stri
     if(semantic=="slap-right")return metal?83:93;
     if(semantic=="slide-in"||semantic=="slide-out"||semantic=="slide-out-quarter"||semantic=="slide-out-eighth")return 27;
     if(semantic=="natural-harmonic"&&!metal)return 25;
+    if(semantic=="staccato"&&!metal)return 30;
+    if(semantic=="slap"&&!metal)return 31;
+    if(semantic=="tap"&&!metal)return 32;
+    if(semantic=="pop"&&!metal)return 33;
+    if(semantic=="scratch-1")return 89;
+    if(semantic=="scratch-2")return 90;
+    if(semantic=="fx-slide-1")return metal?92:94;
+    if(semantic=="fx-slide-2")return metal?93:95;
+    if(semantic=="fx-slide-3")return metal?94:96;
+    if(semantic=="fx-slide-4")return metal?95:97;
+    if(semantic=="slide-out-marker")return 27;
+    if(semantic=="buzz-marker"&&!metal)return 81;
     return {};
 }
 inline mrs::ArticulationMap profileMap(InstrumentProfile profile){
     const bool metal=profile==InstrumentProfile::ampleMetal;
     mrs::ArticulationMap map{metal?"Ample Bass Metal":"Ample Bass Acoustic/Electric","ks24",10,30,{}};
-    for(const auto pitch:{24,25,26,27,metal?25:28,metal?26:29,metal?82:92,metal?83:93}){
+    for(const auto pitch:{24,25,26,27,metal?25:28,metal?26:29,metal?82:92,metal?83:93,89,90,metal?92:94,metal?93:95,metal?94:96,metal?95:97,metal?24:30,metal?24:31,metal?24:32,metal?24:33,metal?24:81}){
         if(std::ranges::find(map.rows,pitch,&mrs::Articulation::pitch)!=map.rows.end())continue;
-        map.rows.push_back({"ks"+std::to_string(pitch),"MIDI "+std::to_string(pitch),0x58aaca,pitch,100,-1,pitch==27||pitch>=82});
+        map.rows.push_back({"ks"+std::to_string(pitch),"MIDI "+std::to_string(pitch),0x58aaca,pitch,100,-1,pitch==27||pitch>=81});
     }
     return map;
 }
@@ -67,7 +79,65 @@ inline const mrs::Articulation* pitchRow(const mrs::ArticulationMap& map,int pit
     }
     return matches==1?only:channelMatches==1?channelMatch:nullptr;
 }
-struct PreparedRiff {mrs::MidiClip midi;std::vector<std::string> blockers,warnings;bool playable() const{return blockers.empty()&&(!midi.notes.empty()||!midi.articulations.empty());}};
+struct PreparedRiff {mrs::MidiClip midi;std::vector<std::string> blockers,warnings;bool playable() const{return blockers.empty()&&(!midi.notes.empty()||!midi.articulations.empty()||!midi.events.empty());}};
+// Convert source point lanes to the existing editable MIDI channel events.
+// The final point is emitted exactly once. Continuous CC stair segments get a
+// hold point one tick before the next point; switches already use discrete events.
+inline void prepareControls(const Riff& riff,int channel,PreparedRiff& result){
+    auto warning=[&](std::string value){if(std::find(result.warnings.begin(),result.warnings.end(),value)==result.warnings.end())result.warnings.push_back(std::move(value));};
+    std::map<std::string,std::vector<const SourceControl*>> lanes;
+    for(const auto& c:riff.controls)lanes[c.lane].push_back(&c);
+    for(auto& [name,points]:lanes){
+        const bool bend=name=="cc-Bend";
+        int cc{};
+        if(!bend){
+            const auto code=std::string_view(name).substr(3,name.find('.',3)==std::string::npos?std::string::npos:name.find('.',3)-3);
+            try{cc=integer(code,0,127);}catch(const std::exception&){warning("Unsupported controller retained: "+name);continue;}
+        }
+        std::stable_sort(points.begin(),points.end(),[](auto a,auto b){return a->start<b->start;});
+        std::vector<std::pair<const SourceControl*,double>> values;
+        for(auto* c:points){
+            try{
+                const auto value=number(get(c->source,"value"),bend?-127.:0.,127.);
+                if(!values.empty()&&values.back().first->start==c->start){values.back()={c,value};warning("Duplicate controller position: "+name+" (last point used)");}
+                else values.emplace_back(c,value);
+            }catch(const std::exception&){warning("Unsupported controller value retained: "+name);}
+        }
+        bool limited=false;
+        auto emit=[&](Tick at,double v){
+            if(result.midi.events.size()>=8192){limited=true;return;}
+            if(bend){
+                // Observed source data has neutral 0 and positive excursions;
+                // exact vendor units are undocumented. Preserve raw value in library.
+                const int raw=std::clamp(8192+static_cast<int>(std::lround(v*(v<0?8192.:8191.)/127.)),0,16383);
+                result.midi.events.push_back({{},at,5,channel,raw&127,(raw>>7)&127});
+            }else result.midi.events.push_back({{},at,2,channel,cc,static_cast<int>(std::lround(v))});
+        };
+        if(bend)warning("Pitch Bend source scale is not documented; signed range approximated");
+        for(std::size_t i=0;i<values.size()&&!limited;++i){
+            const auto [point,v]=values[i];
+            emit(point->start,v);
+            if(i+1==values.size())continue;
+            const auto [next,endValue]=values[i+1];
+            const auto span=next->start-point->start;
+            const auto curve=get(point->source,"curveType");
+            if(curve=="curve"){
+                if(point->source.contains("curvePointTickProp")||point->source.contains("curvePointValueProp"))warning("Custom "+name+" curve retained; playback uses linear approximation");
+                if(bend){
+                    // Ordinary Pitch Bend is discrete in the existing scheduler.
+                    // Bounded 1/64-beat steps approximate the linear source curve.
+                    const auto step=std::max<Tick>(1,mrs::ppq/64);
+                    for(Tick t=step;t<span&&!limited;t+=step)emit(point->start+t,v+(endValue-v)*static_cast<double>(t)/span);
+                }
+            }else{
+                if(curve!="stair")warning("Unknown "+name+" curve type; held value used");
+                if(!bend&&mrs::continuous_cc(cc)&&span>1&&v!=endValue)emit(next->start-1,v);
+            }
+        }
+        if(limited){result.blockers.push_back("Riff exceeds project controller capacity");break;}
+    }
+    std::stable_sort(result.midi.events.begin(),result.midi.events.end(),[](const auto& a,const auto& b){return a.start<b.start;});
+}
 template<class Resolve>
 inline PreparedRiff prepareMapped(const Riff& riff,int channel,Resolve resolve,bool strict,bool preview=false,bool hasMap=true,bool metal=false){
     validate(riff);require(channel>=0&&channel<=15,"Invalid destination MIDI channel");PreparedRiff result;result.midi.length=riff.length;
@@ -82,7 +152,15 @@ inline PreparedRiff prepareMapped(const Riff& riff,int channel,Resolve resolve,b
         if(e.kind==EventKind::unpitched&&(!row||!row->momentary)){
             unique(strict?result.blockers:result.warnings,"Unpitched effect needs an explicit momentary target: "+semantic);if(!strict)continue;
         }
+        // Preserve the explicitly supported basic articulation when a composite
+        // technique cannot be represented by one keyswitch; warn rather than
+        // silently converting it to Sustain. The full role stays in the library.
+        if(!strict&&!row&&e.pitch&&!e.legato.empty()&&!e.articulation.empty()){
+            row=resolve(e.articulation);
+            if(row)unique(result.warnings,"Combined legato unavailable: "+semantic);
+        }
         if(preview&&!strict&&e.pitch&&!row)row=resolve("sustain");
+        if(preview&&semantic=="accent"&&e.velocity!=127)unique(result.warnings,"Ample Accent requires velocity 127; original velocity preserved");
         if(preview&&metal&&(semantic=="palm-mute"||semantic=="dead-note"))unique(result.warnings,"Metal uses velocity-selected Sustain/PM/DN; original velocity preserved");
         else if(preview&&!metal&&((semantic=="dead-note"&&e.velocity>63)||(semantic=="palm-mute"&&e.velocity<64)))
             unique(result.warnings,"Ample Palm Mute/Dead Note depends on musical velocity; original velocity preserved");
@@ -110,11 +188,12 @@ inline PreparedRiff prepareMapped(const Riff& riff,int channel,Resolve resolve,b
             auto& past=result.midi.articulations[previous->second];if(past.row!=row->id)unique(strict?result.blockers:result.warnings,"Conflicting simultaneous target articulations");else past.length=std::max(past.length,switchDuration);continue;
         }
         if(!row->momentary)activeLatch[lane]=row->id;
-        atPosition.emplace(key,result.midi.articulations.size());result.midi.articulations.push_back({switchStart,switchDuration,row->id,lane,preview&&e.kind==EventKind::unpitched?e.velocity:0}); // target map owns keyswitch velocity, FX audition uses authored velocity
+        atPosition.emplace(key,result.midi.articulations.size());result.midi.articulations.push_back({switchStart,switchDuration,row->id,lane,e.kind==EventKind::unpitched?e.velocity:0}); // target map owns technique velocity, FX uses authored velocity
     }
     result.midi.articulation_lanes=static_cast<int>(lanes.size())+1;
     if(result.midi.articulation_lanes>mrs::max_articulation_lanes||result.midi.articulations.size()>8192)unique(result.blockers,"Riff exceeds project articulation capacity");
-    if(result.midi.notes.empty()&&result.midi.articulations.empty())unique(result.blockers,"No playable events");
+    prepareControls(riff,channel,result);
+    if(result.midi.notes.empty()&&result.midi.articulations.empty()&&result.midi.events.empty())unique(result.blockers,"No playable events");
     std::sort(result.midi.articulations.begin(),result.midi.articulations.end(),[](const auto& a,const auto& b){return std::tie(a.start,a.lane)<std::tie(b.start,b.lane);});return result;
 }
 inline PreparedRiff prepare(const Riff& riff,const std::optional<mrs::ArticulationMap>& map,const Overrides& overrides,int channel){

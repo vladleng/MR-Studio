@@ -345,7 +345,7 @@ public:
     }
     // Message-thread producer only; independent of the driver bridge SPSC. Audition is not recorded.
     bool enqueue_audition_midi(const LiveMidi& event) noexcept {if(audition_midi_queue_.push(event))return true;++midi_dropped_;midi_panic_=true;return false;}
-    bool start_riff_preview(std::size_t track,std::vector<PlaybackMidiNote> notes,Sample length){return riff_preview_.start(track,std::move(notes),length,midi_generation());}
+    bool start_riff_preview(std::size_t track,std::vector<PlaybackMidiNote> notes,Sample length,std::vector<PlaybackMidiEvent> controls={}){return riff_preview_.start(track,std::move(notes),length,midi_generation(),std::move(controls));}
     void stop_riff_preview() noexcept{riff_preview_.stop();}
     bool riff_preview_playing() const noexcept{return riff_preview_.playing();}
     void midi_panic() noexcept {midi_panic_=true;}

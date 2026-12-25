@@ -1533,11 +1533,12 @@ void riff_preview(){
     using namespace mrs::processing;
     struct GrooveSynth final:IProcessor{
         std::array<float,2048> held{};
+        float expression=1.f;bool raisedBend{};
         std::vector<ParameterInfo> parameters()const override{return {};}
         void prepare(ProcessConfig)override{}void restore(const PluginState&)override{}PluginState capture()const override{return {};}
         bool set_parameter(std::uint32_t,float)noexcept override{return false;}std::optional<float> parameter_value(std::uint32_t)const noexcept override{return {};}
-        std::uint32_t latency()const noexcept override{return 0;}bool live_safe()const noexcept override{return true;}void warm()override{}void reset()noexcept override{held.fill(0);}
-        void process(ProcessBlock b)noexcept override{for(std::uint32_t f=0;f<b.frames;++f){for(const auto& e:b.midi)if(e.offset==f){auto& n=held[e.channel*128+e.data1];if(e.kind==MidiKind::note_on)n=e.data2/127.f*.25f;else if(e.kind==MidiKind::note_off)n=0;}float sum=0;for(const auto n:held)sum+=n;for(std::uint32_t c=0;c<b.channels;++c)b.audio[f*b.channels+c]=sum;}}
+        std::uint32_t latency()const noexcept override{return 0;}bool live_safe()const noexcept override{return true;}void warm()override{}void reset()noexcept override{held.fill(0);expression=1.f;raisedBend=false;}
+        void process(ProcessBlock b)noexcept override{for(std::uint32_t f=0;f<b.frames;++f){for(const auto& e:b.midi)if(e.offset==f){auto& n=held[e.channel*128+e.data1];if(e.kind==MidiKind::note_on)n=e.data2/127.f*.25f;else if(e.kind==MidiKind::note_off)n=0;else if(e.kind==MidiKind::cc&&e.data1==11)expression=e.data2/127.f;else if(e.kind==MidiKind::pitch_bend)raisedBend=e.data2>64;}float sum=0;for(const auto n:held)sum+=n;for(std::uint32_t c=0;c<b.channels;++c)b.audio[f*b.channels+c]=sum*expression*(raisedBend?2.f:1.f);}}
     };
     const auto synth=[](){GraphState graph;graph.id=new_id();NodeState node;node.id=new_id();node.processor_id="groove-synth";graph.nodes={node};graph.outputs={node.id};return std::make_shared<PreparedGraph>(GraphSnapshot{std::make_shared<const GraphState>(graph),0,false,false},ProcessConfig{48000,2,128,128,true},[](const NodeState&){return std::make_unique<GrooveSynth>();});};
     for(auto workers:{1U,4U}){
@@ -1552,6 +1553,20 @@ void riff_preview(){
             CHECK(out[static_cast<std::size_t>(frame)*2]==expected);
         }
         pump();CHECK(!engine->riff_preview_playing());
+        // Automation is delivered by the exact preview scheduler (including
+        // worker partitioning), never a second VST or project-automation pipe.
+        std::vector<PlaybackMidiEvent> automation{
+            {0,{0,MidiKind::cc,0,11,64}},
+            {19,{0,MidiKind::pitch_bend,0,0,80}},
+            {52,{0,MidiKind::cc,0,11,32}}};
+        CHECK(engine->start_riff_preview(0,{{0,1000,60,127,0}},1000,std::move(automation)));
+        pump();for(int frame=0;frame<128;++frame){
+            auto expected=.25f*((frame<52?64.f:32.f)/127.f)*(frame<19?1.f:2.f);
+            CHECK(std::abs(out[static_cast<std::size_t>(frame)*2]-expected)<1e-6f);
+        }
+        // Preview stop resets its temporary controller values to the same
+        // scheduler defaults; subsequent note-only preview starts neutral.
+        engine->stop_riff_preview();pump();CHECK(out.back()==0&&!engine->riff_preview_playing());
         CHECK(engine->start_riff_preview(0,{{0,1000,60,127,0}},1000));pump();CHECK(out.back()==.25f);engine->stop_riff_preview();pump();CHECK(out.back()==0&&!engine->riff_preview_playing());
         CHECK(engine->start_riff_preview(0,{{0,1000,60,127,0}},1000));pump();CHECK(out.back()==.25f);CHECK(engine->start_riff_preview(1,{{0,1000,61,127,0}},1000));pump();CHECK(out.back()==.25f);CHECK(engine->enqueue({ControlKind::play}));pump();CHECK(out.back()==0&&!engine->riff_preview_playing());
     }
