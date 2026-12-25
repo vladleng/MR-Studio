@@ -42,6 +42,18 @@ void grooveBrowserSmoke(){
     browser->entries.front().riff.warnings={"Missing source articulation"};browser->invalidateDiagnostic();
     requireTest(browser->tooltipAt(0,badgeCentre(0)).isEmpty(),"Stale import-only warning does not paint a badge for known playback");
     browser->entries.front().riff.warnings.clear();
+    { // A real playback warning not stored in historical import warnings.
+        auto& currentRiff=browser->entries.front().riff;auto original=currentRiff;
+        currentRiff.events.front().legato="hammer-on-pull-off";
+        auto next=currentRiff.events.front();next.start=currentRiff.events.front().end+4;next.end=next.start+20;next.pitch=50;next.legato.clear();currentRiff.events.push_back(next);
+        browser->invalidateDiagnostic();
+        requireTest(browser->rowDiagnosticSeverity(0)==1&&browser->tooltipAt(0,badgeCentre(0)).contains("Legato needs"),"A legato gap warns only on its badge before playback");
+        const auto bounds=browser->list.getRowPosition(0,true);
+        requireTest(browser->tooltipAt(0,bounds.getPosition()+juce::Point<int>{12,8}).isEmpty(),"Gap diagnostic does not pop up over name");
+        currentRiff.events[1].start=currentRiff.events.front().end-2;browser->invalidateDiagnostic();
+        requireTest(browser->rowDiagnosticSeverity(0)==0,"True overlapping legato has no false warning");
+        currentRiff=std::move(original);browser->invalidateDiagnostic();
+    }
     { // Unknown technique is a warning, not a blocker; unresolved pitch is
       // genuinely blocked. Both are distinguished by an actual row tooltip.
         auto& riff=browser->entries.front().riff;auto original=riff;

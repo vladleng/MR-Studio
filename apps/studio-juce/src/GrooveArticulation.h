@@ -165,9 +165,31 @@ struct ProfileDiagnostics {
 inline void appendUnique(std::vector<std::string>& values,std::string value){
     if(std::find(values.begin(),values.end(),value)==values.end()&&values.size()<128)values.push_back(std::move(value));
 }
+inline Tick sourceGate(const Event& event){
+    const auto duration=event.end-event.start;
+    if(!event.source.contains("Duration-Percentage"))return duration;
+    const auto percent=number(get(event.source,"Duration-Percentage"),1,100);
+    return std::max<Tick>(1,tick(static_cast<double>(duration)*percent/100.));
+}
+inline std::vector<std::optional<std::size_t>> followingSourceNotes(const Riff& riff){
+    std::vector<std::optional<std::size_t>> following(riff.events.size());
+    std::map<int,std::size_t> nextOnString;
+    for(std::size_t i=riff.events.size();i>0;){
+        --i;const auto& event=riff.events[i];
+        if(!event.pitch||!event.stringId||!event.velocity||normalizedName(get(event.source,"Muted"))=="true")continue;
+        if(const auto next=nextOnString.find(*event.stringId);next!=nextOnString.end())following[i]=next->second;
+        nextOnString[*event.stringId]=i;
+    }
+    return following;
+}
+inline bool hasLegatoOverlap(const Riff& riff,std::size_t index,const std::vector<std::optional<std::size_t>>& following){
+    return index<following.size()&&following[index]&&riff.events[*following[index]].start<riff.events[index].start+sourceGate(riff.events[index]);
+}
 inline ProfileDiagnostics inspectProfile(const Riff& riff,InstrumentProfile profile){
     ProfileDiagnostics result;
-    for(const auto& e:riff.events){
+    const auto following=followingSourceNotes(riff);
+    for(std::size_t i=0;i<riff.events.size();++i){
+        const auto& e=riff.events[i];
         if(normalizedName(get(e.source,"Muted"))=="true"||!e.velocity){appendUnique(result.information,"Muted source events are intentionally not played");continue;}
         if(e.kind==EventKind::unresolved){appendUnique(result.blockers,"Unresolved source pitch: select original tuning");continue;}
         const auto semantic=eventRole(e);
@@ -182,6 +204,10 @@ inline ProfileDiagnostics inspectProfile(const Riff& riff,InstrumentProfile prof
         if(e.pitch&&e.articulation.empty()&&e.source.contains("Articulation"))appendUnique(result.information,"Empty source articulation uses ordinary playback");
         if(profile==InstrumentProfile::unverified&&e.pitch)appendUnique(result.information,"Instrument identity unverified; no automatic keyswitches sent");
         if(pitch){
+            if(semantic=="legato-slide"||semantic=="hammer-on-pull-off"){
+                try{if(!hasLegatoOverlap(riff,i,following))appendUnique(result.warnings,"Legato needs an existing overlapping next note on the same string");}
+                catch(const std::exception&){appendUnique(result.blockers,"Invalid source note duration");}
+            }
             if((semantic=="dead-pop"||semantic=="dead-slap"||semantic=="dead-note")&&e.velocity>63&&profile!=InstrumentProfile::ampleMetal)
                 appendUnique(result.warnings,"Dead technique requires low note velocity: "+semantic);
             if((semantic=="pop"||semantic=="slap"||semantic=="palm-mute")&&e.velocity<64&&profile!=InstrumentProfile::ampleMetal)
@@ -286,25 +312,13 @@ inline PreparedRiff prepareMapped(const Riff& riff,int channel,Resolve resolve,b
     validate(riff);require(channel>=0&&channel<=15,"Invalid destination MIDI channel");PreparedRiff result;result.midi.length=riff.length;
     auto unique=[](auto& values,std::string msg){appendUnique(values,std::move(msg));};
     std::map<std::string,int> lanes;std::map<std::pair<Tick,int>,std::size_t> atPosition;std::map<int,std::string> activeLatch;
-    auto gate=[](const Event& e){
-        auto duration=e.end-e.start;
-        if(e.source.contains("Duration-Percentage")){const auto pct=number(get(e.source,"Duration-Percentage"),1,100);duration=std::max<Tick>(1,tick(static_cast<double>(duration)*pct/100.));}
-        return duration;
-    };
-    std::vector<std::optional<std::size_t>> following(riff.events.size());
+    const auto following=strict?std::vector<std::optional<std::size_t>>(riff.events.size()):followingSourceNotes(riff);
     std::vector<bool> continuation(riff.events.size());
-    std::map<int,std::size_t> nextOnString;
-    if(!strict)for(std::size_t i=riff.events.size();i>0;){
-        --i;const auto& event=riff.events[i];
-        if(!event.pitch||!event.stringId||!event.velocity||normalizedName(get(event.source,"Muted"))=="true")continue;
-        if(const auto next=nextOnString.find(*event.stringId);next!=nextOnString.end())following[i]=next->second;
-        nextOnString[*event.stringId]=i;
-    }
     for(std::size_t eventIndex=0;eventIndex<riff.events.size();++eventIndex){
         const auto& e=riff.events[eventIndex];
         if(normalizedName(get(e.source,"Muted"))=="true"||e.velocity==0){unique(result.information,"Muted or zero-velocity source events remain in the library but are not played");continue;}
         if(e.kind==EventKind::unresolved){unique(result.blockers,"Unresolved source pitch: import with the original instrument tuning");continue;}
-        const auto duration=gate(e);
+        const auto duration=sourceGate(e);
         const auto semantic=eventRole(e);const mrs::Articulation* row=resolve(semantic);
         if(!semantic.empty()&&!row&&(semantic!="sustain"))unique(strict?result.blockers:result.warnings,"No unique target articulation: "+semantic);
         if(e.kind==EventKind::unpitched&&(!row||!row->momentary)){
@@ -340,9 +354,9 @@ inline PreparedRiff prepareMapped(const Riff& riff,int channel,Resolve resolve,b
         // Preserve the actual written gates, and hold the profile command
         // through the destination note; do not insert an early Sustain latch.
         if(!strict&&row->momentary&&(semantic=="legato-slide"||semantic=="hammer-on-pull-off")){
-            if(following[eventIndex]&&riff.events[*following[eventIndex]].start<e.start+duration){
+            if(hasLegatoOverlap(riff,eventIndex,following)){
                 const auto& next=riff.events[*following[eventIndex]];
-                switchDuration=std::max(switchDuration,next.start+gate(next)-e.start);
+                switchDuration=std::max(switchDuration,next.start+sourceGate(next)-e.start);
                 continuation[*following[eventIndex]]=true;
             }else unique(result.warnings,"Legato needs an existing overlapping next note on the same string");
         }

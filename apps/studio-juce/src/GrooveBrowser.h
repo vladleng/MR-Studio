@@ -81,9 +81,9 @@ public:
         if(index<0||index>=getNumRows())return;const auto& entry=entries[visible[static_cast<std::size_t>(index)]];const auto& riff=entry.riff;
         g.fillAll(juce::Colour(selectedRow?accent:index%2?surface:contentSurface).withAlpha(selectedRow?.40f:1.f));
         auto titleArea=rowTitleBounds(width);
-        const auto diagnostic=groove_riff::inspectProfile(riff,selectedProfile());
-        const bool blocked=!diagnostic.blockers.empty()||!diagnostic.hasPlayableEvents;
-        if(blocked||!diagnostic.warnings.empty()){
+        const auto severity=rowDiagnosticSeverity(index);
+        const bool blocked=severity==2;
+        if(severity!=0){
             g.setColour(DesignTokens::slate().colour(blocked?ColourRole::error:ColourRole::warning));g.setFont(Theme::browserFont().boldened());
             g.drawText(blocked?juce::String::fromUTF8("×"):juce::String("!"),diagnosticBounds(width),juce::Justification::centred,false);
             titleArea.removeFromRight(14);
@@ -126,8 +126,7 @@ private:
         if(!visibleBounds.contains(listPoint))return {};
         const auto rowBounds=list.getLocalArea(content,juce::Rectangle<int>{0,row*list.getRowHeight(),content->getWidth(),list.getRowHeight()});
         const auto badge=diagnosticBounds(rowBounds.getWidth()).translated(rowBounds.getX(),rowBounds.getY());
-        const auto& riff=entries[visible[static_cast<std::size_t>(row)]].riff;
-        if(!badge.contains(listPoint)||!hasDiagnostic(riff,selectedProfile()))return {};
+        if(!badge.contains(listPoint)||rowDiagnosticSeverity(row)==0)return {};
         return diagnosticText(row);
     }
     juce::String diagnosticText(int row){
@@ -156,21 +155,34 @@ private:
     }
     bool tooltipReady{};
     static bool hasUnresolvedPitch(const groove_riff::Riff& riff){return std::ranges::any_of(riff.events,[](const auto& event){return event.kind==groove_riff::EventKind::unresolved&&event.velocity>0&&groove_riff::normalizedName(groove_riff::get(event.source,"Muted"))!="true";});}
-    static bool hasDiagnostic(const groove_riff::Riff& riff,groove_riff::InstrumentProfile profile){const auto diagnostic=groove_riff::inspectProfile(riff,profile);return !diagnostic.hasPlayableEvents||!diagnostic.blockers.empty()||!diagnostic.warnings.empty();}
+    int rowDiagnosticSeverity(int row) const{
+        if(row<0||row>=static_cast<int>(visible.size()))return 0;
+        const auto diagnostic=groove_riff::inspectProfile(entries[visible[static_cast<std::size_t>(row)]].riff,selectedProfile());
+        const int base=(!diagnostic.hasPlayableEvents||!diagnostic.blockers.empty())?2:diagnostic.warnings.empty()?0:1;
+        const auto actual=previewDiagnostics.find(row);
+        return actual==previewDiagnostics.end()?base:std::max(base,actual->second);
+    }
+    void rememberPreviewDiagnostic(int row,const groove_riff::PreparedRiff& prepared){
+        if(row<0||row>=getNumRows())return;
+        const int severity=!prepared.playable()?2:prepared.warnings.empty()?0:1;
+        if(severity)previewDiagnostics[row]=severity;else previewDiagnostics.erase(row);
+        invalidateDiagnostic();list.repaintRow(row);
+    }
+    std::map<int,int> previewDiagnostics;
     static std::optional<mrs::ArticulationMap> previewMap(groove_riff::InstrumentProfile profile){if(profile==groove_riff::InstrumentProfile::unverified)return {};return groove_riff::profileMap(profile);}
     int tooltipRow{-1},tooltipChannel{-1};groove_riff::InstrumentProfile tooltipProfile{groove_riff::InstrumentProfile::ampleBass};juce::String tooltipText;
-    void refreshTarget(){const auto next=target?target():Target{};const bool changed=next!=current;current=next;const auto* t=targetTrack();const auto profile=t?profileFor(*t):groove_riff::InstrumentProfile::unverified;if(!changed&&profile==activeProfile)return;stopPreview();invalidateDiagnostic();activeProfile=profile;targetLabel.setText(t?"Instrument: "+groove_riff::string(t->name):"Select an instrument track",juce::dontSendNotification);selectedRowsChanged(list.getSelectedRow());list.repaint();}
+    void refreshTarget(){const auto next=target?target():Target{};const bool changed=next!=current;current=next;const auto* t=targetTrack();const auto profile=t?profileFor(*t):groove_riff::InstrumentProfile::unverified;if(!changed&&profile==activeProfile)return;stopPreview();previewDiagnostics.clear();invalidateDiagnostic();activeProfile=profile;targetLabel.setText(t?"Instrument: "+groove_riff::string(t->name):"Select an instrument track",juce::dontSendNotification);selectedRowsChanged(list.getSelectedRow());list.repaint();}
     groove_riff::PreparedRiff prepareFor(const groove_riff::Riff& riff,const mrs::Track& track,const std::optional<mrs::ArticulationMap>& map,groove_riff::InstrumentProfile profile,bool preview){const int channel=track.midi_output_channel>=0?track.midi_output_channel:std::max(0,track.midi_channel);return groove_riff::prepareProfile(riff,profile,map,channel,preview);}
     void togglePreview(){
         if(previewActive){stopPreview();return;}refreshTarget();const auto* riff=selected();const auto* track=targetTrack();if(!riff||!track)return;
-        try{const auto profile=selectedProfile();const auto map=previewMap(profile);auto prepared=prepareFor(riff->riff,*track,map,profile,true);if(!prepared.playable()){juce::String diagnostics;for(const auto& e:prepared.blockers)diagnostics+=groove_riff::string(e)+"\n";status.setText(prepared.blockers.empty()?juce::String("No playable events"):groove_riff::string(prepared.blockers.front()),juce::dontSendNotification);status.setTooltip(diagnostics);return;}
+        try{const auto profile=selectedProfile();const auto map=previewMap(profile);auto prepared=prepareFor(riff->riff,*track,map,profile,true);rememberPreviewDiagnostic(list.getSelectedRow(),prepared);if(!prepared.playable()){juce::String diagnostics;for(const auto& e:prepared.blockers)diagnostics+=groove_riff::string(e)+"\n";status.setText(prepared.blockers.empty()?juce::String("No playable events"):groove_riff::string(prepared.blockers.front()),juce::dontSendNotification);status.setTooltip(diagnostics);return;}
             if(!previewStart||!previewStart(track->id,std::move(prepared.midi),map))throw std::runtime_error("Groove preview unavailable");previewActive=true;playButton.setButtonText("Stop");juce::String diagnostics="Preview at project tempo";for(const auto& warning:prepared.warnings)diagnostics+="\n"+groove_riff::string(warning);status.setText(prepared.warnings.empty()?juce::String("Preview at project tempo"):juce::String("Preview | Check ! for details"),juce::dontSendNotification);status.setTooltip(diagnostics);
         }catch(const std::exception& e){status.setText(juce::String::fromUTF8(e.what()),juce::dontSendNotification);}
     }
     void chooseSource(bool directory){if(work.valid())return;try{auto sourceProfile=groove_riff::parseTuning(tuning.getText());juce::Component::SafePointer<GrooveBrowser> safe(this);choose(directory,[safe,sourceProfile](const juce::File& source){if(safe)safe->beginImport(source,sourceProfile);});}catch(const std::exception& e){status.setText(juce::String::fromUTF8(e.what()),juce::dontSendNotification);}}
     void beginImport(const juce::File& source,const groove_riff::SourceProfile& sourceProfile){if(work.valid())return;cancel=std::make_shared<std::atomic<bool>>(false);setBusy(true);status.setText("Importing...",juce::dontSendNotification);const auto library=root;const auto state=cancel;work=std::async(std::launch::async,[library,source,sourceProfile,state]{return groove_riff::importLibrary(library,source,sourceProfile,*state);});}
     void setBusy(bool busy){importFile.setEnabled(!busy);importFolder.setEnabled(!busy);tuning.setEnabled(!busy);sourceProfiles.setEnabled(!busy);cancelButton.setEnabled(busy);}
-    void filter(){invalidateDiagnostic();visible.clear();auto find=search.getText().trim();const auto folder=folders.getSelectedId();for(std::size_t i=0;i<entries.size();++i){const auto& e=entries[i];if(folder>1&&(folder-2>=static_cast<int>(folderNames.size())||e.folder!=folderNames[static_cast<std::size_t>(folder-2)]))continue;if(find.isNotEmpty()&&!groove_riff::string(e.riff.name+" "+e.folder+" "+groove_riff::get(e.riff.source,"Category")).containsIgnoreCase(find))continue;visible.push_back(i);}list.updateContent();list.deselectAllRows();list.repaint();}
+    void filter(){previewDiagnostics.clear();invalidateDiagnostic();visible.clear();auto find=search.getText().trim();const auto folder=folders.getSelectedId();for(std::size_t i=0;i<entries.size();++i){const auto& e=entries[i];if(folder>1&&(folder-2>=static_cast<int>(folderNames.size())||e.folder!=folderNames[static_cast<std::size_t>(folder-2)]))continue;if(find.isNotEmpty()&&!groove_riff::string(e.riff.name+" "+e.folder+" "+groove_riff::get(e.riff.source,"Category")).containsIgnoreCase(find))continue;visible.push_back(i);}list.updateContent();list.deselectAllRows();list.repaint();}
     void timerCallback() override{if(isShowing())refreshTarget();if(previewActive&&previewState&&!previewState()){previewActive=false;playButton.setButtonText("Play");}if(!work.valid()||work.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;try{auto result=work.get();entries=std::move(result.entries);folderNames.clear();for(const auto& e:entries)if(std::find(folderNames.begin(),folderNames.end(),e.folder)==folderNames.end())folderNames.push_back(e.folder);std::sort(folderNames.begin(),folderNames.end());folders.clear(juce::dontSendNotification);folders.addItem("All folders",1);for(std::size_t i=0;i<folderNames.size();++i)folders.addItem(folderNames[i].empty()?"Root":groove_riff::string(folderNames[i]),static_cast<int>(i)+2);folders.setSelectedId(1,juce::dontSendNotification);filter();auto message=juce::String(static_cast<int>(entries.size()))+" grooves";if(result.imported||result.duplicates||result.failed)message+=" | +"+juce::String(static_cast<int>(result.imported))+" / duplicate "+juce::String(static_cast<int>(result.duplicates))+" / failed "+juce::String(static_cast<int>(result.failed));if(result.cancelled)message+=" | Cancelled";if(result.limited)message+=" | Limit reached";status.setText(message,juce::dontSendNotification);juce::String errors;for(const auto& e:result.errors)errors+=groove_riff::string(e)+"\n";status.setTooltip(errors);}catch(const std::exception& e){status.setText(juce::String::fromUTF8(e.what()),juce::dontSendNotification);}setBusy(false);}
     juce::File root;Choose choose;GetTarget target;PreviewStart previewStart;PreviewStop previewStop;PreviewState previewState;ResolveProfile resolveProfile;bool previewActive{};std::optional<groove_riff::Riff> draggedRiff;groove_riff::InstrumentProfile activeProfile{groove_riff::InstrumentProfile::unverified};Target current;std::vector<groove_riff::LibraryEntry> entries;std::vector<std::string> folderNames;std::vector<std::size_t> visible;
     juce::TextButton importFile{"Import file"},importFolder{"Import folder"},cancelButton{"Cancel"},playButton{"Play"};juce::TextEditor search,tuning;juce::ComboBox folders,targetMaps,sourceProfiles;juce::Label status,targetLabel;struct Results final:juce::ListBox {

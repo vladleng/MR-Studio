@@ -109,6 +109,10 @@ int main(int argc,char** argv){try{
     const auto overlap=riff::importAmple(R"(<Riff Ver="2.1" PPQBase="480" Time-Signature="4/4" Measures="1"><String ID="3"><Note Begin="60" End="125" NoteID="42" Fret="2" Velocity="64" Articulation="Sus" Legato="Hammer-On/Pull-Off"/><Note Begin="120" End="180" NoteID="44" Fret="4" Velocity="80" Articulation="Sus"/></String></Riff>)","Overlap");
     const auto legPrepared=riff::prepareProfile(overlap,Profile::ampleJ,riff::profileMap(Profile::ampleJ),0,true);
     check(legPrepared.playable()&&legPrepared.midi.notes.size()==2&&legPrepared.midi.articulations.size()==1&&legPrepared.midi.articulations.front().row=="ks29"&&legPrepared.midi.articulations.front().length==240,"Preserve written overlapping gates and hold legato through second note");
+    auto gap=overlap;gap.events.front().end=gap.events[1].start-2;
+    check(riff::inspectProfile(overlap,Profile::ampleJ).warnings.empty()&&!riff::inspectProfile(gap,Profile::ampleJ).warnings.empty(),"Legato gap is diagnosed before preview, genuine overlap is not");
+    const auto gapPreview=riff::prepareProfile(gap,Profile::ampleJ,riff::profileMap(Profile::ampleJ),0,true);
+    check(gapPreview.playable()&&std::ranges::any_of(gapPreview.warnings,[](const auto& warning){return warning.find("Legato needs")!=std::string::npos;}),"Gap remains playable with the same warning as badge inspector");
     for(int i=1;i<argc;++i){std::ifstream input(argv[i],std::ios::binary);check(input.good(),"Sample not readable");const std::string bytes{std::istreambuf_iterator<char>(input),{}};auto r=riff::importAmple(bytes,"Private sample");check(riff::decode(riff::encode(r))==r,"Private sample round-trip");std::cout<<"Private sample "<<i<<": "<<r.events.size()<<" events, "<<r.chords.size()<<" chord regions, "<<r.warnings.size()<<" warnings, round-trip PASS\n";}
     std::cout<<"Groove riff contracts PASS\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
