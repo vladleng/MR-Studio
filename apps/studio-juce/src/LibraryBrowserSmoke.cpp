@@ -11,8 +11,18 @@ void grooveBrowserSmoke(){
     const auto temporary=juce::File::getSpecialLocation(juce::File::tempDirectory).getNonexistentChildFile("mr-groove-browser","");struct Cleanup {juce::File path;~Cleanup(){path.deleteRecursively();}} cleanup{temporary};
     const auto sourceDir=temporary.getChildFile("Source");requireTest(sourceDir.createDirectory().wasOk(),"Create riff browser fixture");const auto file=sourceDir.getChildFile("Single note.briff");requireTest(file.replaceWithText(R"(<Riff Ver="2.1" PPQBase="480" Time-Signature="4/4" Measures="1" Tempo="90"><String ID="2"><Note Begin="17" End="61" NoteID="48" Velocity="65" Articulation="Sus"/></String></Riff>)"),"Write isolated note fixture");
     const auto library=temporary.getChildFile("Grooves");const std::atomic<bool> cancel{false};requireTest(groove_riff::importLibrary(library,file,{},cancel).imported==1,"Import Groove fixture");
-    auto project=std::make_shared<mrs::Project>();mrs::Track track;track.id=mrs::new_id();track.name="Target";track.kind=mrs::TrackKind::instrument;project->tracks.push_back(track);bool playing{};int starts{},stops{};
-    auto browser=std::make_unique<GrooveBrowser>(library,[](bool,auto){},[&]{return GrooveBrowser::Target{project,track.id};},[&](const mrs::Id& id,mrs::MidiClip clip,const std::optional<mrs::ArticulationMap>& map){requireTest(id==track.id&&map&&*map==groove_riff::profileMap(groove_riff::InstrumentProfile::ampleBass)&&clip.notes.size()==1&&clip.notes.front().pitch==48&&clip.notes.front().start==34&&clip.articulations.front().row=="ks24","Preview prepared clip and target without track map");++starts;playing=true;return true;},[&]{++stops;playing=false;},[&]{return playing;});
+    using P=groove_riff::InstrumentProfile;
+    requireTest(groove_riff::identifyAmpleBass("Ample Bass J","Ample Sound","4.0.1")==P::ampleJ&&groove_riff::identifyAmpleBass("Ample Bass Jaco Fretless","Ample Sound","4.0")==P::ampleJF,"Recognize modern bass models by plugin metadata");
+    requireTest(groove_riff::identifyAmpleBass("Ample Metal Ray5","Ample Sound","3.7")==P::ampleMetal&&groove_riff::identifyAmpleBass("Ample Metal Ray5","Ample Sound","4.0")==P::ampleRay5&&groove_riff::identifyAmpleBass("Ample Metal Ray5","Ample Sound",{})==P::ampleMetalUnknown,"Metal variants require recognized version");
+    requireTest(groove_riff::identifyAmpleBass("Ample Bass J","Unrelated vendor","4.0")==P::unverified&&groove_riff::identifyAmpleBass("Ample Bass J",{},"5.0")==P::ampleJUnknown,"Unrecognized vendor or version is not a guessed modern profile");
+    auto project=std::make_shared<mrs::Project>();mrs::Track track;track.id=mrs::new_id();track.name="Target";track.kind=mrs::TrackKind::instrument;
+    mrs::NativeInsert instrument;instrument.kind=mrs::InsertKind::vst3;instrument.plugin_name="Ample Bass J";instrument.plugin_path="abj.vst3";instrument.class_id="test-abj";track.inserts.push_back(instrument);
+    std::vector<mrs::processing::VstPlugin> catalogue{{"abj.vst3","test-abj","Ample Bass J","Ample Sound","4.0",true}};
+    requireTest(groove_riff::trackAmpleBassProfile(track,catalogue)==P::ampleJ&&groove_riff::trackAmpleBassProfile(track)==P::ampleJUnknown,"Recognize version from exact catalogue record only");
+    auto generic=track;generic.inserts.clear();generic.name="Ample Bass J";requireTest(groove_riff::trackAmpleBassProfile(generic,catalogue)==P::unverified,"Editable track name never identifies plugin");
+    project->tracks.push_back(track);bool playing{};int starts{},stops{};
+    auto browser=std::make_unique<GrooveBrowser>(library,[](bool,auto){},[&]{return GrooveBrowser::Target{project,track.id};},[&](const mrs::Id& id,mrs::MidiClip clip,const std::optional<mrs::ArticulationMap>& map){requireTest(id==track.id&&map&&*map==groove_riff::profileMap(P::ampleJ)&&clip.notes.size()==1&&clip.notes.front().pitch==48&&clip.notes.front().start==34&&clip.articulations.front().row=="ks24","Preview prepared clip and target without track map");++starts;playing=true;return true;},[&]{++stops;playing=false;},[&]{return playing;},[&](const mrs::Track& selected){return groove_riff::trackAmpleBassProfile(selected,catalogue);});
+    requireTest(browser->targetMaps.getNumItems()==1&&browser->targetMaps.getItemText(0)=="Ample Bass","Unified family selector");
     browser->setSize(192,400);browser->work.wait();browser->timerCallback();browser->refreshTarget();requireTest(browser->getNumRows()==1&&browser->getLocalBounds().contains(browser->playButton.getBounds())&&browser->getLocalBounds().contains(browser->list.getBounds()),"Compact Groove browser bounds");
     for(int width:{192,260,440,600,960}){
         browser->setSize(width,400);
@@ -27,18 +37,55 @@ void grooveBrowserSmoke(){
     }
     browser->setSize(192,400);
     requireTest(GrooveBrowser::rowPreviewBounds(180,58).getHeight()==37.f,"One-line Groove title frees thirteen pixels for notes");
-    requireTest(browser->getTooltipForRow(0).contains("Single note | 4/4 | ")&&browser->getTooltipForRow(0).contains("90.0 BPM"),"One-line Groove title retains metadata in tooltip");
+    const auto badgeCentre=[&](int row){const auto bounds=browser->list.getRowPosition(row,true);return GrooveBrowser::diagnosticBounds(bounds.getWidth()).getCentre()+bounds.getPosition();};
+    requireTest(browser->tooltipAt(0,badgeCentre(0)).isEmpty(),"Clean Groove has no diagnostic tooltip, even over badge location");
+    browser->entries.front().riff.warnings={"Missing source articulation"};browser->invalidateDiagnostic();
+    requireTest(browser->tooltipAt(0,badgeCentre(0)).isEmpty(),"Stale import-only warning does not paint a badge for known playback");
+    browser->entries.front().riff.warnings.clear();
+    { // A real playback warning not stored in historical import warnings.
+        auto& currentRiff=browser->entries.front().riff;auto original=currentRiff;
+        currentRiff.events.front().legato="hammer-on-pull-off";
+        auto next=currentRiff.events.front();next.start=currentRiff.events.front().end+4;next.end=next.start+20;next.pitch=50;next.legato.clear();currentRiff.events.push_back(next);
+        browser->invalidateDiagnostic();
+        requireTest(browser->rowDiagnosticSeverity(0)==1&&browser->tooltipAt(0,badgeCentre(0)).contains("Legato needs"),"A legato gap warns only on its badge before playback");
+        const auto bounds=browser->list.getRowPosition(0,true);
+        requireTest(browser->tooltipAt(0,bounds.getPosition()+juce::Point<int>{12,8}).isEmpty(),"Gap diagnostic does not pop up over name");
+        currentRiff.events[1].start=currentRiff.events.front().end-2;browser->invalidateDiagnostic();
+        requireTest(browser->rowDiagnosticSeverity(0)==0,"True overlapping legato has no false warning");
+        currentRiff=std::move(original);browser->invalidateDiagnostic();
+    }
     { // Unknown technique is a warning, not a blocker; unresolved pitch is
       // genuinely blocked. Both are distinguished by an actual row tooltip.
         auto& riff=browser->entries.front().riff;auto original=riff;
         riff.events.front().articulation="unmapped:Test technique";
         riff.warnings={"Unsupported source technique: Test technique"};
-        browser->tooltipRow=-1;
-        const auto warning=browser->getTooltipForRow(0);
-        requireTest(warning.contains("Preview available with warnings")&&warning.contains("Test technique")&&!GrooveBrowser::hasUnresolvedPitch(riff),"Groove tooltip names unsupported technique while allowing preview");
-        riff.events.front().kind=groove_riff::EventKind::unresolved;riff.events.front().pitch.reset();browser->tooltipRow=-1;
-        requireTest(browser->getTooltipForRow(0).contains("Preview blocked")&&GrooveBrowser::hasUnresolvedPitch(riff),"Groove tooltip distinguishes unresolved pitch blocker");
-        riff=std::move(original);browser->tooltipRow=-1;
+        browser->invalidateDiagnostic();
+        const auto warning=browser->tooltipAt(0,badgeCentre(0));
+        requireTest(warning.contains("Single note | 4/4 | ")&&warning.contains("90.0 BPM")&&warning.contains("Preview available with warnings")&&warning.contains("Test technique")&&!GrooveBrowser::hasUnresolvedPitch(riff),"Groove badge names unsupported technique while allowing preview");
+        const auto rowBounds=browser->list.getRowPosition(0,true);
+        requireTest(browser->tooltipAt(0,rowBounds.getPosition()+juce::Point<int>{12,8}).isEmpty()&&browser->tooltipAt(0,rowBounds.getPosition()+juce::Point<int>{rowBounds.getWidth()/2,30}).isEmpty(),"Hovered name and note preview do not display warnings");
+        requireTest(browser->tooltipAt(0,badgeCentre(0)+juce::Point<int>{0,18}).isEmpty(),"Leaving the painted badge does not return cached warning");
+        riff.events.front().kind=groove_riff::EventKind::unresolved;riff.events.front().pitch.reset();browser->invalidateDiagnostic();
+        requireTest(browser->tooltipAt(0,badgeCentre(0)).contains("Preview blocked")&&GrooveBrowser::hasUnresolvedPitch(riff),"Groove badge distinguishes unresolved pitch blocker");
+        riff=std::move(original);browser->invalidateDiagnostic();
+    }
+    {
+        // Force row recycling and test exact current scroll offset and width,
+        // with different diagnostic text per row to expose stale cache reuse.
+        const auto original=browser->entries;
+        for(int i=1;i<=12;++i){
+            auto e=original.front();e.riff.name="Fixture "+std::to_string(i);e.riff.events.front().articulation="unmapped:Diagnostic "+std::to_string(i);e.riff.warnings={"Unsupported source technique: Diagnostic "+std::to_string(i)};
+            browser->entries.push_back(std::move(e));
+        }
+        browser->filter();
+        browser->list.getViewport()->setViewPosition(0,5*browser->list.getRowHeight());
+        requireTest(browser->list.getViewport()->getViewPositionY()>0,"Fixture scrolls Groove list");
+        requireTest(browser->tooltipAt(5,badgeCentre(5)).contains("Diagnostic 5"),"Scrolled badge maps to current row");
+        requireTest(browser->tooltipAt(0,badgeCentre(0)).isEmpty()&&browser->tooltipAt(5,badgeCentre(5)+juce::Point<int>{-20,0}).isEmpty(),"Offscreen row and scrolled name never return diagnostics");
+        browser->list.getViewport()->setViewPosition(0,6*browser->list.getRowHeight());
+        requireTest(browser->tooltipText.isEmpty()&&browser->tooltipAt(6,badgeCentre(6)).contains("Diagnostic 6"),"Scroll invalidates cache and newly hovered badge shows current warning");
+        browser->entries=original;browser->filter();
+        requireTest(browser->tooltipText.isEmpty()&&browser->tooltipAt(0,badgeCentre(0)).isEmpty(),"Filter/reload invalidates previous diagnostics");
     }
     browser->list.selectRow(0);requireTest(browser->list.keyPressed(juce::KeyPress(juce::KeyPress::spaceKey))&&playing&&starts==1,"Space did not preview selected riff without a track map");requireTest(browser->list.keyPressed(juce::KeyPress(juce::KeyPress::spaceKey))&&playing&&starts==1,"Held Space must not retrigger preview");browser->list.keyStateChanged(false);requireTest(browser->list.keyPressed(juce::KeyPress(juce::KeyPress::spaceKey))&&!playing&&stops==1,"Space did not stop preview");browser->list.keyStateChanged(false);
     // Inspect a completed software raster, not an active Direct2D drawing context.
@@ -47,6 +94,16 @@ void grooveBrowserSmoke(){
     requireTest(preview.getPixelAt(5,12).getBlue()>juce::Colour(panel).getBlue(),"Pitch preview should paint a real note");
     requireTest(preview.getPixelAt(5,6)==juce::Colour(panel)&&preview.getPixelAt(20,12)==juce::Colour(panel),"Pitch preview respects note pitch and timing bounds");
     juce::SparseSet<int> selected;selected.addRange({0,1});requireTest(browser->getDragSourceDescription(selected).toString()=="mrs-groove-riff"&&browser->hasDrag(),"Groove drag payload missing");track.articulations=mrs::ArticulationMap{"Map","sus",10,30,{{"sus","Any user label",0,24,71,-1,false}}};const auto drop=browser->takeDrag(track);requireTest(drop.midi.notes.front().start==34&&drop.midi.articulations.front().row=="sus"&&drop.map==track.articulations&&!browser->hasDrag(),"Drop preserves riff and target map");
+    // The target of a drag can be different from the selected audition track.
+    // Map by the receiving instrument, not by the previously selected model.
+    auto& riff=browser->entries.front().riff;riff.events.front().articulation="tap";browser->invalidateDiagnostic();
+    requireTest(browser->getDragSourceDescription(selected).toString()=="mrs-groove-riff","Drag Tap fixture");
+    auto fretless=track;fretless.articulations.reset();fretless.inserts.front().plugin_name="Ample Bass Jaco Fretless";fretless.inserts.front().plugin_path="jf.vst3";fretless.inserts.front().class_id="test-jf";
+    catalogue.push_back({"jf.vst3","test-jf","Ample Bass Jaco Fretless","Ample Sound","4.0",true});
+    const auto unsupported=browser->takeDrag(fretless);
+    requireTest(!unsupported.warnings.empty()&&std::ranges::none_of(unsupported.midi.notes,[](const auto& note){return note.pitch==32;})&&std::ranges::any_of(unsupported.midi.notes,[](const auto& note){return note.pitch==48;}),"Tap must not become artificial harmonics on a fretless destination");
+    track.articulations.reset();requireTest(browser->getDragSourceDescription(selected).toString()=="mrs-groove-riff","Drag Tap again");
+    const auto raw=browser->takeDrag(track);requireTest(!raw.map&&raw.midi.articulations.empty()&&std::ranges::any_of(raw.midi.notes,[](const auto& note){return note.pitch==32;})&&std::ranges::any_of(raw.midi.notes,[](const auto& note){return note.pitch==48;}),"Verified missing target keyswitch remains an ordinary MIDI note");
 }
 void libraryBrowserSmoke(){
     grooveBrowserSmoke();

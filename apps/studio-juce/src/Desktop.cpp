@@ -4376,7 +4376,8 @@ void Browser::showGrooves(){
         groovePanel=std::make_unique<GrooveBrowser>(library,[safe](bool directory,std::function<void(const juce::File&)> picked){
             if(safe)safe->owner.choose(juce::FileBrowserComponent::openMode|(directory?juce::FileBrowserComponent::canSelectDirectories:juce::FileBrowserComponent::canSelectFiles),std::move(picked),directory?"*":"*.briff");},[safe]{return safe?GrooveBrowser::Target{safe->owner.project(),safe->owner.selectedTrack}:GrooveBrowser::Target{};},
             [safe](const mrs::Id& id,mrs::MidiClip clip,const std::optional<mrs::ArticulationMap>& map){return safe&&safe->owner.app.preview_riff(id,std::move(clip),map);},
-            [safe]{if(safe)safe->owner.app.stop_riff_preview();},[safe]{return safe&&safe->owner.app.riff_preview_playing();});
+            [safe]{if(safe)safe->owner.app.stop_riff_preview();},[safe]{return safe&&safe->owner.app.riff_preview_playing();},
+            [safe](const mrs::Track& track){return safe?groove_riff::trackAmpleBassProfile(track,safe->owner.catalog):groove_riff::InstrumentProfile::unverified;});
         addChildComponent(groovePanel.get());groovePanel->setLookAndFeel(owner.assetLookAndFeel());
     }
     groovePanel->setVisible(true);resized();repaint();

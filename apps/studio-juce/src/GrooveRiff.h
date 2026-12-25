@@ -65,6 +65,16 @@ inline void require(bool condition,const char* message){if(!condition)throw std:
 inline std::string get(const Fields& f,std::string_view key){auto i=f.find(std::string(key));return i==f.end()?std::string{}:i->second;}
 inline int integer(std::string_view s,int low,int high){int number{};const auto [end,error]=std::from_chars(s.data(),s.data()+s.size(),number);require(!s.empty()&&error==std::errc{}&&end==s.data()+s.size()&&number>=low&&number<=high,"Invalid riff integer");return number;}
 inline double number(std::string_view s,double low,double high){double value{};const auto [end,error]=std::from_chars(s.data(),s.data()+s.size(),value);require(!s.empty()&&error==std::errc{}&&end==s.data()+s.size()&&std::isfinite(value)&&value>=low&&value<=high,"Invalid riff number");return value;}
+// A control point with equal normalized time/value proportions lies on the
+// straight segment. Everything else remains an explicit approximation until
+// the vendor's exact curve encoding is verified against MIDI export.
+inline bool hasNonlinearControlPoint(const Fields& f){
+    const bool x=f.contains("curvePointTickProp"),y=f.contains("curvePointValueProp");
+    if(!x&&!y)return false;
+    if(!x||!y)return true;
+    try{return std::abs(number(get(f,"curvePointTickProp"),0.,1.)-number(get(f,"curvePointValueProp"),0.,1.))>1.e-6;}
+    catch(const std::exception&){return true;}
+}
 inline std::optional<int> optionalInt(const Fields& f,std::string_view k,int low,int high){if(!f.contains(std::string(k)))return {};return integer(get(f,k),low,high);}
 inline juce::String string(const std::string& value){return juce::String::fromUTF8(value.data(),static_cast<int>(value.size()));}
 inline Fields attributes(const juce::XmlElement& node){Fields f;require(node.getNumAttributes()<=128,"Too many XML fields");for(int i=0;i<node.getNumAttributes();++i){auto name=node.getAttributeName(i).toStdString(),value=node.getAttributeValue(i).toStdString();require(name.size()<=128&&value.size()<=4096,"Oversized XML field");f.emplace(std::move(name),std::move(value));}return f;}
@@ -87,8 +97,34 @@ inline std::unique_ptr<juce::XmlElement> boundedXml(std::string_view bytes,std::
 inline std::pair<int,int> fraction(std::string_view s){const auto slash=s.find('/');require(slash!=std::string_view::npos,"Missing riff fraction");return {integer(s.substr(0,slash),1,64),integer(s.substr(slash+1),1,256)};}
 inline Tick tick(double value){require(value>=0&&value<=static_cast<double>(maxTicks),"Riff timing outside bounds");return static_cast<Tick>(std::llround(value));}
 inline void warn(Riff& r,std::string s){if(std::find(r.warnings.begin(),r.warnings.end(),s)!=r.warnings.end())return;if(r.warnings.size()<127)r.warnings.push_back(std::move(s));else if(r.warnings.size()==127)r.warnings.push_back("Additional source warnings retained in event metadata");}
-inline std::string role(const std::string& v){if(v=="Sus"||v=="Sustain")return "sustain";if(v=="PM"||v=="Palm Mute")return "palm-mute";if(v=="DN"||v=="Dead Note")return "dead-note";if(v=="Slap Left")return "slap-left";if(v=="Slap Right")return "slap-right";if(v=="Legato Slide"||v=="LS")return "legato-slide";if(v=="SI")return "slide-in";if(v=="STA"||v=="Sta"||v=="Staccato")return "staccato";if(v=="Slap")return "slap";if(v=="Pop")return "pop";if(v=="Tap")return "tap";if(v=="Acc")return "accent";if(v=="Scratch 1")return "scratch-1";if(v=="Scratch 2")return "scratch-2";if(v=="FX Slide 1")return "fx-slide-1";if(v=="FX Slide 2")return "fx-slide-2";if(v=="FX Slide 3")return "fx-slide-3";if(v=="FX Slide 4")return "fx-slide-4";if(v=="Slide In"||v=="Slide In from below")return "slide-in";if(v=="Slide Out"||v=="Slide Out downwards")return "slide-out";if(v=="1/4 Slide Out")return "slide-out-quarter";if(v=="1/8 Slide Out")return "slide-out-eighth";if(v=="HP"||v=="Hammer-On/Pull-Off")return "hammer-on-pull-off";if(v=="NH"||v=="Natural Harmonic"||v=="Natural Harmonics")return "natural-harmonic";if(v.empty()||v=="No Legato")return {};return "unmapped:"+v;}
-inline bool isUnpitched(const std::string& v){return v=="slap-left"||v=="slap-right";}
+inline std::string documentedFxRole(std::string_view value){
+    // Exact names published in the Main Panel manuals. Undocumented BRiff
+    // abbreviations still require an actual export, not inferred spellings.
+    if(value=="Scratch")return "scratch-1";
+    if(value=="Breath")return "fx-breath";
+    if(value=="Raking")return "fx-raking";
+    if(value=="Muting")return "fx-muting";
+    if(value=="Downstroke Noise")return "fx-downstroke-noise";
+    if(value=="Upstroke Noise")return "fx-upstroke-noise";
+    if(value=="Left-Hand Slap Noise"||value=="Left-Hand Slap")return "slap-left";
+    if(value=="Right-Hand Slap Noise"||value=="Right-Hand Slap")return "slap-right";
+    if(value=="Hit Rim (Mute)")return "fx-hit-rim-mute";
+    if(value=="Hit Rim (Open)")return "fx-hit-rim-open";
+    if(value=="Hit Rim")return "fx-hit-rim";
+    if(value=="Hit Top (Palm Mute)")return "fx-hit-top-palm";
+    if(value=="Hit Top (Finger Mute)")return "fx-hit-top-finger";
+    if(value=="Hit Top (Mute)")return "fx-hit-top-mute";
+    if(value=="Hit Top (Open)")return "fx-hit-top-open";
+    if(!value.starts_with("FX Slide")&&!value.starts_with("Fx Slide"))return {};
+    for(int string=2;string<=6;++string){
+        const auto suffix=std::to_string(string);
+        if(value=="FX Slide and Return on string "+suffix||value=="Fx Slide Turn "+suffix||value=="FX Slide Turn "+suffix)return "fx-slide-return-"+suffix;
+        if(value=="FX Slide Down on string "+suffix||value=="Fx Slide Down "+suffix||value=="FX Slide Down "+suffix)return "fx-slide-down-"+suffix;
+    }
+    return {};
+}
+inline std::string role(const std::string& v){if(auto fx=documentedFxRole(v);!fx.empty())return fx;if(v=="Sus"||v=="Sustain")return "sustain";if(v=="PM"||v=="Palm Mute")return "palm-mute";if(v=="DN"||v=="Dead Note")return "dead-note";if(v=="Slap Left")return "slap-left";if(v=="Slap Right")return "slap-right";if(v=="Legato Slide"||v=="LS")return "legato-slide";if(v=="SI")return "slide-in";if(v=="STA"||v=="Sta"||v=="Staccato")return "staccato";if(v=="Slap")return "slap";if(v=="Pop")return "pop";if(v=="PopX"||v=="Pop X"||v=="Dead Pop")return "dead-pop";if(v=="Slap X"||v=="Dead Slap")return "dead-slap";if(v=="String Slap"||v=="Single String Slap")return "string-slap";if(v=="Rep"||v=="Repeat Note")return "repeat-note";if(v=="Artificial Harmonic")return "artificial-harmonic";if(v=="Mor"||v=="Mordent")return "mordent";if(v=="Tap")return "tap";if(v=="Acc")return "accent";if(v=="Scratch 1")return "scratch-1";if(v=="Scratch 2")return "scratch-2";if(v=="FX Slide 1")return "fx-slide-1";if(v=="FX Slide 2")return "fx-slide-2";if(v=="FX Slide 3")return "fx-slide-3";if(v=="FX Slide 4")return "fx-slide-4";if(v=="Slide In"||v=="Slide In from below")return "slide-in";if(v=="Slide Out"||v=="Slide Out downwards")return "slide-out";if(v=="1/4 Slide Out")return "slide-out-quarter";if(v=="1/8 Slide Out")return "slide-out-eighth";if(v=="HP"||v=="Hammer-On/Pull-Off")return "hammer-on-pull-off";if(v=="NH"||v=="Natural Harmonic"||v=="Natural Harmonics")return "natural-harmonic";if(v.empty()||v=="No Legato")return {};return "unmapped:"+v;}
+inline bool isUnpitched(const std::string& v){return v=="slap-left"||v=="slap-right"||v=="string-slap"||v=="scratch-1"||v=="scratch-2"||v.starts_with("fx-");}
 inline void validateProfile(const SourceProfile& p){require(p.name.size()<=512&&p.openStrings.size()<=16,"Invalid source profile");for(const auto& [id,pitch]:p.openStrings)require(id>=0&&id<=15&&pitch>=0&&pitch<=127,"Invalid source string tuning");}
 inline void validate(const Riff& r){
     validateProfile(r.profile);require(!r.name.empty()&&r.name.size()<=512&&r.length>0&&r.length<=maxTicks&&r.numerator>=1&&r.numerator<=64&&r.denominator>=1&&r.denominator<=64&&(r.denominator&(r.denominator-1))==0,"Invalid riff header");
@@ -154,7 +190,7 @@ inline Riff importAmple(std::string_view bytes,std::string name,SourceProfile pr
                     const auto code=std::string_view(lane).substr(3,lane.find('.',3)==std::string::npos?std::string::npos:lane.find('.',3)-3);
                     try{integer(code,0,127);}catch(const std::exception&){warn(r,"Unsupported controller retained: "+lane);}
                 }
-                if(type=="curve"&&(fields.contains("curvePointTickProp")||fields.contains("curvePointValueProp")))warn(r,"Custom "+lane+" curve retained; playback uses linear approximation");
+                if(type=="curve"&&hasNonlinearControlPoint(fields))warn(r,"Custom "+lane+" curve retained; playback uses linear approximation");
                 if(type!="curve"&&type!="stair")warn(r,"Unknown "+lane+" curve type retained: "+type);
                 r.controls.push_back({lane,at,std::move(fields)});
             }
@@ -192,7 +228,7 @@ inline Riff decode(std::string_view source){
         if(node->hasTagName("Profile")){require(!profileRead,"Duplicate riff source profile");profileRead=true;r.profile.name=get(f,"name");for(const auto* lane:node->getChildIterator()){require(lane->hasTagName("String")&&!lane->getFirstChildElement(),"Invalid source profile node");auto a=attributes(*lane);require(r.profile.openStrings.emplace(integer(get(a,"id"),0,15),integer(get(a,"pitch"),0,127)).second,"Duplicate source string");}}
         else if(node->hasTagName("Chord")){require(r.chords.size()<4096,"Too many canonical chords");SourceChord c;c.start=readTick(*node,"start");c.end=readTick(*node,"end");c.root=get(f,"root");c.quality=get(f,"quality");c.bass=get(f,"bass");c.symbol=get(f,"symbol");c.source=readFields(*node);r.chords.push_back(std::move(c));}
         else if(node->hasTagName("Event")){require(r.events.size()<maxEvents,"Too many canonical events");Event e;e.start=readTick(*node,"start");e.end=readTick(*node,"end");e.kind=static_cast<EventKind>(integer(get(f,"kind"),0,2));e.velocity=integer(get(f,"velocity"),0,127);e.pitch=optionalInt(f,"pitch",0,127);e.stringId=optionalInt(f,"stringId",0,15);e.fret=optionalInt(f,"fret",0,96);e.releaseVelocity=optionalInt(f,"offVelocity",0,127);e.articulation=get(f,"articulation");e.legato=get(f,"legato");e.source=readFields(*node);r.events.push_back(std::move(e));}
-        else if(node->hasTagName("Control")){require(root->getStringAttribute("schema")=="2"&&r.controls.size()<8192,"Too many canonical controls");r.controls.push_back({get(f,"lane"),readTick(*node,"start"),readFields(*node)});}
+        else if(node->hasTagName("Control")){require(r.controls.size()<8192,"Too many canonical controls");r.controls.push_back({get(f,"lane"),readTick(*node,"start"),readFields(*node)});}
         else if(node->hasTagName("Warning")){require(r.warnings.size()<128,"Too many riff warnings");r.warnings.push_back(get(f,"text"));}
         else throw std::invalid_argument("Unknown canonical riff node");
     }
