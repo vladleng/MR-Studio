@@ -22,7 +22,7 @@ inline constexpr Tick ppq = 960;
 inline constexpr std::size_t max_project_midi_notes = 32768;
 inline constexpr Tick max_tick = 1'000'000'000'000;
 inline constexpr Sample max_sample = 4'503'599'627'370'496;
-inline constexpr std::uint32_t schema_version = 69;
+inline constexpr std::uint32_t schema_version = 70;
 struct Id {
     std::string value;
     bool operator==(const Id&) const = default;
@@ -293,10 +293,47 @@ struct Track {
     std::uint32_t default_clip_color() const noexcept { return color.value_or(default_channel_color); }
     bool operator==(const Track&) const = default;
 };
+struct ChordHarmony {
+    int root{}; // pitch class, C = 0
+    std::uint32_t intervals{1}; // bit n denotes an interval of n semitones above root
+    std::optional<int> bass{};
+    bool valid() const noexcept {
+        return root >= 0 && root < 12 && (intervals & 1u) &&
+            (intervals >> 24) == 0 && (!bass || (*bass >= 0 && *bass < 12));
+    }
+    bool operator==(const ChordHarmony&) const = default;
+};
+struct SmartVoicingKey {
+    int root{};
+    std::uint16_t intervals{}; // bit n denotes a pitch class relative to the tonic
+    bool operator==(const SmartVoicingKey&) const = default;
+};
+// Source-relative interval, independent of the arrangement Chord Track.
+struct SourceChordMarker {
+    Tick start{}, end{};
+    std::string symbol;
+    std::optional<ChordHarmony> harmony{};
+    std::optional<SmartVoicingKey> key{};
+    std::optional<ChordHarmony> next_harmony{}; // actual recorded context, if known
+    bool operator==(const SourceChordMarker&) const = default;
+};
+inline constexpr std::size_t max_riff_source_chords=4096;
+// Exact harmony from the MIDI bridge at a degree-mode note attack. This
+// optional snapshot remains independent of later edits to Pre-listen/Chord
+// Track and of other passes recorded onto the same timeline position.
+struct RiffNoteHarmony {
+    ChordHarmony chord;
+    std::optional<SmartVoicingKey> key{};
+    std::optional<ChordHarmony> next{};
+    bool operator==(const RiffNoteHarmony&) const = default;
+};
 struct MidiNote {
     Id id;
     Tick start{}, length{ppq}; // source-relative ticks
     int pitch{60}, velocity{100}, channel{}; // channel zero-based
+    bool service{}; // Identified keyswitch/FX note, not a harmonic pitch.
+    bool riff_literal{}; // Literal attack in a degree-mode take, or unknown source.
+    std::optional<RiffNoteHarmony> riff_source{};
     bool operator==(const MidiNote&) const = default;
 };
 struct MidiChannelEvent {
@@ -321,6 +358,8 @@ struct MidiClip {
     std::optional<std::vector<MidiNote>> bass_degree_source{};
     std::vector<ArticulationEvent> articulations{};
     int articulation_lanes{1};
+    std::vector<SourceChordMarker> source_chords{};
+    bool riff_adapt_enabled{};
     bool operator==(const MidiClip&) const = default;
 };
 // A view into a non-destructive processed source span. Shared source-domain
@@ -466,16 +505,6 @@ struct Marker {
     bool operator==(const Marker&) const = default;
 };
 // Single non-overlapping lanes. Ranges are [start, end); gaps mean no chord/section.
-struct ChordHarmony {
-    int root{}; // pitch class, C = 0
-    std::uint32_t intervals{1}; // bit n denotes an interval of n semitones above root
-    std::optional<int> bass{};
-    bool valid() const noexcept {
-        return root >= 0 && root < 12 && (intervals & 1u) &&
-            (intervals >> 24) == 0 && (!bass || (*bass >= 0 && *bass < 12));
-    }
-    bool operator==(const ChordHarmony&) const = default;
-};
 struct Chord {
     Id id;
     std::string symbol; // authored spelling, no harmonic inference
@@ -552,11 +581,6 @@ enum class SmartVoicingType {
 };
 enum class SmartVoicingTension { clean = 1, color, rich };
 enum class DirectMidiDistribution { top_down, bottom_up, fill_four };
-struct SmartVoicingKey {
-    int root{};
-    std::uint16_t intervals{}; // bit n denotes a pitch class relative to the tonic
-    bool operator==(const SmartVoicingKey&) const = default;
-};
 struct SmartVoicingSettings {
     SmartVoicingType type{SmartVoicingType::closed};
     SmartVoicingTension tension{SmartVoicingTension::clean};

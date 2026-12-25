@@ -379,7 +379,7 @@ void Project::validate() const {
             if (color[bus->id.value] == 0) { color[bus->id.value] = 1; stack.emplace_back(bus,0); }
         }
     }
-    std::size_t midi_notes{},saved_bass_notes{},midi_events{},pitch_notes{},pitch_curve_points{},pitch_segments{},pitch_shift_spans{},pitch_overrides{},pitch_timing_anchors{};
+    std::size_t midi_notes{},saved_bass_notes{},midi_events{},riff_markers{},pitch_notes{},pitch_curve_points{},pitch_segments{},pitch_shift_spans{},pitch_overrides{},pitch_timing_anchors{};
     const auto validate_clip=[&](const Clip& clip) {
         add_id(clip.id);
         require(!clip.color||*clip.color<=0xFFFFFF,"invalid clip color");
@@ -400,11 +400,29 @@ void Project::validate() const {
                         && !e.row.empty() && e.row.size()<=128,"invalid articulation event");
                 previous_switch=e.start;previous_lane=e.lane;
             }
+            require(m.source_chords.size()<=max_riff_source_chords&&m.source_chords.size()<=max_project_midi_notes-riff_markers,"too many source chords");
+            riff_markers+=m.source_chords.size();
+            require(!m.riff_adapt_enabled||(!clip.smart_arranger_enabled&&std::ranges::any_of(m.source_chords,
+                [](const auto& marker){return marker.harmony.has_value();})),"Riff Adapt requires an ordinary clip with source harmony");
+            Tick preceding_chord_end=0;
+            for(const auto& marker:m.source_chords){
+                require(marker.start>=preceding_chord_end&&marker.end>marker.start&&marker.end<=max_tick&&
+                        !marker.symbol.empty()&&marker.symbol.size()<=256&&(!marker.harmony||marker.harmony->valid())&&
+                        (!marker.next_harmony||marker.next_harmony->valid()),"invalid or overlapping riff source chords");
+                require(!marker.key||(marker.key->root>=0&&marker.key->root<12&&(marker.key->intervals&1u)&&marker.key->intervals<4096),"invalid riff source key");
+                preceding_chord_end=marker.end;
+            }
             midi_notes+=m.notes.size();
             require(m.notes.size()<=max_project_midi_notes && midi_notes<=max_project_midi_notes,"project supports up to 32768 MIDI notes");
             const auto validate_note=[](const MidiNote& n){
                 require(n.start>=0 && n.start<=max_tick && n.length>0 && n.length<=max_tick-n.start,"invalid MIDI note range");
                 require(n.pitch>=0&&n.pitch<=127&&n.velocity>=1&&n.velocity<=127&&n.channel>=0&&n.channel<=15,"invalid MIDI note data");
+                if(n.riff_source){
+                    const auto& source=*n.riff_source;
+                    require(source.chord.valid()&&(!source.next||source.next->valid())&&
+                        (!source.key||(source.key->root>=0&&source.key->root<12&&(source.key->intervals&1u)&&source.key->intervals<4096))&&
+                        !n.service&&!n.riff_literal,"invalid captured source harmony");
+                }
             };
             for(const auto& n:m.notes){add_id(n.id);validate_note(n);}
             if(m.bass_degree_source){

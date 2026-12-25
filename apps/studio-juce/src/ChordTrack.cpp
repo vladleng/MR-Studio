@@ -39,12 +39,12 @@ class ChordSwatch final : public juce::TextButton {
 class ChordSelector final : public juce::AlertWindow {
 public:
     ChordSelector(juce::Component* anchor,Theme& theme,juce::String symbol,juce::String start,juce::String end,
-                  std::optional<std::uint32_t> color)
-        : AlertWindow("Chord Selector", "", NoIcon, anchor),selectedColour(color) {
+                  std::optional<std::uint32_t> color,bool source=false)
+        : AlertWindow(source?"Source Chord Selector":"Chord Selector", "", NoIcon, anchor),selectedColour(color) {
         setLookAndFeel(&theme);
         configureStudioDialogPanel(*this);
         constexpr int width=464;
-        fields.setSize(width,244);
+        fields.setSize(width,source?202:244);
         const auto addLabel=[&](std::size_t i,const char* caption,juce::Rectangle<int> rect){
             auto& heading=headings[i];fields.addAndMakeVisible(heading);
             configureStudioDialogLabel(heading,StudioDialogText::secondary);
@@ -106,6 +106,7 @@ public:
             swatch.setBounds(122+static_cast<int>(i)*32,207,26,26);
             swatch.onClick=[this,rgb=spec.rgb]{selectedColour=rgb;refreshColors();};
         }
+        if(source){headings[8].setVisible(false);automaticColour.setVisible(false);for(auto& swatch:swatches)swatch.setVisible(false);}
         setRoot(0);refreshColors();addCustomComponent(&fields);
         addButton("Save",1,juce::KeyPress(juce::KeyPress::returnKey));
         addButton("Cancel",0,juce::KeyPress(juce::KeyPress::escapeKey));
@@ -252,6 +253,51 @@ private:
         preview.setButtonText(harmony ? "Preview  " + notes.joinIntoString("  ") : "No harmonic tones");
     }
 };
+}
+void showRiffSourceChordSelector(Desktop& owner,juce::Component& anchor,const std::string& symbol,
+    const std::optional<mrs::ChordHarmony>& harmony,mrs::Tick start,mrs::Tick end,
+    std::function<void(std::string,std::optional<mrs::ChordHarmony>,mrs::Tick,mrs::Tick)> done){
+    const auto project=owner.project();
+    const mrs::Timeline time(project->time,project->sample_rate);
+    auto* alert=new ChordSelector(&anchor,owner.theme,label(symbol),position(time,start),position(time,end),std::nullopt,true);
+    alert->bindSymbol(harmony);
+    const auto store=owner.app.services().projects;
+    juce::Component::SafePointer<Desktop> safeOwner(&owner);
+    juce::Component::SafePointer<juce::Component> safeAnchor(&anchor);
+    alert->midi.onClick=[safeOwner,safeAnchor,alert,store]{
+        if(!safeOwner||!safeAnchor||store!=safeOwner->app.services().projects)return;
+        safeOwner->run([&]{if(!safeOwner->selectedTrack)throw std::invalid_argument("Select an instrument track");
+            alert->capture(safeOwner->app.held_chord_notes(*safeOwner->selectedTrack));});
+    };
+    alert->preview.onClick=[safeOwner,safeAnchor,alert,store]{
+        if(!safeOwner||!safeAnchor||store!=safeOwner->app.services().projects)return;
+        safeOwner->run([&]{
+            const auto h=alert->harmony();if(!h||!safeOwner->selectedTrack)return;
+            const auto id=*safeOwner->selectedTrack;
+            std::vector<int> notes;
+            if(h->bass)notes.push_back(48+*h->bass);
+            for(unsigned i=0;i<24;++i)if(h->intervals&(1u<<i))notes.push_back(60+h->root+static_cast<int>(i));
+            juce::Component::SafePointer<juce::TextButton> button(&alert->preview);
+            button->setEnabled(false);
+            std::erase_if(notes,[&](int note){return !safeOwner->app.audition_note(id,note,82);});
+            juce::Timer::callAfterDelay(420,[safeOwner,button,store,id,notes]{
+                if(safeOwner&&store==safeOwner->app.services().projects)
+                    for(int note:notes)safeOwner->app.audition_note(id,note,82,0,false);
+                if(button)button->setEnabled(true);
+            });
+        });
+    };
+    alert->enterModalState(true,juce::ModalCallbackFunction::create([safeOwner,safeAnchor,alert,store,timeMap=project->time,done=std::move(done)](int result){
+        if(!safeOwner||!safeAnchor||result!=1)return;
+        safeOwner->run([&]{
+            if(store!=safeOwner->app.services().projects)throw std::runtime_error("Project changed; reopen Source Chord Selector");
+            const auto p=safeOwner->project();
+            if(p->time.meters!=timeMap.meters)throw std::runtime_error("Meter map changed; reopen Source Chord Selector");
+            const mrs::Timeline timeline(p->time,p->sample_rate);
+            const auto h=alert->harmony();if(!h)throw std::invalid_argument("Select a valid source chord");
+            done(alert->symbol().toStdString(),h,parsePosition(timeline,alert->start()),parsePosition(timeline,alert->end()));
+        });
+    }),true);
 }
 ChordTrack::ChordTrack(Desktop& d, Arrangement& a) : owner(d), arrangement(a) {
     setWantsKeyboardFocus(true); setTitle("Chord Track");

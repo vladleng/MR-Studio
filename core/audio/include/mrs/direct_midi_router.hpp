@@ -9,6 +9,8 @@ using mrs::DirectMidiDistribution;
 struct DirectMidiEvent {
     std::size_t voice{};
     processing::MidiEvent midi;
+    std::optional<RiffNoteHarmony> riff_source{};
+    bool riff_service{};
 };
 
 // One instance per live source, owned by the MIDI bridge worker.

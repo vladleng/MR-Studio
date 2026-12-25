@@ -63,5 +63,9 @@ private:
     int edge{};
     bool copyDrag{};
 };
+// Shared structured chord editor; positions refer to the current project timeline.
+void showRiffSourceChordSelector(Desktop&,juce::Component&,const std::string&,
+    const std::optional<mrs::ChordHarmony>&,mrs::Tick,mrs::Tick,
+    std::function<void(std::string,std::optional<mrs::ChordHarmony>,mrs::Tick,mrs::Tick)>);
 void chordTrackSmoke();
 } // namespace ui

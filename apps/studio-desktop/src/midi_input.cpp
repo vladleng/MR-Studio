@@ -107,8 +107,13 @@ struct ArrangerMidiRouter::State {
     void bass_input(processing::MidiEvent event,const audio::LiveVoicingTimeline::Harmony& harmony){
         using Kind=processing::MidiKind;
         const int index=128*event.channel+event.data1;
+        std::optional<RiffNoteHarmony> source;
+        bool service=false;
         if(event.kind==Kind::note_on&&event.data2){
-            const bool bypass=!route.bass_record_degrees||route.articulation_keys[event.channel][event.data1];
+            service=route.articulation_keys[event.channel][event.data1];
+            const bool bypass=!route.bass_record_degrees||service;
+            if(!bypass&&harmony.chord)source=RiffNoteHarmony{*harmony.chord,
+                route.melody&&route.melody->key?route.melody->key:harmony.key,harmony.next};
             const int pitch=bypass ? event.data1 : audio::bass_context_degree(harmony,event.data1,route.melody?route.melody->key:std::nullopt,route.bass_minimum_pitch,route.bass_chromatic,route.bass_tessitura,route.bass_root_chromatic).pitch;
             bass_notes[index].push_back(pitch);
             if(pitch<0)return;
@@ -124,7 +129,7 @@ struct ArrangerMidiRouter::State {
         }
         if(event.kind==Kind::cc&&(event.data1==120||event.data1==123))
             std::erase_if(bass_notes,[&](const auto& entry){return entry.first/128==event.channel;});
-        routed.push_back({0,event});
+        routed.push_back({0,event,source,service});
     }
 
     explicit State(const ArrangerMidiInputRoute& config)
@@ -144,7 +149,7 @@ struct ArrangerMidiRouter::State {
     void forward(audio::AudioEngine& engine, std::uint64_t generation, std::uint64_t epoch, std::uint64_t time) {
         for (const auto& event : routed)
             for (const auto destination : route.destinations[event.voice])
-                engine.enqueue_live_midi({generation, destination, event.midi, time, 0, epoch, false, route.bass&&route.recording});
+                engine.enqueue_live_midi({generation, destination, event.midi, time, 0, epoch, false, route.bass&&route.recording,event.riff_source,event.riff_service});
         routed.clear();
     }
     void flush_group(const audio::LiveVoicingTimeline::Harmony& harmony) {

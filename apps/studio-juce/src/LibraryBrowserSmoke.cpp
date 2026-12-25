@@ -20,20 +20,21 @@ void grooveBrowserSmoke(){
     std::vector<mrs::processing::VstPlugin> catalogue{{"abj.vst3","test-abj","Ample Bass J","Ample Sound","4.0",true}};
     requireTest(groove_riff::trackAmpleBassProfile(track,catalogue)==P::ampleJ&&groove_riff::trackAmpleBassProfile(track)==P::ampleJUnknown,"Recognize version from exact catalogue record only");
     auto generic=track;generic.inserts.clear();generic.name="Ample Bass J";requireTest(groove_riff::trackAmpleBassProfile(generic,catalogue)==P::unverified,"Editable track name never identifies plugin");
-    project->tracks.push_back(track);bool playing{};int starts{},stops{};
-    auto browser=std::make_unique<GrooveBrowser>(library,[](bool,auto){},[&]{return GrooveBrowser::Target{project,track.id};},[&](const mrs::Id& id,mrs::MidiClip clip,const std::optional<mrs::ArticulationMap>& map){requireTest(id==track.id&&map&&*map==groove_riff::profileMap(P::ampleJ)&&clip.notes.size()==1&&clip.notes.front().pitch==48&&clip.notes.front().start==34&&clip.articulations.front().row=="ks24","Preview prepared clip and target without track map");++starts;playing=true;return true;},[&]{++stops;playing=false;},[&]{return playing;},[&](const mrs::Track& selected){return groove_riff::trackAmpleBassProfile(selected,catalogue);});
-    requireTest(browser->targetMaps.getNumItems()==1&&browser->targetMaps.getItemText(0)=="Ample Bass","Unified family selector");
-    browser->setSize(192,400);browser->work.wait();browser->timerCallback();browser->refreshTarget();requireTest(browser->getNumRows()==1&&browser->getLocalBounds().contains(browser->playButton.getBounds())&&browser->getLocalBounds().contains(browser->list.getBounds()),"Compact Groove browser bounds");
+    project->tracks.push_back(track);bool playing{},waiting{};double progress{};mrs::audio::RiffPreviewOptions requested;int starts{},stops{};
+    auto browser=std::make_unique<GrooveBrowser>(library,[](bool,auto){},[&]{return GrooveBrowser::Target{project,track.id};},[&](const mrs::Id& id,mrs::MidiClip clip,const std::optional<mrs::ArticulationMap>& map,mrs::audio::RiffPreviewOptions options){requested=options;requireTest(id==track.id&&map&&*map==groove_riff::profileMap(P::ampleJ)&&clip.notes.size()==1&&clip.notes.front().pitch==48&&clip.notes.front().start==34&&clip.articulations.front().row=="ks24","Preview prepared clip and target without track map");++starts;playing=true;return true;},[&]{++stops;playing=false;},[&]{return mrs::audio::RiffPreviewState{playing,waiting,progress};},[&](const mrs::Track& selected){return groove_riff::trackAmpleBassProfile(selected,catalogue);});
+    requireTest(browser->targetLabel.getText()=="Ample Bass J"&&browser->targetTrack()!=nullptr,"Groove target is initialized before native peer attachment");
+    browser->setSize(192,400);browser->work.wait();browser->timerCallback();requireTest(browser->getNumRows()==1&&browser->getLocalBounds().contains(browser->playButton.getBounds())&&browser->getLocalBounds().contains(browser->list.getBounds()),"Compact Groove browser bounds");
+    requireTest(browser->targetLabel.getText()=="Ample Bass J"&&browser->targetLabel.getText()!=groove_riff::string(track.name),"Header shows actual VSTi, not track label");
     for(int width:{192,260,440,600,960}){
         browser->setSize(width,400);
-        const std::array<const juce::Component*,12> controls{&browser->importFile,&browser->importFolder,&browser->cancelButton,&browser->search,&browser->folders,&browser->tuning,&browser->sourceProfiles,&browser->list,&browser->status,&browser->targetLabel,&browser->targetMaps,&browser->playButton};
+        const std::array<const juce::Component*,11> controls{&browser->importFile,&browser->importFolder,&browser->cancelButton,&browser->search,&browser->folders,&browser->list,&browser->status,&browser->targetLabel,&browser->playButton,&browser->loopButton,&browser->syncButton};
         for(std::size_t i=0;i<controls.size();++i){
             requireTest(browser->getLocalBounds().contains(controls[i]->getBounds())&&!controls[i]->getBounds().isEmpty(),"Groove header controls fit responsive browser");
             for(std::size_t j=i+1;j<controls.size();++j)requireTest(!controls[i]->getBounds().intersects(controls[j]->getBounds()),"Groove header controls do not overlap");
         }
         requireTest(browser->folders.getY()==browser->search.getY()&&browser->folders.getWidth()<=150,"Folders and search share compact row");
-        if(width>=440)requireTest(browser->sourceProfiles.getY()==browser->tuning.getY()&&browser->sourceProfiles.getWidth()<=232&&browser->tuning.getWidth()<=220,"Wide browser groups source tuning controls");
-        if(width>=600)requireTest(browser->targetLabel.getY()==browser->targetMaps.getY()&&browser->targetLabel.getWidth()<=220&&browser->targetMaps.getWidth()<=260,"Wide browser groups instrument controls");
+        requireTest(browser->folders.getY()<browser->targetLabel.getY()&&browser->targetLabel.getY()==browser->playButton.getY()&&browser->playButton.getRight()<=width-4,"Selected instrument below the filter with transport on its right");
+        requireTest(browser->list.getY()<90,"No permanent source/profile selector rows");
     }
     browser->setSize(192,400);
     requireTest(GrooveBrowser::rowPreviewBounds(180,58).getHeight()==37.f,"One-line Groove title frees thirteen pixels for notes");
@@ -42,6 +43,18 @@ void grooveBrowserSmoke(){
     browser->entries.front().riff.warnings={"Missing source articulation"};browser->invalidateDiagnostic();
     requireTest(browser->tooltipAt(0,badgeCentre(0)).isEmpty(),"Stale import-only warning does not paint a badge for known playback");
     browser->entries.front().riff.warnings.clear();
+    {
+        auto& currentRiff=browser->entries.front().riff;auto original=currentRiff;
+        currentRiff.controls.push_back({"cc-Bend",0,{{"value","32"},{"curveType","curve"},{"curvePointTickProp","0.5"},{"curvePointValueProp","0.3"}}});
+        currentRiff.controls.push_back({"cc-Bend",240,{{"value","0"},{"curveType","stair"}}});
+        browser->invalidateDiagnostic();
+        requireTest(browser->rowDiagnosticSeverity(0)==0&&browser->tooltipAt(0,badgeCentre(0)).isEmpty(),"Retained curve and scale diagnostics do not show warning badge");
+        auto prepared=groove_riff::prepareProfile(currentRiff,P::ampleJ,groove_riff::profileMap(P::ampleJ),0,true);
+        requireTest(prepared.playable()&&!prepared.midi.events.empty()&&!prepared.information.empty(),"Original controller values remain playable and diagnosed internally");
+        browser->rememberPreviewDiagnostic(0,prepared);
+        requireTest(browser->rowDiagnosticSeverity(0)==0,"Runtime approximation should not cache warning badge");
+        currentRiff=std::move(original);browser->invalidateDiagnostic();
+    }
     { // A real playback warning not stored in historical import warnings.
         auto& currentRiff=browser->entries.front().riff;auto original=currentRiff;
         currentRiff.events.front().legato="hammer-on-pull-off";
@@ -87,12 +100,36 @@ void grooveBrowserSmoke(){
         browser->entries=original;browser->filter();
         requireTest(browser->tooltipText.isEmpty()&&browser->tooltipAt(0,badgeCentre(0)).isEmpty(),"Filter/reload invalidates previous diagnostics");
     }
-    browser->list.selectRow(0);requireTest(browser->list.keyPressed(juce::KeyPress(juce::KeyPress::spaceKey))&&playing&&starts==1,"Space did not preview selected riff without a track map");requireTest(browser->list.keyPressed(juce::KeyPress(juce::KeyPress::spaceKey))&&playing&&starts==1,"Held Space must not retrigger preview");browser->list.keyStateChanged(false);requireTest(browser->list.keyPressed(juce::KeyPress(juce::KeyPress::spaceKey))&&!playing&&stops==1,"Space did not stop preview");browser->list.keyStateChanged(false);
+    browser->list.selectRow(0);requireTest(browser->list.keyPressed(juce::KeyPress(juce::KeyPress::spaceKey))&&playing&&starts==1,"Space did not preview selected riff without a track map");{auto edited=std::make_shared<mrs::Project>(*project);edited->title="Unrelated title edit";project=edited;browser->refreshTarget();requireTest(playing&&starts==1&&stops==0,"Unrelated project snapshot does not stop preview");}requireTest(browser->list.keyPressed(juce::KeyPress(juce::KeyPress::spaceKey))&&playing&&starts==1,"Held Space must not retrigger preview");browser->list.keyStateChanged(false);requireTest(browser->list.keyPressed(juce::KeyPress(juce::KeyPress::spaceKey))&&!playing&&stops==1,"Space did not stop preview");browser->list.keyStateChanged(false);
+    browser->loopButton.setToggleState(true,juce::dontSendNotification);
+    browser->syncButton.setToggleState(true,juce::dontSendNotification);
+    browser->togglePreview();
+    requireTest(playing&&requested.loop&&requested.sync&&browser->previewRow==0&&!browser->loopButton.isEnabled(),"Loop and Sync are passed to actual preview start");
+    waiting=true;progress=0.;browser->timerCallback();
+    requireTest(browser->previewPosition.waiting,"Preview display waits for actual start");
+    waiting=false;progress=.5;browser->timerCallback();
+    requireTest(!browser->previewPosition.waiting&&browser->previewPosition.progress==.5,"Playhead follows real normalized scheduler position");
+    progress=.03;browser->timerCallback();
+    requireTest(browser->previewPosition.progress==.03,"Playhead follows scheduler loop wrap without timer drift");
+    juce::Image cursorImage(juce::Image::ARGB,180,26,true,juce::SoftwareImageType{});
+    {juce::Graphics graphics(cursorImage);graphics.fillAll(juce::Colour(panel));GrooveBrowser::paintPreviewPlayhead(graphics,{0,0,180,26},{true,false,.5});}
+    const auto x=juce::roundToInt(GrooveBrowser::previewPlayheadX({0,0,180,26},.5));
+    requireTest(cursorImage.getPixelAt(x,10).getBrightness()>juce::Colour(panel).getBrightness()&&cursorImage.getPixelAt(20,10)==juce::Colour(panel),"Render one thin preview playhead at the actual position");
+    playing=false;browser->timerCallback();
+    requireTest(!browser->previewActive&&browser->previewRow<0&&browser->loopButton.isEnabled(),"Finished preview removes the playhead and releases controls");
+    browser->loopButton.setToggleState(false,juce::dontSendNotification);
+    browser->syncButton.setToggleState(false,juce::dontSendNotification);
     // Inspect a completed software raster, not an active Direct2D drawing context.
     juce::Image preview(juce::Image::ARGB,180,26,true,juce::SoftwareImageType{});
     {juce::Graphics graphics(preview);GrooveBrowser::paintPreview(graphics,browser->selected()->riff,{0,0,180,26});}
     requireTest(preview.getPixelAt(5,12).getBlue()>juce::Colour(panel).getBlue(),"Pitch preview should paint a real note");
     requireTest(preview.getPixelAt(5,6)==juce::Colour(panel)&&preview.getPixelAt(20,12)==juce::Colour(panel),"Pitch preview respects note pitch and timing bounds");
+    {auto source=browser->selected()->riff;
+        source.chords.push_back({0,source.length,"C","Maj","","",{}});
+        juce::Image withSource(juce::Image::ARGB,180,37,true,juce::SoftwareImageType{});
+        {juce::Graphics graphics(withSource);GrooveBrowser::paintPreview(graphics,source,{0,0,180,37});}
+        requireTest(withSource.getPixelAt(150,6)!=juce::Colour(panel),"Source chord marker is rendered above the note preview");
+    }
     juce::SparseSet<int> selected;selected.addRange({0,1});requireTest(browser->getDragSourceDescription(selected).toString()=="mrs-groove-riff"&&browser->hasDrag(),"Groove drag payload missing");track.articulations=mrs::ArticulationMap{"Map","sus",10,30,{{"sus","Any user label",0,24,71,-1,false}}};const auto drop=browser->takeDrag(track);requireTest(drop.midi.notes.front().start==34&&drop.midi.articulations.front().row=="sus"&&drop.map==track.articulations&&!browser->hasDrag(),"Drop preserves riff and target map");
     // The target of a drag can be different from the selected audition track.
     // Map by the receiving instrument, not by the previously selected model.

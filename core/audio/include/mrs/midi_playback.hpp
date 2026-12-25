@@ -9,6 +9,7 @@ struct PlaybackMidiNote {
     NoteRole role{NoteRole::music};
     int lane{};
     Sample latch_until{max_sample}; // Exclusive clip edge, independent of the pulse duration.
+    bool service{}; // identified raw keyswitch/FX: same MIDI scheduling, not musical content
     bool operator==(const PlaybackMidiNote&) const = default;
 };
 struct PlaybackMidiEvent {
@@ -20,7 +21,8 @@ struct PlaybackMidiEvent {
     bool operator==(const PlaybackMidiEvent&) const = default;
 };
 std::vector<std::vector<PlaybackMidiEvent>> compile_midi_events(const Project&,std::span<const Id>);
-std::vector<std::vector<PlaybackMidiNote>> compile_midi_clips(const Project&,std::span<const Id> tracks);
+std::vector<std::vector<PlaybackMidiNote>> compile_midi_clips(const Project&,std::span<const Id> tracks,
+    std::span<const double> prelisten_ticks={},bool riff_adapt=true);
 // Prepared off RT, mutated only by its channel's device scheduler.
 // Equal channel/pitch overlaps are merged into one interval during preparation.
 class MidiPlayback {
@@ -31,10 +33,17 @@ public:
         notes_.swap(prepared.notes_);
         events_.swap(prepared.events_);
         std::swap(has_momentary_,prepared.has_momentary_);
+        std::swap(has_service_,prepared.has_service_);
         latches_.swap(prepared.latches_);
     }
     // Adopt prepared tables without losing already sounding keys.
     void swap_schedule(MidiPlayback& prepared, bool notes_changed, bool controls_changed) noexcept;
+    // Synced preview must not share held musical notes or persistent
+    // articulation/controller state with the timeline instrument. The
+    // prepared interval tree answers note overlap without scanning clips.
+    bool preview_conflict(Sample begin,Sample end) const noexcept;
+    bool has_arranged_preview_notes() const noexcept {return !notes_.empty()||!latches_.empty();}
+    bool has_preview_control_conflict() const noexcept {return !controls_.empty()||!latches_.empty()||has_momentary_||has_service_||previous_control_count_!=0||switch_count_!=0;}
     void invalidate() noexcept {expected_=-1;}
     void forget() noexcept {switch_count_=0;active_count_=0;expected_=-1;was_playing_=false;}
     // Preview termination releases its temporary controller state; ordinary timeline stop keeps continuous CC.
@@ -44,7 +53,7 @@ private:
     std::vector<PlaybackMidiNote> notes_;
     std::vector<Event> events_;
     std::vector<std::vector<PlaybackMidiNote>> latches_;
-    bool has_momentary_{};
+    bool has_momentary_{},has_service_{};
     struct SwitchState { Sample end{}; std::size_t cursor{}; std::uint8_t channel{},pitch{}; bool down{}; };
     std::array<SwitchState,max_articulation_lanes> switches_{};
     std::size_t switch_count_{};

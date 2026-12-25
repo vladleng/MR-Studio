@@ -267,6 +267,55 @@ void riff_import(){Application app;app.new_project();const auto track=app.add_in
     CHECK(std::ranges::find(mappedAfter.clips,imported,&Clip::id)!=mappedAfter.clips.end());
     CHECK(app.undo()&&app.snapshot().project==unmappedBefore);CHECK(app.redo()&&app.snapshot().project==mappedAfter);
     auto different=map;different.rows.front().pitch=25;rejects([&]{app.import_riff_clip(unmapped,0,"Different",clip,different);});CHECK(app.snapshot().project==mappedAfter);
+    // Ordinary imported pitches are retained immutably until explicit Apply.
+    MidiClip original;original.length=4*ppq;
+    original.notes={{{},0,ppq/2,48,90,0},{{},ppq,ppq/2,52,80,0},{{},2*ppq,ppq/2,24,70,0,true},{{},3*ppq,ppq/2,55,60,0}};
+    original.events={{new_id(),100,2,0,1,79}};
+    original.source_chords={{0,3*ppq,"C",parse_chord_harmony("C")}};
+    const auto adaptive=app.import_riff_clip(unmapped,8*ppq,"Adaptive",original,{});
+    app.add_chord("Dm",8*ppq,11*ppq);
+    auto findClip=[&](){const auto snapshot=app.snapshot().project;return *std::ranges::find(snapshot.clips,adaptive,&Clip::id);};
+    const auto sourceClip=findClip();const auto sourceNotes=sourceClip.midi->notes;
+    app.set_clip_riff_adapt_enabled(adaptive,true);
+    auto adjusted=app.adapted_riff_notes(adaptive);
+    CHECK(adjusted.size()==4&&adjusted[0].pitch==50&&adjusted[1].pitch==53&&adjusted[2].pitch==24&&adjusted[3].pitch==55);
+    for(std::size_t n=0;n<adjusted.size();++n){auto restored=adjusted[n];restored.pitch=sourceNotes[n].pitch;CHECK(restored==sourceNotes[n]);}
+    CHECK(findClip().midi->notes==sourceNotes&&findClip().midi->events==sourceClip.midi->events);
+    const auto enabled=app.snapshot().project;
+    const auto schedule=audio::compile_midi_clips(enabled,std::array{track,unmapped});
+    CHECK(std::ranges::any_of(schedule.back(),[](const auto& note){return note.pitch==53&&!note.smart_arranger_enabled;}));
+    app.save_project(dir.path/"adapt.mrsproject");app.open_project(dir.path/"adapt.mrsproject");CHECK(app.snapshot().project==enabled);
+    app.set_clip_riff_adapt_enabled(adaptive,false);CHECK(app.adapted_riff_notes(adaptive)==sourceNotes);
+    CHECK(app.undo()&&app.adapted_riff_notes(adaptive)==adjusted);
+    CHECK(app.redo()&&app.adapted_riff_notes(adaptive)==sourceNotes);
+    app.set_clip_riff_adapt_enabled(adaptive,true);CHECK(app.adapted_riff_notes(adaptive)==adjusted);
+    app.apply_clip_riff_adapt(adaptive);CHECK(!findClip().midi->riff_adapt_enabled&&!findClip().smart_arranger_enabled&&findClip().midi->notes==adjusted&&findClip().midi->source_chords.empty());
+    CHECK(app.undo()&&app.adapted_riff_notes(adaptive)==adjusted&&findClip().midi->notes==sourceNotes);
+    // Split/copy preserve source coordinates and IDs while the source harmony remains independent.
+    const auto right=app.split_clip(adaptive,Timeline(enabled.time,enabled.sample_rate).to_samples(9*ppq));
+    const auto split=app.snapshot().project;
+    const auto& rightClip=*std::ranges::find(split.clips,right,&Clip::id);
+    CHECK(rightClip.midi->source_offset==ppq&&rightClip.midi->source_chords==sourceClip.midi->source_chords&&rightClip.midi->riff_adapt_enabled);
+    CHECK(app.undo());const auto duplicate=app.duplicate_clip(adaptive);
+    const auto duplicated=app.snapshot().project;
+    CHECK(std::ranges::find(duplicated.clips,duplicate,&Clip::id)->midi->source_chords==sourceClip.midi->source_chords);
+    CHECK(app.undo());
+    app.set_riff_source_chords(adaptive,{});CHECK(!findClip().midi->riff_adapt_enabled&&findClip().midi->source_chords.empty());
+    rejects([&]{app.set_clip_riff_adapt_enabled(adaptive,true);});
+    CHECK(app.undo()&&findClip().midi->riff_adapt_enabled&&findClip().midi->source_chords==sourceClip.midi->source_chords);
+    // Captured context snapshots anticipations, including minor dominant function.
+    Project capture=app.snapshot().project;capture.chords.clear();
+    capture.chords={{new_id(),"F#m",0,ppq},{new_id(),"C#7",ppq,2*ppq},{new_id(),"F#m",2*ppq,3*ppq}};
+    MidiClip take{0,3*ppq,0,{}};
+    const auto markers=audio::capture_riff_source_chords(capture,take,ppq/4);
+    CHECK(markers.size()==3&&markers[0].end==3*ppq/4&&markers[1].start==3*ppq/4&&markers[1].end==7*ppq/4&&markers[1].symbol=="C#7");
+    CHECK(markers[1].next_harmony&&markers[1].next_harmony->root==6);
+    // An actual anticipated attack at a wider earlier Pre-listen setting
+    // must keep its source when the final setting is different.
+    take.notes={{new_id(),ppq/2,120,49,80,0,false,false,RiffNoteHarmony{*parse_chord_harmony("C#7"),{},parse_chord_harmony("F#m")}}};
+    const auto exactMarkers=audio::capture_riff_source_chords(capture,take,0.);
+    CHECK(std::ranges::any_of(exactMarkers,[](const auto& m){return m.start<=ppq/2&&m.end>ppq/2&&m.harmony&&m.harmony->root==1;}));
+
 }
 void articulations(){
     Application app;app.new_project();

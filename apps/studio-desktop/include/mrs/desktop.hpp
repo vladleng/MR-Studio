@@ -235,9 +235,10 @@ public:
     std::bitset<128> held_chord_notes(const Id& instrument) const;
     std::string midi_status(const Id&) const;
     bool audition_note(const Id& track,int pitch,int velocity,int channel=0,bool on=true,unsigned release_ms=0);
-    bool preview_riff(const Id&,MidiClip,const std::optional<ArticulationMap>&);
+    bool preview_riff(const Id&,MidiClip,const std::optional<ArticulationMap>&,audio::RiffPreviewOptions options={});
     void stop_riff_preview() noexcept{engine_->stop_riff_preview();}
     bool riff_preview_playing() const noexcept{return engine_->riff_preview_playing();}
+    audio::RiffPreviewState riff_preview_state() const noexcept{return engine_->riff_preview_state();}
     Id import_riff_clip(const Id&,Tick,std::string,MidiClip,const std::optional<ArticulationMap>&);
     processing::ArticulationKeys instrument_articulation_keys(const Id& track) const;
     int take_instrument_output_note(const Id& track);
@@ -326,6 +327,10 @@ public:
     void remove_clips(std::vector<Id>);
     void move_clips(std::vector<Id>,Sample delta,int track_delta=0);
     void set_clip_smart_arranger_enabled(const Id&,bool);
+    void set_riff_source_chords(const Id&,std::vector<SourceChordMarker>);
+    void set_clip_riff_adapt_enabled(const Id&,bool);
+    void apply_clip_riff_adapt(const Id&);
+    std::vector<MidiNote> adapted_riff_notes(const Id&) const;
     Id create_midi_clip(const Id& track,Tick start,Tick length=4*ppq);
     void edit_midi_notes(const Id&,std::vector<Id>,const NoteEdit&);
     void set_midi_events(const Id&,std::vector<MidiChannelEvent>);
@@ -598,6 +603,7 @@ public:
     bool monitoring() const { return monitoring_; }
     bool has_input() const { return device_config_ && !device_config_->inputs.empty(); }
 private:
+    void prepare_transport_play(bool joint_riff_start);
     const std::thread::id ai_owner_{std::this_thread::get_id()};
     Id ai_session_;
     std::unique_ptr<ai::Worker> ai_worker_; // lazy, no thread/network when unused

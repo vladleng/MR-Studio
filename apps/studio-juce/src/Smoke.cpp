@@ -826,16 +826,20 @@ void wavDrop263Smoke(){
     check(source.replaceWithText(R"(<Riff Ver="2.1" PPQBase="480" Time-Signature="4/4" Measures="1"><String ID="2"><Note Begin="17" End="61" NoteID="48" Velocity="65" Articulation="Sus"/></String></Riff>)"),"Write isolated Groove note");
     const std::atomic<bool> cancel{false};check(groove_riff::importLibrary(library,source,{},cancel).imported==1,"Import drag fixture");
     const auto track=d.app.add_instrument_track("Groove target");d.setSize(1200,900);d.setVisible(true);d.refresh(true);
-    d.browser->groovePanel=std::make_unique<GrooveBrowser>(library,[](bool,auto){},[&]{return GrooveBrowser::Target{d.project(),track};},[](const auto&,auto,const auto&){return false;},[]{},[]{return false;});
+    d.browser->groovePanel=std::make_unique<GrooveBrowser>(library,[](bool,auto){},[&]{return GrooveBrowser::Target{d.project(),track};},[](const auto&,auto,const auto&,mrs::audio::RiffPreviewOptions){return false;},[]{},[]{return mrs::audio::RiffPreviewState{};});
     auto* grooveView=d.browser->groovePanel.get();d.browser->addChildComponent(grooveView);d.browser->showGrooves();
     juce::ListBox* grooveList=nullptr;for(auto* child:grooveView->getChildren())if(auto* box=dynamic_cast<juce::ListBox*>(child))grooveList=box;
     check(grooveList&&juce::DragAndDropContainer::findParentDragContainerFor(grooveList)==static_cast<juce::DragAndDropContainer*>(&d),"Groove ListBox uses native Desktop drag container");check(!d.shortcutAllowedFor(grooveList)&&d.shortcutAllowedFor(&a),"Grooves list owns Space; arranger transport remains available");
     for(int dispatch=0;dispatch<1000&&grooveView->getNumRows()==0;++dispatch){MSG msg{};while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){TranslateMessage(&msg);DispatchMessageW(&msg);}juce::Thread::sleep(2);}
     check(grooveView->getNumRows()==1,"Groove browser loads its imported source");
-    juce::ComboBox* targetSelector=nullptr;
-    for(auto* child:grooveView->getChildren())if(auto* combo=dynamic_cast<juce::ComboBox*>(child);combo&&combo->getTitle()=="Target instrument profile")targetSelector=combo;
-    check(targetSelector&&targetSelector->getNumItems()==1&&targetSelector->getItemText(0)=="Ample Bass","Only one Ample Bass family profile appears in browser");
-    targetSelector->setSelectedId(1,juce::sendNotificationSync);
+    juce::Label* instrumentLabel=nullptr;int comboCount=0;
+    for(auto* child:grooveView->getChildren()){
+        if(dynamic_cast<juce::ComboBox*>(child))++comboCount;
+        if(auto* label=dynamic_cast<juce::Label*>(child);label&&label->getTitle()=="Instrument on selected track")instrumentLabel=label;
+    }
+    check(comboCount==1,"Groove header has only the folder selector");
+    check(instrumentLabel!=nullptr,"Groove instrument label exists");
+    check(instrumentLabel->getText()=="No instrument loaded","Groove header identifies selected instrument track with no plugin");
     check(!grooveList->getListBoxModel()->mayDragToExternalWindows(),"Groove drag remains inside Studio");
     grooveList->selectRow(0);auto drag=[&](juce::Point<int> targetPoint){return juce::DragAndDropTarget::SourceDetails(grooveList->getListBoxModel()->getDragSourceDescription(grooveList->getSelectedRows()),grooveList,targetPoint);};
     const auto beforeGroove=*d.project();const auto beforeRevision=d.app.services().projects->state().revision;

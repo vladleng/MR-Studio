@@ -86,7 +86,7 @@ std::vector<NativeInsert> read_inserts(std::istream& in, std::uint32_t version) 
     }
     return result;
 }
-void write_clip(std::ostream& out,const Clip& clip,bool clip_mute,bool fade_curves,bool pitch_wire,bool drift_wire,bool strength_wire,bool contour_wire,bool drawn_wire,bool segment_wire,bool shift_wire,bool override_wire,bool timing_wire,bool curve_wire,bool arranger_clip_wire,bool bass_source_wire,bool art_wire,bool multi,bool velocity_wire){
+void write_clip(std::ostream& out,const Clip& clip,bool clip_mute,bool fade_curves,bool pitch_wire,bool drift_wire,bool strength_wire,bool contour_wire,bool drawn_wire,bool segment_wire,bool shift_wire,bool override_wire,bool timing_wire,bool curve_wire,bool arranger_clip_wire,bool bass_source_wire,bool art_wire,bool multi,bool velocity_wire,bool riff_wire){
     out << std::quoted(clip.id.value) << ' ' << std::quoted(clip.track.value) << ' '
         << std::quoted(clip.name) << ' ' << clip.start << ' ' << clip.length << ' '
         << clip.source_offset << ' ' << std::quoted(clip.source) << '\n';
@@ -154,6 +154,31 @@ void write_clip(std::ostream& out,const Clip& clip,bool clip_mute,bool fade_curv
             out<<e.start<<' '<<e.length<<' '<<std::quoted(e.row)<<'\n';
         }
     }
+    if(riff_wire&&clip.midi){
+        const auto& m=*clip.midi;
+        out<<"RIFF_ADAPT "<<m.riff_adapt_enabled<<' '<<m.source_chords.size()<<'\n';
+        const auto harmony=[&](const std::optional<ChordHarmony>& h){out<<' '<<(h?h->root:-1)<<' '<<(h?h->intervals:0)<<' '<<(h?h->bass.value_or(-1):-1);};
+        for(const auto& marker:m.source_chords){
+            out<<marker.start<<' '<<marker.end<<' '<<std::quoted(marker.symbol);
+            harmony(marker.harmony);harmony(marker.next_harmony);
+            out<<' '<<(marker.key?marker.key->root:-1)<<' '<<(marker.key?marker.key->intervals:0)<<'\n';
+        }
+        // IDs are not needed on wire: indexes point at the just-read note list.
+        const auto flags=[&](const std::vector<MidiNote>& notes){
+            out<<"RIFF_SERVICE "<<std::ranges::count_if(notes,&MidiNote::service)<<'\n';
+            for(std::size_t i=0;i<notes.size();++i)if(notes[i].service)out<<i<<'\n';
+            out<<"RIFF_LITERAL "<<std::ranges::count_if(notes,&MidiNote::riff_literal)<<'\n';
+            for(std::size_t i=0;i<notes.size();++i)if(notes[i].riff_literal)out<<i<<'\n';
+            out<<"RIFF_NOTE_HARMONY "<<std::ranges::count_if(notes,[](const auto& note){return note.riff_source.has_value();})<<'\n';
+            for(std::size_t i=0;i<notes.size();++i)if(const auto& source=notes[i].riff_source){
+                out<<i;harmony(source->chord);harmony(source->next);
+                out<<' '<<(source->key?source->key->root:-1)<<' '<<(source->key?source->key->intervals:0)<<'\n';
+            }
+        };
+        flags(m.notes);
+        if(m.bass_degree_source)flags(*m.bass_degree_source);
+    }
+
 }
 Clip read_clip(std::istream& in,unsigned input_version){
     Clip clip;
@@ -269,6 +294,47 @@ Clip read_clip(std::istream& in,unsigned input_version){
             in>>e.start>>e.length;e.row=quoted(in);
         }
     }
+
+    if(input_version>=70&&clip.midi){
+        auto& m=*clip.midi;tag(in,"RIFF_ADAPT");int enabled{};in>>enabled;check_stream(in);
+        const auto markers=count(in);if((enabled!=0&&enabled!=1)||markers>max_riff_source_chords)throw std::invalid_argument("invalid riff adaptation state");
+        m.riff_adapt_enabled=enabled!=0;
+        const auto harmony=[&]()->std::optional<ChordHarmony>{
+            int root{},bass{};std::uint32_t intervals{};in>>root>>intervals>>bass;check_stream(in);
+            if(root==-1&&intervals==0&&bass==-1)return {};
+            ChordHarmony result{root,intervals,bass==-1?std::nullopt:std::optional<int>{bass}};
+            if(!result.valid())throw std::invalid_argument("invalid source chord harmony");
+            return result;
+        };
+        for(std::size_t i=0;i<markers;++i){
+            SourceChordMarker marker;in>>marker.start>>marker.end;marker.symbol=quoted(in);
+            marker.harmony=harmony();marker.next_harmony=harmony();
+            int root{};std::uint16_t intervals{};in>>root>>intervals;check_stream(in);
+            if(root!=-1||intervals)marker.key=SmartVoicingKey{root,intervals};
+            m.source_chords.push_back(std::move(marker));
+        }
+        const auto flags=[&](std::vector<MidiNote>& notes, std::string_view section_name,bool MidiNote::*member){
+            tag(in,section_name);const auto n=count(in);if(n>notes.size())throw std::invalid_argument("invalid riff note flag count");
+            for(std::size_t i=0;i<n;++i){const auto index=count(in);if(index>=notes.size()||notes[index].*member)throw std::invalid_argument("invalid riff note flag index");notes[index].*member=true;}
+        };
+        const auto read_flags=[&](std::vector<MidiNote>& notes){
+            flags(notes,"RIFF_SERVICE",&MidiNote::service);
+            flags(notes,"RIFF_LITERAL",&MidiNote::riff_literal);
+            tag(in,"RIFF_NOTE_HARMONY");const auto n=count(in);
+            if(n>notes.size())throw std::invalid_argument("invalid riff note harmony count");
+            for(std::size_t i=0;i<n;++i){
+                const auto index=count(in);if(index>=notes.size()||notes[index].riff_source)throw std::invalid_argument("invalid riff note harmony index");
+                auto chord=harmony(),next=harmony();
+                if(!chord)throw std::invalid_argument("missing captured source chord");
+                int root{};std::uint16_t intervals{};in>>root>>intervals;check_stream(in);
+                std::optional<SmartVoicingKey> key;
+                if(root!=-1||intervals)key=SmartVoicingKey{root,intervals};
+                notes[index].riff_source=RiffNoteHarmony{*chord,key,next};
+            }
+        };
+        read_flags(m.notes);
+        if(m.bass_degree_source)read_flags(*m.bass_degree_source);
+    }
     return clip;
 }
 }
@@ -367,7 +433,13 @@ std::string serialize(const Project& p) {
         return c.midi&&std::ranges::any_of(c.midi->articulations,[](const auto& e){return e.velocity!=0;});
     };
     const auto wide=[](const Clip& c){return c.midi&&c.midi->articulation_lanes>8;};
-    const bool key_wire=p.keys.size()>1||p.keys.front().key.has_value();
+    const auto has_riff=[](const Clip& c){
+        const auto flag=[](const MidiNote& note){return note.service||note.riff_literal||note.riff_source.has_value();};
+        return c.midi&&(c.midi->riff_adapt_enabled||!c.midi->source_chords.empty()||std::ranges::any_of(c.midi->notes,flag)||
+            (c.midi->bass_degree_source&&std::ranges::any_of(*c.midi->bass_degree_source,flag)));
+    };
+    const bool riff_wire=std::ranges::any_of(p.clips,has_riff)||std::ranges::any_of(p.instrument_freezes,[&](const auto& f){return std::ranges::any_of(f.originals,has_riff);});
+    const bool key_wire=riff_wire||p.keys.size()>1||p.keys.front().key.has_value();
     const bool lane_wire=key_wire||std::ranges::any_of(p.tracks,[](const Track& t){return !t.articulation_lane_names.empty();})||
         std::ranges::any_of(p.clips,wide)||std::ranges::any_of(p.instrument_freezes,[&](const auto& f){
             return std::ranges::any_of(f.originals,wide);
@@ -424,7 +496,7 @@ std::string serialize(const Project& p) {
     const bool pitch_wire=full_wire||std::any_of(p.clips.begin(),p.clips.end(),has_pitch)||
         std::any_of(p.instrument_freezes.begin(),p.instrument_freezes.end(),[&](const auto& f){return std::any_of(f.originals.begin(),f.originals.end(),has_pitch);});
     const bool wire40=fade_curves||has_freeze||pitch_wire;
-    out << "MRS_CORE_SNAPSHOT " << (key_wire ? 69 : lane_wire ? 67 : root_wire ? 66 : velocity_wire ? 65 : multi ? 64 : art_wire ? 63 : bass_source_wire ? 62 : bass_options_wire ? 61 : bass_range_wire ? 60 : arranger_clip_wire ? 59 : curve_wire ? 58 : arranger_wire ? 57 : transition_wire ? 56 : timing_wire ? 55 : override_wire ? 54 : shift_wire ? 53 : segment_wire ? 52 : drawn_wire ? 51 : contour_wire ? 50 : strength_wire ? 49 : guided_wire ? 48 : drift_wire ? 47 : harmony_wire ? 46 : full_wire ? 45 : pitch_wire ? 44 : has_freeze ? (audio_freeze ? 43 : freeze_chain ? 42 : 41) : fade_curves ? 40 : clip_mute ? 39 : note_color_views ? 38 : drum_views ? 37 : drum_maps ? 36 : !p.transcription_results.empty()?35:p.separation_results.empty()?32:std::all_of(p.separation_results.begin(),p.separation_results.end(),legacy_separation)?33:34) << '\n';
+    out << "MRS_CORE_SNAPSHOT " << (riff_wire ? 70 : key_wire ? 69 : lane_wire ? 67 : root_wire ? 66 : velocity_wire ? 65 : multi ? 64 : art_wire ? 63 : bass_source_wire ? 62 : bass_options_wire ? 61 : bass_range_wire ? 60 : arranger_clip_wire ? 59 : curve_wire ? 58 : arranger_wire ? 57 : transition_wire ? 56 : timing_wire ? 55 : override_wire ? 54 : shift_wire ? 53 : segment_wire ? 52 : drawn_wire ? 51 : contour_wire ? 50 : strength_wire ? 49 : guided_wire ? 48 : drift_wire ? 47 : harmony_wire ? 46 : full_wire ? 45 : pitch_wire ? 44 : has_freeze ? (audio_freeze ? 43 : freeze_chain ? 42 : 41) : fade_curves ? 40 : clip_mute ? 39 : note_color_views ? 38 : drum_views ? 37 : drum_maps ? 36 : !p.transcription_results.empty()?35:p.separation_results.empty()?32:std::all_of(p.separation_results.begin(),p.separation_results.end(),legacy_separation)?33:34) << '\n';
     out << "PROJECT " << std::quoted(p.id.value) << ' ' << std::quoted(p.title) << ' '
         << std::quoted(p.artist) << ' ' << p.sample_rate << '\n';
     section(out, "TEMPOS", p.time.tempos);
@@ -454,7 +526,7 @@ std::string serialize(const Project& p) {
         out << "TRACKCOLOR " << (track.color?1:0) << ' ' << track.color.value_or(0) << '\n';
     }
     section(out, "CLIPS", p.clips);
-    for(const auto& clip:p.clips)write_clip(out,clip,clip_mute||wire40,wire40,pitch_wire,drift_wire,strength_wire,contour_wire,drawn_wire,segment_wire,shift_wire,override_wire,timing_wire,curve_wire||arranger_clip_wire,arranger_clip_wire,bass_source_wire,art_wire,multi,velocity_wire);
+    for(const auto& clip:p.clips)write_clip(out,clip,clip_mute||wire40,wire40,pitch_wire,drift_wire,strength_wire,contour_wire,drawn_wire,segment_wire,shift_wire,override_wire,timing_wire,curve_wire||arranger_clip_wire,arranger_clip_wire,bass_source_wire,art_wire,multi,velocity_wire,riff_wire);
     section(out, "MARKERS", p.markers);
     for (const auto& marker : p.markers)
         out << std::quoted(marker.id.value) << ' ' << std::quoted(marker.name) << ' '
@@ -529,7 +601,7 @@ std::string serialize(const Project& p) {
             out<<'\n';
             write_inserts(out,f.inserts);
             section(out,f.originals.front().midi?"ORIGINAL_MIDI":"ORIGINAL_AUDIO",f.originals);
-            for(const auto& clip:f.originals)write_clip(out,clip,true,true,pitch_wire,drift_wire,strength_wire,contour_wire,drawn_wire,segment_wire,shift_wire,override_wire,timing_wire,curve_wire||arranger_clip_wire,arranger_clip_wire,bass_source_wire,art_wire,multi,velocity_wire);
+            for(const auto& clip:f.originals)write_clip(out,clip,true,true,pitch_wire,drift_wire,strength_wire,contour_wire,drawn_wire,segment_wire,shift_wire,override_wire,timing_wire,curve_wire||arranger_clip_wire,arranger_clip_wire,bass_source_wire,art_wire,multi,velocity_wire,riff_wire);
         }
     }
     if (arranger_wire) {

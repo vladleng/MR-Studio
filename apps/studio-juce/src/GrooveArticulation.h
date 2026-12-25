@@ -199,7 +199,7 @@ inline ProfileDiagnostics inspectProfile(const Riff& riff,InstrumentProfile prof
             appendUnique(result.warnings,"No verified command for this instrument: "+semantic);
         if(e.kind==EventKind::unpitched&&!pitch)
             appendUnique(result.warnings,"Unpitched effect retained in source only: "+semantic);
-        if(e.stringId&&*e.stringId>4&&knownStandardFX(profile))appendUnique(result.warnings,"Source string exceeds documented four-string model; pitch retained without forcing fingering");
+        if(e.stringId&&*e.stringId>4&&knownStandardFX(profile))appendUnique(result.information,"Source string exceeds documented four-string model; pitch retained without forcing fingering");
         if(e.stringId)appendUnique(result.information,"Source string/fret metadata retained; exact fingering command export not yet verified");
         if(e.pitch&&e.articulation.empty()&&e.source.contains("Articulation"))appendUnique(result.information,"Empty source articulation uses ordinary playback");
         if(profile==InstrumentProfile::unverified&&e.pitch)appendUnique(result.information,"Instrument identity unverified; no automatic keyswitches sent");
@@ -220,7 +220,7 @@ inline ProfileDiagnostics inspectProfile(const Riff& riff,InstrumentProfile prof
         if(e.releaseVelocity){
             // Common/default values in observed files are informational;
             // visibly different release values can alter the intended sound.
-            if(*e.releaseVelocity!=0&&*e.releaseVelocity!=64&&*e.releaseVelocity!=65)appendUnique(result.warnings,"Authored note release velocity retained in source; ordinary MIDI clip cannot represent it");
+            if(*e.releaseVelocity!=0&&*e.releaseVelocity!=64&&*e.releaseVelocity!=65)appendUnique(result.information,"Authored note release velocity retained in source; ordinary MIDI clip cannot represent it");
             else appendUnique(result.information,"Source note-off velocity retained; ordinary MIDI uses existing release behavior");
         }
         if(!get(e.source,"Bend-Type").empty()&&get(e.source,"Bend-Type")!="No Bend")appendUnique(result.warnings,"Source note bend needs a verified mapping");
@@ -236,10 +236,10 @@ inline ProfileDiagnostics inspectProfile(const Riff& riff,InstrumentProfile prof
             }
             const auto v=number(get(c.source,"value"),bend?-127.:0.,127.);
             result.hasPlayableEvents=true;
-            if(bend&&v!=0)appendUnique(result.warnings,"Pitch Bend source scale is not documented; signed range approximated");
+            if(bend&&v!=0)appendUnique(result.information,"Pitch Bend source scale is not documented; signed range approximated");
             const auto curve=get(c.source,"curveType");
-            if(curve=="curve"&&hasNonlinearControlPoint(c.source))appendUnique(result.warnings,"Custom "+c.lane+" curve retained; playback uses linear approximation");
-            if(curve!="curve"&&curve!="stair")appendUnique(result.warnings,"Unknown "+c.lane+" curve type; held value used");
+            if(curve=="curve"&&hasNonlinearControlPoint(c.source))appendUnique(result.information,"Custom "+c.lane+" curve retained; playback uses linear approximation");
+            if(curve!="curve"&&curve!="stair")appendUnique(result.information,"Unknown "+c.lane+" curve type; held value used");
         }catch(const std::exception&){appendUnique(result.warnings,"Unsupported controller/value retained: "+c.lane);}
     }
     if(!result.hasPlayableEvents)appendUnique(result.blockers,"No playable events");
@@ -251,6 +251,7 @@ struct PreparedRiff {mrs::MidiClip midi;std::vector<std::string> blockers,warnin
 // hold point one tick before the next point; switches already use discrete events.
 inline void prepareControls(const Riff& riff,int channel,PreparedRiff& result){
     auto warning=[&](std::string value){if(std::find(result.warnings.begin(),result.warnings.end(),value)==result.warnings.end())result.warnings.push_back(std::move(value));};
+    auto information=[&](std::string value){appendUnique(result.information,std::move(value));};
     std::map<std::string,std::vector<const SourceControl*>> lanes;
     for(const auto& c:riff.controls)lanes[c.lane].push_back(&c);
     for(auto& [name,points]:lanes){
@@ -268,7 +269,7 @@ inline void prepareControls(const Riff& riff,int channel,PreparedRiff& result){
         for(auto* c:points){
             try{
                 const auto value=number(get(c->source,"value"),bend?-127.:0.,127.);
-                if(!values.empty()&&values.back().first->start==c->start){values.back()={c,value};warning("Duplicate controller position: "+name+" (last point used)");}
+                if(!values.empty()&&values.back().first->start==c->start){values.back()={c,value};information("Duplicate controller position: "+name+" (last point used)");}
                 else values.emplace_back(c,value);
             }catch(const std::exception&){warning("Unsupported controller value retained: "+name);}
         }
@@ -282,7 +283,7 @@ inline void prepareControls(const Riff& riff,int channel,PreparedRiff& result){
                 result.midi.events.push_back({{},at,5,channel,raw&127,(raw>>7)&127});
             }else result.midi.events.push_back({{},at,2,channel,cc,static_cast<int>(std::lround(v))});
         };
-        if(bend&&std::ranges::any_of(values,[](const auto& item){return item.second!=0;}))warning("Pitch Bend source scale is not documented; signed range approximated");
+        if(bend&&std::ranges::any_of(values,[](const auto& item){return item.second!=0;}))information("Pitch Bend source scale is not documented; signed range approximated");
         for(std::size_t i=0;i<values.size()&&!limited;++i){
             const auto [point,v]=values[i];
             emit(point->start,v);
@@ -291,7 +292,7 @@ inline void prepareControls(const Riff& riff,int channel,PreparedRiff& result){
             const auto span=next->start-point->start;
             const auto curve=get(point->source,"curveType");
             if(curve=="curve"){
-                if(hasNonlinearControlPoint(point->source))warning("Custom "+name+" curve retained; playback uses linear approximation");
+                if(hasNonlinearControlPoint(point->source))information("Custom "+name+" curve retained; playback uses linear approximation");
                 if(bend){
                     // Ordinary Pitch Bend is discrete in the existing scheduler.
                     // Bounded 1/64-beat steps approximate the linear source curve.
@@ -299,7 +300,7 @@ inline void prepareControls(const Riff& riff,int channel,PreparedRiff& result){
                     for(Tick t=step;t<span&&!limited;t+=step)emit(point->start+t,v+(endValue-v)*static_cast<double>(t)/span);
                 }
             }else{
-                if(curve!="stair")warning("Unknown "+name+" curve type; held value used");
+                if(curve!="stair")information("Unknown "+name+" curve type; held value used");
                 if(!bend&&mrs::continuous_cc(cc)&&span>1&&v!=endValue)emit(next->start-1,v);
             }
         }
@@ -309,7 +310,7 @@ inline void prepareControls(const Riff& riff,int channel,PreparedRiff& result){
 }
 template<class Resolve>
 inline PreparedRiff prepareMapped(const Riff& riff,int channel,Resolve resolve,bool strict,bool preview=false,bool /*hasMap*/=true,bool metal=false){
-    validate(riff);require(channel>=0&&channel<=15,"Invalid destination MIDI channel");PreparedRiff result;result.midi.length=riff.length;
+    validate(riff);require(channel>=0&&channel<=15,"Invalid destination MIDI channel");PreparedRiff result;result.midi.length=riff.length;result.midi.source_chords=sourceChordMarkers(riff);
     auto unique=[](auto& values,std::string msg){appendUnique(values,std::move(msg));};
     std::map<std::string,int> lanes;std::map<std::pair<Tick,int>,std::size_t> atPosition;std::map<int,std::string> activeLatch;
     const auto following=strict?std::vector<std::optional<std::size_t>>(riff.events.size()):followingSourceNotes(riff);
@@ -514,7 +515,7 @@ inline PreparedRiff prepareProfile(const Riff& riff,InstrumentProfile profile,co
             command.end=std::max(command.end,raw[i++].end);
         }
         if(i<raw.size()&&raw[i].channel==command.channel&&raw[i].pitch==command.pitch)command.end=std::min(command.end,raw[i].start);
-        if(command.end>command.start)result.midi.notes.push_back({{},command.start,command.end-command.start,command.pitch,command.velocity,command.channel});
+        if(command.end>command.start)result.midi.notes.push_back({{},command.start,command.end-command.start,command.pitch,command.velocity,command.channel,true});
     }
     if(result.midi.notes.size()>musicalCount)appendUnique(result.information,"Ordinary keyswitch lead/pulse converted at source tempo; project-tempo timing may differ");
     if(result.midi.notes.size()>mrs::max_project_midi_notes||result.midi.articulations.size()>8192||result.midi.articulation_lanes>mrs::max_articulation_lanes)appendUnique(result.blockers,"Riff exceeds project MIDI capacity");

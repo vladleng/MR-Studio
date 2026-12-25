@@ -87,6 +87,10 @@ void trim_midi_source(MidiClip& m,Tick start,Tick end){
         for(auto& e:m.articulations)e.start+=prefix;
         check_notes(m.notes);if(m.bass_degree_source)check_notes(*m.bass_degree_source);
         for(const auto& e:m.events)if(e.start>max_tick-prefix)throw std::invalid_argument("MIDI prefix exceeds event range");
+        for(auto& marker:m.source_chords){
+            if(marker.end>max_tick-prefix)throw std::invalid_argument("MIDI prefix exceeds source chord range");
+            marker.start+=prefix;marker.end+=prefix;
+        }
         for(auto& n:m.notes){n.start+=prefix;}
         if(m.bass_degree_source)for(auto& n:*m.bass_degree_source)n.start+=prefix;
         for(auto& e:m.events){e.start+=prefix;}
@@ -111,10 +115,20 @@ void MergeMidiClips::apply(Project& p) const {
     for(const auto& c:sources)end=std::max(end,c.midi->start+c.midi->length);
     Clip result;result.id=merged_;result.track=sources.front().track;result.name="Merged MIDI clip";result.color=sources.front().color;result.midi=MidiClip{start,end-start,0,{},{}};
     auto& merged=*result.midi;
+    merged.riff_adapt_enabled=sources.front().midi->riff_adapt_enabled;
+    if(std::ranges::any_of(sources,[&](const auto& c){return c.midi->riff_adapt_enabled!=merged.riff_adapt_enabled;}))
+        throw std::invalid_argument("Apply or disable Riff Adapt before merging clips with different adaptation modes");
+    if(merged.riff_adapt_enabled)result.smart_arranger_enabled=false;
     struct OrderedEvent{MidiChannelEvent event;unsigned order;};std::vector<OrderedEvent> controls;
     for(const auto& c:sources){const auto& m=*c.midi;const auto offset=m.start-start;
         for(const auto& n:m.notes){const auto a=std::max(n.start,m.source_offset),b=std::min(n.start+n.length,m.source_offset+m.length);if(a>=b)continue;
             auto note=n;note.id=new_id();note.start=offset+a-m.source_offset;note.length=b-a;merged.notes.push_back(note);}
+        for(auto marker:m.source_chords){
+            const auto begin=std::max(marker.start,m.source_offset),finish=std::min(marker.end,m.source_offset+m.length);
+            if(begin>=finish)continue;
+            marker.start=offset+begin-m.source_offset;marker.end=offset+finish-m.source_offset;
+            merged.source_chords.push_back(std::move(marker));
+        }
         for(auto event:m.articulations){
             if(event.start<m.source_offset||event.start>=m.source_offset+m.length)continue;
             event.length=std::min(event.length,m.source_offset+m.length-event.start);
@@ -132,6 +146,17 @@ void MergeMidiClips::apply(Project& p) const {
             if(sustain)controls.push_back({{new_id(),offset+m.length,2,channel,64,0},2U});
             if(bend)controls.push_back({{new_id(),offset+m.length,5,channel,0,64},2U});}
     }
+    std::ranges::sort(merged.source_chords,{},&SourceChordMarker::start);
+    std::vector<SourceChordMarker> normalized;
+    for(auto marker:merged.source_chords){
+        if(!normalized.empty()&&marker.start<normalized.back().end){
+            auto& prev=normalized.back();
+            if(marker.symbol!=prev.symbol||marker.harmony!=prev.harmony||marker.key!=prev.key||marker.next_harmony!=prev.next_harmony)
+                throw std::invalid_argument("Conflicting source chords in overlapping MIDI clips");
+            prev.end=std::max(prev.end,marker.end);
+        }else normalized.push_back(std::move(marker));
+    }
+    merged.source_chords=std::move(normalized);
     std::ranges::sort(merged.articulations,{},[](const auto& e){return std::pair{e.start,e.lane};});
     std::stable_sort(merged.notes.begin(),merged.notes.end(),[](const auto& a,const auto& b){return a.start<b.start;});
     std::stable_sort(controls.begin(),controls.end(),[](const auto& a,const auto& b){return a.event.start!=b.event.start?a.event.start<b.event.start:a.order<b.order;});

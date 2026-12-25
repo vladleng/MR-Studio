@@ -59,6 +59,10 @@ BassDegree bass_context_degree(const LiveVoicingTimeline::Harmony&,int pitch,
                                const std::optional<SmartVoicingKey>& key = {},int minimum_pitch=-1,
                                bool chromatic=true,int tessitura=-1,bool root_chromatic=false) noexcept;
 
+// Source harmony uses the same authored chord and functional context as Bass.
+std::vector<SourceChordMarker> capture_riff_source_chords(const Project&,const MidiClip&,
+    double advance_ticks=0.,const std::optional<SmartVoicingKey>& key_override={});
+std::vector<MidiNote> adapt_riff_notes(const Project&,const Clip&,double advance_ticks=0.);
 // State belongs to the existing non-RT MIDI bridge.
 class LiveMelodyVoicing {
 public:

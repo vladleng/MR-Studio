@@ -1,5 +1,6 @@
 #pragma once
 #include <mrs/core.hpp>
+#include <mrs/musical.hpp>
 #include <juce_core/juce_core.h>
 #include <algorithm>
 #include <charconv>
@@ -61,6 +62,44 @@ struct Riff {
     std::vector<std::string> warnings;
     bool operator==(const Riff&) const = default;
 };
+// BRiff 2.1 uses named roots and qualities (Maj/minor). Keep unsupported
+// quality spellings visible but unharmonized. Never infer from MIDI notes.
+inline std::vector<mrs::SourceChordMarker> sourceChordMarkers(const Riff& riff){
+    std::vector<mrs::SourceChordMarker> result;
+    result.reserve(riff.chords.size());
+    const auto key=[&]()->std::optional<mrs::SmartVoicingKey>{
+        const auto h=mrs::parse_chord_harmony(riff.key);
+        if(!h)return {};
+        if(h->intervals==0x91)return mrs::SmartVoicingKey{h->root,0xAB5};
+        if(h->intervals==0x89)return mrs::SmartVoicingKey{h->root,0x5AD};
+        return {};
+    }();
+    std::vector<const SourceChord*> ordered;ordered.reserve(riff.chords.size());
+    for(const auto& chord:riff.chords)ordered.push_back(&chord);
+    std::stable_sort(ordered.begin(),ordered.end(),[](auto a,auto b){return a->start<b->start;});
+    for(std::size_t i=0;i<ordered.size();++i){
+        const auto& c=*ordered[i];auto end=std::min(c.end,riff.length);
+        // Keep explicit source gaps; if two ranges overlap, the later
+        // authored marker takes precedence at its own onset.
+        if(i+1<ordered.size())end=std::min(end,ordered[i+1]->start);
+        if(c.start<0||c.start>=end)continue;
+        std::string symbol=c.symbol,parsed;
+        if(!symbol.empty())parsed=symbol;
+        else if(!c.root.empty()){
+            const auto quality=c.quality=="Maj"||c.quality=="major"||c.quality=="Major"?std::string{}:
+                c.quality=="minor"||c.quality=="Minor"||c.quality=="Min"?"m":c.quality;
+            symbol=c.root+quality;
+            if(!c.bass.empty()&&c.bass!=c.root)symbol+="/"+c.bass;
+            // Do not turn an omitted quality into a major chord.
+            if(!c.quality.empty())parsed=symbol;
+        }
+        if(symbol.empty()||symbol.size()>256)continue;
+        result.push_back({c.start,end,std::move(symbol),mrs::parse_chord_harmony(parsed),key,{}});
+    }
+    return result;
+}
+
+
 inline void require(bool condition,const char* message){if(!condition)throw std::invalid_argument(message);}
 inline std::string get(const Fields& f,std::string_view key){auto i=f.find(std::string(key));return i==f.end()?std::string{}:i->second;}
 inline int integer(std::string_view s,int low,int high){int number{};const auto [end,error]=std::from_chars(s.data(),s.data()+s.size(),number);require(!s.empty()&&error==std::errc{}&&end==s.data()+s.size()&&number>=low&&number<=high,"Invalid riff integer");return number;}
@@ -152,7 +191,9 @@ inline Riff importAmple(std::string_view bytes,std::string name,SourceProfile pr
         // single-cell event has equal source indices (not zero duration).
         // Preserve Duration-Percentage verbatim instead of assuming DSP semantics.
         if(e.source.contains("NoteID"))e.pitch=optionalInt(e.source,"NoteID",0,127);
-        else if(e.fret&&stringId){auto tuning=r.profile.openStrings.find(*stringId);if(tuning!=r.profile.openStrings.end()){const int pitch=tuning->second+*e.fret;require(pitch<=127,"Resolved note outside MIDI range");e.pitch=pitch;}}
+        // Open-string inference and explicit tuning are applied after all
+        // source notes have been read. A later exact NoteID/fret can establish
+        // the string's pitch even if an earlier note omits NoteID.
         // FX and Leg flags identify source control/technique events, not musical pitches.
         // Root legato markers may carry no articulation name, but never require tuning.
         const bool sourceEffect=!e.pitch&&!stringId&&(get(e.source,"FX")=="1"||get(e.source,"Leg")=="1");
@@ -161,7 +202,6 @@ inline Riff importAmple(std::string_view bytes,std::string name,SourceProfile pr
             e.articulation=legType=="SO"?"slide-out-marker":legType=="BZ"?"buzz-marker":"unmapped:Leg "+legType;
         }
         e.kind=e.pitch?EventKind::note:((sourceEffect||isUnpitched(e.articulation))&&!e.fret?EventKind::unpitched:EventKind::unresolved);
-        if(e.kind==EventKind::unresolved)warn(r,"Source pitch unresolved: select the original tuning/profile before playback");
         if(e.articulation.starts_with("unmapped:")||e.legato.starts_with("unmapped:"))warn(r,"Unmapped articulation or legato retained");
         for(const auto& technique:{e.articulation,e.legato})if(technique.starts_with("unmapped:")&&r.warnings.size()<120)warn(r,"Unsupported technique: "+technique.substr(9));
         if(sourceEffect&&e.articulation.empty())warn(r,"FX without a known type retained without pitch");
@@ -197,6 +237,32 @@ inline Riff importAmple(std::string_view bytes,std::string name,SourceProfile pr
         }
         else if(node->hasTagName("Chord")){require(ppqFormat&&!node->getFirstChildElement(),"Unsupported BRiff chord container");SourceChord c;c.source=attributes(*node);c.start=position(c.source,"Begin",0,true);c.end=position(c.source,"End",0,false);c.root=get(c.source,"RootNote");c.quality=get(c.source,"ChordType");c.bass=get(c.source,"BassNote");require(r.chords.size()<4096,"Too many riff chords");r.chords.push_back(std::move(c));}
         else throw std::invalid_argument("Unsupported BRiff XML element");
+    }
+    // A consistent source NoteID minus fret is a sufficient open-string
+    // reference, but inconsistent or out-of-range observations are not.
+    std::map<int,int> inferred;
+    for(const auto& e:r.events)if(e.stringId&&e.fret&&e.pitch){
+        const int pitch=*e.pitch-*e.fret;
+        auto [at,inserted]=inferred.try_emplace(*e.stringId,pitch>=0?pitch:-1);
+        if(!inserted&&at->second!=pitch)at->second=-1;
+    }
+    for(const auto& e:r.events)if(e.kind==EventKind::unresolved&&e.stringId&&e.fret&&e.velocity&&
+        !string(get(e.source,"Muted")).equalsIgnoreCase("true")){
+        const auto at=inferred.find(*e.stringId);
+        if(at!=inferred.end()&&at->second>=0&&at->second+*e.fret>127)at->second=-1;
+    }
+    for(auto& e:r.events)if(e.kind==EventKind::unresolved){
+        if(e.stringId&&e.fret){
+            const auto id=*e.stringId;const auto fromSource=inferred.find(id);
+            if(fromSource!=inferred.end()&&fromSource->second>=0)r.profile.openStrings[id]=fromSource->second;
+            const auto tuning=r.profile.openStrings.find(id);
+            if(tuning!=r.profile.openStrings.end()){
+                const int pitch=tuning->second+*e.fret;
+                if(pitch>127&&(!e.velocity||string(get(e.source,"Muted")).equalsIgnoreCase("true")))continue;
+                require(pitch<=127,"Resolved note outside MIDI range");e.pitch=pitch;e.kind=EventKind::note;
+            }
+        }
+        if(e.kind==EventKind::unresolved)warn(r,"Source pitch unresolved: import with the original instrument tuning");
     }
     require(measures>0,"Riff measure count missing");r.length=measureTicks*measures;
     if(!get(r.source,"Chord").empty()&&r.chords.empty()){SourceChord c;c.start=0;c.end=r.length;c.symbol=get(r.source,"Chord");c.source.emplace("Chord",c.symbol);r.chords.push_back(std::move(c));}
