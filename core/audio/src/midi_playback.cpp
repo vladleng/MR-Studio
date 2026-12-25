@@ -250,7 +250,20 @@ void MidiPlayback::prepare(std::vector<PlaybackMidiNote> notes,std::vector<Playb
     forget();cursor_=0;control_cursor_=0;
 }
 bool MidiPlayback::preview_conflict(Sample begin,Sample end) const noexcept{
-    if(has_preview_control_conflict())return true;
+    if(begin>=end)return false;
+    // A real controller point, active interpolation, or held latch pulse
+    // conflicts. A controller elsewhere in the project is not a conflict.
+    for(const auto& lane:control_lanes_){
+        const auto next=std::lower_bound(lane.begin(),lane.end(),begin,[](const auto& event,Sample sample){return event.sample<sample;});
+        if(next!=lane.end()&&next->sample<end)return true;
+        if(next!=lane.begin()&&(next-1)->end>=begin&&(next-1)->end>(next-1)->sample)return true;
+    }
+    for(const auto& lane:latches_){
+        const auto next=std::lower_bound(lane.begin(),lane.end(),begin,[](const auto& note,Sample sample){return note.start<sample;});
+        if(next!=lane.end()&&next->start<end)return true;
+        if(next!=lane.begin()&&std::min((next-1)->end,(next-1)->latch_until)>=begin)return true;
+    }
+    for(std::size_t i=0;i<switch_count_;++i)if(switches_[i].down&&switches_[i].end>=begin)return true;
     // Any interval starting strictly before end and ending at or after begin (including a boundary Note Off)
     // conflicts, including an already held note. O(log n), no callback copies.
     const auto at=std::lower_bound(notes_.begin(),notes_.end(),end,[](const auto& note,Sample sample){return note.start<sample;});
@@ -295,6 +308,31 @@ processing::MidiEvent chase_control(std::uint16_t key,std::span<const PlaybackMi
     }
     return state;
 }
+}
+bool MidiPlayback::restore_preview_controls(const MidiPlayback& preview,Sample position,std::uint32_t offset,processing::MidiBuffer& buffer) noexcept {
+    for(std::size_t lane=0;lane<control_lanes_.size();++lane){
+        if(std::find(preview.control_keys_.begin(),preview.control_keys_.end(),control_keys_[lane])==preview.control_keys_.end())continue;
+        const auto& points=control_lanes_[lane];
+        if(points.empty()||points.front().sample>=position)continue;
+        auto event=chase_control(control_keys_[lane],points,position,true);
+        event.offset=offset;if(!buffer.push(event))return false;
+    }
+    // Reassert a known previously authored latch, with the original pulse
+    // duration. Never guess a default for unidentified raw keyswitch notes.
+    // The timeline's own switch scheduler releases the restored pulse.
+    if(!preview.has_service_&&!preview.has_momentary_&&preview.latches_.empty())return true;
+    for(std::size_t i=0;was_playing_&&!notes_changed_&&position-offset==expected_&&i<switch_count_&&i<latches_.size();++i){
+        auto& state=switches_[i];
+        const auto& lane=latches_[i];
+        if(state.down)continue;
+        const auto next=std::lower_bound(lane.begin(),lane.end(),position,[](const auto& note,Sample sample){return note.start<sample;});
+        if(next==lane.begin()||(next!=lane.end()&&next->start==position))continue;
+        const auto& previous=*(next-1);
+        if(!buffer.push({offset,MidiKind::note_on,previous.channel,previous.pitch,previous.velocity}))return false;
+        state.pitch=previous.pitch;state.channel=previous.channel;state.down=true;
+        state.end=position+std::min(previous.end-previous.start,max_sample-position);
+    }
+    return true;
 }
 void MidiPlayback::swap_schedule(MidiPlayback& prepared, bool notes_changed, bool controls_changed) noexcept {
     if(notes_changed){
@@ -365,7 +403,7 @@ bool MidiPlayback::render_switches(Sample pos,std::uint32_t frames,bool playing,
     switch_count_=latches_.size();
     return true;
 }
-bool MidiPlayback::render(Sample position,std::uint32_t frames,bool playing,processing::MidiBuffer& buffer,bool reset_preview_controls) noexcept{
+bool MidiPlayback::render(Sample position,std::uint32_t frames,bool playing,processing::MidiBuffer& buffer,bool reset_preview_controls,bool preview_owns_controls) noexcept{
     const auto ingress=buffer.size;
     const bool discontinuity=position!=expected_||playing!=was_playing_;
     bool ok=true;
@@ -403,7 +441,9 @@ bool MidiPlayback::render(Sample position,std::uint32_t frames,bool playing,proc
                 if(old!=reset)ok=buffer.push(reset);
             }
         }
-        for(std::size_t lane=0;lane<control_keys_.size()&&ok;++lane){
+        // Preview owns this gap; don't overwrite its first CC/Bend with
+        // a timeline seek chase or a default for a controller in a future clip.
+        for(std::size_t lane=0;lane<control_keys_.size()&&ok&&!preview_owns_controls;++lane){
             const auto key=control_keys_[lane];
             const auto& points=control_lanes_[lane];
             const auto& first=points.front();

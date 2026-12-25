@@ -32,7 +32,7 @@ class RiffPreview {
         std::uint64_t generation{},cycle{},request_serial{};
         RiffPreviewOptions options;
         double origin_quarter{},start_quarter{};
-        bool scheduled{},started{},stateful{};
+        bool scheduled{},started{},stateful{},rendered{};
         std::atomic<bool> retired{};
     };
 public:
@@ -71,22 +71,28 @@ public:
         }
         if(active_&&active_->request_serial<serial)cancelled_=true;
     }
-    template<class Allow,class Conflict,class Fault> void render(std::vector<processing::MidiBuffer>& buffers,std::uint32_t frames,std::uint64_t generation,const RiffPreviewClock& clock,Allow allow,Conflict conflict,Fault fault) noexcept{
+    bool owns_controls(std::size_t track) const noexcept {
+        return control_owner_&&*control_owner_==track;
+    }
+    template<class Allow,class Conflict,class Restore,class Fault> void render(std::vector<processing::MidiBuffer>& buffers,std::uint32_t frames,std::uint64_t generation,const RiffPreviewClock& clock,Allow allow,Conflict conflict,Restore restore,Fault fault) noexcept{
+        control_owner_.reset();
         if(!active_&&!pending_.load(std::memory_order_acquire)){cancelled_=false;return;}
         auto* next=pending_.exchange(nullptr,std::memory_order_acquire);
         const auto valid=[&](const Plan& p){return p.generation==generation&&p.track<buffers.size()&&allow(p.track,p.options.sync,p.stateful);};
         auto clean=[&](Plan& p,std::uint32_t offset){
             // Old graph already panicked on generation change. Never inject old
             // track's Note Off into the new graph.
-            if(!p.started||p.generation!=generation||p.track>=buffers.size())return true;
+            if(!p.rendered||p.generation!=generation||p.track>=buffers.size())return true;
             processing::MidiBuffer temp;
             if(!p.playback.render(p.position,1,false,temp,true))return false;
             for(auto event:temp.view()){event.offset=offset;if(!buffers[p.track].push(event))return false;}
+            p.rendered=false;
             return true;
         };
         auto end=[&](std::uint32_t offset){
             const auto track=active_->track;
-            const bool ok=clean(*active_,offset);finish();
+            const bool restore_authored=active_->rendered&&active_->stateful&&active_->options.sync&&active_->generation==generation;
+            const bool ok=clean(*active_,offset)&&(!restore_authored||restore(track,active_->playback,clock.position+offset,offset,buffers[track]));finish();
             if(!ok){buffers[track].clear();fault(track);}
             return ok;
         };
@@ -122,7 +128,6 @@ public:
                 p.origin_quarter=clock.quarter+base*clock.quarters_per_frame;
                 p.started=true;
             }
-            if(conflict(p.track,clock.position+base,clock.position+frames)){end(base);return;}
         }else p.started=true;
         const double speed=p.options.sync?clock.quarters_per_frame*sync_samples_per_quarter:1.;
         // Bounded by physical frames; a pathological sub-frame riff cannot
@@ -130,6 +135,13 @@ public:
         if(static_cast<double>(p.length)/speed<1.){const auto track=p.track;end(base);fault(track);return;}
         auto phase=[&](std::uint32_t at){return p.options.sync?
             (clock.quarter+at*clock.quarters_per_frame-p.origin_quarter)*sync_samples_per_quarter-static_cast<double>(p.cycle)*static_cast<double>(p.length):static_cast<double>(p.position);};
+        if(p.options.sync){
+            const auto span=p.options.loop?frames-base:static_cast<std::uint32_t>(std::clamp(std::llround((static_cast<double>(p.length)-phase(base))/speed),0LL,static_cast<long long>(frames-base)));
+            // A short one-shot may finish before a later arranged event in
+            // this same callback. The exclusive window includes cleanup at
+            // its last frame, not unrelated MIDI after it.
+            if(span&&conflict(p.track,clock.position+base,clock.position+base+span)){end(base);return;}
+        }
         // Each segment uses the *same* prepared playback scheduler as clips.
         // In Sync its reference offsets are projected back into device frames.
         // The absolute musical origin avoids per-repeat rounding drift across
@@ -147,6 +159,7 @@ public:
                 const auto exclusive=std::ceil(head+(static_cast<double>(count)-.5)*speed);
                 const auto end_pos=boundary?p.length:static_cast<Sample>(std::clamp(exclusive,static_cast<double>(p.position),static_cast<double>(p.length)));
                 if(end_pos>p.position){
+                    if(base==0&&p.options.sync&&p.stateful)control_owner_=p.track;
                     processing::MidiBuffer temp;
                     if(!p.playback.render(p.position,static_cast<std::uint32_t>(end_pos-p.position),true,temp)){const auto track=p.track;finish();buffers[track].clear();fault(track);return;}
                     for(auto event:temp.view()){
@@ -154,7 +167,7 @@ public:
                         event.offset=base+static_cast<std::uint32_t>(offset);
                         if(!buffers[p.track].push(event)){const auto track=p.track;finish();buffers[track].clear();fault(track);return;}
                     }
-                    p.position=end_pos;
+                    p.position=end_pos;p.rendered=true;
                 }
                 base+=count;
             }
@@ -178,5 +191,7 @@ private:
     void retire(Plan* plan) noexcept{if(plan&&plan!=&stopToken_)plan->retired.store(true,std::memory_order_release);}
     void finish() noexcept{auto* old=active_;active_=nullptr;publish(false,false,0.);retire(old);}
     std::vector<std::unique_ptr<Plan>> owners_;Plan stopToken_;std::atomic<Plan*> pending_{};Plan* active_{};std::atomic<std::uint32_t> state_{};bool cancelled_{};
+    std::optional<std::size_t> control_owner_; // Device chunk, even if a one-shot retires before its end.
+
 };
 } // namespace mrs::audio

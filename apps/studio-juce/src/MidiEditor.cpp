@@ -1138,8 +1138,9 @@ private:
                 }
                 next.push_back({acceptedBegin,acceptedEnd,std::move(symbol),harmony});
                 std::sort(next.begin(),next.end(),[](const auto& a,const auto& b){return a.start<b.start;});
-                safe->owner.app.set_riff_source_chords(clipId,std::move(next));
                 safe->sourceLaneRequested=clipId;
+                safe->owner.app.set_riff_source_chords(clipId,std::move(next));
+                safe->owner.refresh();safe->roll.sync();safe->reload();
             });
     }
     void sourceChordMenu(juce::Component& lane,juce::Point<int> point,mrs::Tick at){
@@ -1154,9 +1155,8 @@ private:
             menu.addItem(2,"Insert source chord at cursor...",at>existing->start);
             menu.addItem(3,"Remove source chord");
         }
-        menu.addSeparator();menu.addItem(4,"Apply Riff Adapt to MIDI",expected.riff_adapt_enabled);
         const bool legacyBass=found->smart_arranger_enabled&&mrs::audio::bass_arranger(*p,found->track)!=nullptr;
-        if(legacyBass)menu.addItem(5,"Convert legacy Bass clip to actual MIDI");
+        if(legacyBass)menu.addItem(5,"Capture current harmony and convert legacy Bass clip");
         const auto clipId=id;const auto store=owner.app.services().projects;
         juce::Component::SafePointer<MidiClipPanel> safe(this);
         menu.showMenuAsync(studioPopupOptions(&lane,lane.localPointToGlobal(point)),[safe,clipId,store,expected,existing,at](int result){
@@ -1166,9 +1166,15 @@ private:
             if(result==1||result==2){safe->editSourceChord(at,result==2);return;}
             safe->owner.run([&]{
                 if(result==3&&existing){auto next=expected.source_chords;std::erase(next,*existing);safe->owner.app.set_riff_source_chords(clipId,std::move(next));}
-                if(result==4)safe->owner.app.apply_clip_riff_adapt(clipId);
-                if(result==5)safe->owner.app.set_clip_smart_arranger_enabled(clipId,false);
+                if(result==5){
+                    const auto* bass=mrs::audio::bass_arranger(*latestProject,latestClip->track);
+                    auto markers=mrs::audio::capture_riff_source_chords(*latestProject,expected,
+                        safe->owner.app.prelisten_ticks(latestClip->track),bass?bass->settings.key:std::nullopt);
+                    if(markers.empty())throw std::runtime_error("No current chord harmony to capture; assign an original chord first");
+                    safe->owner.app.set_riff_source_chords(clipId,std::move(markers));
+                }
             });
+            safe->roll.sync();safe->reload();
         });
     }
     void syncClipArrangerAvailability(){
@@ -1208,7 +1214,7 @@ private:
             clipArranger.setToggleState(enabled,juce::dontSendNotification);
             clipArranger.setTitle(riffAdaptControl?"Riff Adapt for this MIDI clip":"Smart Arranger for this MIDI clip");
             clipArranger.setTooltip(riffAdaptControl?
-                    "Adapt this riff to project chords without changing source notes. Set source chords first; right-click their lane to Apply.":
+                    "Adapt this riff to project chords without changing source notes. Merge (G) in the arrangement to keep the result.":
                     !trackHasArranger?"Enable Smart Arranger on this track first.":"Enable or bypass Smart Arranger for this clip only.");
         }
         updateMusicalLanes();
@@ -1458,6 +1464,29 @@ void bassPianoRollToolsSmoke(Desktop& d,const mrs::Id& id){
           "Literal imported MIDI can get source chords even without a track arranger");
     const auto plainProject=d.project();
     check(!std::ranges::find(plainProject->clips,plainClip,&mrs::Clip::id)->midi->riff_adapt_enabled,"A new clip is never adapted implicitly");
+    // Ordinary MIDI marker changes must immediately lay out the source lane,
+    // and the note rectangle/hit projection must use the shared sounded pitch.
+    const auto at=64*mrs::ppq;
+    const auto riff=d.app.create_midi_clip(plainTrack,at,mrs::ppq);
+    mrs::MidiNote root{mrs::new_id(),0,mrs::ppq/2,48,90,0};
+    d.app.set_midi_notes(riff,{root});
+    const auto targetChord=d.app.add_chord("Dm",at,at+mrs::ppq);
+    bassClipPanel.activate(riff);
+    d.app.set_riff_source_chords(riff,{{0,mrs::ppq,"C",mrs::parse_chord_harmony("C")}});
+    bassClipPanel.roll.sync();bassClipPanel.syncToolbarPreferences();
+    check(bassClipPanel.sourceChordsVisible()&&bassClipPanel.musicalLanes.getHeight()>=18,"Manual source chord shows on ordinary track");
+    const auto originalY=bassClipPanel.roll.noteRect(root).getY();
+    d.app.set_clip_riff_adapt_enabled(riff,true);bassClipPanel.roll.sync();
+    check(bassClipPanel.roll.displayedPitch(root)==50&&bassClipPanel.roll.noteRect(root).getY()==originalY-2*bassClipPanel.roll.rowHeight,"Visual adaptation follows sounded pitch without modifying source");
+    check(bassClipPanel.roll.notes.front().pitch==48,"Riff projection never mutates the authored note");
+    const auto projectAfter=d.project();
+    const auto target=*std::ranges::find(projectAfter->chords,targetChord,&mrs::Chord::id);
+    auto changedChord=target;changedChord.symbol="Em";changedChord.harmony=mrs::parse_chord_harmony("Em");
+    d.app.update_chord(target,changedChord);bassClipPanel.roll.sync();
+    check(bassClipPanel.roll.displayedPitch(root)==52&&bassClipPanel.roll.noteRect(root).getY()==originalY-4*bassClipPanel.roll.rowHeight,"Projected notes refresh after independent Chord Track edit");
+    d.app.set_clip_riff_adapt_enabled(riff,false);bassClipPanel.roll.sync();
+    check(bassClipPanel.roll.noteRect(root).getY()==originalY,"Riff OFF returns the source note row");
+
 }
 
 // Note grid: complete value list, swing displacement, palette hit testing and

@@ -37,7 +37,20 @@ void grooveBrowserSmoke(){
         requireTest(browser->list.getY()<90,"No permanent source/profile selector rows");
     }
     browser->setSize(192,400);
-    requireTest(GrooveBrowser::rowPreviewBounds(180,58).getHeight()==37.f,"One-line Groove title frees thirteen pixels for notes");
+    // Keep the 16-pixel metadata row and the 12-pixel chord band intact.
+    // The preview has 2-pixel inner padding; chord-bearing riffs gain 5/21
+    // of their former note area, not 5/58 of the whole row.
+    const auto rowHeight=browser->list.getRowHeight();
+    requireTest(rowHeight==63&&GrooveBrowser::rowTitleBounds(180)==juce::Rectangle<int>{6,1,168,16},
+        "Groove title stays at the same size while the list row grows");
+    for(int width:{180,248,428,588,948}){
+        const auto bounds=GrooveBrowser::rowPreviewBounds(width,rowHeight);
+        requireTest(bounds==juce::Rectangle<float>{6.f,18.f,static_cast<float>(width-12),42.f}
+            &&bounds.reduced(2.f).getHeight()-12.f==26.f,
+            "Groove preview adds five pixels to the note region at every width");
+        requireTest(GrooveBrowser::previewPlayheadX(bounds,.5)==GrooveBrowser::previewPlayheadX(GrooveBrowser::rowPreviewBounds(width,58),.5),
+            "Groove playhead timing remains horizontally aligned after enlarging the note preview");
+    }
     const auto badgeCentre=[&](int row){const auto bounds=browser->list.getRowPosition(row,true);return GrooveBrowser::diagnosticBounds(bounds.getWidth()).getCentre()+bounds.getPosition();};
     requireTest(browser->tooltipAt(0,badgeCentre(0)).isEmpty(),"Clean Groove has no diagnostic tooltip, even over badge location");
     browser->entries.front().riff.warnings={"Missing source articulation"};browser->invalidateDiagnostic();
@@ -126,9 +139,23 @@ void grooveBrowserSmoke(){
     requireTest(preview.getPixelAt(5,6)==juce::Colour(panel)&&preview.getPixelAt(20,12)==juce::Colour(panel),"Pitch preview respects note pitch and timing bounds");
     {auto source=browser->selected()->riff;
         source.chords.push_back({0,source.length,"C","Maj","","",{}});
-        juce::Image withSource(juce::Image::ARGB,180,37,true,juce::SoftwareImageType{});
-        {juce::Graphics graphics(withSource);GrooveBrowser::paintPreview(graphics,source,{0,0,180,37});}
+        // A second pitch makes the first note sit on the bottom of the
+        // actual note range. Compare the old and enlarged raster; the chord
+        // strip stays fixed while the bottom note moves down five pixels.
+        auto high=source.events.front();high.pitch=60;high.start=mrs::ppq;high.end=high.start+mrs::ppq/4;
+        source.events.push_back(high);
+        const auto height=juce::roundToInt(GrooveBrowser::rowPreviewBounds(192,rowHeight).getHeight());
+        juce::Image former(juce::Image::ARGB,180,37,true,juce::SoftwareImageType{});
+        juce::Image withSource(juce::Image::ARGB,180,height,true,juce::SoftwareImageType{});
+        {juce::Graphics graphics(former);GrooveBrowser::paintPreview(graphics,source,{0,0,180,37});}
+        {juce::Graphics graphics(withSource);GrooveBrowser::paintPreview(graphics,source,{0,0,180,static_cast<float>(height)});}
         requireTest(withSource.getPixelAt(150,6)!=juce::Colour(panel),"Source chord marker is rendered above the note preview");
+        for(int y=2;y<14;++y)for(int x=2;x<178;++x)
+            requireTest(withSource.getPixelAt(x,y)==former.getPixelAt(x,y),"Source chord strip did not grow or move");
+        requireTest(former.getPixelAt(5,34).getBlue()>juce::Colour(panel).getBlue()
+            &&withSource.getPixelAt(5,34)==juce::Colour(panel)
+            &&withSource.getPixelAt(5,39).getBlue()>juce::Colour(panel).getBlue(),
+            "Bottom pitched note uses the enlarged area and keeps its time position");
     }
     juce::SparseSet<int> selected;selected.addRange({0,1});requireTest(browser->getDragSourceDescription(selected).toString()=="mrs-groove-riff"&&browser->hasDrag(),"Groove drag payload missing");track.articulations=mrs::ArticulationMap{"Map","sus",10,30,{{"sus","Any user label",0,24,71,-1,false}}};const auto drop=browser->takeDrag(track);requireTest(drop.midi.notes.front().start==34&&drop.midi.articulations.front().row=="sus"&&drop.map==track.articulations&&!browser->hasDrag(),"Drop preserves riff and target map");
     // The target of a drag can be different from the selected audition track.

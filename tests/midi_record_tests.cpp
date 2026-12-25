@@ -184,6 +184,7 @@ void bass_take(const NativeInsert& fx,int strings,bool chromatic){
     toggle(true);
     const auto preview=app.midi_recording_preview();
     CHECK(preview.size()==1&&!preview.front().smart_arranger_enabled&&preview.front().midi->notes.size()==expected.size());
+    CHECK(!preview.front().midi->source_chords.empty());
     CHECK(app.stop_recording());
     const auto take=app.snapshot().project.clips.front();
     CHECK(!take.smart_arranger_enabled&&!take.midi->bass_degree_source&&take.midi->notes.size()==expected.size());
