@@ -36,6 +36,7 @@ class Strip;
 class TrackFolderHeader;
 class ChannelInspector;
 class Browser;
+class GrooveBrowser;
 class LibraryFoundationPanel;
 class FxPanel;
 class ProjectHome;
@@ -917,6 +918,7 @@ private:
     juce::StringArray dropFiles;
     std::vector<mrs::MidiPart> dropParts;
     std::optional<juce::Point<int>> dropPoint;
+    std::optional<juce::Point<int>> grooveDropPoint;
     std::optional<mrs::Id> araDropClip;
     // Cache per track/snapshot: the miniatures need the same map rows as Drum Grid,
     // but arrangement repaints must not rebuild map rows for every visible clip.
@@ -978,6 +980,12 @@ public:
     void showFiles(bool);
     void showAssistant();
     void showLibrary();
+    void showGrooves();
+    bool hasGrooveDrag() const;
+    mrs::Tick grooveDragLength() const;
+    bool grooveDragMapMatches(const mrs::Track&) const;
+    void grooveDropFeedback(const juce::String&,bool cancel=false);
+    void dropGroove(const mrs::Id&,mrs::Tick);
     juce::Component* assistantComponent() const{return assistant.get();}
     void navigate(const juce::File&);
     juce::StringArray selectedSamples() const;
@@ -1006,9 +1014,11 @@ private:
     juce::TextButton scanButton{"Scan VST3..."};
     juce::TextEditor search;
     juce::TextButton vstTab{"VST3"},filesTab{"Files"},parentFolder{"Up"},chooseFolder{"Folder..."};
-    juce::TextButton aiTab{"AI"},libraryTab{"Lib"},bookmarksButton{"Bookmarks"};
+    juce::TextButton aiTab{"AI"},libraryTab{"Lib"},groovesTab{"Grooves"},bookmarksButton{"Bookmarks"};
     std::unique_ptr<LibraryFoundationPanel> libraryPanel;
     bool libraryVisible{};
+    std::unique_ptr<GrooveBrowser> groovePanel;
+    bool groovesVisible{};
     std::unique_ptr<juce::Component> assistant;
     bool assistantVisible{};
     juce::TextEditor folderPath;

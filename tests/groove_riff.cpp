@@ -1,0 +1,62 @@
+#include "GrooveArticulation.h"
+#include <fstream>
+#include <iostream>
+#include <iterator>
+
+namespace riff=ui::groove_riff;
+void check(bool good,const char* message){if(!good)throw std::runtime_error(message);}
+template<class F> void reject(F f){bool rejected=false;try{f();}catch(const std::invalid_argument&){rejected=true;}check(rejected,"Invalid riff accepted");}
+int main(int argc,char** argv){try{
+    // Isolated events exercise the format; no vendor phrases or content are fixtures.
+    const auto modern=riff::importAmple(R"(<Riff Ver="2.1" PPQBase="480" Time-Signature="3/4" Measures="1" Tempo="90" Key="Am" loopMode="true" loopStart="0" loopEnd="1440"><Chord RootNote="A" ChordType="minor" BassNote="A" Begin="0" End="1440"/><String ID="2"><Note Begin="17" End="61" NoteID="48" Fret="0" Velocity="65" Off-Velocity="31" Articulation="Sus" Legato="Legato Slide" Muted="False" Extra="keep"/></String></Riff>)","Modern");
+    check(modern.events.size()==1&&modern.events.front().pitch==48&&modern.events.front().start==34&&modern.events.front().end==122,"PPQ conversion or pitch");
+    check(modern.length==2880&&modern.loopEnd==2880&&modern.chords.size()==1&&modern.chords.front().quality=="minor","meter, chord or loop");
+    check(modern.events.front().legato=="legato-slide"&&modern.events.front().source.at("Extra")=="keep"&&modern.events.front().releaseVelocity==31,"source technique preservation");
+    check(riff::decode(riff::encode(modern))==modern,"PPQ round-trip");
+    const auto legacyText=R"(<Riff Time-Signature="8/4" Quantize="1/16" Tempo="100" Chord="Cm7"><Measure ID="1"><String ID="4"><Note Begin="32" End="32" Fret="2" Velocity="72" Off-Velocity="0" Articulation="PM" Legato="No Legato" Duration-Percentage="50" Bend-Type="No Bend"/></String></Measure></Riff>)";
+    auto legacy=riff::importAmple(legacyText,"Legacy");check(legacy.events.front().kind==riff::EventKind::unresolved&&!legacy.events.front().pitch&&!legacy.warnings.empty(),"Unknown tuning must not guess pitch");
+    check(legacy.events.front().start==7440&&legacy.events.front().end==7680&&legacy.length==7680,"Inclusive one-based legacy positions");
+    check(legacy.events.front().source.at("Duration-Percentage")=="50"&&legacy.events.front().articulation=="palm-mute"&&legacy.chords.front().symbol=="Cm7","Legacy source metadata lost");
+    auto resolved=riff::importAmple(legacyText,"Legacy",{"Explicit source",{{4,28}}});check(resolved.events.front().pitch==30&&resolved.events.front().kind==riff::EventKind::note&&resolved.warnings.empty(),"Explicit tuning");check(riff::decode(riff::encode(resolved))==resolved,"Legacy round-trip");
+    auto effect=riff::importAmple(R"(<Riff Time-Signature="4/4" Quantize="1/8"><Measure ID="2"><Note Begin="1" End="1" Articulation="Slap Left" FX="1" Velocity="80" Off-Velocity="0"/></Measure></Riff>)","FX");check(effect.events.front().kind==riff::EventKind::unpitched&&!effect.events.front().pitch&&!effect.events.front().stringId&&effect.events.front().start==3840&&effect.events.front().end==4320,"Unpitched event must not invent a note");check(riff::decode(riff::encode(effect))==effect,"Effect round-trip");
+    reject([]{riff::importAmple("<!DOCTYPE Riff [<!ENTITY x SYSTEM 'file:///etc/passwd'>]><Riff>&x;</Riff>","Unsafe");});
+    reject([]{riff::importAmple("<Riff Time-Signature='4/4' Quantize='1/16'><Measure ID='1'><String ID='1'><Note Begin='0' End='0' Velocity='1'/></String></Measure></Riff>","Invalid");});
+    reject([]{riff::decode("<MRGroove schema='2'/>");});reject([]{riff::importAmple(std::string(riff::maxSourceBytes+1,'x'),"Oversize");});
+    const auto temp=juce::File::getSpecialLocation(juce::File::tempDirectory).getNonexistentChildFile("mrs-groove-riff-test","");
+    struct Cleanup {juce::File folder;~Cleanup(){folder.deleteRecursively();}} cleanup{temp};
+    const auto sourceDir=temp.getChildFile("Source").getChildFile("Bass");check(sourceDir.createDirectory().wasOk(),"Create private fixture directory");
+    const auto fixture=sourceDir.getChildFile("Example.briff"),bad=sourceDir.getChildFile("Bad.briff");check(fixture.replaceWithText(legacyText)&&bad.replaceWithText("<bad/>"),"Write isolated fixtures");
+    const auto root=temp.getChildFile("Library");std::atomic<bool> cancel{false};
+    const auto tuning=riff::parseTuning("4=28");auto imported=riff::importLibrary(root,temp.getChildFile("Source"),tuning,cancel);check(imported.imported==1&&imported.failed==1&&imported.entries.size()==1,"Folder import or corrupt-file diagnostic");
+    check(imported.entries.front().riff.events.front().pitch==30&&imported.entries.front().folder.find("Bass")!=std::string::npos,"Folder hierarchy or profile lost");
+    check(fixture.loadFileAsString()==legacyText&&bad.loadFileAsString()=="<bad/>","Source file changed");
+    auto duplicate=riff::importLibrary(root,temp.getChildFile("Source"),tuning,cancel);check(duplicate.duplicates==1&&duplicate.imported==0&&duplicate.entries.size()==1,"Duplicate import");
+    auto reopened=riff::loadLibrary(root,cancel);check(reopened.entries.size()==1&&reopened.entries.front().riff==imported.entries.front().riff,"Library reopen");
+    reject([]{riff::parseTuning("4=28,4=40");});
+    mrs::ArticulationMap map;map.name="Test target";map.rows.push_back({"pm","Palm Mute",0,33,83,2,true});map.rows.push_back({"sus","Sustain",0,12,100,-1,false});
+    auto prep=riff::prepare(resolved,map,{},0);check(prep.playable()&&prep.midi.notes.front().pitch==30&&prep.midi.notes.front().length==120&&prep.midi.articulations.front().row=="pm"&&prep.midi.articulations.front().velocity==0,"Translate Palm Mute, preserve map velocity and source gate");
+    check(!riff::prepare(legacy,map,{},0).playable(),"Unresolved pitch must stop playback");check(!riff::prepare(effect,map,{},0).playable(),"Unmapped effect must stop playback");
+    map.rows.push_back({"slap","Slap Left",0,45,91,-1,true});auto fx=riff::prepare(effect,map,{},0);check(fx.playable()&&fx.midi.notes.empty()&&fx.midi.articulations.front().row=="slap","Unpitched effect maps only to articulation");
+    map.rows.push_back({"second","Palm Mute",0,34,85,-1,true});check(!riff::prepare(resolved,map,{},0).playable(),"Ambiguous articulation must not guess");
+    riff::Overrides overrides{{"palm-mute","second"}};riff::writeOverrides(temp.getChildFile("Mappings"),map,overrides);check(riff::readOverrides(temp.getChildFile("Mappings"),map)==overrides,"Manual matching persistence");check(riff::prepare(resolved,map,overrides,0).midi.articulations.front().row=="second","Manual row override");auto revised=map;revised.rows.back().pitch=35;check(riff::readOverrides(temp.getChildFile("Mappings"),revised).empty(),"Changed map must not inherit stale override");
+    // Ample DN denotes Dead Note, not an unknown instruction. Keep the
+    // original NoteID and map the technique through the actual instrument map.
+    const auto deadText=R"(<Riff Ver="2.1" PPQBase="480" Time-Signature="4/4" Measures="1"><String ID="3"><Note Begin="0" End="60" NoteID="42" Fret="2" Velocity="64" Articulation="DN" Legato="No Legato"/></String></Riff>)";
+    const auto dead=riff::importAmple(deadText,"Dead note");
+    check(dead.events.front().articulation=="dead-note"&&dead.events.front().pitch==42&&dead.warnings.empty(),"Ample DN must be recognized");
+    mrs::ArticulationMap deadMap;deadMap.name="Dead target";deadMap.rows.push_back({"dn","Dead Note",0,26,70,-1,false});
+    const auto preparedDead=riff::prepare(dead,deadMap,{},0);
+    check(preparedDead.playable()&&preparedDead.midi.notes.front().pitch==42&&preparedDead.midi.articulations.front().row=="dn","Dead Note should use target map without changing pitch or velocity");
+    check(!riff::prepare(dead,std::nullopt,{},0).playable(),"Missing target technique must not silently flatten");
+    auto oldDead=dead;oldDead.events.front().articulation="unmapped:DN";oldDead.warnings.push_back("Unmapped articulation or legato retained");
+    check(riff::decode(riff::encode(oldDead))==dead,"Already imported Dead Notes upgrade in place");
+    auto oldMixed=oldDead;auto unknown=oldMixed.events.front();unknown.articulation="unmapped:Other";unknown.source["Articulation"]="Other";oldMixed.events.push_back(unknown);
+    auto mixed=riff::decode(riff::encode(oldMixed));check(mixed.events.front().articulation=="dead-note"&&!mixed.warnings.empty()&&!riff::prepare(mixed,deadMap,{},0).playable(),"Unknown technique still requires mapping");
+    const auto dnSource=sourceDir.getChildFile("Dead note.briff");check(dnSource.replaceWithText(deadText),"Write DN fixture");auto dnRoot=temp.getChildFile("DeadLibrary");
+    auto dnFolder=riff::safeFolder(dnRoot,sourceDir.getFileName());auto oldFile=dnFolder.getChildFile("Dead note.mrgroove");check(oldFile.replaceWithText(riff::string(riff::encode(oldDead))),"Write old DN library");
+    auto dedup=riff::importLibrary(dnRoot,dnSource,{},cancel);check(dedup.duplicates==1&&dedup.imported==0&&dedup.entries.size()==1&&dedup.entries.front().riff==dead,"Updated importer must not duplicate existing DN library files");
+    riff::writeOverrides(temp.getChildFile("Mappings"),deadMap,{{"unmapped:DN","dn"}});
+    check(riff::readOverrides(temp.getChildFile("Mappings"),deadMap)==riff::Overrides{{"dead-note","dn"}},"Existing explicit DN mappings remain compatible");
+    for(int i=1;i<argc;++i){std::ifstream input(argv[i],std::ios::binary);check(input.good(),"Sample not readable");const std::string bytes{std::istreambuf_iterator<char>(input),{}};auto r=riff::importAmple(bytes,"Private sample");check(riff::decode(riff::encode(r))==r,"Private sample round-trip");std::cout<<"Private sample "<<i<<": "<<r.events.size()<<" events, "<<r.chords.size()<<" chord regions, "<<r.warnings.size()<<" warnings, round-trip PASS\n";}
+    std::cout<<"Groove riff contracts PASS\n";return 0;
+}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

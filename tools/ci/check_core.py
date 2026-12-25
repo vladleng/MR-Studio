@@ -15,11 +15,11 @@ mrs_separation_assets_tests mrs_persistence_tests mr_timestretch_drums_tests
 mr_timestretch_drums_example mrs_stretch_contract_tests mrs_stretch_tests mrs_stretch_bench
 """.split()
 TESTS = (
-    r"^(audio_(state_snapshot|transport|streaming|recording|pdc|insert_switch|callback_blocks|master_export|parallel_.*)"
+    r"^(audio_(state_snapshot|transport|streaming|recording|pdc|insert_switch|callback_blocks|riff_preview|master_export|parallel_.*)"
     r"|desktop_live_preload|processing_subpatch_settings|core_.*|stretch_.*|clip_stretch_.*|track_stretch_mode"
     r"|drums_sdk_.*|ai_.*|audio_sample_library|desktop_transcription_controller|desktop_audio_to_midi_worker"
     r"|desktop_python_transcription|midi_import|desktop_wav_import|desktop_remove_tracks|desktop_recording"
-    r"|desktop_offline_export|desktop_clip_response|desktop_separation_assets"
+    r"|desktop_riff_import|desktop_offline_export|desktop_clip_response|desktop_separation_assets"
     r"|persistence_(show|roundtrip|migrations|compatibility|atomic|recovery))$"
 )
 

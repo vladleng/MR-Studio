@@ -1469,12 +1469,31 @@ void state_snapshot(){
     while(!done){RealtimeState snapshot{PlaybackState::paused,123,LoopRange{12,34},56,78};if(engine->try_state(snapshot)){++successes;if(snapshot.sample%128||snapshot.play_start!=0||snapshot.loop||snapshot.count_remaining)++bad;}else if(snapshot.sample!=123||snapshot.loop!=LoopRange(12,34)||snapshot.play_start!=56||snapshot.count_remaining!=78||snapshot.playback!=PlaybackState::paused)++bad;}
     producer.join();CHECK(bad==0);CHECK(engine->try_state(head)&&head.sample==50000*128);CHECK(successes>0);
 }
+void riff_preview(){
+    using namespace mrs::processing;
+    struct GrooveSynth final:IProcessor{
+        std::array<float,2048> held{};
+        std::vector<ParameterInfo> parameters()const override{return {};}
+        void prepare(ProcessConfig)override{}void restore(const PluginState&)override{}PluginState capture()const override{return {};}
+        bool set_parameter(std::uint32_t,float)noexcept override{return false;}std::optional<float> parameter_value(std::uint32_t)const noexcept override{return {};}
+        std::uint32_t latency()const noexcept override{return 0;}bool live_safe()const noexcept override{return true;}void warm()override{}void reset()noexcept override{held.fill(0);}
+        void process(ProcessBlock b)noexcept override{for(std::uint32_t f=0;f<b.frames;++f){for(const auto& e:b.midi)if(e.offset==f){auto& n=held[e.channel*128+e.data1];if(e.kind==MidiKind::note_on)n=e.data2/127.f*.25f;else if(e.kind==MidiKind::note_off)n=0;}float sum=0;for(const auto n:held)sum+=n;for(std::uint32_t c=0;c<b.channels;++c)b.audio[f*b.channels+c]=sum;}}
+    };
+    const auto synth=[](){GraphState graph;graph.id=new_id();NodeState node;node.id=new_id();node.processor_id="groove-synth";graph.nodes={node};graph.outputs={node.id};return std::make_shared<PreparedGraph>(GraphSnapshot{std::make_shared<const GraphState>(graph),0,false,false},ProcessConfig{48000,2,128,128,true},[](const NodeState&){return std::make_unique<GrooveSynth>();});};
+    for(auto workers:{1U,4U}){
+        auto engine=std::make_shared<AudioEngine>();RenderGraph graph;graph.mixer.resize(2);graph.inserts={synth(),synth()};graph.live_midi={true,true};engine->prepare({48000,0,2,128,17,workers},graph);std::array<float,256> out{};
+        const auto pump=[&]{allocation_check::count=0;allocation_check::frees=0;allocation_check::enabled=true;engine->process(nullptr,out.data(),128);allocation_check::enabled=false;CHECK(allocation_check::count==0&&allocation_check::frees==0);};
+        CHECK(engine->start_riff_preview(0,{{21,77,60,127,0}},100));pump();for(int frame=0;frame<128;++frame)CHECK(out[static_cast<std::size_t>(frame)*2]==(frame>=21&&frame<77?.25f:0.f));pump();CHECK(!engine->riff_preview_playing());
+        CHECK(engine->start_riff_preview(0,{{0,1000,60,127,0}},1000));pump();CHECK(out.back()==.25f);engine->stop_riff_preview();pump();CHECK(out.back()==0&&!engine->riff_preview_playing());
+        CHECK(engine->start_riff_preview(0,{{0,1000,60,127,0}},1000));pump();CHECK(out.back()==.25f);CHECK(engine->start_riff_preview(1,{{0,1000,61,127,0}},1000));pump();CHECK(out.back()==.25f);CHECK(engine->enqueue({ControlKind::play}));pump();CHECK(out.back()==0&&!engine->riff_preview_playing());
+    }
+}
 int main(int argc, char** argv) {
     try {
         if (argc != 2) throw std::invalid_argument("expected suite");
         const std::string suite = argv[1];
         if(suite=="state_snapshot"){state_snapshot();std::cout<<"PASS state_snapshot: "<<assertions<<" checks\n";return 0;}
-        if(suite=="performance")performance();else if(suite=="metronome")metronome();else if(suite=="callback_blocks")callback_blocks();else if (suite=="pdc") pdc(); else if (suite=="inserts") inserts(); else if(suite=="insert_switch")insert_switch(); else if (suite=="multi_input") multi_input(); else if (suite=="stop_anchor") stop_anchor(); else if (suite=="hardware") hardware(); else if (suite=="master_export") { master_export(); offline_range(); offline_loaded_instrument(); offline_stems(); offline_streaming(); } else if (suite=="sends") sends(); else if (suite=="buses") buses(); else if (suite=="mixer") mixer(); else if (suite=="render") render(); else if (suite=="transport") transport();
+        if(suite=="riff_preview")riff_preview();else if(suite=="performance")performance();else if(suite=="metronome")metronome();else if(suite=="callback_blocks")callback_blocks();else if (suite=="pdc") pdc(); else if (suite=="inserts") inserts(); else if(suite=="insert_switch")insert_switch(); else if (suite=="multi_input") multi_input(); else if (suite=="stop_anchor") stop_anchor(); else if (suite=="hardware") hardware(); else if (suite=="master_export") { master_export(); offline_range(); offline_loaded_instrument(); offline_stems(); offline_streaming(); } else if (suite=="sends") sends(); else if (suite=="buses") buses(); else if (suite=="mixer") mixer(); else if (suite=="render") render(); else if (suite=="transport") transport();
         else if (suite=="queue") queue(); else if (suite=="wav") wav();
         else if (suite=="device") device(); else if (suite=="metrics") metrics();
         else if (suite=="streaming") streaming(); else if (suite=="recording") recording();

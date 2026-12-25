@@ -14,6 +14,17 @@ if(NOT juce_source MATCHES "project\\(JUCE VERSION 9\\.0\\.3")
 endif()
 add_subdirectory("${MRS_JUCE_SDK_ROOT}" "${CMAKE_BINARY_DIR}/juce-sdk" EXCLUDE_FROM_ALL)
 
+# Host-independent performance riff imports; the existing JUCE Core XML parser
+# is used without adding a dependency or involving the audio callback.
+if(BUILD_TESTING)
+  add_executable(mrs_groove_riff_tests tests/groove_riff.cpp)
+  target_include_directories(mrs_groove_riff_tests PRIVATE apps/studio-juce/src core/include)
+  target_link_libraries(mrs_groove_riff_tests PRIVATE mrs_core juce::juce_core)
+  target_compile_features(mrs_groove_riff_tests PRIVATE cxx_std_20)
+  target_compile_definitions(mrs_groove_riff_tests PRIVATE JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0)
+  add_test(NAME groove_riff COMMAND mrs_groove_riff_tests)
+endif()
+
 option(MRS_ENABLE_PITCHNET "Enable PitchNet processing in MR Studio (never linked into MR Live)" ON)
 if(MRS_ENABLE_PITCHNET)
   include(cmake/PitchNet.cmake)

@@ -1,5 +1,6 @@
 #include "Desktop.h"
 #include "LibraryFoundationPanel.h"
+#include "GrooveBrowser.h"
 
 namespace ui {
 void Strip::refreshArmState(){
@@ -70,6 +71,7 @@ void Browser::applyAssetDesign(){
         editor->setColour(juce::TextEditor::highlightedTextColourId,enabled?juce::Colour(ConceptSkin::canvas):juce::Colours::white);
     }
     if(libraryPanel)libraryPanel->setLookAndFeel(owner.assetLookAndFeel());
+    groovesTab.setLookAndFeel(owner.assetLookAndFeel());if(groovePanel)groovePanel->setLookAndFeel(owner.assetLookAndFeel());
     for(auto& button:crumbs)button->setLookAndFeel(owner.assetLookAndFeel());
     for(auto* b:{&vstTab,&filesTab,&parentFolder,&chooseFolder}){
         b->setLookAndFeel(owner.assetLookAndFeel());

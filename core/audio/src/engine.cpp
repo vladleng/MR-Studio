@@ -143,7 +143,7 @@ void AudioEngine::mix_library_preview(float* output,std::uint32_t frames,const f
 }
 bool AudioEngine::processing_workers_idle() const noexcept {return !workers_||workers_->idle();}
 void AudioEngine::quiesce() noexcept {
-    stop_library_preview();
+    stop_library_preview();stop_riff_preview();
     if(workers_)workers_->quiesce();
     if(graph_.external_midi)graph_.external_midi->panic();
 }
@@ -679,7 +679,7 @@ void AudioEngine::adopt_insert_switch() noexcept {
         if(change.release_instrument&&current!=change.graph) {
             if(current)current->release_instrument_notes();
             if(change.graph)change.graph->panic();
-            audition_tails_[change.track]={};
+            audition_tails_[change.track]={};riff_preview_.invalidateTrack(change.track);
             audition_live_notes_[change.track].reset();
             audition_live_sustain_[change.track]={};
             audition_live_busy_[change.track]={};
@@ -1049,7 +1049,7 @@ void AudioEngine::prepare(RenderConfig config, RenderGraph graph, RealtimeState 
     stop_library_preview();
     auto next=prepare_state(config,std::move(graph),initial);
     pending_velocity_.store(nullptr,std::memory_order_relaxed);
-    velocity_updates_.clear();
+    velocity_updates_.clear();riff_preview_.reset();
     const bool profiling=profile_&&profile_->enabled.load(std::memory_order_relaxed);
     swap_state(*next);config_=config;initial=next->initial;
     if(graph_.external_midi)graph_.external_midi->recover();
@@ -1905,7 +1905,7 @@ void AudioEngine::process_block(const float* input, float* output, std::uint32_t
     }
     if(rt_.playback==PlaybackState::playing)for(std::size_t t=0;t<graph_.mixer.size();++t){auto& tail=audition_tails_[t];if(tail.pending){tail.off.offset=0;if(!live_midi_buffers_[t].push(tail.off)){++midi_dropped_;midi_panic_=true;}}tail={};}
     if(midi_record_fault_.exchange(false))for(const auto& capture:graph_.midi_recordings)capture.recorder->fail();
-    if(midi_panic_.exchange(false)){++midi_router_epoch_;routed_monitor_seen_=false;if(graph_.external_midi)graph_.external_midi->panic();audition_tails_={};audition_live_busy_={};audition_live_notes_={};audition_live_sustain_={};if(rt_.playback==PlaybackState::playing)for(const auto& capture:graph_.midi_recordings)capture.recorder->cut(capture_head);for(auto& buffer:live_midi_buffers_)buffer.clear();for(std::size_t t=0;t<graph_.inserts.size();++t)if(domain_owned_[t]&&graph_.live_midi[t]&&graph_.inserts[t])graph_.inserts[t]->panic();}
+    if(midi_panic_.exchange(false)){riff_preview_.discard();++midi_router_epoch_;routed_monitor_seen_=false;if(graph_.external_midi)graph_.external_midi->panic();audition_tails_={};audition_live_busy_={};audition_live_notes_={};audition_live_sustain_={};if(rt_.playback==PlaybackState::playing)for(const auto& capture:graph_.midi_recordings)capture.recorder->cut(capture_head);for(auto& buffer:live_midi_buffers_)buffer.clear();for(std::size_t t=0;t<graph_.inserts.size();++t)if(domain_owned_[t]&&graph_.live_midi[t]&&graph_.inserts[t])graph_.inserts[t]->panic();}
     // A later control prime can replace an earlier queued seek's warm target.
     // Pin/verify the candidate before changing RT position. If unavailable, keep
     // rendering the current head and retry next block; callback never waits.
@@ -1985,8 +1985,14 @@ void AudioEngine::process_block(const float* input, float* output, std::uint32_t
         if(playing&&rt_.loop)count=static_cast<std::uint32_t>(std::min<Sample>(count,rt_.loop->end-rt_.sample));
         if(graph_.external_midi){bool changed=false;for(std::size_t t=0;t<graph_.mixer.size();++t)if(graph_.external_midi_tracks[t]&&external_gate_[t]!=(gate_target_[t]>0)){external_gate_[t]=gate_target_[t]>0;changed=true;}
             if(changed){graph_.external_midi->panic();for(auto& scheduler:external_playback_)scheduler.invalidate();}}
+        for(auto& buffer:chunk_midi_buffers_)buffer.clear();
+        if(!riff_preview_.render(chunk_midi_buffers_,count,midi_generation_.load(std::memory_order_relaxed),playing||count_started_,[&](std::size_t track){
+            return track<graph_.live_midi.size()&&graph_.live_midi[track]&&domain_owned_[track]&&track<graph_.inserts.size()&&graph_.inserts[track]&&
+                audition_live_notes_[track].none()&&audition_live_sustain_[track].none()&&(!base?live_midi_buffers_[track].view().empty():true);})){
+            ++midi_dropped_;midi_panic_=true;
+        }
         for(std::size_t t=0;t<chunk_midi_buffers_.size();++t){
-            auto& buffer=chunk_midi_buffers_[t];buffer.clear();if(!domain_owned_[t])continue;
+            auto& buffer=chunk_midi_buffers_[t];if(!domain_owned_[t])continue;
             if(base==0)for(const auto& event:live_midi_buffers_[t].view())(void)buffer.push(event);
             auto& tail=audition_tails_[t];const bool externalTailDue=tail.pending&&tail.remaining<=count;auto externalOff=tail.off;
             if(externalTailDue){tail.off.offset=tail.remaining?tail.remaining-1:0;externalOff=tail.off;if(!buffer.push(tail.off)){++midi_dropped_;midi_panic_=true;}tail.pending=false;}
