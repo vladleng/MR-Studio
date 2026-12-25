@@ -150,8 +150,8 @@ void grooveBrowserSmoke(){
         {juce::Graphics graphics(former);GrooveBrowser::paintPreview(graphics,source,{0,0,180,37});}
         {juce::Graphics graphics(withSource);GrooveBrowser::paintPreview(graphics,source,{0,0,180,static_cast<float>(height)});}
         requireTest(withSource.getPixelAt(150,6)!=juce::Colour(panel),"Source chord marker is rendered above the note preview");
-        for(int y=2;y<14;++y)for(int x=2;x<178;++x)
-            requireTest(withSource.getPixelAt(x,y)==former.getPixelAt(x,y),"Source chord strip did not grow or move");
+        for(int pixelY=2;pixelY<14;++pixelY)for(int pixelX=2;pixelX<178;++pixelX)
+            requireTest(withSource.getPixelAt(pixelX,pixelY)==former.getPixelAt(pixelX,pixelY),"Source chord strip did not grow or move");
         requireTest(former.getPixelAt(5,34).getBlue()>juce::Colour(panel).getBlue()
             &&withSource.getPixelAt(5,34)==juce::Colour(panel)
             &&withSource.getPixelAt(5,39).getBlue()>juce::Colour(panel).getBlue(),
