@@ -36,7 +36,7 @@ public:
     // Adopt prepared tables without losing already sounding keys.
     void swap_schedule(MidiPlayback& prepared, bool notes_changed, bool controls_changed) noexcept;
     void invalidate() noexcept {expected_=-1;}
-    void forget() noexcept {switches_={};switch_count_=0;active_count_=0;expected_=-1;was_playing_=false;}
+    void forget() noexcept {switch_count_=0;active_count_=0;expected_=-1;was_playing_=false;}
     bool render(Sample,std::uint32_t,bool,processing::MidiBuffer&) noexcept;
 private:
     struct Event {Sample sample{};processing::MidiEvent midi;};

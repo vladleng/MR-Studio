@@ -262,8 +262,8 @@ void upright_probe(const char* path){
 void riff_import(){Application app;app.new_project();const auto track=app.add_instrument_track("Groove target");ArticulationMap map{"Target","sus",10,30,{{"sus","Sustain",0,24,71,-1,false}}};app.set_articulation_map(track,map);const auto before=app.snapshot().project;MidiClip clip;clip.length=ppq;clip.notes.push_back({{},7,100,48,70,2});clip.articulations.push_back({7,100,"sus",0,0});
     rejects([&]{app.import_riff_clip(track,0,"Riff",clip,{});});CHECK(app.snapshot().project==before);const auto id=app.import_riff_clip(track,ppq,"Riff",clip,map);const auto after=app.snapshot().project;const auto found=std::ranges::find(after.clips,id,&Clip::id);CHECK(found!=after.clips.end()&&found->midi&&found->midi->start==ppq&&found->midi->notes.front().start==7&&found->midi->notes.front().pitch==48&&found->midi->articulations==clip.articulations&&!found->smart_arranger_enabled);CHECK(app.undo()&&app.snapshot().project==before);CHECK(app.redo()&&app.snapshot().project==after);Directory dir;const auto file=dir.path/"riff.mrsproject";app.save_project(file);app.open_project(file);CHECK(app.snapshot().project==after);
     const auto unmapped=app.add_instrument_track("Unmapped target");const auto unmappedBefore=app.snapshot().project;
-    const auto imported=app.import_riff_clip(unmapped,ppq,"Riff",clip,map);const auto mappedAfter=app.snapshot().project;
-    const auto installed=std::ranges::find(mappedAfter.tracks,unmapped,&Track::id);CHECK(installed!=mappedAfter.tracks.end()&&installed->articulations==map);
+    rejects([&]{app.import_riff_clip(unmapped,ppq,"Riff",clip,map);});CHECK(app.snapshot().project==unmappedBefore);auto plain=clip;plain.articulations.clear();const auto imported=app.import_riff_clip(unmapped,ppq,"Riff",plain,{});const auto mappedAfter=app.snapshot().project;
+    const auto installed=std::ranges::find(mappedAfter.tracks,unmapped,&Track::id);CHECK(installed!=mappedAfter.tracks.end()&&!installed->articulations);
     CHECK(std::ranges::find(mappedAfter.clips,imported,&Clip::id)!=mappedAfter.clips.end());
     CHECK(app.undo()&&app.snapshot().project==unmappedBefore);CHECK(app.redo()&&app.snapshot().project==mappedAfter);
     auto different=map;different.rows.front().pitch=25;rejects([&]{app.import_riff_clip(unmapped,0,"Different",clip,different);});CHECK(app.snapshot().project==mappedAfter);
@@ -337,8 +337,8 @@ void articulations(){
                     {64,86,24,80,0,false,audio::NoteRole::latch},{0,190,52,93,0}});
     render(0);CHECK(log.size==2&&log.events[0].data1==89);
     render(64);CHECK(log.size==2&&log.events[0].data1==24&&log.events[1].data1==24&&log.events[1].offset==22);
-    render(128);CHECK(log.size==2&&log.events[0].data1==89&&log.events[0].offset==52);
-    render(192,false);CHECK(log.size==0);
+    render(128);CHECK(log.size==3&&log.events[0].data1==89&&log.events[0].offset==52&&log.events[1].data1==24&&log.events[1].kind==MidiKind::note_on&&log.events[1].offset==52);
+    render(192,false);CHECK(log.size==1&&log.events[0].kind==MidiKind::note_off&&log.events[0].data1==24);
     for(const int laneIndex:{1,max_articulation_lanes-1}){
         player.prepare({{0,32,24,80,0,false,audio::NoteRole::latch,0},
                         {0,32,26,60,0,false,audio::NoteRole::latch,laneIndex}});

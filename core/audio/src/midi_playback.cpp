@@ -150,21 +150,18 @@ void MidiPlayback::prepare(std::vector<PlaybackMidiNote> notes,std::vector<Playb
     if(notes.size()>max_project_midi_notes)throw std::invalid_argument("MIDI playback supports 32768 notes per track");
     for(const auto& n:notes)if(n.start<0||n.end<=n.start||n.end>max_sample||n.channel>15||n.pitch>127||n.velocity<1||n.velocity>127)throw std::invalid_argument("invalid playback MIDI note");
     has_momentary_=false;latches_.clear();
+    std::array<std::vector<const PlaybackMidiNote*>,16> moments;
     for(const auto& n:notes){
+        if(n.role==NoteRole::music)continue;
+        if(n.lane<0||n.lane>=max_articulation_lanes)throw std::invalid_argument("invalid articulation lane");
         if(n.role==NoteRole::latch){
-            if(n.lane<0||n.lane>=max_articulation_lanes)throw std::invalid_argument("invalid latch lane");
-            const auto idx=static_cast<std::size_t>(n.lane);
+            const auto idx=static_cast<std::size_t>(n.lane)*16+n.channel;
             if(latches_.size()<=idx)latches_.resize(idx+1);
             latches_[idx].push_back(n);
-        }
-        else if(n.role==NoteRole::momentary)has_momentary_=true;
+        }else if(n.role==NoteRole::momentary){has_momentary_=true;moments[n.channel].push_back(&n);}
     }
-    // Momentary notes keep their full interval even when another key is
-    // triggered during the hold. The interval tree chases them on seeks.
-    std::erase_if(notes,[](const auto& n){return n.role==NoteRole::latch;});
     for(auto& lane:latches_){
         std::stable_sort(lane.begin(),lane.end(),[](const auto& a,const auto& b){return a.start<b.start;});
-        // Source trims and overlapping clips may yield multiple changes at one sample.
         auto write=lane.begin();
         for(const auto& n:lane){
             if(write!=lane.begin()&&(write-1)->start==n.start)--write;
@@ -172,6 +169,63 @@ void MidiPlayback::prepare(std::vector<PlaybackMidiNote> notes,std::vector<Playb
         }
         lane.erase(write,lane.end());
     }
+    // Momentary lanes may be independent UI rows while using the same physical
+    // keyswitch channel. Touching/overlapping holds cannot restore a latch
+    // prematurely. Resolve the current authored latch only when the union ends.
+    std::vector<std::pair<std::size_t,PlaybackMidiNote>> restores;
+    auto active_latch=[&](std::size_t index,Sample at)->const PlaybackMidiNote*{
+        if(index>=latches_.size())return nullptr;
+        const auto& lane=latches_[index];
+        const auto next=std::upper_bound(lane.begin(),lane.end(),at,[](Sample sample,const auto& n){return sample<n.start;});
+        return next!=lane.begin()&&at<(next-1)->latch_until?&*(next-1):nullptr;
+    };
+    for(std::size_t channel=0;channel<moments.size();++channel){
+        auto& holds=moments[channel];
+        std::sort(holds.begin(),holds.end(),[](const auto* a,const auto* b){return a->start<b->start;});
+        for(std::size_t i=0;i<holds.size();){
+            auto end=holds[i]->end;
+            std::bitset<max_articulation_lanes> affected;
+            affected.set(static_cast<std::size_t>(holds[i++]->lane));
+            while(i<holds.size()&&holds[i]->start<=end){affected.set(static_cast<std::size_t>(holds[i]->lane));end=std::max(end,holds[i++]->end);}
+            std::bitset<max_articulation_lanes> restored;
+            for(std::size_t lane=0;lane<affected.size();++lane)if(affected.test(lane)){
+                auto scope=lane;
+                auto index=scope*16+channel;
+                auto* latch=active_latch(index,end);
+                // Imported/manual momentary-only rows may have no persistent
+                // switch of their own. Find the most recent active latch on
+                // the same physical channel (explicit switch-channel lanes
+                // can be distinct from the default lane). Prefer lane 0 only
+                // for equal-time ties; never restore a different MIDI channel.
+                if(!latch){
+                    bool tied=false;
+                    for(std::size_t candidateScope=0;candidateScope<affected.size();++candidateScope){
+                        const auto candidateIndex=candidateScope*16+channel;
+                        const auto* candidate=active_latch(candidateIndex,end);
+                        if(!candidate)continue;
+                        if(!latch||candidate->start>latch->start){latch=candidate;scope=candidateScope;index=candidateIndex;tied=false;}
+                        else if(candidate->start==latch->start&&scope!=0)tied=true;
+                    }
+                    if(tied)latch=nullptr;
+                }
+                if(!latch||restored.test(scope))continue;
+                restored.set(scope);
+                // An authored switch at this exact boundary already restores.
+                if(latch->start==end)continue;
+                auto pulse=*latch;
+                pulse.start=end;
+                pulse.end=end+std::min(latch->end-latch->start,std::min(latch->latch_until,max_sample)-end);
+                if(pulse.end>pulse.start)restores.emplace_back(index,pulse);
+            }
+        }
+    }
+    for(const auto& [index,pulse]:restores)latches_[index].push_back(pulse);
+    for(auto& lane:latches_)std::stable_sort(lane.begin(),lane.end(),[](const auto& a,const auto& b){return a.start<b.start;});
+    // Compact sparse channel/lane groups off RT, keeping deterministic order.
+    std::erase_if(latches_,[](const auto& lane){return lane.empty();});
+    // Keep the existing scheduler state/event bound even when a lane uses multiple channels.
+    if(latches_.size()>max_articulation_lanes)throw std::invalid_argument("too many independent articulation lanes/channels");
+    std::erase_if(notes,[](const auto& n){return n.role==NoteRole::latch;});
     std::sort(notes.begin(),notes.end(),[](const auto& a,const auto& b){if(a.channel!=b.channel)return a.channel<b.channel;if(a.pitch!=b.pitch)return a.pitch<b.pitch;return a.start<b.start;});
     notes_.clear();events_.clear();
     for(const auto& n:notes){if(!notes_.empty()){auto& last=notes_.back();if(last.channel==n.channel&&last.pitch==n.pitch&&n.start<last.end){last.end=std::max(last.end,n.end);continue;}}notes_.push_back(n);}
@@ -263,7 +317,7 @@ bool MidiPlayback::render_switches(Sample pos,std::uint32_t frames,bool playing,
             return true;
         };
         if(reset){
-            if(!release(pos))return false;
+            state={};
             const auto it=std::ranges::lower_bound(lane,pos,{},&PlaybackMidiNote::start);
             state.cursor=static_cast<std::size_t>(it-lane.begin());
             if(playing&&it!=lane.begin()&&pos<(it-1)->latch_until&&(it==lane.end()||it->start!=pos))
@@ -277,12 +331,19 @@ bool MidiPlayback::render_switches(Sample pos,std::uint32_t frames,bool playing,
         }
         return !state.down||state.end>=pos+frames||release(state.end);
     };
-    // A schedule can shrink on Undo. Retire held keys on removed lanes too.
-    switch_count_=std::max(switch_count_,latches_.size());
-    for(std::size_t i=0;i<switch_count_;++i){
-        std::span<const PlaybackMidiNote> lane;
-        if(i<latches_.size())lane=latches_[i];
-        if(!render_lane(switches_[i],lane))return false;
+    // A changed schedule may reorder compact groups. Release old held pulses
+    // before chasing the new table; steady-state visits only active groups.
+    if(reset){
+        for(std::size_t i=0;i<switch_count_;++i){
+            auto& state=switches_[i];
+            if(state.down){if(!out.push({0,MidiKind::note_off,state.channel,state.pitch,0}))return false;state.down=false;}
+        }
+        for(std::size_t i=0;i<switch_count_;++i)switches_[i]={};
+        switch_count_=0;
+    }
+    for(std::size_t i=0;i<latches_.size();++i){
+        if(reset)switch_count_=i+1;
+        if(!render_lane(switches_[i],latches_[i]))return false;
     }
     switch_count_=latches_.size();
     return true;
@@ -310,7 +371,7 @@ bool MidiPlayback::render(Sample position,std::uint32_t frames,bool playing,proc
     }
     if(discontinuity||notes_changed_){
         std::bitset<2048> keep;
-        if(!discontinuity)for(std::size_t i=0;i<chase_count;++i)keep.set(chased[i]->channel*128+chased[i]->pitch);
+        if(!discontinuity)for(std::size_t i=0;i<chase_count;++i)if(chased[i]->role!=NoteRole::momentary||latches_.empty())keep.set(chased[i]->channel*128+chased[i]->pitch);
         for(std::size_t i=active_count_;i>0&&ok;--i){
             const auto key=active_[i-1];
             if(!keep.test(key))ok=emit({0,MidiKind::note_off,static_cast<std::uint8_t>(key/128),static_cast<std::uint8_t>(key%128),0},buffer);

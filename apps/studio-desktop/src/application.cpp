@@ -3159,29 +3159,13 @@ bool Application::preview_riff(const Id& track,MidiClip midi,const std::optional
 Id Application::import_riff_clip(const Id& track,Tick start,std::string name,MidiClip midi,const std::optional<ArticulationMap>& map){
     require_not_playing();require_not_recording();const auto p=services_.projects->state().project;const auto t=std::ranges::find(p->tracks,track,&Track::id);
     require(t!=p->tracks.end()&&t->kind==TrackKind::instrument&&!p->freeze_for(track),"Drop the groove on an unfrozen instrument track");
-    require(!t->articulations||map==t->articulations,"Destination track has a different articulation map");
+    require(map==t->articulations,"Destination articulation map changed before drop");
     require(start>=0&&start<=max_tick&&midi.length>0&&midi.length<=max_tick-start,"Riff exceeds timeline range");
     stop_riff_preview();midi.start=start;midi.source_offset=0;for(auto& n:midi.notes)n.id=new_id();for(auto& e:midi.events)e.id=new_id();
     Clip clip;clip.id=new_id();clip.track=track;clip.name=std::move(name);clip.smart_arranger_enabled=false;clip.midi=std::move(midi);const auto id=clip.id;
     // One ordinary MIDI clip command carries notes and articulation events, so
     // its complete import can be undone/redone together with existing contracts.
-    if(!t->articulations&&map){
-        // The user explicitly selected this saved profile in the Browser.
-        // Install it only on an unmapped track, atomically with the imported clip.
-        // Never replace an existing track map or alter its existing articulations.
-        struct DropWithMap final:ICommand {
-            Clip clip;
-            ArticulationMap map;
-            std::string_view name()const override{return "Import groove with articulation map";}
-            void apply(Project& p)const override{
-                auto destination=std::ranges::find(p.tracks,clip.track,&Track::id);
-                require(destination!=p.tracks.end()&&!destination->articulations,"Destination articulation map changed");
-                destination->articulations=map;
-                AddMidiClip{clip}.apply(p);
-            }
-        } command;
-        command.clip=std::move(clip);command.map=*map;edit_clip_command(command);
-    }else edit_clip_command(AddMidiClip{std::move(clip)});
+    edit_clip_command(AddMidiClip{std::move(clip)});
     return id;
 }
 void Application::edit_midi_notes(const Id& id,std::vector<Id> selected,const NoteEdit& settings){

@@ -2285,7 +2285,7 @@ bool Desktop::shortcutAllowed() const {return shortcutAllowedFor(juce::Component
 bool Desktop::shortcutAllowedFor(juce::Component* focused) const {
     if(juce::Component::getCurrentlyModalComponent()!=nullptr)return false;
     if(focused && focused!=this && !isParentOf(focused))return false;
-    for(auto* c=focused;c&&c!=this;c=c->getParentComponent())if(c->getComponentID()=="mr-library-browser"||dynamic_cast<juce::TextEditor*>(c)||dynamic_cast<juce::ComboBox*>(c))return false;
+    for(auto* c=focused;c&&c!=this;c=c->getParentComponent())if(c->getComponentID()=="mr-library-browser"||c->getComponentID()=="mr-groove-results"||dynamic_cast<juce::TextEditor*>(c)||dynamic_cast<juce::ComboBox*>(c))return false;
     return true;
 }
 bool Desktop::workspaceShortcut(const juce::KeyPress& k){if(standaloneLive)return false;if(homeVisible||k.getModifiers().isAnyModifierKeyDown()||juce::Component::getCurrentlyModalComponent())return false;
@@ -4388,10 +4388,10 @@ void Browser::grooveDropFeedback(const juce::String& text,bool cancel){if(groove
 void Browser::dropGroove(const mrs::Id& target,mrs::Tick tick){
     if(!groovePanel||!groovePanel->hasDrag())return;
     if(owner.app.export_active()){grooveDropFeedback("Wait until export completes",true);return;}
-    bool committed=false;
+    bool committed=false;juce::String feedback="Groove added";
     owner.run([&]{const auto project=owner.project();const auto track=std::ranges::find(project->tracks,target,&mrs::Track::id);if(track==project->tracks.end()||track->kind!=mrs::TrackKind::instrument)throw std::runtime_error("Drop the groove on an instrument track");
-        auto drop=groovePanel->takeDrag(*track);owner.closeEditors();const auto id=owner.app.import_riff_clip(target,tick,std::move(drop.name),std::move(drop.midi),drop.map);owner.refresh();owner.activateClip(id);committed=true;});
-    grooveDropFeedback(committed?juce::String("Groove added"):owner.message,true);
+        auto drop=groovePanel->takeDrag(*track);if(!drop.warnings.empty())feedback+=" | Techniques unavailable";for(const auto& warning:drop.warnings)feedback+="\n"+groove_riff::string(warning);owner.closeEditors();const auto id=owner.app.import_riff_clip(target,tick,std::move(drop.name),std::move(drop.midi),drop.map);owner.refresh();owner.activateClip(id);committed=true;});
+    grooveDropFeedback(committed?feedback:owner.message,true);
 }
 void Browser::showAssistant(){showFiles(false);assistantVisible=true;if(!assistant){assistant=makeAiAssistant(owner);addChildComponent(assistant.get());}assistant->setVisible(true);tree.setVisible(false);scanButton.setVisible(false);search.setVisible(false);vstTab.setToggleState(false,juce::dontSendNotification);aiTab.setToggleState(true,juce::dontSendNotification);resized();repaint();}
 void Browser::resized(){if(!owner.standaloneLive&&getWidth()<230){vstTab.setBounds(4,0,28,28);filesTab.setBounds(34,0,28,28);aiTab.setBounds(64,0,28,28);libraryTab.setBounds(94,0,31,28);groovesTab.setBounds(127,0,juce::jmax(1,getWidth()-131),28);}else{vstTab.setBounds(8,0,32,28);filesTab.setBounds(42,0,32,28);aiTab.setBounds(76,0,32,28);libraryTab.setBounds(110,0,44,28);groovesTab.setBounds(156,0,66,28);}if(groovePanel)groovePanel->setBounds(4,30,getWidth()-8,getHeight()-34);if(libraryPanel)libraryPanel->setBounds(4,30,getWidth()-8,getHeight()-34);if(assistant)assistant->setBounds(4,30,getWidth()-8,getHeight()-34);scanButton.setBounds(8,32,getWidth()-16,26);search.setBounds(8,64,getWidth()-16,26);tree.setBounds(8,98,getWidth()-16,getHeight()-122);
