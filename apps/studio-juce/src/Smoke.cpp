@@ -834,7 +834,7 @@ void wavDrop263Smoke(){
     check(grooveView->getNumRows()==1,"Groove browser loads its imported source");
     juce::ComboBox* targetSelector=nullptr;
     for(auto* child:grooveView->getChildren())if(auto* combo=dynamic_cast<juce::ComboBox*>(child);combo&&combo->getTitle()=="Target instrument profile")targetSelector=combo;
-    check(targetSelector&&targetSelector->getNumItems()==2,"Instrument profiles appear in browser");
+    check(targetSelector&&targetSelector->getNumItems()==1&&targetSelector->getItemText(0)=="Ample Bass","Only one Ample Bass family profile appears in browser");
     targetSelector->setSelectedId(1,juce::sendNotificationSync);
     check(!grooveList->getListBoxModel()->mayDragToExternalWindows(),"Groove drag remains inside Studio");
     grooveList->selectRow(0);auto drag=[&](juce::Point<int> targetPoint){return juce::DragAndDropTarget::SourceDetails(grooveList->getListBoxModel()->getDragSourceDescription(grooveList->getSelectedRows()),grooveList,targetPoint);};

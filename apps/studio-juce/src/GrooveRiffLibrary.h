@@ -30,6 +30,10 @@ inline void scanLibrary(const juce::File& root,LibraryResult& result,const std::
     std::sort(result.entries.begin(),result.entries.end(),[](const LibraryEntry& a,const LibraryEntry& b){return std::tuple{a.folder,a.riff.name,a.file.getFullPathName()}<std::tuple{b.folder,b.riff.name,b.file.getFullPathName()};});
 }
 inline LibraryResult loadLibrary(const juce::File& root,const std::atomic<bool>& cancel){LibraryResult r;scanLibrary(root,r,cancel);return r;}
+// Diagnostics are derived from the importer, not source content. Ignore
+// warning wording/order changes for deduplication, but preserve all source
+// timing, controller metadata, notes and chords in the equality contract.
+inline bool equivalentSource(Riff a,Riff b){a.warnings.clear();b.warnings.clear();return a==b;}
 inline LibraryResult importLibrary(const juce::File& root,const juce::File& source,const SourceProfile& profile,const std::atomic<bool>& cancel){
     LibraryResult result;require(source!=root&&!source.isAChildOf(root)&&!root.isAChildOf(source)&&!source.isSymbolicLink(),"Select a source outside the Groove library");validateProfile(profile);
     std::size_t visited{},totalBytes{};
@@ -44,7 +48,7 @@ inline LibraryResult importLibrary(const juce::File& root,const juce::File& sour
             int suffix=2;while(target.exists()){if(!target.isSymbolicLink()&&target.existsAsFile()){
                 // A stored legacy semantic role may decode to the same current
                 // riff although the XML bytes differ. Preserve the existing file.
-                try{const auto existing=readBoundedFile(target,maxStoredBytes);if(existing==encoded||decode(existing)==riff){++result.duplicates;return;}}
+                try{const auto existing=readBoundedFile(target,maxStoredBytes);if(existing==encoded||equivalentSource(decode(existing),riff)){++result.duplicates;return;}}
                 catch(const std::exception&){/* Preserve a corrupt/different file and import under a unique name. */}
             }require(suffix<=10000,"Too many duplicate riff names");target=destination.getChildFile(stem+" ("+juce::String(suffix++)+").mrgroove");}
             juce::TemporaryFile temporary(target);require(temporary.getFile().replaceWithData(encoded.data(),encoded.size())&&!target.exists()&&temporary.overwriteTargetFileWithTemporary(),"Cannot save imported riff");totalBytes+=encoded.size();++result.imported;
