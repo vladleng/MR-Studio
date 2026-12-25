@@ -28,6 +28,9 @@ public:
         search.setFont(Theme::browserFont());status.setFont(Theme::browserFont());status.setJustificationType(juce::Justification::centredLeft);list.setRowHeight(58);list.setColour(juce::ListBox::backgroundColourId,juce::Colour(contentSurface));
         importFile.onClick=[this]{chooseSource(false);};importFolder.onClick=[this]{chooseSource(true);};cancelButton.onClick=[this]{cancel->store(true);cancelButton.setEnabled(false);if(tuningDialog)tuningDialog->exitModalState(0);};search.onTextChange=[this]{filter();};folders.onChange=[this]{filter();};
         folders.addItem("All folders",1);folders.setSelectedId(1,juce::dontSendNotification);playButton.setEnabled(false);setBusy(true);auto cancelState=cancel;auto library=root;work=std::async(std::launch::async,[library,cancelState]{return groove_riff::loadLibrary(library,*cancelState);});startTimerHz(12);
+        // Initialize target identity even before the component has a native peer.
+        // isShowing() is false during construction and offscreen smoke tests.
+        refreshTarget();
     }
     ~GrooveBrowser() override{tooltipReady=false;stopPreview();stopTimer();cancel->store(true);if(tuningDialog)tuningDialog->exitModalState(0);list.setModel(nullptr);if(tuningScan.valid())tuningScan.wait();if(work.valid())work.wait();}
     const groove_riff::LibraryEntry* selected() const{const auto i=list.getSelectedRow();return i>=0&&i<static_cast<int>(visible.size())?&entries[visible[static_cast<std::size_t>(i)]]:nullptr;}

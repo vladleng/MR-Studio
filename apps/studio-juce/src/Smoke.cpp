@@ -837,7 +837,9 @@ void wavDrop263Smoke(){
         if(dynamic_cast<juce::ComboBox*>(child))++comboCount;
         if(auto* label=dynamic_cast<juce::Label*>(child);label&&label->getTitle()=="Instrument on selected track")instrumentLabel=label;
     }
-    check(comboCount==1&&instrumentLabel&&instrumentLabel->getText()=="No instrument loaded","Groove header uses the selected instrument, with only the folder selector");
+    check(comboCount==1,"Groove header has only the folder selector");
+    check(instrumentLabel!=nullptr,"Groove instrument label exists");
+    check(instrumentLabel->getText()=="No instrument loaded","Groove header identifies selected instrument track with no plugin");
     check(!grooveList->getListBoxModel()->mayDragToExternalWindows(),"Groove drag remains inside Studio");
     grooveList->selectRow(0);auto drag=[&](juce::Point<int> targetPoint){return juce::DragAndDropTarget::SourceDetails(grooveList->getListBoxModel()->getDragSourceDescription(grooveList->getSelectedRows()),grooveList,targetPoint);};
     const auto beforeGroove=*d.project();const auto beforeRevision=d.app.services().projects->state().revision;
