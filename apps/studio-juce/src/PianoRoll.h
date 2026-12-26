@@ -415,12 +415,12 @@ public:
             if(!clipUsesArranger(*project,sourceId))return mrs::audio::bass_range_pitch(pitch,bass->bass_minimum_pitch());
         }else{
             if(drums||pitch<0||pitch>127)return pitch;
-            auto keys=owner.app.instrument_articulation_keys(track)[0];
+            auto articulationKeys=owner.app.instrument_articulation_keys(track)[0];
             const auto destination=std::ranges::find(project->tracks,track,&mrs::Track::id);
             if(destination!=project->tracks.end()&&destination->articulations)for(const auto& row:destination->articulations->rows)
-                if(row.channel<=0)keys.set(row.pitch);
-            if(keys[pitch])return pitch;
-            if(!owner.app.bass_record_degrees(bass->id))return mrs::audio::bass_range_pitch(pitch,bass->bass_minimum_pitch(),keys);
+                if(row.channel<=0)articulationKeys.set(row.pitch);
+            if(articulationKeys[pitch])return pitch;
+            if(!owner.app.bass_record_degrees(bass->id))return mrs::audio::bass_range_pitch(pitch,bass->bass_minimum_pitch(),articulationKeys);
         }
         const auto harmony=mrs::audio::arranger_harmony_at(*project,tick,owner.app.prelisten_ticks(track));
         return mrs::audio::bass_context_degree(harmony,pitch,bass->settings.key,bass->bass_minimum_pitch(),bass->bass_chromatic,bass->bass_tessitura,bass->bass_root_chromatic).pitch;
