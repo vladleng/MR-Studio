@@ -114,7 +114,7 @@ struct ArrangerMidiRouter::State {
             const bool bypass=!route.bass_record_degrees||service;
             if(!bypass&&harmony.chord)source=RiffNoteHarmony{*harmony.chord,
                 route.melody&&route.melody->key?route.melody->key:harmony.key,harmony.next};
-            const int pitch=bypass ? event.data1 : audio::bass_context_degree(harmony,event.data1,route.melody?route.melody->key:std::nullopt,route.bass_minimum_pitch,route.bass_chromatic,route.bass_tessitura,route.bass_root_chromatic).pitch;
+            const int pitch=bypass ? (service?event.data1:audio::bass_range_pitch(event.data1,route.bass_minimum_pitch,route.articulation_keys[event.channel])) : audio::bass_context_degree(harmony,event.data1,route.melody?route.melody->key:std::nullopt,route.bass_minimum_pitch,route.bass_chromatic,route.bass_tessitura,route.bass_root_chromatic).pitch;
             bass_notes[index].push_back(pitch);
             if(pitch<0)return;
             event.data1=static_cast<std::uint8_t>(pitch);

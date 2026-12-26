@@ -25,14 +25,21 @@ public:
         syncButton.setTitle("Sync groove with arrangement");syncButton.setTooltip("Play with the project transport; join at the next bar when already playing");syncButton.setClickingTogglesState(true);syncButton.setComponentID("groove-preview-sync");
         adaptButton.getProperties().set("mrHostIcon","arranger");
         adaptButton.setTitle("Riff Adapt");adaptButton.setTooltip("Adapt groove to the project Chord Track (Sync only)");adaptButton.setClickingTogglesState(true);adaptButton.setComponentID("groove-preview-riff-adapt");adaptButton.setEnabled(false);
+        addChildComponent(tessituraMode);tessituraMode.setComponentID("groove-preview-tessitura-mode");
+        tessituraMode.setClickingTogglesState(true);tessituraMode.setWantsKeyboardFocus(false);
+        tessituraMode.setTooltip("Switch between octaves and chord steps (root stays in octaves)");
+        tessituraMode.onClick=[this]{tessituraMode.setButtonText(tessituraMode.getToggleState()?"Chord steps":"Octaves");if(previewActive&&adaptEnabled())startSelectedPreview(true);};
         addChildComponent(tessituraKnob);tessituraKnob.setComponentID("groove-preview-tessitura");
         tessituraKnob.slider.setComponentID("groove-preview-tessitura-slider");
-        tessituraKnob.slider.setDescription("Set preferred MIDI register in semitone steps. Double-click restores source register.");
-        tessituraKnob.slider.setRotaryDragUnitsPerPixel(.5);tessituraKnob.field.setVisible(false);
+        tessituraKnob.slider.setDescription("Relative register: left lowers highest notes, right raises lowest notes. Double-click restores 0%.");
+        tessituraKnob.slider.setRotaryDragUnitsPerPixel(1.);tessituraKnob.field.setVisible(false);
         tessituraKnob.label.setFont(Theme::browserFont());updateTessituraCaption();
         tessituraKnob.onEvent=[this](const kit::ControlEvent& event){
             updateTessituraCaption();
-            if(event.phase==kit::Phase::commit&&previewActive&&adaptEnabled())startSelectedPreview(true);
+            if(event.phase==kit::Phase::preview)pendingTessituraPreview=true;
+            else if(event.phase==kit::Phase::commit||event.phase==kit::Phase::cancel){
+                pendingTessituraPreview=false;refreshAudibleTessitura();
+            }
         };
         syncButton.onClick=[this]{updateAdaptAvailability();};
         adaptButton.onClick=[this]{updateAdaptAvailability();if(previewActive&&syncButton.getToggleState())startSelectedPreview(true);};
@@ -62,6 +69,7 @@ public:
         targetLabel.setBounds(targetRow.reduced(1));
         if(tessituraKnob.isVisible()){
             auto registerRow=area.removeFromTop(36).reduced(1);
+            tessituraMode.setBounds(registerRow.removeFromRight(std::min(76,registerRow.getWidth()/2)).reduced(1,5));
             tessituraKnob.setBounds(registerRow);
             auto content=tessituraKnob.getLocalBounds();
             tessituraKnob.slider.setBounds(content.removeFromLeft(34).reduced(2));
@@ -83,24 +91,34 @@ public:
         playButton.setEnabled(selected()!=nullptr&&targetTrack()!=nullptr);
     }
     bool adaptEnabled() const{return syncButton.getToggleState()&&adaptButton.getToggleState();}
-    int tessituraAnchor() const{return adaptEnabled()?juce::roundToInt(tessituraKnob.value()):-1;}
+    int tessituraPercent() const{return adaptEnabled()?juce::roundToInt(tessituraKnob.value()):0;}
+    bool tessituraChordSteps() const{return adaptEnabled()&&tessituraMode.getToggleState();}
     void updateTessituraCaption(){
-        const auto anchor=juce::roundToInt(tessituraKnob.value());
-        static constexpr std::array<const char*,12> names{"C","C#","D","D#","E","F","F#","G","G#","A","A#","B"};
-        const auto caption=anchor<0?juce::String("Source"):juce::String(names[static_cast<std::size_t>(anchor%12)])+juce::String(anchor/12-2);
-        tessituraKnob.label.setText("Tessitura: "+caption,juce::dontSendNotification);
+        const auto percent=juce::roundToInt(tessituraKnob.value());
+        tessituraKnob.label.setText("Tess. "+juce::String(percent)+"%",juce::dontSendNotification);
     }
-    static void setRiffTessitura(mrs::MidiClip& midi,int anchor){
-        if(anchor>=0)for(auto& note:midi.notes)if(!note.service)note.riff_tessitura=anchor;
+    static void setRiffTessitura(mrs::MidiClip& midi,int percent,bool chordSteps){
+        for(auto& note:midi.notes)if(!note.service){
+            note.riff_tessitura=-1;
+            note.tessitura_percent=percent;
+            note.tessitura_chord_steps=chordSteps;
+        }
     }
     void updateAdaptAvailability(){
         const auto sync=syncButton.getToggleState();
         if(!sync)adaptButton.setToggleState(false,juce::dontSendNotification);
         adaptButton.setEnabled(sync);
         const auto show=adaptEnabled();
-        if(tessituraKnob.isVisible()!=show){tessituraKnob.setVisible(show);tessituraKnob.setEnabled(show);resized();}
+        if(tessituraKnob.isVisible()!=show){tessituraKnob.setVisible(show);tessituraKnob.setEnabled(show);tessituraMode.setVisible(show);tessituraMode.setEnabled(show);resized();}
+    }
+    void refreshAudibleTessitura(){
+        if(previewActive&&adaptEnabled()&&tessituraPercent()!=audibleTessituraPercent){
+            lastTessituraPreview=juce::Time::getMillisecondCounter();
+            startSelectedPreview(true);
+        }
     }
     void resetPreviewVisual(){
+        pendingTessituraPreview=false;
         const auto oldRow=previewRow;previewActive=false;previewRow=-1;previewPosition={};
         playButton.setButtonText("Play");loopButton.setEnabled(true);syncButton.setEnabled(true);updateAdaptAvailability();startTimerHz(12);
         if(oldRow>=0&&oldRow<getNumRows())list.repaintRow(oldRow);
@@ -108,19 +126,19 @@ public:
     void stopPreview(bool explicitStop=false){if(previewActive&&previewStop)previewStop(explicitStop&&syncButton.getToggleState());resetPreviewVisual();}
     bool hasDrag() const{return draggedRiff.has_value();}
     mrs::Tick dragLength() const{return draggedRiff?draggedRiff->length:0;}
-    void clearDrag(){draggedRiff.reset();draggedTessitura=-1;}
+    void clearDrag(){draggedRiff.reset();draggedTessitura=0;draggedChordSteps=false;draggedAdapt=false;}
     void dropFeedback(const juce::String& text){status.setText(text.upToFirstOccurrenceOf("\n",false,false),juce::dontSendNotification);status.setTooltip(text);}
     bool dragMapMatches(const mrs::Track&) const{return hasDrag();} // partial/missing maps never prevent a pitched drop
     struct Drop {std::string name;mrs::MidiClip midi;std::optional<mrs::ArticulationMap> map;std::vector<std::string> warnings;};
     Drop takeDrag(const mrs::Track& track){
         stopPreview();groove_riff::require(draggedRiff.has_value(),"No Groove drag source");auto riff=std::move(*draggedRiff);
-        const auto profile=profileFor(track);const auto anchor=draggedTessitura;clearDrag();const auto map=track.articulations;
+        const auto profile=profileFor(track);const auto percent=draggedTessitura;const auto chordSteps=draggedChordSteps;const auto adapt=draggedAdapt;clearDrag();const auto map=track.articulations;
         auto prepared=prepareFor(riff,track,map,profile,false);if(!prepared.playable())throw std::runtime_error(prepared.blockers.empty()?"No playable events":prepared.blockers.front());
-        setRiffTessitura(prepared.midi,anchor);
-        if(anchor>=0&&!track.midi_drum_mode&&std::ranges::any_of(prepared.midi.source_chords,[](const auto& marker){return marker.harmony.has_value();}))prepared.midi.riff_adapt_enabled=true;
+        if(adapt)setRiffTessitura(prepared.midi,percent,chordSteps);
+        if(adapt&&!track.midi_drum_mode&&std::ranges::any_of(prepared.midi.source_chords,[](const auto& marker){return marker.harmony.has_value();}))prepared.midi.riff_adapt_enabled=true;
         return {std::move(riff.name),std::move(prepared.midi),map,std::move(prepared.warnings)};
     }
-    juce::var getDragSourceDescription(const juce::SparseSet<int>& rows) override {if(rows.size()!=1)return {};const int index=rows[0];if(index<0||index>=getNumRows())return {};draggedTessitura=tessituraAnchor();stopPreview();draggedRiff=entries[visible[static_cast<std::size_t>(index)]].riff;dropFeedback("Drag onto an instrument track");return juce::var("mrs-groove-riff");}
+    juce::var getDragSourceDescription(const juce::SparseSet<int>& rows) override {if(rows.size()!=1)return {};const int index=rows[0];if(index<0||index>=getNumRows())return {};draggedTessitura=tessituraPercent();draggedChordSteps=tessituraChordSteps();draggedAdapt=adaptEnabled();stopPreview();draggedRiff=entries[visible[static_cast<std::size_t>(index)]].riff;dropFeedback("Drag onto an instrument track");return juce::var("mrs-groove-riff");}
     bool mayDragToExternalWindows() const override{return false;} // private internal riff payload, not a file drag
     int getNumRows() override{return static_cast<int>(visible.size());}
     void paintListBoxItem(int index,juce::Graphics& g,int width,int height,bool selectedRow) override{
@@ -281,9 +299,10 @@ private:
         try{const auto profile=selectedProfile();const auto map=previewMap(profile);auto prepared=prepareFor(riff->riff,*track,map,profile,true);rememberPreviewDiagnostic(list.getSelectedRow(),prepared);if(!prepared.playable()){juce::String diagnostics;for(const auto& e:prepared.blockers)diagnostics+=groove_riff::string(e)+"\n";status.setText(prepared.blockers.empty()?juce::String("No playable events"):groove_riff::string(prepared.blockers.front()),juce::dontSendNotification);status.setTooltip(diagnostics);if(replace)restorePreviewSelection();return;}
             mrs::audio::RiffPreviewOptions options{loopButton.getToggleState(),syncButton.getToggleState()};
             options.riff_adapt=options.sync&&adaptButton.getToggleState();options.replace=replace;
-            setRiffTessitura(prepared.midi,tessituraAnchor());
+            if(options.riff_adapt)setRiffTessitura(prepared.midi,tessituraPercent(),tessituraChordSteps());
             if(!previewStart||!previewStart(track->id,std::move(prepared.midi),map,options))
                 throw std::runtime_error(options.sync?"Sync preview unavailable: use a track without conflicting MIDI/automation":"Groove preview unavailable");
+            audibleTessituraPercent=tessituraPercent();pendingTessituraPreview=false;
             const auto oldRow=previewRow;
             previewActive=true;previewRow=list.getSelectedRow();if(!options.sync||!replace)previewPosition={true,options.sync,0.};
             if(oldRow>=0&&oldRow!=previewRow&&oldRow<getNumRows())list.repaintRow(oldRow);
@@ -369,7 +388,14 @@ private:
     }
     void setBusy(bool busy){importFile.setEnabled(!busy);importFolder.setEnabled(!busy);cancelButton.setEnabled(busy);}
     void filter(){stopPreview();previewDiagnostics.clear();invalidateDiagnostic();visible.clear();auto find=search.getText().trim();const auto folder=folders.getSelectedId();for(std::size_t i=0;i<entries.size();++i){const auto& e=entries[i];if(folder>1&&(folder-2>=static_cast<int>(folderNames.size())||e.folder!=folderNames[static_cast<std::size_t>(folder-2)]))continue;if(find.isNotEmpty()&&!groove_riff::string(e.riff.name+" "+e.folder+" "+groove_riff::get(e.riff.source,"Category")).containsIgnoreCase(find))continue;visible.push_back(i);}list.updateContent();list.deselectAllRows();list.repaint();}
-    void timerCallback() override{if(isShowing())refreshTarget();if(previewActive&&previewState){
+    void timerCallback() override{if(isShowing())refreshTarget();
+        // Coalesce pointer events instead of replacing the playback schedule
+        // for every pixel of a knob drag; commit/cancel flush the final value.
+        if(pendingTessituraPreview&&tessituraKnob.gesturing()&&previewActive&&adaptEnabled()&&
+            juce::Time::getMillisecondCounter()-lastTessituraPreview>=120){
+            pendingTessituraPreview=false;refreshAudibleTessitura();
+        }
+        if(previewActive&&previewState){
             const auto next=previewState();
             if(!next.playing){resetPreviewVisual();status.setText("Preview stopped",juce::dontSendNotification);}
             else{
@@ -387,7 +413,7 @@ private:
             }catch(const std::exception& e){abandonTuning(juce::String::fromUTF8(e.what()));}
         }
         if(!work.valid()||work.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;try{auto result=work.get();entries=std::move(result.entries);folderNames.clear();for(const auto& e:entries)if(std::find(folderNames.begin(),folderNames.end(),e.folder)==folderNames.end())folderNames.push_back(e.folder);std::sort(folderNames.begin(),folderNames.end());folders.clear(juce::dontSendNotification);folders.addItem("All folders",1);for(std::size_t i=0;i<folderNames.size();++i)folders.addItem(folderNames[i].empty()?"Root":groove_riff::string(folderNames[i]),static_cast<int>(i)+2);folders.setSelectedId(1,juce::dontSendNotification);filter();auto message=juce::String(static_cast<int>(entries.size()))+" grooves";if(result.imported||result.duplicates||result.failed)message+=" | +"+juce::String(static_cast<int>(result.imported))+" / duplicate "+juce::String(static_cast<int>(result.duplicates))+" / failed "+juce::String(static_cast<int>(result.failed));if(result.cancelled)message+=" | Cancelled";if(result.limited)message+=" | Limit reached";status.setText(message,juce::dontSendNotification);juce::String errors;for(const auto& e:result.errors)errors+=groove_riff::string(e)+"\n";status.setTooltip(errors);}catch(const std::exception& e){status.setText(juce::String::fromUTF8(e.what()),juce::dontSendNotification);}setBusy(false);}
-    juce::File root;Choose choose;GetTarget target;PreviewStart previewStart;PreviewStop previewStop;PreviewState previewState;ResolveProfile resolveProfile;bool previewActive{};int previewRow{-1};mrs::audio::RiffPreviewState previewPosition{};std::optional<groove_riff::Riff> draggedRiff;int draggedTessitura{-1};groove_riff::InstrumentProfile activeProfile{groove_riff::InstrumentProfile::unverified};Target current;std::vector<groove_riff::LibraryEntry> entries;std::vector<std::string> folderNames;std::vector<std::size_t> visible;
+    juce::File root;Choose choose;GetTarget target;PreviewStart previewStart;PreviewStop previewStop;PreviewState previewState;ResolveProfile resolveProfile;bool previewActive{};int previewRow{-1};mrs::audio::RiffPreviewState previewPosition{};std::optional<groove_riff::Riff> draggedRiff;int draggedTessitura{};bool draggedChordSteps{},draggedAdapt{};groove_riff::InstrumentProfile activeProfile{groove_riff::InstrumentProfile::unverified};Target current;std::vector<groove_riff::LibraryEntry> entries;std::vector<std::string> folderNames;std::vector<std::size_t> visible;
     juce::TextButton importFile{"Import file"},importFolder{"Import folder"},cancelButton{"Cancel"},playButton{"Play"},loopButton{"Loop"},syncButton{"Sync"},adaptButton;juce::TextEditor search;juce::ComboBox folders;juce::Label status,targetLabel;struct Results final:juce::ListBox {
         explicit Results(GrooveBrowser& browser):juce::ListBox("Grooves",&browser),owner(browser){}
         bool keyPressed(const juce::KeyPress& k) override{
@@ -404,7 +430,9 @@ private:
         void focusLost(FocusChangeType change) override{spaceHeld=false;juce::ListBox::focusLost(change);}
         GrooveBrowser& owner;bool spaceHeld{};
     };
-    kit::MRKnob tessituraKnob{{"groove-preview-register","Tessitura",kit::Unit::none,-1,127,-1,1,kit::Mapping::linear,0},kit::KnobSize::mini};
+    kit::MRKnob tessituraKnob{{"groove-preview-register","Tessitura",kit::Unit::percent,-100,100,0,1,kit::Mapping::bipolar,0},kit::KnobSize::mini};
+    kit::MRButton tessituraMode{"Octaves"};
+    bool pendingTessituraPreview{};int audibleTessituraPercent{};juce::uint32 lastTessituraPreview{};
     Results list{*this};juce::TooltipWindow tooltips{this,600};std::shared_ptr<std::atomic<bool>> cancel=std::make_shared<std::atomic<bool>>(false);std::future<groove_riff::LibraryResult> work;
     std::future<groove_riff::TuningScan> tuningScan;std::optional<juce::File> pendingSource;
     std::vector<groove_riff::TuningRequest> tuningRequests;groove_riff::TuningAssignments tuningAssignments;

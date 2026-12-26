@@ -266,6 +266,14 @@ void riff_import(){Application app;app.new_project();const auto track=app.add_in
     const auto installed=std::ranges::find(mappedAfter.tracks,unmapped,&Track::id);CHECK(installed!=mappedAfter.tracks.end()&&!installed->articulations);
     CHECK(std::ranges::find(mappedAfter.clips,imported,&Clip::id)!=mappedAfter.clips.end());
     CHECK(app.undo()&&app.snapshot().project==unmappedBefore);CHECK(app.redo()&&app.snapshot().project==mappedAfter);
+    // Markerless groove retains the chosen register after ordinary import,
+    // and its original note pitch remains available for a neutral gesture.
+    auto percentPlain=plain;percentPlain.notes.front().tessitura_percent=100;
+    const auto percentId=app.import_riff_clip(unmapped,4*ppq,"Register only",percentPlain,{});
+    const auto percentSnapshot=app.snapshot().project;
+    const auto percentClip=std::ranges::find(percentSnapshot.clips,percentId,&Clip::id);
+    CHECK(percentClip->midi->notes.front().pitch==60&&percentClip->midi->notes.front().tessitura_original_pitch==48&&percentClip->midi->notes.front().tessitura_percent==100);
+    CHECK(app.undo()&&app.snapshot().project==mappedAfter);
     auto different=map;different.rows.front().pitch=25;rejects([&]{app.import_riff_clip(unmapped,0,"Different",clip,different);});CHECK(app.snapshot().project==mappedAfter);
     // Ordinary imported pitches are retained immutably until explicit Apply.
     MidiClip original;original.length=4*ppq;
@@ -303,6 +311,50 @@ void riff_import(){Application app;app.new_project();const auto track=app.add_in
     CHECK(app.undo()&&app.adapted_riff_notes(adaptive)==registered);
     app.set_midi_notes(adaptive,sourceNotes);
     CHECK(app.adapted_riff_notes(adaptive)==adjusted);
+    // Relative tessitura raises lowest distinct pitches first, lowers highest
+    // first; the centre always resolves from original notes, never last output.
+    auto relativeNotes=sourceNotes;
+    relativeNotes[0].tessitura_percent=50;relativeNotes[1].tessitura_percent=50;
+    app.set_midi_notes(adaptive,relativeNotes);
+    const auto positive=app.adapted_riff_notes(adaptive);
+    CHECK(positive[0].pitch==62&&positive[1].pitch==53&&positive[2]==sourceNotes[2]&&positive[3]==sourceNotes[3]);
+    CHECK(findClip().midi->notes==relativeNotes);
+    relativeNotes[0].tessitura_percent=-50;relativeNotes[1].tessitura_percent=-50;
+    app.set_midi_notes(adaptive,relativeNotes);
+    const auto negative=app.adapted_riff_notes(adaptive);
+    CHECK(negative[0].pitch==50&&negative[1].pitch==41);
+    CHECK(app.undo()&&app.adapted_riff_notes(adaptive)==positive);
+    CHECK(app.redo()&&app.adapted_riff_notes(adaptive)==negative);
+    relativeNotes[0].tessitura_percent=100;relativeNotes[1].tessitura_percent=100;
+    relativeNotes[0].tessitura_chord_steps=true;relativeNotes[1].tessitura_chord_steps=true;
+    app.set_midi_notes(adaptive,relativeNotes);
+    const auto stepped=app.adapted_riff_notes(adaptive);
+    CHECK(stepped[0].pitch==62&&stepped[1].pitch==57); // D root octaves, F goes to A.
+    relativeNotes[0].tessitura_group=1;relativeNotes[1].tessitura_group=2;
+    app.set_midi_notes(adaptive,relativeNotes);
+    const auto independent=app.adapted_riff_notes(adaptive);CHECK(independent[0].pitch==62&&independent[1].pitch==57);
+    // Lock current group ranks before assigning a subset a new setting.
+    // Previously the unselected high note became eligible (group shrank).
+    auto stableNotes=sourceNotes;
+    stableNotes[0].tessitura_percent=50;stableNotes[1].tessitura_percent=50;
+    stableNotes[0].tessitura_group=3;stableNotes[1].tessitura_group=3;
+    auto stableClip=findClip();const auto stableProject=app.snapshot().project;
+    audio::lock_riff_tessitura_ranks(stableProject,stableClip,stableNotes);
+    CHECK(stableNotes[0].tessitura_rank_percent==1&&stableNotes[1].tessitura_rank_percent==51);
+    stableNotes[0].tessitura_percent=0;stableNotes[0].tessitura_group=0;stableNotes[0].tessitura_rank_percent=0;
+    app.set_midi_notes(adaptive,stableNotes);
+    const auto stableProjection=app.adapted_riff_notes(adaptive);
+    CHECK(stableProjection[0].pitch==50&&stableProjection[1].pitch==53);
+    app.set_midi_notes(adaptive,relativeNotes);
+    const auto relativeProject=app.snapshot().project;
+    app.save_project(dir.path/"relative.mrsproject");app.open_project(dir.path/"relative.mrsproject");
+    CHECK(app.snapshot().project==relativeProject&&app.adapted_riff_notes(adaptive)==independent);
+    app.set_clip_riff_adapt_enabled(adaptive,false);CHECK(app.adapted_riff_notes(adaptive)==relativeNotes);
+    CHECK(app.undo()&&app.adapted_riff_notes(adaptive)==independent);
+    relativeNotes[0].tessitura_percent=0;relativeNotes[1].tessitura_percent=0;
+    relativeNotes[0].tessitura_chord_steps=false;relativeNotes[1].tessitura_chord_steps=false;
+    relativeNotes[0].tessitura_group=0;relativeNotes[1].tessitura_group=0;
+    app.set_midi_notes(adaptive,relativeNotes);CHECK(app.adapted_riff_notes(adaptive)==adjusted);
     const auto peer=app.import_riff_clip(unmapped,20*ppq,"Peer",original,{});
     const auto groupBefore=app.snapshot().project;
     app.toggle_clip_riff_adapt({adaptive,peer,imported}); // plain/unmarked clips remain untouched
@@ -367,6 +419,22 @@ void riff_import(){Application app;app.new_project();const auto track=app.add_in
     rangeBass.bass_strings=5;
     auto fiveString=audio::adapt_riff_notes(rangeProject,ranged,0.);
     CHECK(fiveString[0].pitch==26&&fiveString[1].pitch==24&&fiveString[2].pitch==23);
+    // Range selection is physical MIDI pitch, independent of Studio octave labels.
+    rangeBass.bass_strings=4;
+    ranged.midi->length=3*ppq;
+    ranged.midi->source_chords.clear();
+    CHECK(audio::adapt_riff_notes(rangeProject,ranged,0.)[0].pitch==38);
+    ranged.midi->riff_adapt_enabled=false;
+    CHECK(audio::adapt_riff_notes(rangeProject,ranged,0.)[0].pitch==38);
+    rangeProject.clips={ranged};
+    const auto ordinaryRange=audio::compile_midi_clips(rangeProject,std::array{legacyTrack});
+    CHECK(ordinaryRange[0][0].pitch==38&&ordinaryRange[0][1].pitch==24&&ordinaryRange[0][2].pitch==35);
+    auto& mappedBassTrack=*std::ranges::find(rangeProject.tracks,legacyTrack,&Track::id);
+    mappedBassTrack.articulations=ArticulationMap{"Bass map","",10,30,{{"switch","Switch",0,26,70,-1,false}}};
+    CHECK(audio::adapt_riff_notes(rangeProject,ranged,0.)[0].pitch==26);
+    ranged.midi->notes[0].riff_source=RiffNoteHarmony{*parse_chord_harmony("Dm"),{},{}};
+    CHECK(audio::adapt_riff_notes(rangeProject,ranged,0.)[0].pitch==38);
+    CHECK(audio::bass_range_pitch(26,28)==38&&audio::bass_range_pitch(38,28)==38&&audio::bass_range_pitch(26,23)==26);
     // Captured context snapshots anticipations, including minor dominant function.
     Project capture=app.snapshot().project;capture.chords.clear();
     capture.chords={{new_id(),"F#m",0,ppq},{new_id(),"C#7",ppq,2*ppq},{new_id(),"F#m",2*ppq,3*ppq}};
@@ -1479,11 +1547,12 @@ void bass_range_and_clip_bypass() {
         return false;
     };
     router.input(0,{0,Kind::note_on,2,26,93},0,harmony,99);
-    CHECK(match(Kind::note_on,26));
+    // Degree recording OFF bypasses harmony, not the selected string range.
+    CHECK(match(Kind::note_on,38));
     route.bass_record_degrees=true;
     CHECK(router.update_melody_settings(std::array{route}));
     router.input(0,{0,Kind::note_off,2,26,0},0,harmony,100);
-    CHECK(match(Kind::note_off,26));
+    CHECK(match(Kind::note_off,38));
     router.input(0,{0,Kind::note_on,2,26,93},0,harmony,100);
     CHECK(match(Kind::note_on,38));
     route.bass_record_degrees=false;

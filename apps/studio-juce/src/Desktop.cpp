@@ -503,8 +503,8 @@ private:
         configure(arrangerMode,"inspector-arranger-mode","Режим",{"Smart Voicing","Bass"});
         configure(bassRange,"inspector-bass-range","Диапазон баса",{});
         bassRange.setTextWhenNothingSelected(label("Без ограничения"));
-        bassRange.addItem(label("4 струны · E1"),4);
-        bassRange.addItem(label("5 струн · B0"),5);
+        bassRange.addItem(label("4 струны · E0"),4);
+        bassRange.addItem(label("5 струн · B-1"),5);
         bassRange.onChange=[this]{
             auto next=currentArranger();
             const auto strings=bassRange.getSelectedId();
@@ -3593,7 +3593,7 @@ void Arrangement::paint(juce::Graphics& g){g.fillAll(juce::Colour(arrangementCan
                 const auto previewEnd=midi->source_offset+midi->length;
                 const std::vector<mrs::MidiNote>* displayNotes=&midi->notes;
                 std::vector<mrs::MidiNote> gestureNotes;
-                if(midi->riff_adapt_enabled){
+                if(midi->riff_adapt_enabled||(!c.smart_arranger_enabled&&mrs::audio::bass_arranger(*p,c.track))){
                     const auto advance=owner.app.prelisten_ticks(c.track);
                     if(editedClip||ghost||stretching){
                         gestureNotes=mrs::audio::adapt_riff_notes(*p,c,advance);displayNotes=&gestureNotes;

@@ -36,8 +36,10 @@ std::vector<std::vector<PlaybackMidiNote>> compile_midi_clips(const Project& p,s
     const Timeline time(p.time,p.sample_rate);std::vector<std::vector<PlaybackMidiNote>> result(tracks.size());
     for(const auto& clip:p.clips)if(clip.midi&&!clip.muted){const auto& m=*clip.midi;(void)time.to_samples(m.start);(void)time.to_samples(m.start+m.length);const auto at=std::find(tracks.begin(),tracks.end(),clip.track);if(at==tracks.end())throw std::invalid_argument("missing MIDI mixer track");auto& notes=result[static_cast<std::size_t>(at-tracks.begin())];
         const bool adapting=riff_adapt&&m.riff_adapt_enabled;
-        const auto adapted=adapting?adapt_riff_notes(p,clip,prelisten_ticks.empty()?0.:prelisten_ticks[static_cast<std::size_t>(at-tracks.begin())]):std::vector<MidiNote>{};
-        for(const auto& n:adapting?adapted:m.notes){const auto begin=std::max(n.start,m.source_offset),end=std::min(n.start+n.length,m.source_offset+m.length);if(begin>=end)continue;const auto a=time.to_samples(m.start+begin-m.source_offset),b=time.to_samples(m.start+end-m.source_offset);if(b<=a)continue;notes.push_back({a,b,static_cast<std::uint8_t>(n.pitch),static_cast<std::uint8_t>(n.velocity),static_cast<std::uint8_t>(n.channel),clip.smart_arranger_enabled&&!adapting&&!n.service,NoteRole::music,0,max_sample,n.service});}
+        auto adapted=adapting?adapt_riff_notes(p,clip,prelisten_ticks.empty()?0.:prelisten_ticks[static_cast<std::size_t>(at-tracks.begin())]):std::vector<MidiNote>{};
+        const bool ranged=riff_adapt&&!adapting&&!clip.smart_arranger_enabled&&bass_arranger(p,clip.track);
+        if(ranged){adapted=m.notes;enforce_bass_range(p,clip,adapted);}
+        for(const auto& n:(adapting||ranged)?adapted:m.notes){const auto begin=std::max(n.start,m.source_offset),end=std::min(n.start+n.length,m.source_offset+m.length);if(begin>=end)continue;const auto a=time.to_samples(m.start+begin-m.source_offset),b=time.to_samples(m.start+end-m.source_offset);if(b<=a)continue;notes.push_back({a,b,static_cast<std::uint8_t>(n.pitch),static_cast<std::uint8_t>(n.velocity),static_cast<std::uint8_t>(n.channel),clip.smart_arranger_enabled&&!adapting&&!n.service,NoteRole::music,0,max_sample,n.service});}
     }
     for(const auto& track:p.tracks)if(track.midi_drum_mode){
         const auto at=std::find(tracks.begin(),tracks.end(),track.id);

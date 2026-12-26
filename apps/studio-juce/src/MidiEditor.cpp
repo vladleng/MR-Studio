@@ -122,11 +122,14 @@ public:
                 addChildComponent(*b);
                 b->getProperties().set("mrSmallToolbarIcon",true);
             }
-            sideBody.addChildComponent(tessitura);
-            tessitura.setComponentID("piano-tessitura");tessitura.slider.setTooltip("Preferred register; selected notes or whole clip, octave shifts only");
+            sideBody.addChildComponent(tessitura);sideBody.addChildComponent(tessituraMode);
+            tessituraMode.setComponentID("piano-tessitura-mode");tessituraMode.setTooltip("Switch between octave shifts and chord steps (root stays in octaves)");
+            tessituraMode.setClickingTogglesState(true);tessituraMode.setWantsKeyboardFocus(false);
+            tessituraMode.onClick=[this]{roll.setTessitura(juce::roundToInt(tessitura.value()),tessituraMode.getToggleState());syncTessitura();};
+            tessitura.setComponentID("piano-tessitura");tessitura.slider.setTooltip("Relative register: left lowers highest notes, right raises lowest notes; selection or whole clip");
             tessitura.slider.setLookAndFeel(&quantizeDialLook);
             tessitura.slider.setColour(juce::Slider::rotarySliderFillColourId,juce::Colour(0xff32aaff));
-            tessitura.onEvent=[this](const kit::ControlEvent& e){const auto value=static_cast<int>(e.value);tessitura.label.setText(value<0?"Tessitura: Auto":"Tessitura: "+PianoRoll::noteName(value),juce::dontSendNotification);if(e.phase==kit::Phase::commit)roll.setTessitura(value);};
+            tessitura.onEvent=[this](const kit::ControlEvent& e){const auto value=static_cast<int>(e.value);tessitura.label.setText("Tessitura: "+juce::String(value)+"%",juce::dontSendNotification);switch(e.phase){case kit::Phase::begin:roll.beginTessituraPreview();break;case kit::Phase::preview:roll.previewTessitura(value,tessituraMode.getToggleState());break;case kit::Phase::commit:roll.commitTessituraPreview(value,tessituraMode.getToggleState());syncTessitura();break;case kit::Phase::cancel:roll.clearTessituraPreview();syncTessitura();break;}};
             prelisten.rotary=true;
             prelisten.setComponentID("piano-prelisten");
             prelisten.setTitle("Pre-listen");
@@ -303,7 +306,7 @@ public:
             prelisten.setBounds(6+w-28,5+drumTools,28,28);
             drumTools+=32;
         }
-        if(tessitura.isVisible()){tessitura.setBounds(6+(w-86)/2,6+drumTools,86,88);drumTools+=90;}
+        if(tessitura.isVisible()){tessitura.setBounds(6,6+drumTools,w,88);drumTools+=90;tessituraMode.setBounds(6,6+drumTools,w,24);drumTools+=28;}
         drumMode.setBounds(6,6,w,24);
         drumMap.setVisible(roll.drums);expand.setVisible(roll.drums);collapse.setVisible(roll.drums);
         drumMap.setBounds(6,34,w,24);expand.setBounds(6,62,half,24);collapse.setBounds(10+half,62,half,24);
@@ -1096,7 +1099,8 @@ private:
     // Outer and inner padding (8 px each), 20 px label, 28 px value and 40 px dial.
     static constexpr int rollTop=36,dividerHeight=22,maxRowHeight=48,quantizePanelHeight=104,musicalLaneHeight=22;
     juce::TextButton showSections{"Sections"},showChords{"Chords"},pianoVelocity{"Velocity"},harmonyGuide,clipArranger;
-    kit::MRKnob tessitura{{"piano-tessitura","Tessitura",kit::Unit::none,-1,127,-1,1,kit::Mapping::linear,0},kit::KnobSize::mini};
+    kit::MRKnob tessitura{{"piano-tessitura","Tessitura",kit::Unit::percent,-100,100,0,1,kit::Mapping::bipolar,0},kit::KnobSize::mini};
+    kit::MRButton tessituraMode{"Octaves"};
     Handle prelisten{false};
     juce::ComboBox prelistenBase;juce::Label prelistenLabel;
     void showPrelisten(double value){
@@ -1187,7 +1191,7 @@ private:
     void syncClipArrangerAvailability(){
         clipArranger.setEnabled(trackHasArranger&&!owner.app.recording()&&owner.displayState().playback!=mrs::PlaybackState::playing);
     }
-    void syncTessitura(){if(!tessitura.gesturing()&&tessitura.isVisible()){const auto anchor=roll.tessituraAnchor();tessitura.setValue(anchor);tessitura.label.setText(anchor<0?"Tessitura: Auto":"Tessitura: "+PianoRoll::noteName(anchor),juce::dontSendNotification);}}
+    void syncTessitura(){if(!tessitura.gesturing()&&tessitura.isVisible()){const auto [percent,chordSteps]=roll.tessituraSettings();tessitura.setValue(percent);tessitura.label.setText("Tessitura: "+juce::String(percent)+"%",juce::dontSendNotification);tessituraMode.setToggleState(chordSteps,juce::dontSendNotification);tessituraMode.setButtonText(chordSteps?"Chord steps":"Octaves");}}
     void syncArrangerTools(){
         if(owner.standaloneLive)return;
         const auto p=owner.project();
@@ -1207,7 +1211,7 @@ private:
         const bool visibilityChanged=harmonyGuide.isVisible()!=valid||clipArranger.isVisible()!=valid;
         harmonyGuide.setVisible(valid);clipArranger.setVisible(valid);
         prelisten.setVisible(valid);prelistenBase.setVisible(valid);prelistenLabel.setVisible(valid);
-        tessitura.setVisible(valid);tessitura.setEnabled(valid&&!owner.app.recording()&&owner.displayState().playback!=mrs::PlaybackState::playing);syncTessitura();
+        tessitura.setVisible(valid);tessituraMode.setVisible(valid);tessitura.setEnabled(valid&&!owner.app.recording()&&owner.displayState().playback!=mrs::PlaybackState::playing);tessituraMode.setEnabled(tessitura.isEnabled());syncTessitura();
         if(valid){
             prelistenBase.setSelectedId(owner.app.prelisten_division(at->track),juce::dontSendNotification);
             prelisten.setEnabled(prelistenBase.getSelectedId()!=mrs::desktop::prelisten_off);

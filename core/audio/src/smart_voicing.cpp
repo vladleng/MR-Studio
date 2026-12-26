@@ -1,3 +1,4 @@
+#include <tuple>
 #include <mrs/smart_voicing.hpp>
 #include <mrs/musical.hpp>
 
@@ -393,11 +394,11 @@ std::vector<SourceChordMarker> capture_riff_source_chords(const Project& project
     }
     return merged;
 }
-std::vector<MidiNote> adapt_riff_notes(const Project& p,const Clip& clip,double advance_ticks){
+std::vector<MidiNote> adapt_riff_notes(const Project& p,const Clip& clip,double advance_ticks,bool capture_ranks){
     if(!clip.midi)return {};
     const auto& m=*clip.midi;
     auto notes=m.notes;
-    if(!m.riff_adapt_enabled||m.source_chords.empty())return notes;
+    if(!m.riff_adapt_enabled||m.source_chords.empty()){enforce_bass_range(p,clip,notes);return notes;}
     const Timeline time(p.time,p.sample_rate);
     const LiveVoicingTimeline target(p,advance_ticks);
     const auto track=std::ranges::find(p.tracks,clip.track,&Track::id);
@@ -453,6 +454,17 @@ std::vector<MidiNote> adapt_riff_notes(const Project& p,const Clip& clip,double 
         const int approached=notes[j].pitch+interval;
         if(approached>=std::max(0,floor)&&approached<=127)notes[i].pitch=approached;
     }
+    apply_riff_tessitura(p,clip,notes,advance_ticks,capture_ranks);
+    return notes;
+}
+
+void apply_riff_tessitura(const Project& p,const Clip& clip,std::vector<MidiNote>& notes,double advance_ticks,bool capture_ranks){
+    if(!clip.midi||notes.size()!=clip.midi->notes.size())return;
+    const auto& m=*clip.midi;
+    const auto track=std::ranges::find(p.tracks,clip.track,&Track::id);
+    if(track!=p.tracks.end()&&track->midi_drum_mode)return;
+    const auto* bass=bass_arranger(p,clip.track);
+    const auto floor=bass?bass->bass_minimum_pitch():-1;
     // Protect known note-based switches: do not introduce a new pitch
     // collision with a service event or another explicitly reserved row.
     // Choose the closest safe octave, or preserve the authored pitch.
@@ -475,6 +487,54 @@ std::vector<MidiNote> adapt_riff_notes(const Project& p,const Clip& clip,double 
         if(musical(i)&&note.riff_tessitura>=0){sums[note.riff_tessitura]+=note.pitch;++counts[note.riff_tessitura];}
     }
     for(std::size_t a=0;a<counts.size();++a)if(counts[a])shifts[a]=12*static_cast<int>(std::lround((static_cast<double>(a)-static_cast<double>(sums[a])/counts[a])/12.));
+    // Sort once by group (signed setting, movement mode) and baseline pitch.
+    // Rank distinct pitches, so repeated occurrences of the same note move
+    // together rather than arbitrarily breaking the rhythmic phrase.
+    std::vector<std::size_t> relative;
+    for(std::size_t i=0;i<notes.size();++i)if(musical(i)&&notes[i].tessitura_percent!=0&&
+        (!m.riff_adapt_enabled||notes[i].tessitura_original_pitch<0)&&
+        notes[i].start+notes[i].length>m.source_offset&&notes[i].start<m.source_offset+m.length)relative.push_back(i);
+    const auto group=[&](std::size_t i){return std::tuple{notes[i].tessitura_group,notes[i].tessitura_percent,notes[i].tessitura_chord_steps};};
+    std::ranges::stable_sort(relative,[&](std::size_t a,std::size_t b){
+        if(group(a)!=group(b))return group(a)<group(b);
+        return notes[a].tessitura_percent>0?notes[a].pitch<notes[b].pitch:notes[a].pitch>notes[b].pitch;
+    });
+    for(std::size_t first=0;first<relative.size();){
+        std::size_t end=first+1;
+        while(end<relative.size()&&group(relative[end])==group(relative[first]))++end;
+        const auto grouping=group(relative[first]); const auto amount=std::get<1>(grouping);const auto steps=std::get<2>(grouping);
+        const int direction=amount>0?1:-1;
+        int levels=1;
+        for(std::size_t j=first+1;j<end;++j)if(notes[relative[j]].pitch!=notes[relative[j-1]].pitch)++levels;
+        int rank=0,last=-1;
+        for(std::size_t j=first;j<end;++j){
+            auto& note=notes[relative[j]];
+            if(note.pitch!=last){last=note.pitch;++rank;}
+            // The threshold matches ceil(abs(amount) * levels / 100) and
+            // stays valid if an edited subset leaves the previous group.
+            const int threshold=note.tessitura_rank_percent>0?note.tessitura_rank_percent:(rank-1)*100/levels+1;
+            if(capture_ranks&&note.tessitura_rank_percent==0)note.tessitura_rank_percent=threshold;
+            if(std::abs(amount)<threshold)continue;
+            int candidate=note.pitch+12*direction;
+            if(steps){
+                const auto onset=std::max(Tick{0},m.start+note.start-m.source_offset);
+                const auto context=prelisten_harmony(p,onset,advance_ticks);
+                if(context){
+                    const auto& chord=*context;
+                    const int pc=(note.pitch-chord.root+12)%12;
+                    if(pc!=0){
+                        const auto mask=(chord.intervals|(chord.intervals>>12))&0xfffu;
+                        for(int d=1;d<=12;++d){
+                            const auto interval=(pc+direction*d+12)%12;
+                            if(mask&(1u<<interval)){candidate=note.pitch+direction*d;break;}
+                        }
+                    }
+                }
+            }
+            if(candidate>=std::max(0,floor)&&candidate<=127&&!reserved[note.channel][candidate])note.pitch=candidate;
+        }
+        first=end;
+    }
     for(std::size_t i=0;i<notes.size();++i){
         auto& note=notes[i];
         if(!musical(i))continue;
@@ -489,7 +549,13 @@ std::vector<MidiNote> adapt_riff_notes(const Project& p,const Clip& clip,double 
             if(candidate-octave>=std::max(0,floor)&&!reserved[note.channel][candidate-octave]){note.pitch=candidate-octave;break;}
         }
     }
-    return notes;
+}
+
+void lock_riff_tessitura_ranks(const Project& p,const Clip& clip,std::vector<MidiNote>& notes,double advance_ticks){
+    if(!clip.midi||!clip.midi->riff_adapt_enabled)return;
+    auto snapshot=clip;snapshot.midi->notes=notes;
+    const auto projection=adapt_riff_notes(p,snapshot,advance_ticks,true);
+    for(std::size_t i=0;i<notes.size();++i)notes[i].tessitura_rank_percent=projection[i].tessitura_rank_percent;
 }
 
 std::optional<ChordHarmony> prelisten_harmony(const Project& project,Tick tick,double advance_ticks){
@@ -809,6 +875,32 @@ const SmartArranger* bass_arranger(const Project& project,const Id& track) {
         return value.enabled&&value.type==SmartArrangerType::bass&&value.lead==track;
     });
     return at==project.smart_arrangers.end()||project.freeze_for(track)?nullptr:&*at;
+}
+
+int bass_range_pitch(int pitch,int minimum_pitch,const std::bitset<128>& reserved) noexcept {
+    if(pitch<0||pitch>127||minimum_pitch<0||pitch>=minimum_pitch)return pitch;
+    const int first=pitch+12*((minimum_pitch-pitch+11)/12);
+    for(int candidate=first;candidate<=127;candidate+=12)
+        if(!reserved.test(static_cast<std::size_t>(candidate)))return candidate;
+    // An impossible range (every octave reserved) cannot safely synthesize
+    // a different pitch class or trigger an articulation; keep authored pitch.
+    return pitch;
+}
+void enforce_bass_range(const Project& project,const Clip& clip,std::vector<MidiNote>& notes){
+    const auto* bass=bass_arranger(project,clip.track);
+    if(!bass||bass->bass_minimum_pitch()<0||(clip.smart_arranger_enabled&&clip.midi&&!clip.midi->riff_adapt_enabled))return;
+    const auto track=std::ranges::find(project.tracks,clip.track,&Track::id);
+    if(track==project.tracks.end()||track->midi_drum_mode)return;
+    processing::ArticulationKeys reserved{};
+    if(track->articulations)for(const auto& row:track->articulations->rows){
+        if(row.channel<0){for(auto& channel:reserved)channel.set(row.pitch);}
+        else reserved[row.channel].set(row.pitch);
+    }
+    for(const auto& note:notes)if(note.service)reserved[note.channel].set(note.pitch);
+    for(auto& note:notes){
+        if(note.service||(!note.riff_source&&reserved[note.channel].test(note.pitch)))continue;
+        note.pitch=bass_range_pitch(note.pitch,bass->bass_minimum_pitch(),reserved[note.channel]);
+    }
 }
 
 bool arranger_replaces_track_midi(const Project& project, const Track& track) {
