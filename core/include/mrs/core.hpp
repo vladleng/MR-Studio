@@ -22,7 +22,7 @@ inline constexpr Tick ppq = 960;
 inline constexpr std::size_t max_project_midi_notes = 32768;
 inline constexpr Tick max_tick = 1'000'000'000'000;
 inline constexpr Sample max_sample = 4'503'599'627'370'496;
-inline constexpr std::uint32_t schema_version = 70;
+inline constexpr std::uint32_t schema_version = 71;
 struct Id {
     std::string value;
     bool operator==(const Id&) const = default;
@@ -334,6 +334,7 @@ struct MidiNote {
     bool service{}; // Identified keyswitch/FX note, not a harmonic pitch.
     bool riff_literal{}; // Literal attack in a degree-mode take, or unknown source.
     std::optional<RiffNoteHarmony> riff_source{};
+    int riff_tessitura{-1}; // Preferred group register (MIDI anchor), -1 keeps source register.
     bool operator==(const MidiNote&) const = default;
 };
 struct MidiChannelEvent {

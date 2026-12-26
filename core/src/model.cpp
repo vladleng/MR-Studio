@@ -417,6 +417,7 @@ void Project::validate() const {
             const auto validate_note=[](const MidiNote& n){
                 require(n.start>=0 && n.start<=max_tick && n.length>0 && n.length<=max_tick-n.start,"invalid MIDI note range");
                 require(n.pitch>=0&&n.pitch<=127&&n.velocity>=1&&n.velocity<=127&&n.channel>=0&&n.channel<=15,"invalid MIDI note data");
+                require(n.riff_tessitura>=-1&&n.riff_tessitura<=127,"invalid riff tessitura");
                 if(n.riff_source){
                     const auto& source=*n.riff_source;
                     require(source.chord.valid()&&(!source.next||source.next->valid())&&

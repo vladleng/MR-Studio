@@ -2289,7 +2289,6 @@ void chordTrackSmoke(){
     auto* bassRange=dynamic_cast<juce::ComboBox*>(control("inspector-bass-range"));
     auto* bassRecord=dynamic_cast<juce::TextButton*>(control("inspector-bass-record-degrees"));
     auto* bassChromatic=dynamic_cast<juce::TextButton*>(control("inspector-bass-chromatic"));
-    auto* bassTessitura=dynamic_cast<juce::Slider*>(control("inspector-bass-tessitura"));
     auto* role=dynamic_cast<juce::ComboBox*>(control("inspector-arranger-role"));
     auto* advanced=dynamic_cast<juce::TextButton*>(control("inspector-arranger-advanced"));
     auto* presets=control("inspector-arranger-routing");
@@ -2551,11 +2550,13 @@ void chordTrackSmoke(){
     check(!bassChromatic->isVisible()&&bassRoll.previewPitch(24)==31&&bassRoll.previewPitch(35)==42,"Root chromatic octave");
     layout->setSelectedId(1,juce::sendNotificationSync);
     check(bassChromatic->isVisible()&&bassChromatic->getToggleState(),"Return to original accidental policy");
-    check(bassTessitura&&bassTessitura->isVisible()&&bassTessitura->getInterval()==1,"Bass tessitura uses semitone steps");
-    bassTessitura->setValue(48,juce::sendNotificationSync);
-    check(bassTessitura->getTextFromValue(48)=="C3"&&bassRoll.previewPitch(24)==43&&bassRoll.previewPitch(24,&fifth)==24,
-          "Tessitura anchor is displayed as a MIDI note and applies to preview");
-    bassTessitura->setValue(-1,juce::sendNotificationSync);
+    {const auto currentProject=d.project();
+    const auto active=std::ranges::find_if(currentProject->smart_arrangers,[&](const auto& a){return a.type==mrs::SmartArrangerType::bass&&a.lead==bassTrack;});
+    check(active!=currentProject->smart_arrangers.end(),"Bass arranger exists");
+    const auto arrangerId=active->id;
+    d.app.set_smart_arranger_bass_options(arrangerId,true,48);
+    check(bassRoll.previewPitch(24)==43&&bassRoll.previewPitch(24,&fifth)==24,"Legacy record tessitura remains compatible");
+    d.app.set_smart_arranger_bass_options(arrangerId,true,-1);}
     using Role=mrs::audio::BassRole;
     const auto guideChord=mrs::parse_chord_harmony("G13(b9)/Db");
     const auto halfDim=mrs::parse_chord_harmony("Bm7b5");
@@ -2563,6 +2564,17 @@ void chordTrackSmoke(){
           PianoRoll::harmonicGuideRole(*guideChord,64)==Role::extension&&
           PianoRoll::harmonicGuideRole(*guideChord,68)==Role::alteration&&
           PianoRoll::harmonicGuideRole(*halfDim,65)==Role::core,"Ordinary guide marks slash bass, extensions, alterations and structural flat fifth");
+    { // Register gestures use actual editor selection; one Undo restores the previous pitches.
+        const auto initialNotes=bassRoll.notes;
+        bassRoll.selected={initialNotes.front().id.value};
+        bassRoll.setTessitura(61);
+        check(bassRoll.notes.front().pitch==61&&bassRoll.notes.back().pitch==initialNotes.back().pitch&&bassRoll.tessituraAnchor()==61,"Tessitura changes only selected notes");
+        check(d.app.undo(),"Undo selected tessitura gesture");bassRoll.sync();
+        bassRoll.selected.clear();bassRoll.setTessitura(52);
+        check(bassRoll.notes.front().pitch==49&&bassRoll.notes.back().pitch==55,"Tessitura without selection shifts the entire clip preserving contour");
+        check(d.app.undo(),"Undo whole clip tessitura gesture");bassRoll.sync();
+        check(bassRoll.notes==initialNotes,"Tessitura Undo restores source pitch and metadata");
+    }
     bassPianoRollToolsSmoke(d,bassClip);
     bassRecord->onClick();
     check(!bassRecord->getToggleState()&&bassRoll.previewPitch(37)==37,"Switch off restores literal keyboard");

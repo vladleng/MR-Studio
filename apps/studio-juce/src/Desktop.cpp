@@ -262,7 +262,7 @@ public:
         artMap.setEnabled(stopped);artEdit.setEnabled(stopped);
         arranger.setEnabled(stopped);arrangerRouting.setEnabled(stopped);
         arrangerRole.setEnabled(stopped);arrangerMode.setEnabled(stopped);
-        bassRange.setEnabled(stopped);bassLayout.setEnabled(stopped);bassChromatic.setEnabled(stopped);bassTessitura.setEnabled(stopped);
+        bassRange.setEnabled(stopped);bassLayout.setEnabled(stopped);bassChromatic.setEnabled(stopped);
         const auto instance=currentArranger();
         const bool editable=stopped||(instance&&instance->input==mrs::SmartArrangerInput::track);
         choices.setEnabled(editable);
@@ -335,10 +335,7 @@ public:
                     area.removeFromTop(4);
                     bassChromatic.setBounds(area.removeFromTop(24));
                 }
-                area.removeFromTop(4);
-                auto tessituraRow=area.removeFromTop(24);
-                bassTessituraLabel.setBounds(tessituraRow.removeFromLeft(88));
-                bassTessitura.setBounds(tessituraRow);
+
             }
         }
         if(choices.isVisible()){
@@ -535,39 +532,6 @@ private:
             owner.run([&]{owner.app.set_smart_arranger_bass_options(next->id,!next->bass_chromatic,next->bass_tessitura);});
             sync();
         };
-        bassTessituraLabel.setFont(ui::Theme::detailFont());
-        bassTessituraLabel.setText(label("Тесситура"),juce::dontSendNotification);
-        addChildComponent(bassTessituraLabel);
-        bassTessitura.setComponentID("inspector-bass-tessitura");
-        bassTessitura.setTitle(label("Опорная нота тесситуры баса"));
-        bassTessitura.setTooltip(label("Опорная нота для октавной укладки баса, шаг один полутон"));
-        bassTessitura.setSliderStyle(juce::Slider::IncDecButtons);
-        bassTessitura.setTextBoxStyle(juce::Slider::TextBoxLeft,false,59,24);
-        bassTessitura.setRange(-1,127,1);
-        const auto noteLabel=[](int note){
-            static constexpr std::array names{"C","C#","D","D#","E","F","F#","G","G#","A","A#","B"};
-            return juce::String(names[static_cast<std::size_t>(note%12)])+juce::String(note/12-1);
-        };
-        bassTessitura.textFromValueFunction=[noteLabel](double value){
-            const auto note=static_cast<int>(value);
-            return note<0?label("Авто"):noteLabel(note).replace("#",label("♯"));
-        };
-        bassTessitura.valueFromTextFunction=[this,noteLabel](juce::String input){
-            const auto typed=input.trim().replace(label("♯"),"#");
-            if(typed.equalsIgnoreCase(label("Авто"))||typed.equalsIgnoreCase("Auto")||typed=="-1")return -1.;
-            for(int note=0;note<128;++note)if(typed.equalsIgnoreCase(noteLabel(note)))return static_cast<double>(note);
-            if(typed.isNotEmpty()&&typed.containsOnly("0123456789")&&typed.length()<4&&typed.getIntValue()<=127)
-                return static_cast<double>(typed.getIntValue());
-            return bassTessitura.getValue();
-        };
-        addChildComponent(bassTessitura);
-        bassTessitura.onValueChange=[this]{
-            const auto next=currentArranger();
-            if(!next||next->type!=mrs::SmartArrangerType::bass)return;
-            const auto note=static_cast<int>(bassTessitura.getValue());
-            owner.run([&]{owner.app.set_smart_arranger_bass_options(next->id,next->bass_chromatic,note);});
-            sync();
-        };
         modeHeading.setText(label("Режим"),juce::dontSendNotification);
         modeHeading.setFont(ui::Theme::detailFont());
         addChildComponent(modeHeading);
@@ -728,7 +692,7 @@ private:
         bassRange.setSelectedId(bass?current->bass_strings:0,juce::dontSendNotification);
         bassLayout.setVisible(bass);
         bassLayout.setSelectedId(bass?(current->bass_root_chromatic?2:1):0,juce::dontSendNotification);
-        bassChromatic.setVisible(bass&&!current->bass_root_chromatic);bassTessitura.setVisible(bass);bassTessituraLabel.setVisible(bass);
+        bassChromatic.setVisible(bass&&!current->bass_root_chromatic);
         if(bass){
             const bool degrees=owner.app.bass_record_degrees(current->id);
             bassRecord.setEnabled(current->enabled&&current->lead.has_value());
@@ -737,7 +701,6 @@ private:
                 (degrees?"Запись хроматики: вкл.":"Запись хроматики: выкл."):degrees?"Запись по ступеням: вкл.":"Запись по ступеням: выкл."));
             bassChromatic.setToggleState(current->bass_chromatic,juce::dontSendNotification);
             bassChromatic.setButtonText(label(current->bass_chromatic?"Все чёрные клавиши":"Только альтерации"));
-            bassTessitura.setValue(current->bass_tessitura,juce::dontSendNotification);
         }
         advanced.setVisible(current&&!bass);
         advanced.setButtonText(label(expanded?"− Дополнительно":"+ Дополнительно"));
@@ -972,7 +935,7 @@ private:
     juce::ComboBox stretchMode;
     std::optional<mrs::Id> arrangerOwner;
     std::vector<std::optional<mrs::ArrangerPartSource>> arrangerSources;
-    juce::Label modeHeading,midiHeading,partHeading,bassTessituraLabel;
+    juce::Label modeHeading,midiHeading,partHeading;
     juce::TextButton advanced;
     std::weak_ptr<mrs::IProjectStore> openProject;
     std::vector<mrs::Id> openArrangers;
@@ -986,7 +949,6 @@ private:
         prelistenLabel.setText("Pre-listen",juce::dontSendNotification);
         prelisten.setTooltip("Pre-listen +"+juce::String(value*mrs::desktop::max_prelisten,2)+"%");
     }
-    juce::Slider bassTessitura;
     ArticulationPicker artMap{owner};
     juce::TextButton artEdit;
     juce::TextButton arrangerRouting{"Parts / Setup"};

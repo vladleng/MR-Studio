@@ -462,11 +462,28 @@ std::vector<MidiNote> adapt_riff_notes(const Project& p,const Clip& clip,double 
         if(row.channel<0){for(auto& channel:reserved)channel[row.pitch]=true;}
         else reserved[row.channel][row.pitch]=true;
     }
+    // All notes assigned the same anchor share one octave shift. This retains
+    // the melodic contour; range and reserved switches are then enforced per note.
+    std::array<int,128> sums{},counts{},shifts{};
+    const auto musical=[&](std::size_t index){
+        const auto& original=m.notes[index];
+        return !original.service&&original.channel>=0&&original.channel<16&&original.pitch>=0&&original.pitch<128&&
+            (original.riff_source.has_value()||!reserved[original.channel][original.pitch]);
+    };
+    for(std::size_t i=0;i<notes.size();++i){
+        const auto& note=notes[i];
+        if(musical(i)&&note.riff_tessitura>=0){sums[note.riff_tessitura]+=note.pitch;++counts[note.riff_tessitura];}
+    }
+    for(std::size_t a=0;a<counts.size();++a)if(counts[a])shifts[a]=12*static_cast<int>(std::lround((static_cast<double>(a)-static_cast<double>(sums[a])/counts[a])/12.));
     for(std::size_t i=0;i<notes.size();++i){
         auto& note=notes[i];
-        if(!eligible[i]||note.channel<0||note.channel>=16||note.pitch<0||note.pitch>=128||note.pitch==m.notes[i].pitch||!reserved[note.channel][note.pitch])continue;
-        const auto candidate=note.pitch;
-        note.pitch=m.notes[i].pitch;
+        if(!musical(i))continue;
+        int candidate=note.pitch;
+        if(note.riff_tessitura>=0)candidate+=shifts[note.riff_tessitura];
+        while(candidate<std::max(0,floor))candidate+=12;
+        while(candidate>127)candidate-=12;
+        // Never introduce new collisions with known articulation pitches.
+        if(!reserved[note.channel][candidate]){note.pitch=candidate;continue;}
         for(int octave=12;octave<128;octave+=12){
             if(candidate+octave<=127&&!reserved[note.channel][candidate+octave]){note.pitch=candidate+octave;break;}
             if(candidate-octave>=std::max(0,floor)&&!reserved[note.channel][candidate-octave]){note.pitch=candidate-octave;break;}

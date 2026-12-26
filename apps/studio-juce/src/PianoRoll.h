@@ -44,6 +44,49 @@ public:
             owner.refresh();sync();if(changed)changed();return true;
         }catch(const std::exception& e){report(juce::String::fromUTF8(e.what()));sync();return false;}
     }
+    bool tessituraMusical(const mrs::MidiNote& n) const {
+        if(n.service)return false;
+        const auto project=owner.project();
+        const auto t=std::ranges::find(project->tracks,track,&mrs::Track::id);
+        return n.riff_source.has_value()||t==project->tracks.end()||!t->articulations||
+            !std::ranges::any_of(t->articulations->rows,[&](const auto& row){return row.pitch==n.pitch&&(row.channel<0||row.channel==n.channel);});
+    }
+    int tessituraAnchor() const {
+        int count=0,sum=0,common=-2;
+        for(const auto& source:contextClips)if(source.midi&&(selected.empty()?source.id==id:true))
+            for(const auto& n:source.midi->notes)if((selected.empty()||selected.contains(n.id.value))&&tessituraMusical(n)){
+                sum+=displayedPitch(n);++count;
+                if(common==-2)common=n.riff_tessitura;
+                else if(common!=n.riff_tessitura)common=-1;
+            }
+        if(common>=0)return common;
+        return count?static_cast<int>(std::lround(static_cast<double>(sum)/count)):-1;
+    }
+    void setTessitura(int anchor){
+        if(drums||!editable()||anchor< -1||anchor>127)return;
+        cancel();sync();const auto project=owner.project();std::vector<BatchEdit> edits;
+        const auto* bass=mrs::audio::bass_arranger(*project,track);
+        for(const auto& source:contextClips)if(source.midi&&(selected.empty()?source.id==id:true)){
+            auto next=source.midi->notes;
+            auto chosen=[&](const auto& n){return (selected.empty()||selected.contains(n.id.value))&&tessituraMusical(n);};
+            int sum=0,count=0;
+            for(const auto& n:next)if(chosen(n)){sum+=n.pitch;++count;}
+            if(!count)continue;
+            const int shift=anchor<0?0:12*static_cast<int>(std::lround((anchor-static_cast<double>(sum)/count)/12.));
+            for(auto& n:next)if(chosen(n)){
+                if(source.midi->riff_adapt_enabled)n.riff_tessitura=anchor;
+                else{
+                    // Remember a sub-octave anchor even when no pitch moves yet,
+                    // so repeated one-semitone gestures reach the next octave.
+                    n.riff_tessitura=anchor;
+                    const int floor=bass?std::max(0,bass->bass_minimum_pitch()):0;
+                    n.pitch+=shift;while(n.pitch<floor)n.pitch+=12;while(n.pitch>127)n.pitch-=12;
+                }
+            }
+            if(next!=source.midi->notes)edits.push_back({source,std::move(next)});
+        }
+        submitBatch(std::move(edits));
+    }
     std::function<void(float)> followPosition;
     void refreshPlayhead(){playhead.update();}
     static constexpr unsigned velocityPreviewTailMs=1500;
