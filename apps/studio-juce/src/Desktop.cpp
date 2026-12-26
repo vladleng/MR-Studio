@@ -2292,11 +2292,11 @@ bool Desktop::workspaceShortcut(const juce::KeyPress& k){if(standaloneLive)retur
     if(k.getKeyCode()==juce::KeyPress::F2Key){run([&]{toggleEditor();});return true;}if(k.getKeyCode()==juce::KeyPress::F3Key){const bool open=app.workspace()!=mrs::desktop::Workspace::mix;if(open&&clipEditorOpen())toggleEditor();setWorkspace(open?mrs::desktop::Workspace::mix:mrs::desktop::Workspace::arrange);return true;}if(k.getKeyCode()==juce::KeyPress::F5Key){sidebar=!sidebar;resized();repaint();return true;}return false;}
 bool Desktop::toggleSelectedRiffAdapt(const std::optional<mrs::Id>& fallback){
     if(standaloneLive||app.workspace()==mrs::desktop::Workspace::live||app.recording())return false;
-    const auto p=project();std::vector<mrs::Id> ids;
-    for(const auto& clip:p->clips)if((selectedClips.contains(clip.id.value)||(selectedClips.empty()&&selectedClip==clip.id))&&mrs::desktop::Application::riff_adapt_eligible(*p,clip))ids.push_back(clip.id);
-    if(ids.empty()&&fallback){const auto at=std::ranges::find(p->clips,*fallback,&mrs::Clip::id);if(at!=p->clips.end()&&mrs::desktop::Application::riff_adapt_eligible(*p,*at))ids.push_back(*fallback);}
-    if(ids.empty())return false;
-    run([&]{app.toggle_clip_riff_adapt(std::move(ids));});return true;
+    const auto p=project();std::vector<mrs::Id> clipIds;
+    for(const auto& clip:p->clips)if((selectedClips.contains(clip.id.value)||(selectedClips.empty()&&selectedClip==clip.id))&&mrs::desktop::Application::riff_adapt_eligible(*p,clip))clipIds.push_back(clip.id);
+    if(clipIds.empty()&&fallback){const auto at=std::ranges::find(p->clips,*fallback,&mrs::Clip::id);if(at!=p->clips.end()&&mrs::desktop::Application::riff_adapt_eligible(*p,*at))clipIds.push_back(*fallback);}
+    if(clipIds.empty())return false;
+    run([&]{app.toggle_clip_riff_adapt(std::move(clipIds));});return true;
 }
 bool Desktop::keyPressed(const juce::KeyPress& k){if(workspaceShortcut(k))return true;if(!shortcutAllowed())return false;
     if(!standaloneLive&&!app.recording()&&k.getModifiers().isCtrlDown()&&!k.getModifiers().isAltDown()&&!k.getModifiers().isShiftDown()&&k.getKeyCode()==','){action(717);return true;}
