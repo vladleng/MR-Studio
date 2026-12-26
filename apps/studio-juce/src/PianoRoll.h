@@ -240,7 +240,53 @@ public:
         const bool compound=!(chord->intervals&(1u<<interval))&&(chord->intervals&(1u<<(interval+12)));
         return compound?extensions[interval]:names[interval];
     }
+    struct RiffPitchProjection {int source{},sounding{};};
+    std::map<std::string,RiffPitchProjection> riffPitches;
+    std::shared_ptr<const mrs::Project> riffProjectionProject;
+    std::map<std::string,double> riffProjectionAdvances;
+    void updateRiffProjection(const std::shared_ptr<const mrs::Project>& project){
+        std::map<std::string,double> advances;
+        for(const auto& source:project->clips)
+            if(source.midi&&source.midi->riff_adapt_enabled&&
+                (source.track==track||ghostTrackIds.contains(source.track.value)))
+                advances.try_emplace(source.track.value,owner.app.prelisten_ticks(source.track));
+        if(riffProjectionProject==project&&riffProjectionAdvances==advances)return;
+        // The map also depends on the selected/ghost tracks. Rebuild whenever
+        // their advance map changes, not for each note rectangle or mouse hit.
+        riffProjectionProject=project;riffProjectionAdvances=std::move(advances);
+        riffPitches.clear();
+        for(const auto& source:project->clips){
+            if(!source.midi||!source.midi->riff_adapt_enabled||!riffProjectionAdvances.contains(source.track.value))continue;
+            const auto projected=mrs::audio::adapt_riff_notes(*project,source,riffProjectionAdvances.at(source.track.value));
+            for(std::size_t n=0;n<projected.size();++n)
+                riffPitches.emplace(projected[n].id.value,RiffPitchProjection{source.midi->notes[n].pitch,projected[n].pitch});
+        }
+    }
+    void updateRiffGestureProjection(){
+        if(beforeContext.empty()||(!std::ranges::any_of(beforeContext,[](const auto& source){return source.midi->riff_adapt_enabled;})&&
+            !std::ranges::any_of(contextClips,[](const auto& source){return source.midi->riff_adapt_enabled;})))return;
+        const auto project=owner.project();
+        // Clear original and copied IDs so transfers into ordinary clips do
+        // not inherit the source clip's projected pitch. The next sync after
+        // release/cancel restores the immutable project's projection.
+        for(const auto& source:beforeContext)
+            for(const auto& note:source.midi->notes)riffPitches.erase(note.id.value);
+        for(const auto& copy:copyIds)riffPitches.erase(copy.second.value);
+        riffProjectionProject.reset();
+        for(const auto& source:contextClips){
+            if(!source.midi->riff_adapt_enabled)continue;
+            const auto mapped=mrs::audio::adapt_riff_notes(*project,source,owner.app.prelisten_ticks(source.track));
+            for(std::size_t n=0;n<mapped.size();++n)
+                riffPitches[mapped[n].id.value]={source.midi->notes[n].pitch,mapped[n].pitch};
+        }
+    }
+    int displayedPitch(const mrs::MidiNote& note)const{
+        const auto entry=riffPitches.find(note.id.value);
+        if(entry==riffPitches.end())return note.pitch;
+        return std::clamp(entry->second.sounding+note.pitch-entry->second.source,0,127);
+    }
     int previewPitch(int pitch,const mrs::MidiNote* note=nullptr) const{
+        if(note&&riffPitches.contains(note->id.value))return displayedPitch(*note);
         const auto project=owner.project();
         const auto* bass=owner.standaloneLive?nullptr:mrs::audio::bass_arranger(*project,track);
         if(!bass)return pitch;
@@ -293,7 +339,7 @@ public:
         return {x,y,static_cast<float>(static_cast<double>(n.length)/mrs::ppq)*beatWidth,rowHeight-1.f};
     }
     mrs::MidiClip clip;
-    void sync(){if(gesture)return;const auto p=owner.project();const auto at=std::find_if(p->clips.begin(),p->clips.end(),[&](const auto& c){return c.id==id;});const bool gap=id.value.empty();if(!gap&&(at==p->clips.end()||!at->midi)){setEnabled(false);releaseNote();return;}setEnabled(true);if(!gap&&track!=at->track){track=at->track;liveActivity=owner.app.live_note_activity(track);liveKey=-1;}clip=gap?mrs::MidiClip{}:*at->midi;notes=clip.notes;contextClips.clear();ghostClips.clear();timelineEnd=clip.start+clip.length;for(const auto& c:p->clips)if(c.midi){if(!owner.standaloneLive||c.track==track)timelineEnd=std::max(timelineEnd,c.midi->start+c.midi->length);if(c.track!=track&&ghostTrackIds.contains(c.track.value))ghostClips.push_back(c);else if(!gap&&c.track==track)contextClips.push_back(c);}std::stable_partition(contextClips.begin(),contextClips.end(),[&](const auto& c){return c.id!=id;});timelineEnd=std::min(mrs::max_tick,timelineEnd+4*mrs::ppq);ghostDrumTracks.clear();for(const auto& item:p->tracks)if(item.midi_drum_mode&&ghostTrackIds.contains(item.id.value))ghostDrumTracks.insert(item.id.value);const auto t=std::find_if(p->tracks.begin(),p->tracks.end(),[&](const auto& value){return value.id==track;});trackNoteColorMode=t!=p->tracks.end()?t->midi_note_color_mode:mrs::MidiNoteColorMode::velocity;if((drums||noteColorMode()==mrs::MidiNoteColorMode::instrument)&&(rowProject!=p||rowTrack!=track)){auto rowsFrom=contextClips;rowsFrom.insert(rowsFrom.end(),ghostClips.begin(),ghostClips.end());drumRows.rebuild(t!=p->tracks.end()&&t->drum_map?&*t->drum_map:nullptr,rowsFrom);rowProject=p;rowTrack=track;}if(cursor<clip.source_offset)cursor=clip.source_offset;if(!selected.empty()){std::set<std::string> retained;if(contextualSelection()){for(const auto& source:contextClips)for(const auto& n:source.midi->notes)if(selected.contains(n.id.value)&&(!drums||noteDisplayedIn(n,*source.midi)))retained.insert(n.id.value);}else for(const auto& n:notes)if(selected.contains(n.id.value)&&(!drums||noteDisplayed(n)))retained.insert(n.id.value);selected.swap(retained);}setSize(railWidth()+static_cast<int>(std::min(1000000.,std::ceil(static_cast<double>(timelineEnd)/mrs::ppq*beatWidth)))+2,ruler+std::max(1,rowCount())*static_cast<int>(rowHeight));repaint();if(viewChanged)viewChanged();}
+    void sync(){if(gesture)return;const auto p=owner.project();const auto at=std::find_if(p->clips.begin(),p->clips.end(),[&](const auto& c){return c.id==id;});const bool gap=id.value.empty();if(!gap&&(at==p->clips.end()||!at->midi)){setEnabled(false);releaseNote();return;}setEnabled(true);if(!gap&&track!=at->track){track=at->track;liveActivity=owner.app.live_note_activity(track);liveKey=-1;}clip=gap?mrs::MidiClip{}:*at->midi;notes=clip.notes;updateRiffProjection(p);contextClips.clear();ghostClips.clear();timelineEnd=clip.start+clip.length;for(const auto& c:p->clips)if(c.midi){if(!owner.standaloneLive||c.track==track)timelineEnd=std::max(timelineEnd,c.midi->start+c.midi->length);if(c.track!=track&&ghostTrackIds.contains(c.track.value))ghostClips.push_back(c);else if(!gap&&c.track==track)contextClips.push_back(c);}std::stable_partition(contextClips.begin(),contextClips.end(),[&](const auto& c){return c.id!=id;});timelineEnd=std::min(mrs::max_tick,timelineEnd+4*mrs::ppq);ghostDrumTracks.clear();for(const auto& item:p->tracks)if(item.midi_drum_mode&&ghostTrackIds.contains(item.id.value))ghostDrumTracks.insert(item.id.value);const auto t=std::find_if(p->tracks.begin(),p->tracks.end(),[&](const auto& value){return value.id==track;});trackNoteColorMode=t!=p->tracks.end()?t->midi_note_color_mode:mrs::MidiNoteColorMode::velocity;if((drums||noteColorMode()==mrs::MidiNoteColorMode::instrument)&&(rowProject!=p||rowTrack!=track)){auto rowsFrom=contextClips;rowsFrom.insert(rowsFrom.end(),ghostClips.begin(),ghostClips.end());drumRows.rebuild(t!=p->tracks.end()&&t->drum_map?&*t->drum_map:nullptr,rowsFrom);rowProject=p;rowTrack=track;}if(cursor<clip.source_offset)cursor=clip.source_offset;if(!selected.empty()){std::set<std::string> retained;if(contextualSelection()){for(const auto& source:contextClips)for(const auto& n:source.midi->notes)if(selected.contains(n.id.value)&&(!drums||noteDisplayedIn(n,*source.midi)))retained.insert(n.id.value);}else for(const auto& n:notes)if(selected.contains(n.id.value)&&(!drums||noteDisplayed(n)))retained.insert(n.id.value);selected.swap(retained);}setSize(railWidth()+static_cast<int>(std::min(1000000.,std::ceil(static_cast<double>(timelineEnd)/mrs::ppq*beatWidth)))+2,ruler+std::max(1,rowCount())*static_cast<int>(rowHeight));repaint();if(viewChanged)viewChanged();}
     juce::Rectangle<float> noteRect(const mrs::MidiNote& n) const{return eventRect(n,clip);}
     juce::Rectangle<float> eventRect(const mrs::MidiNote& n,const mrs::MidiClip& midi) const{
         const int row=rowOf(n);if(row<0)return {};
@@ -589,7 +635,7 @@ public:
                 else{selected=selectionBefore;report("Notes or project changed during gesture; preview cancelled");sync();}
             }
         }
-        gesture=0;gestureStore.reset();beforeContext.clear();copying=false;copyIds.clear();shiftRemove=false;repaintSelection();
+        gesture=0;gestureStore.reset();beforeContext.clear();copying=false;copyIds.clear();shiftRemove=false;if(!riffProjectionProject)updateRiffProjection(owner.project());repaintSelection();
     }
     void visibilityChanged() override{if(!isShowing())cancel();}
     void focusLost(FocusChangeType) override{cancel();}
@@ -756,7 +802,7 @@ public:
             if(submitBatch(std::move(edits)))selected.clear();repaintSelection();return;
         }
         auto next=notes;std::erase_if(next,[&](const auto& n){return (!drums||visible(n))&&selected.contains(n.id.value);});submit(std::move(next));selected.clear();repaintSelection();}
-    void cancel(){releaseNote();if(gesture&&gesture!=clipTrimGesture){if(gesture!=4)notes=before;selected=selectionBefore;}if(!beforeContext.empty()){contextClips=std::move(beforeContext);beforeContext.clear();}gesture=0;trimExpected.reset();pendingNeighbour.reset();gestureStore.reset();copying=false;shiftRemove=false;copyIds.clear();repaintSelection();}
+    void cancel(){releaseNote();if(gesture&&gesture!=clipTrimGesture){if(gesture!=4)notes=before;selected=selectionBefore;}if(!beforeContext.empty()){contextClips=std::move(beforeContext);beforeContext.clear();}gesture=0;trimExpected.reset();pendingNeighbour.reset();gestureStore.reset();copying=false;shiftRemove=false;copyIds.clear();if(!riffProjectionProject)updateRiffProjection(owner.project());repaintSelection();}
 private:
     bool grooveEligible(const mrs::MidiNote& n,const mrs::MidiClip& midi)const{
         return selected.contains(n.id.value)&&n.start>=midi.source_offset&&n.start<midi.source_offset+midi.length
@@ -966,7 +1012,8 @@ private:
             }
         }
         for(const auto& source:contextClips)if(source.id==id){notes=source.midi->notes;break;}
-        if(gesture==1){const auto soundingId=copyIds.contains(dragNote.value)?copyIds.at(dragNote.value):dragNote;for(const auto& source:contextClips)for(const auto& n:source.midi->notes)if(n.id==soundingId&&(n.pitch!=sounding||n.channel!=soundChannel)){releaseNote();audition(n.pitch,n.velocity,n.channel,&n);}}
+        updateRiffGestureProjection();
+        if(gesture==1){const auto soundingId=copyIds.contains(dragNote.value)?copyIds.at(dragNote.value):dragNote;for(const auto& source:contextClips)for(const auto& n:source.midi->notes)if(n.id==soundingId&&(n.pitch!=sounding||displayedPitch(n)!=outputPitch||n.channel!=soundChannel)){releaseNote();audition(n.pitch,n.velocity,n.channel,&n);}}
         repaintSelection();
     }
     std::set<std::string> selectionBefore;
@@ -977,7 +1024,7 @@ private:
     DrumGridRows drumRows;
     mrs::MidiNoteColorMode trackNoteColorMode{mrs::MidiNoteColorMode::velocity};
     int rowCount() const{return drums?static_cast<int>(drumRows.rows.size()):128;}
-    int rowOf(const mrs::MidiNote& n) const{return drums?drumRows.index(n.pitch,n.channel):127-n.pitch;}
+    int rowOf(const mrs::MidiNote& n) const{return drums?drumRows.index(n.pitch,n.channel):127-displayedPitch(n);}
     int rowAt(float y) const{return static_cast<int>(std::floor((y-ruler)/rowHeight));}
     const DrumGridRows::Row* drumRowAt(float y) const{
         const int row=rowAt(y);return row>=0&&row<rowCount()?&drumRows.rows[static_cast<std::size_t>(row)]:nullptr;
@@ -1116,7 +1163,8 @@ private:
         if(rect.getWidth()>=34&&rect.getHeight()>=15){
             const auto ink=ObjectPalette::ink(color.getARGB()&0xffffff,.8f,surface);g.setFont(owner.theme.font(std::min(12.f,rect.getHeight()-3)));
             g.setColour(ink==juce::Colour(0xff111720)?juce::Colours::white.withAlpha(.4f*opacity):juce::Colours::black.withAlpha(.65f*opacity));
-            const auto caption=noteCaption(project,*c.midi,n,!drums&&harmonyGuideEnabled(),prelisten);
+            auto soundingNote=n;soundingNote.pitch=displayedPitch(n);
+            const auto caption=noteCaption(project,*c.midi,soundingNote,!drums&&harmonyGuideEnabled(),prelisten);
             g.drawText(caption,rect.reduced(3,0).translated(.5f,.5f),juce::Justification::centredLeft);
             g.setColour(ink.withMultipliedAlpha((active?1.f:.6f)*opacity));g.drawText(caption,rect.reduced(3,0),juce::Justification::centredLeft);
         }
@@ -1216,7 +1264,7 @@ private:
         const auto now = juce::Time::getMillisecondCounterHiRes();
         if (current != liveActivity) { liveActivity = current; liveKey = current && isShowing() ? static_cast<int>(current & 2047) : -1; liveUntil = now + 600; }
         if (now >= liveUntil || !isShowing()) liveKey = -1;
-        mrs::audio::RealtimeState state;if(gesture&&(owner.app.recording()||!owner.app.engine()->try_state(state)||(owner.standaloneLive&&state.playback==mrs::PlaybackState::playing)))cancel();repaint();if(!gesture){const auto previous=notes;const auto previousRows=rowProject;sync();if(isEnabled()&&(notes!=previous||(drums&&rowProject!=previousRows))&&changed)changed();}}
+        mrs::audio::RealtimeState state;if(gesture&&(owner.app.recording()||!owner.app.engine()->try_state(state)||(owner.standaloneLive&&state.playback==mrs::PlaybackState::playing)))cancel();repaint();if(!gesture){const auto previous=notes;const auto previousMarkers=clip.source_chords;const auto previousAdapt=clip.riff_adapt_enabled;const auto previousRows=rowProject;sync();if(isEnabled()&&(notes!=previous||clip.source_chords!=previousMarkers||clip.riff_adapt_enabled!=previousAdapt||(drums&&rowProject!=previousRows))&&changed)changed();}}
     void report(const juce::String& text){if(error)error(text);}
     bool editable(){if(id.value.empty())return false;mrs::audio::RealtimeState state;if(!owner.app.engine()->try_state(state)){report("Audio state updating; try again");return false;}if(owner.app.recording()){report("End recording before editing notes");return false;}if(owner.standaloneLive&&state.playback==mrs::PlaybackState::playing){report("Pause or stop before editing notes");return false;}return isEnabled();}
     mrs::Tick position(float x) const{auto tick=static_cast<mrs::Tick>(std::llround((x-railWidth())/beatWidth*mrs::ppq));if(snapGrid)tick=snapTime(tick);return clip.source_offset+std::clamp(tick-clip.start,mrs::Tick{0},std::max(mrs::Tick{0},clip.length-1));}

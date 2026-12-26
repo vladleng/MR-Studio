@@ -289,8 +289,16 @@ void riff_import(){Application app;app.new_project();const auto track=app.add_in
     CHECK(app.undo()&&app.adapted_riff_notes(adaptive)==adjusted);
     CHECK(app.redo()&&app.adapted_riff_notes(adaptive)==sourceNotes);
     app.set_clip_riff_adapt_enabled(adaptive,true);CHECK(app.adapted_riff_notes(adaptive)==adjusted);
-    app.apply_clip_riff_adapt(adaptive);CHECK(!findClip().midi->riff_adapt_enabled&&!findClip().smart_arranger_enabled&&findClip().midi->notes==adjusted&&findClip().midi->source_chords.empty());
+    // Arrangement G must materialize the current result even for a single clip.
+    CHECK(app.merge_midi_clips({adaptive})==adaptive);
+    CHECK(!findClip().midi->riff_adapt_enabled&&!findClip().smart_arranger_enabled&&findClip().midi->notes==adjusted&&findClip().midi->source_chords.empty());
+    CHECK(findClip().midi->events==sourceClip.midi->events);
+
     CHECK(app.undo()&&app.adapted_riff_notes(adaptive)==adjusted&&findClip().midi->notes==sourceNotes);
+    app.set_clip_riff_adapt_enabled(adaptive,false);
+    CHECK(app.merge_midi_clips({adaptive})==adaptive&&findClip().midi->notes==sourceNotes&&findClip().midi->source_chords.empty());
+    CHECK(app.undo()&&!findClip().midi->riff_adapt_enabled&&!findClip().midi->source_chords.empty());
+    CHECK(app.undo()&&findClip().midi->riff_adapt_enabled);
     // Split/copy preserve source coordinates and IDs while the source harmony remains independent.
     const auto right=app.split_clip(adaptive,Timeline(enabled.time,enabled.sample_rate).to_samples(9*ppq));
     const auto split=app.snapshot().project;
@@ -303,6 +311,22 @@ void riff_import(){Application app;app.new_project();const auto track=app.add_in
     app.set_riff_source_chords(adaptive,{});CHECK(!findClip().midi->riff_adapt_enabled&&findClip().midi->source_chords.empty());
     rejects([&]{app.set_clip_riff_adapt_enabled(adaptive,true);});
     CHECK(app.undo()&&findClip().midi->riff_adapt_enabled&&findClip().midi->source_chords==sourceClip.midi->source_chords);
+    // A manually marked legacy Bass clip is converted to actual pitches in
+    // the same command; its source markers are now usable by Riff Adapt.
+    const auto legacyTrack=app.add_instrument_track("Legacy Bass");
+    app.select_smart_voicing_main(legacyTrack,legacyTrack);
+    auto bass=app.snapshot().project.smart_arrangers.back();bass.type=SmartArrangerType::bass;
+    app.set_smart_arranger(bass);
+    const auto legacy=app.create_midi_clip(legacyTrack,8*ppq,ppq);
+    app.set_clip_smart_arranger_enabled(legacy,true);
+    app.set_midi_notes(legacy,{{new_id(),0,ppq/2,36,90,0}});
+    const auto beforeLegacy=app.snapshot().project;
+    app.set_riff_source_chords(legacy,{{0,ppq,"Dm",parse_chord_harmony("Dm")}});
+    const auto converted=app.snapshot().project;
+    const auto oldClip=std::ranges::find(converted.clips,legacy,&Clip::id);
+    CHECK(!oldClip->smart_arranger_enabled&&!oldClip->midi->source_chords.empty()&&oldClip->midi->notes.front().pitch%12==2);
+    app.set_clip_riff_adapt_enabled(legacy,true);
+    CHECK(app.undo()&&app.undo()&&app.snapshot().project==beforeLegacy);
     // Captured context snapshots anticipations, including minor dominant function.
     Project capture=app.snapshot().project;capture.chords.clear();
     capture.chords={{new_id(),"F#m",0,ppq},{new_id(),"C#7",ppq,2*ppq},{new_id(),"F#m",2*ppq,3*ppq}};

@@ -141,17 +141,13 @@ void AudioEngine::mix_library_preview(float* output,std::uint32_t frames,const f
             graph_.master_outputs,envelope,level);
     }
 }
-bool AudioEngine::riff_preview_sync_available(std::size_t track,bool stateful) const noexcept {
+bool AudioEngine::riff_preview_sync_available(std::size_t track,bool /*stateful*/) const noexcept {
     const auto& graph=control_graph();
-    // Do not change a track's authored CC or keyswitch state across its gaps.
-    // Note-only clips are checked against the actual upcoming device chunk.
-    // A stateful audition also requires no arranged notes: a plugin's prior
-    // keyswitch mode is not observable, so arbitrary reset/chase would be wrong.
+    // Admission is about the route, not the contents of the entire project.
+    // The device scheduler checks actual sounding events in each preview window.
     return !graph.performance&&graph.recordings.empty()&&graph.midi_recordings.empty()&&
         track<graph.live_midi.size()&&graph.live_midi[track]&&track<graph.inserts.size()&&graph.inserts[track]&&
-        track<graph.midi_events.size()&&graph.midi_events[track].empty()&&track<graph.midi_notes.size()&&
-        (!stateful||graph.midi_notes[track].empty())&&
-        std::ranges::none_of(graph.midi_notes[track],[](const auto& note){return note.role!=NoteRole::music||note.service;});
+        track<graph.midi_events.size()&&track<graph.midi_notes.size();
 }
 bool AudioEngine::processing_workers_idle() const noexcept {return !workers_||workers_->idle();}
 void AudioEngine::quiesce() noexcept {
@@ -2004,11 +2000,12 @@ void AudioEngine::process_block(const float* input, float* output, std::uint32_t
         for(auto& buffer:chunk_midi_buffers_)buffer.clear();
         if(!speculative_)riff_preview_.render(chunk_midi_buffers_,count,midi_generation_.load(std::memory_order_relaxed),
             RiffPreviewClock{playing,playing||count_started_,position,tempo.quarter,tempo.bpm/(60.*config_.sample_rate),meter,rt_.loop},
-            [&](std::size_t track,bool sync,bool stateful){
+            [&](std::size_t track,bool sync,bool /*stateful*/){
                 return track<graph_.live_midi.size()&&graph_.live_midi[track]&&domain_owned_[track]&&track<graph_.inserts.size()&&graph_.inserts[track]&&
                     audition_live_notes_[track].none()&&audition_live_sustain_[track].none()&&(!base?live_midi_buffers_[track].view().empty():true)&&
-                    (!sync||(!count_started_&&!graph_.performance&&graph_.recordings.empty()&&graph_.midi_recordings.empty()&&!midi_playback_[track].has_preview_control_conflict()&&(!stateful||!midi_playback_[track].has_arranged_preview_notes())));
+                    (!sync||(!count_started_&&!graph_.performance&&graph_.recordings.empty()&&graph_.midi_recordings.empty()));
             },[&](std::size_t track,Sample begin,Sample end){return midi_playback_[track].preview_conflict(begin,end);},
+            [&](std::size_t track,const MidiPlayback& preview,Sample position,std::uint32_t offset,processing::MidiBuffer& buffer){return midi_playback_[track].restore_preview_controls(preview,position,offset,buffer);},
             [&](std::size_t track){++midi_dropped_;if(track<graph_.inserts.size()&&graph_.inserts[track])graph_.inserts[track]->panic();});
         for(std::size_t t=0;t<chunk_midi_buffers_.size();++t){
             auto& buffer=chunk_midi_buffers_[t];if(!domain_owned_[t])continue;
@@ -2022,7 +2019,7 @@ void AudioEngine::process_block(const float* input, float* output, std::uint32_t
                 for (const auto& event : overdub.view()) if(!buffer.push(event)) {overdub_ok=false;break;}
                 if (!overdub_ok) {overdub.clear();midi_panic_=true;}
             }
-            if(!overdub_ok||!midi_playback_[t].render(position,count,playing,buffer)){buffer.clear();++midi_dropped_;if(graph_.external_midi)graph_.external_midi->fail();if(t<graph_.inserts.size()&&graph_.inserts[t])graph_.inserts[t]->panic();}
+            if(!overdub_ok||!midi_playback_[t].render(position,count,playing,buffer,false,riff_preview_.owns_controls(t))){buffer.clear();++midi_dropped_;if(graph_.external_midi)graph_.external_midi->fail();if(t<graph_.inserts.size()&&graph_.inserts[t])graph_.inserts[t]->panic();}
             if(graph_.external_midi&&graph_.external_midi_tracks[t]){
                 processing::MidiBuffer external;const bool gate=gate_target_[t]>0;
                 if(gate&&base==0)for(auto event:live_midi_buffers_[t].view()){if(graph_.external_midi_channels[t]>=0)event.channel=static_cast<std::uint8_t>(graph_.external_midi_channels[t]);if(!external.push(event))graph_.external_midi->fail();}

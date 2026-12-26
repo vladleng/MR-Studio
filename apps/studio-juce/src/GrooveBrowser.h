@@ -25,7 +25,7 @@ public:
         syncButton.setTitle("Sync groove with arrangement");syncButton.setTooltip("Play with the project transport; join at the next bar when already playing");syncButton.setClickingTogglesState(true);syncButton.setComponentID("groove-preview-sync");
         loopButton.setWantsKeyboardFocus(false);syncButton.setWantsKeyboardFocus(false);
         targetLabel.setFont(Theme::browserFont());targetLabel.setJustificationType(juce::Justification::centredLeft);list.setComponentID("mr-groove-results");
-        search.setFont(Theme::browserFont());status.setFont(Theme::browserFont());status.setJustificationType(juce::Justification::centredLeft);list.setRowHeight(58);list.setColour(juce::ListBox::backgroundColourId,juce::Colour(contentSurface));
+        search.setFont(Theme::browserFont());status.setFont(Theme::browserFont());status.setJustificationType(juce::Justification::centredLeft);list.setRowHeight(63);list.setColour(juce::ListBox::backgroundColourId,juce::Colour(contentSurface));
         importFile.onClick=[this]{chooseSource(false);};importFolder.onClick=[this]{chooseSource(true);};cancelButton.onClick=[this]{cancel->store(true);cancelButton.setEnabled(false);if(tuningDialog)tuningDialog->exitModalState(0);};search.onTextChange=[this]{filter();};folders.onChange=[this]{filter();};
         folders.addItem("All folders",1);folders.setSelectedId(1,juce::dontSendNotification);playButton.setEnabled(false);setBusy(true);auto cancelState=cancel;auto library=root;work=std::async(std::launch::async,[library,cancelState]{return groove_riff::loadLibrary(library,*cancelState);});startTimerHz(12);
         // Initialize target identity even before the component has a native peer.

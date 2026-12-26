@@ -38,16 +38,15 @@ public:
     }
     // Adopt prepared tables without losing already sounding keys.
     void swap_schedule(MidiPlayback& prepared, bool notes_changed, bool controls_changed) noexcept;
-    // Synced preview must not share held musical notes or persistent
-    // articulation/controller state with the timeline instrument. The
-    // prepared interval tree answers note overlap without scanning clips.
+    // Query only actual scheduled events in the preview window. Prepared
+    // note tree, controller lanes and latch groups avoid RT scans of clips.
     bool preview_conflict(Sample begin,Sample end) const noexcept;
-    bool has_arranged_preview_notes() const noexcept {return !notes_.empty()||!latches_.empty();}
-    bool has_preview_control_conflict() const noexcept {return !controls_.empty()||!latches_.empty()||has_momentary_||has_service_||previous_control_count_!=0||switch_count_!=0;}
+    // Restore the last authored controller values after a temporary audition.
+    bool restore_preview_controls(const MidiPlayback& preview,Sample position,std::uint32_t offset,processing::MidiBuffer&) noexcept;
     void invalidate() noexcept {expected_=-1;}
     void forget() noexcept {switch_count_=0;active_count_=0;expected_=-1;was_playing_=false;}
     // Preview termination releases its temporary controller state; ordinary timeline stop keeps continuous CC.
-    bool render(Sample,std::uint32_t,bool,processing::MidiBuffer&,bool reset_preview_controls=false) noexcept;
+    bool render(Sample,std::uint32_t,bool,processing::MidiBuffer&,bool reset_preview_controls=false,bool preview_owns_controls=false) noexcept;
 private:
     struct Event {Sample sample{};processing::MidiEvent midi;};
     std::vector<PlaybackMidiNote> notes_;

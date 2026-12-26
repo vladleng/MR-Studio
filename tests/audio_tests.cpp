@@ -1609,27 +1609,69 @@ void riff_preview(){
         const auto joining=engine->riff_preview_state();CHECK(joining.playing&&!joining.waiting&&std::abs(joining.progress-.875)<1e-8);
         pump();CHECK(!engine->riff_preview_playing());
 
-        // Note-only clips elsewhere are allowed. Stop before a conflicting
-        // chunk and let its actual timeline note play; never combine keys.
-        graph.midi_notes[0]={{92,180,61,127,0}};
+        // A genuinely empty instrument with a default articulation map,
+        // and a muted populated MIDI clip, compile to empty lanes. Verify
+        // live transport sync with the real compiler, CC, bend and latch.
+        Project previewProject;previewProject.id=new_id();previewProject.title="Sync gap";previewProject.sample_rate=48000;
+        Track previewTrack;previewTrack.id=new_id();previewTrack.name="Bass";previewTrack.kind=TrackKind::instrument;
+        ArticulationMap map;map.name="Test map";map.default_id="sustain";map.rows={{"sustain","Sustain"}};
+        previewTrack.articulations=map;previewProject.tracks={previewTrack};
+        const std::array<Id,1> ids{previewTrack.id};
+        const auto emptyNotes=compile_midi_clips(previewProject,ids);const auto emptyControls=compile_midi_events(previewProject,ids);
+        CHECK(emptyNotes[0].empty()&&emptyControls[0].empty());
+        Clip muted;muted.id=new_id();muted.track=previewTrack.id;muted.name="Muted";muted.muted=true;muted.midi=MidiClip{};
+        muted.midi->notes={{new_id(),0,ppq,60,100,0}};
+        muted.midi->events={{new_id(),0,static_cast<int>(MidiKind::cc),0,11,45}};
+        muted.midi->articulations={{0,ppq,"sustain"}};
+        previewProject.clips={muted};
+        const auto mutedNotes=compile_midi_clips(previewProject,ids);const auto mutedControls=compile_midi_events(previewProject,ids);
+        CHECK(mutedNotes[0].empty()&&mutedControls[0].empty());
+        for(const auto& lane:std::array{emptyNotes[0],mutedNotes[0]}){
+            graph.midi_notes[0]=lane;graph.midi_events.resize(2);graph.midi_events[0].clear();
+            engine->prepare({48000,0,2,128,17,workers},graph);
+            CHECK(engine->enqueue({ControlKind::seek,1300}));CHECK(engine->enqueue({ControlKind::play}));pump();
+            CHECK(engine->riff_preview_sync_available(0,true));
+            CHECK(engine->start_riff_preview(0,{{0,8,24,127,0,false,NoteRole::latch,0,200},{8,200,60,127,0}},200,
+                {{0,{0,MidiKind::cc,0,11,64}},{8,{0,MidiKind::pitch_bend,0,0,80}}},RiffPreviewOptions{true,true,true}));
+            pump();CHECK(engine->riff_preview_playing());
+            CHECK(std::abs(out.back()-(.25f+.25f*64.f/127.f*2.f))<1e-6f);
+            engine->stop_riff_preview();pump();CHECK(!engine->riff_preview_playing()&&engine->state().playback==PlaybackState::playing);
+            CHECK(out.back()==.25f);
+        }
+        // Earlier and later events are not grounds for blocking an actual
+        // vacant interval. Stop before a newly conflicting chunk and preserve
+        // the expression left by the authored earlier point.
+        graph.midi_notes[0]={{400,700,61,127,0}};
+        graph.midi_events[0]={{0,{0,MidiKind::cc,0,11,100}},{600,{0,MidiKind::cc,0,11,90}}};
         engine->prepare({48000,0,2,128,17,workers},graph);
-        CHECK(engine->riff_preview_sync_available(0));CHECK(!engine->riff_preview_sync_available(0,true));
-        CHECK(!engine->start_riff_preview(0,{{0,20,24,90,0,false,NoteRole::latch,0,200}},200,{},RiffPreviewOptions{true,true,false}));
-        CHECK(!engine->start_riff_preview(0,{{0,20,60,90,0}},200,{{0,{0,MidiKind::cc,0,11,100}}},RiffPreviewOptions{true,true,false}));
-        CHECK(engine->enqueue({ControlKind::play}));
-        CHECK(engine->start_riff_preview(0,{{0,200,60,127,0}},200,{},RiffPreviewOptions{true,true,false}));pump();
-        CHECK(out.front()==.50f&&out.back()==.50f&&!engine->riff_preview_playing());
-        for(float sample:out)CHECK(sample<=.50f&&sample>=.25f); // no duplicate note on selected instrument
-        // Authored controller or latch state is rejected conservatively. It
-        // may persist in the existing plugin even between timeline clips.
-        graph.midi_events.resize(2);graph.midi_events[0]={{0,{0,MidiKind::cc,0,11,100}}};
+        CHECK(engine->enqueue({ControlKind::play}));pump();
+        CHECK(engine->riff_preview_sync_available(0,true));
+        CHECK(engine->start_riff_preview(0,{{0,1000,60,127,0}},1000,{{0,{0,MidiKind::cc,0,11,64}}},RiffPreviewOptions{true,true,false}));
+        pump();CHECK(engine->riff_preview_playing());CHECK(std::abs(out.back()-(.25f+.25f*64.f/127.f))<1e-6f);
+        pump();CHECK(engine->riff_preview_playing());
+        pump();CHECK(!engine->riff_preview_playing());
+        CHECK(std::abs(out.back()-(.25f+.25f*100.f/127.f))<1e-6f);
+        // Conflicting event at the starting head rejects only the preview;
+        // it must not send preview resets that corrupt timeline controllers.
+        CHECK(engine->start_riff_preview(0,{{0,200,24,90,0,false,NoteRole::latch,0,200}},200,{},RiffPreviewOptions{true,true,false}));
+        pump();CHECK(!engine->riff_preview_playing());CHECK(std::abs(out.back()-(.25f+.25f*90.f/127.f))<1e-6f);
+        // A one-shot that completes inside its first device chunk is still
+        // the owner at offset 0; a future control lane must not chase its
+        // default over the preview expression. Later MIDI is untouched.
+        graph.midi_notes[0]={{96,180,61,127,0}};
+        graph.midi_events[0]={{96,{0,MidiKind::cc,0,11,100}}};
+        // Independent graph fixture: the previous synth still holds the
+        // arranged note from the preceding conflict case.
+        graph.inserts={synth(),synth()};
         engine->prepare({48000,0,2,128,17,workers},graph);
-        CHECK(!engine->riff_preview_sync_available(0));CHECK(!engine->start_riff_preview(0,{{0,200,60,127,0}},200,{},RiffPreviewOptions{true,true,false}));
-        graph.midi_events[0].clear();graph.midi_notes[0]={{0,8,24,90,0,false,NoteRole::latch,0,100}};
-        engine->prepare({48000,0,2,128,17,workers},graph);CHECK(!engine->riff_preview_sync_available(0));
-        graph.midi_notes[0]={{0,8,24,90,0,false,NoteRole::music,0,max_sample,true}};
-        engine->prepare({48000,0,2,128,17,workers},graph);CHECK(!engine->riff_preview_sync_available(0));
-
+        CHECK(engine->start_riff_preview(0,{{0,20,60,127,0}},32,{{0,{0,MidiKind::cc,0,11,64}}},RiffPreviewOptions{false,true,false}));
+        CHECK(engine->enqueue({ControlKind::play}));pump();CHECK(!engine->riff_preview_playing());
+        CHECK(std::abs(out.front()-(.25f+.25f*64.f/127.f))<1e-6f);
+        CHECK(std::abs(out.back()-(.25f+.25f*100.f/127.f))<1e-6f);
+        // An interpolation in the window conflicts, unlike points elsewhere.
+        MidiPlayback scheduler;scheduler.prepare({},{{100,{0,MidiKind::cc,0,11,64},1,200,64,100,0}});
+        CHECK(!scheduler.preview_conflict(0,100));CHECK(scheduler.preview_conflict(101,150));CHECK(!scheduler.preview_conflict(201,250));
+        graph.midi_events[0].clear();
         // A transport loop wrap begins a fresh preview phrase and does not
         // carry the previous loop's note/CC state into its next pass.
         graph.midi_notes[0].clear();graph.click_time.meters={{1,4,4}};graph.inserts={synth(),synth()};
