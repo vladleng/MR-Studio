@@ -96,10 +96,23 @@ std::vector<std::vector<PlaybackMidiNote>> compile_midi_clips(const Project& p,s
     for(const auto& notes:result){MidiPlayback prepared;prepared.prepare(notes);} // reject budgets before model commit
     return result;
 }
+Tick riff_preview_sync_anchor(const Timeline& timeline,Tick head,bool next_bar,bool replace,bool playing){
+    const auto bar=timeline.musical_position(head).bar;
+    return next_bar?timeline.to_ticks({bar+1,1,0}):replace&&playing?timeline.to_ticks({bar,1,0}):head;
+}
 std::vector<RiffPreviewVariation> prepare_harmonic_riff_preview(const Project& target,Project preview,const Id& track,
         Tick anchor,double advance,const std::vector<PlaybackMidiNote>& original,std::size_t controller_count){
     if(preview.clips.size()!=1||!preview.clips.front().midi||preview.clips.front().midi->length<=0||anchor<0||anchor>max_tick)
         throw std::invalid_argument("Invalid harmony preview source");
+    auto adapted=preview.clips.front();
+    const auto& midi=*adapted.midi;
+    const bool hasSourceHarmony=std::ranges::any_of(midi.source_chords,[](const auto& marker){return marker.harmony.has_value();});
+    const bool hasTessitura=std::ranges::any_of(midi.notes,[](const auto& note){return !note.service&&note.tessitura_percent!=0;});
+    if(!hasSourceHarmony&&!hasTessitura)return {};
+    const bool followsHarmony=hasSourceHarmony||std::ranges::any_of(midi.notes,[](const auto& note){
+        return !note.service&&note.tessitura_percent!=0&&note.tessitura_chord_steps;
+    });
+    adapted.midi->riff_adapt_enabled=hasSourceHarmony;
     const auto riff_length=preview.clips.front().midi->length;
     auto cycle_at=[&](Tick t){const auto delta=t-anchor;return delta/riff_length-(delta%riff_length<0?1:0);};
     // Every harmonic boundary may change the variant that crosses it.
@@ -107,12 +120,12 @@ std::vector<RiffPreviewVariation> prepare_harmonic_riff_preview(const Project& t
     // schedule, so long pieces need not expand every loop occurrence.
     std::vector<std::int64_t> cuts{cycle_at(0)};
     auto add_boundary=[&](Tick t){const auto cycle=cycle_at(t);cuts.push_back(cycle);cuts.push_back(cycle+1);};
-    for(std::size_t n=0;n<target.chords.size();++n){
+    if(followsHarmony)for(std::size_t n=0;n<target.chords.size();++n){
         add_boundary(target.chords[n].start);add_boundary(target.chords[n].end);
         if(n+1<target.chords.size())add_boundary(prelisten_start(target.chords[n],target.chords[n+1],advance));
     }
     const Timeline timeline(target.time,target.sample_rate);
-    for(const auto& key:target.keys)add_boundary(timeline.to_ticks({key.bar,1,0}));
+    if(hasSourceHarmony)for(const auto& key:target.keys)add_boundary(timeline.to_ticks({key.bar,1,0}));
     std::ranges::sort(cuts);cuts.erase(std::unique(cuts.begin(),cuts.end()),cuts.end());
     // Bound prepared control-thread memory. Division avoids overflowing a
     // product with externally supplied riff/event counts.
@@ -121,9 +134,6 @@ std::vector<RiffPreviewVariation> prepare_harmonic_riff_preview(const Project& t
        cuts.size()>budget/std::max<std::size_t>(1,original.size()+controller_count))
         throw std::invalid_argument("Groove harmony preview exceeds prepared schedule capacity");
     std::vector<RiffPreviewVariation> variations;
-    auto adapted=preview.clips.front();
-    if(adapted.midi->source_chords.empty())return variations;
-    adapted.midi->riff_adapt_enabled=true;
     const std::array<Id,1> tracks{track};
     for(const auto cycle:cuts){
         // The first cycle can begin before tick zero. The normal shared
@@ -132,7 +142,14 @@ std::vector<RiffPreviewVariation> prepare_harmonic_riff_preview(const Project& t
         const auto start=anchor+cycle*riff_length;
         if(start>max_tick-riff_length)continue;
         adapted.midi->start=start;
-        preview.clips.front().midi->notes=adapt_riff_notes(target,adapted,advance);
+        if(hasSourceHarmony)preview.clips.front().midi->notes=adapt_riff_notes(target,adapted,advance);
+        else{
+            // Markerless grooves do not adapt to a source chord, but the
+            // optional chord-step register edit still follows the target.
+            auto projected=adapted.midi->notes;
+            apply_riff_tessitura(target,adapted,projected,advance);
+            preview.clips.front().midi->notes=std::move(projected);
+        }
         auto prepared=compile_midi_clips(preview,tracks);
         const auto& prior=variations.empty()?original:variations.back().notes;
         if(prepared.front()!=prior)variations.push_back({cycle,std::move(prepared.front())});

@@ -3290,26 +3290,17 @@ bool Application::preview_riff(const Id& track,MidiClip midi,const std::optional
     // Preview has its own constant-tempo project, but the selected Bass route
     // still defines its physical range even when harmonic Sync is disabled.
     auto baseline=preview;
-    // Markerless riffs can still change register; there is no source
-    // harmony to adapt, but the percentage and physical Bass floor apply.
-    const bool hasSourceHarmony=std::ranges::any_of(preview.clips.front().midi->source_chords,[](const auto& marker){return marker.harmony.has_value();});
-    if(options.sync&&options.riff_adapt&&!hasSourceHarmony){
-        auto context=*p;
-        if(auto dest=std::ranges::find(context.tracks,track,&Track::id);dest!=context.tracks.end())dest->articulations=map;
-        auto positioned=baseline.clips.front();positioned.midi->start=tick;
-        audio::apply_riff_tessitura(context,positioned,baseline.clips.front().midi->notes,prelisten_ticks(track));
-    }
+    const auto& sourceMidi=*preview.clips.front().midi;
+    const bool hasSourceHarmony=std::ranges::any_of(sourceMidi.source_chords,[](const auto& marker){return marker.harmony.has_value();});
+    const bool hasTessitura=std::ranges::any_of(sourceMidi.notes,[](const auto& note){return !note.service&&note.tessitura_percent!=0;});
     audio::enforce_bass_range(*p,baseline.clips.front(),baseline.clips.front().midi->notes);
     const std::array<Id,1> tracks{track};auto notes=audio::compile_midi_clips(baseline,tracks);auto controls=audio::compile_midi_events(preview,tracks);const auto length=Timeline(preview.time,preview.sample_rate).to_samples(preview.clips.front().midi->length);
     std::vector<audio::RiffPreviewVariation> variations;
-    if(options.sync&&options.riff_adapt&&hasSourceHarmony){
-        const auto bar=timeline.musical_position(tick).bar;
-        // Switching a live preview starts at the current bar phase, whereas
-        // a new running preview joins the next bar. Freeze the anchor used by
-        // both harmonic preparation and the RT clock; never adapt a phrase
-        // against a different timeline position than the one it will play.
-        const auto anchor=options.next_bar?timeline.to_ticks({bar+1,1,0}):
-            options.replace&&engine_->state().playback==PlaybackState::playing?timeline.to_ticks({bar,1,0}):tick;
+    if(options.sync&&options.riff_adapt&&(hasSourceHarmony||hasTessitura)){
+        // Both marked riffs and markerless register projection use the exact
+        // origin that the RT scheduler uses for launch and replacement.
+        const auto anchor=audio::riff_preview_sync_anchor(timeline,tick,options.next_bar,options.replace,
+            engine_->state().playback==PlaybackState::playing);
         options.sync_origin_quarter=static_cast<double>(anchor)/ppq;
         auto target=*p;
         if(auto dest=std::ranges::find(target.tracks,track,&Track::id);dest!=target.tracks.end())dest->articulations=map;

@@ -274,6 +274,13 @@ void riff_import(){Application app;app.new_project();const auto track=app.add_in
     const auto percentClip=std::ranges::find(percentSnapshot.clips,percentId,&Clip::id);
     CHECK(percentClip->midi->notes.front().pitch==60&&percentClip->midi->notes.front().tessitura_original_pitch==48&&percentClip->midi->notes.front().tessitura_percent==100);
     CHECK(app.undo()&&app.snapshot().project==mappedAfter);
+    app.add_chord("C",0,4*ppq);app.add_chord("Dm",4*ppq,8*ppq);
+    auto stepPlain=percentPlain;stepPlain.notes.front().pitch=52;stepPlain.notes.front().tessitura_chord_steps=true;
+    const auto stepId=app.import_riff_clip(unmapped,4*ppq,"Markerless step",stepPlain,{});
+    const auto stepSnapshot=app.snapshot().project;
+    const auto stepClip=std::ranges::find(stepSnapshot.clips,stepId,&Clip::id);
+    CHECK(stepClip->midi->notes.front().pitch==53&&stepClip->midi->notes.front().tessitura_original_pitch==52);
+    CHECK(app.undo()&&app.undo()&&app.undo()&&app.snapshot().project==mappedAfter);
     auto different=map;different.rows.front().pitch=25;rejects([&]{app.import_riff_clip(unmapped,0,"Different",clip,different);});CHECK(app.snapshot().project==mappedAfter);
     // Ordinary imported pitches are retained immutably until explicit Apply.
     MidiClip original;original.length=4*ppq;
