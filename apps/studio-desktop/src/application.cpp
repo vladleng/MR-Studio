@@ -3135,7 +3135,7 @@ void Application::set_riff_source_chords(const Id& id,std::vector<SourceChordMar
                 at->midi->source_chords=markers;
                 if(std::ranges::none_of(markers,[](const auto& m){return m.harmony.has_value();})){
                     at->midi->riff_adapt_enabled=false;
-                    for(auto& note:at->midi->notes){note.riff_source.reset();note.riff_literal=false;}
+                    for(auto& note:at->midi->notes){note.riff_source.reset();note.riff_literal=false;note.riff_tessitura=-1;}
                 }
             }
         }
@@ -3217,7 +3217,7 @@ void Application::apply_clip_riff_adapt(const Id& id){
             at->midi->notes=audio::adapt_riff_notes(p,*at,advance);
             at->midi->riff_adapt_enabled=false;at->smart_arranger_enabled=false;
             at->midi->source_chords.clear();at->midi->bass_degree_source.reset();
-            for(auto& n:at->midi->notes){n.riff_literal=false;n.riff_source.reset();}
+            for(auto& n:at->midi->notes){n.riff_literal=false;n.riff_source.reset();n.riff_tessitura=-1;}
         }
     } command;command.clip=id;command.advance=prelisten_ticks(at->track);
     edit_clip_command(command);
@@ -3458,7 +3458,7 @@ Id Application::merge_midi_clips(std::vector<Id> ids){
                 else if(bass)bake_bass_notes(p,m,*bass,keys.at(at->track.value),advance.at(at->track.value));
                 m.riff_adapt_enabled=false;m.source_chords.clear();m.bass_degree_source.reset();
                 at->smart_arranger_enabled=false;
-                for(auto& note:m.notes){note.riff_source.reset();note.riff_literal=false;}
+                for(auto& note:m.notes){note.riff_source.reset();note.riff_literal=false;note.riff_tessitura=-1;}
                 materialized=true;
             }
             if(ids.size()==1){require(materialized,"Select at least two MIDI clips on one track");return;}

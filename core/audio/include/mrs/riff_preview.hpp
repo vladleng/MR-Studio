@@ -93,6 +93,10 @@ public:
     template<class Allow,class Conflict,class Restore,class Fault> void render(std::vector<processing::MidiBuffer>& buffers,std::uint32_t frames,std::uint64_t generation,const RiffPreviewClock& clock,Allow allow,Conflict conflict,Restore restore,Fault fault) noexcept{
         control_owner_.reset();
         if(!active_&&!pending_.load(std::memory_order_acquire)){cancelled_=false;return;}
+        // Publish the handoff before removing the pending pointer. The UI
+        // timer must not see a false Stop while this callback adopts a plan.
+        if(const auto* pending=pending_.load(std::memory_order_acquire);pending&&pending!=&stopToken_)
+            publish(true,true,0.);
         auto* next=pending_.exchange(nullptr,std::memory_order_acquire);
         const auto valid=[&](const Plan& p){return p.generation==generation&&p.track<buffers.size()&&allow(p.track,p.options.sync,p.stateful);};
         auto clean=[&](Plan& p,std::uint32_t offset){
@@ -105,18 +109,22 @@ public:
             p.rendered=false;
             return true;
         };
-        auto end=[&](std::uint32_t offset){
+        auto end=[&](std::uint32_t offset,bool replacing=false){
             const auto track=active_->track;
             const bool restore_authored=active_->rendered&&active_->stateful&&active_->options.sync&&active_->generation==generation;
-            const bool ok=clean(*active_,offset)&&(!restore_authored||restore(track,*active_->current,clock.position+offset,offset,buffers[track]));finish();
+            const bool ok=clean(*active_,offset)&&(!restore_authored||restore(track,*active_->current,clock.position+offset,offset,buffers[track]));finish(!replacing);
             if(!ok){buffers[track].clear();fault(track);}
             return ok;
         };
+        // Validate the new request before retiring an otherwise valid old
+        // plan; a rejected replacement must not silence an existing preview.
+        if(next&&next!=&stopToken_&&(!valid(*next)||(clock.busy&&!next->options.sync))){retire(next);next=nullptr;}
+        const bool replacing=next&&next!=&stopToken_;
         if(active_&&(next||cancelled_||!valid(*active_)||(!active_->options.sync&&clock.busy)||
-                     (active_->options.sync&&active_->started&&!clock.playing)))end(0);
+                     (active_->options.sync&&active_->started&&!clock.playing)))end(0,replacing);
         cancelled_=false;
-        if(next&&next!=&stopToken_){if(valid(*next)&&(!clock.busy||next->options.sync)){active_=next;publish(true,true,0.);}else retire(next);}
-        if(!active_)return;
+        if(replacing){active_=next;publish(true,true,0.);}
+        if(!active_){publish(false,false,0.);return;}
         auto& p=*active_;
         std::uint32_t base{};
         if(p.options.sync){
@@ -213,7 +221,7 @@ private:
         state_.store((playing?playing_bit:0u)|(waiting?waiting_bit:0u)|static_cast<std::uint32_t>(std::clamp(progress,0.,1.)*progress_mask),std::memory_order_release);
     }
     void retire(Plan* plan) noexcept{if(plan&&plan!=&stopToken_)plan->retired.store(true,std::memory_order_release);}
-    void finish() noexcept{auto* old=active_;active_=nullptr;publish(false,false,0.);retire(old);}
+    void finish(bool publishStop=true) noexcept{auto* old=active_;active_=nullptr;if(publishStop)publish(false,false,0.);retire(old);}
     std::vector<std::unique_ptr<Plan>> owners_;Plan stopToken_;std::atomic<Plan*> pending_{};Plan* active_{};std::atomic<std::uint32_t> state_{};bool cancelled_{};
     std::optional<std::size_t> control_owner_; // Device chunk, even if a one-shot retires before its end.
 

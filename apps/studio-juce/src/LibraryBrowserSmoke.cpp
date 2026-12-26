@@ -20,8 +20,8 @@ void grooveBrowserSmoke(){
     std::vector<mrs::processing::VstPlugin> catalogue{{"abj.vst3","test-abj","Ample Bass J","Ample Sound","4.0",true}};
     requireTest(groove_riff::trackAmpleBassProfile(track,catalogue)==P::ampleJ&&groove_riff::trackAmpleBassProfile(track)==P::ampleJUnknown,"Recognize version from exact catalogue record only");
     auto generic=track;generic.inserts.clear();generic.name="Ample Bass J";requireTest(groove_riff::trackAmpleBassProfile(generic,catalogue)==P::unverified,"Editable track name never identifies plugin");
-    project->tracks.push_back(track);bool playing{},waiting{};double progress{};mrs::audio::RiffPreviewOptions requested;bool sourceMarkers{};int starts{},stops{},transportStops{};
-    auto browser=std::make_unique<GrooveBrowser>(library,[](bool,auto){},[&]{return GrooveBrowser::Target{project,track.id};},[&](const mrs::Id& id,mrs::MidiClip clip,const std::optional<mrs::ArticulationMap>& map,mrs::audio::RiffPreviewOptions options){requested=options;sourceMarkers=!clip.source_chords.empty();requireTest(id==track.id&&map&&*map==groove_riff::profileMap(P::ampleJ)&&clip.notes.size()==1&&clip.notes.front().pitch==48&&clip.notes.front().start==34&&clip.articulations.front().row=="ks24","Preview prepared clip and target without track map");++starts;playing=true;return true;},[&](bool stopTransport){++stops;if(stopTransport)++transportStops;playing=false;},[&]{return mrs::audio::RiffPreviewState{playing,waiting,progress};},[&](const mrs::Track& selected){return groove_riff::trackAmpleBassProfile(selected,catalogue);});
+    project->tracks.push_back(track);bool playing{},waiting{};double progress{};mrs::audio::RiffPreviewOptions requested;bool sourceMarkers{},rejectNext{};int requestedAnchor{-1},starts{},stops{},transportStops{};
+    auto browser=std::make_unique<GrooveBrowser>(library,[](bool,auto){},[&]{return GrooveBrowser::Target{project,track.id};},[&](const mrs::Id& id,mrs::MidiClip clip,const std::optional<mrs::ArticulationMap>& map,mrs::audio::RiffPreviewOptions options){requested=options;sourceMarkers=!clip.source_chords.empty();requestedAnchor=clip.notes.empty()?-1:clip.notes.front().riff_tessitura;requireTest(id==track.id&&map&&*map==groove_riff::profileMap(P::ampleJ)&&clip.notes.size()==1&&clip.notes.front().pitch==48&&clip.notes.front().start==34&&clip.articulations.front().row=="ks24","Preview prepared clip and target without track map");++starts;if(rejectNext){rejectNext=false;return false;}playing=true;return true;},[&](bool stopTransport){++stops;if(stopTransport)++transportStops;playing=false;},[&]{return mrs::audio::RiffPreviewState{playing,waiting,progress};},[&](const mrs::Track& selected){return groove_riff::trackAmpleBassProfile(selected,catalogue);});
     requireTest(browser->targetLabel.getText()=="Ample Bass J"&&browser->targetTrack()!=nullptr,"Groove target is initialized before native peer attachment");
     browser->setSize(192,400);browser->work.wait();browser->timerCallback();requireTest(browser->getNumRows()==1&&browser->getLocalBounds().contains(browser->playButton.getBounds())&&browser->getLocalBounds().contains(browser->list.getBounds()),"Compact Groove browser bounds");
     requireTest(browser->targetLabel.getText()=="Ample Bass J"&&browser->targetLabel.getText()!=groove_riff::string(track.name),"Header shows actual VSTi, not track label");
@@ -138,8 +138,11 @@ void grooveBrowserSmoke(){
     requireTest(playing&&starts==syncStarts+1&&requested.replace&&requested.sync&&requested.riff_adapt&&sourceMarkers&&browser->previewRow==1&&browser->previewPosition.progress==.5&&transportStops==0,"Down replaces synced riff at existing phase without stopping");
     browser->list.keyPressed(juce::KeyPress(juce::KeyPress::upKey));
     requireTest(starts==syncStarts+2&&requested.replace&&browser->previewRow==0,"Up switches back while playing");
+    const auto stopsBeforeRejectedSwitch=stops;rejectNext=true;
+    browser->list.keyPressed(juce::KeyPress(juce::KeyPress::downKey));
+    requireTest(playing&&starts==syncStarts+3&&stops==stopsBeforeRejectedSwitch&&browser->previewRow==0&&browser->list.getSelectedRow()==0,"Rejected Sync replacement keeps the old preview and selection");
     browser->adaptButton.setToggleState(false,juce::dontSendNotification);browser->adaptButton.onClick();
-    requireTest(starts==syncStarts+3&&requested.replace&&!requested.riff_adapt&&requested.sync,"Adapt can be toggled while synced preview plays");
+    requireTest(starts==syncStarts+4&&requested.replace&&!requested.riff_adapt&&requested.sync,"Adapt can be toggled while synced preview plays");
     progress=.03;browser->timerCallback();
     requireTest(browser->previewPosition.progress==.03,"Playhead follows scheduler loop wrap without timer drift");
     juce::Image cursorImage(juce::Image::ARGB,180,26,true,juce::SoftwareImageType{});
@@ -153,6 +156,25 @@ void grooveBrowserSmoke(){
     browser->loopButton.setToggleState(false,juce::dontSendNotification);
     browser->syncButton.setToggleState(false,juce::dontSendNotification);browser->syncButton.onClick();
     requireTest(!browser->adaptButton.isEnabled()&&!browser->adaptButton.getToggleState(),"Disabling Sync clears Adapt");
+    { // Register belongs to transient preview and the inserted clip, never to the library source.
+        requireTest(!browser->tessituraKnob.isVisible(),"No extra register row without active Riff Adapt");
+        browser->list.selectRow(1);browser->syncButton.setToggleState(true,juce::dontSendNotification);browser->syncButton.onClick();
+        browser->adaptButton.setToggleState(true,juce::dontSendNotification);browser->adaptButton.onClick();
+        for(int width:{192,440,960}){
+            browser->setSize(width,400);
+            requireTest(browser->tessituraKnob.isVisible()&&browser->tessituraKnob.slider.getInterval()==1&&browser->tessituraKnob.slider.getSliderStyle()==juce::Slider::RotaryHorizontalVerticalDrag&&browser->getLocalBounds().contains(browser->tessituraKnob.getBounds())&&!browser->tessituraKnob.getBounds().intersects(browser->importFile.getBounds())&&!browser->tessituraKnob.getBounds().intersects(browser->targetLabel.getBounds()),"Conditional semitone register knob fits compact browser");
+        }
+        browser->togglePreview();requireTest(playing&&sourceMarkers&&requestedAnchor==-1,"Default keeps the source register");
+        const auto registerStarts=starts;
+        browser->tessituraKnob.slider.setValue(36,juce::sendNotificationSync);
+        requireTest(starts==registerStarts+1&&playing&&requested.replace&&requested.riff_adapt&&requestedAnchor==36&&browser->tessituraKnob.label.getText().contains("C1"),"Turning register restarts harmonic preview at the current phase with selected MIDI anchor");
+        juce::SparseSet<int> rows;rows.addRange({1,2});requireTest(browser->getDragSourceDescription(rows).toString()=="mrs-groove-riff","Drag register-adjusted riff");
+        browser->tessituraKnob.setValue(48);const auto adjusted=browser->takeDrag(track);
+        requireTest(adjusted.midi.riff_adapt_enabled&&adjusted.midi.notes.front().riff_tessitura==36&&adjusted.midi.notes.front().pitch==48&&browser->entries[1].riff.events.front().pitch==48,"Drop captures register and preserves raw note and library pitch");
+        requireTest(std::ranges::all_of(adjusted.midi.notes,[](const auto& n){return n.riff_tessitura==(n.service?-1:36);}),"Register does not affect service keyswitches");
+        browser->syncButton.setToggleState(false,juce::dontSendNotification);browser->syncButton.onClick();browser->list.selectRow(0);browser->setSize(192,400);
+        requireTest(!browser->tessituraKnob.isVisible(),"Register hides when Sync is disabled");
+    }
     // Inspect a completed software raster, not an active Direct2D drawing context.
     juce::Image preview(juce::Image::ARGB,180,26,true,juce::SoftwareImageType{});
     {juce::Graphics graphics(preview);GrooveBrowser::paintPreview(graphics,browser->selected()->riff,{0,0,180,26});}

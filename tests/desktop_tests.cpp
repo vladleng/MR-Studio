@@ -289,6 +289,20 @@ void riff_import(){Application app;app.new_project();const auto track=app.add_in
     CHECK(app.undo()&&app.adapted_riff_notes(adaptive)==adjusted);
     CHECK(app.redo()&&app.adapted_riff_notes(adaptive)==sourceNotes);
     app.set_clip_riff_adapt_enabled(adaptive,true);CHECK(app.adapted_riff_notes(adaptive)==adjusted);
+    // Register preference is per selected note; original pitch and service
+    // events remain untouched, and one command survives Undo/Redo and reopen.
+    auto registerNotes=sourceNotes;registerNotes[0].riff_tessitura=38;registerNotes[1].riff_tessitura=38;
+    app.set_midi_notes(adaptive,registerNotes);
+    const auto registered=app.adapted_riff_notes(adaptive);
+    CHECK(registered[0].pitch==38&&registered[1].pitch==41&&registered[2].pitch==24&&registered[3].pitch==55);
+    CHECK(findClip().midi->notes==registerNotes);
+    const auto registerProject=app.snapshot().project;
+    app.save_project(dir.path/"register.mrsproject");app.open_project(dir.path/"register.mrsproject");
+    CHECK(app.snapshot().project==registerProject&&app.adapted_riff_notes(adaptive)==registered);
+    app.set_clip_riff_adapt_enabled(adaptive,false);CHECK(app.adapted_riff_notes(adaptive)==registerNotes);
+    CHECK(app.undo()&&app.adapted_riff_notes(adaptive)==registered);
+    app.set_midi_notes(adaptive,sourceNotes);
+    CHECK(app.adapted_riff_notes(adaptive)==adjusted);
     const auto peer=app.import_riff_clip(unmapped,20*ppq,"Peer",original,{});
     const auto groupBefore=app.snapshot().project;
     app.toggle_clip_riff_adapt({adaptive,peer,imported}); // plain/unmarked clips remain untouched
@@ -341,6 +355,18 @@ void riff_import(){Application app;app.new_project();const auto track=app.add_in
     CHECK(!oldClip->smart_arranger_enabled&&!oldClip->midi->source_chords.empty()&&oldClip->midi->notes.front().pitch%12==2);
     app.set_clip_riff_adapt_enabled(legacy,true);
     CHECK(app.undo()&&app.undo()&&app.snapshot().project==beforeLegacy);
+    // Same chord and missing source markers must still honor Bass range.
+    auto rangeProject=app.snapshot().project;
+    auto& rangeBass=rangeProject.smart_arrangers.back();rangeBass.enabled=true;rangeBass.bass_strings=4;
+    Clip ranged; ranged.track=legacyTrack;ranged.smart_arranger_enabled=false;ranged.midi=MidiClip{};
+    ranged.midi->start=8*ppq;ranged.midi->riff_adapt_enabled=true;
+    ranged.midi->source_chords={{0,ppq,"Dm",parse_chord_harmony("Dm")}};
+    ranged.midi->notes={{new_id(),0,ppq/2,26,80,0},{new_id(),ppq,ppq/2,24,80,0,true},{new_id(),2*ppq,ppq/2,23,80,0}};
+    auto fourString=audio::adapt_riff_notes(rangeProject,ranged,0.);
+    CHECK(fourString[0].pitch==38&&fourString[1].pitch==24&&fourString[2].pitch==35);
+    rangeBass.bass_strings=5;
+    auto fiveString=audio::adapt_riff_notes(rangeProject,ranged,0.);
+    CHECK(fiveString[0].pitch==26&&fiveString[1].pitch==24&&fiveString[2].pitch==23);
     // Captured context snapshots anticipations, including minor dominant function.
     Project capture=app.snapshot().project;capture.chords.clear();
     capture.chords={{new_id(),"F#m",0,ppq},{new_id(),"C#7",ppq,2*ppq},{new_id(),"F#m",2*ppq,3*ppq}};

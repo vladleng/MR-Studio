@@ -1556,6 +1556,26 @@ void riff_preview(){
         const auto pre=std::upper_bound(early.begin(),early.end(),1,[](auto x,const auto& v){return x<v.first_cycle;});
         CHECK(pre!=early.begin()&&std::prev(pre)->notes[0].pitch%12==5);
     }
+    {
+        // Observe the state at the precise handoff boundary, where the UI
+        // timer can poll after the mailbox has been consumed but before the
+        // replacement plan has been installed. No transient Stop is valid.
+        RiffPreview preview;std::vector<MidiBuffer> midi(1);
+        const auto conflict=[](std::size_t,Sample,Sample){return false;};
+        const auto restore=[](std::size_t,const MidiPlayback&,Sample,std::uint32_t,MidiBuffer&){return true;};
+        const auto fault=[](std::size_t){CHECK(false);};
+        const RiffPreviewClock clock{true,true,0,0.,1./RiffPreview::sync_samples_per_quarter,{4,4,0.,true},{}};
+        auto play=RiffPreviewOptions{true,true,false};
+        CHECK(preview.start(0,{{0,1000,60,127,0}},1000,1,{},play));
+        preview.render(midi,128,1,clock,[&](std::size_t,bool,bool){CHECK(preview.state().playing);return true;},conflict,restore,fault);
+        midi.front().clear();play.replace=true;
+        CHECK(preview.start(0,{{0,800,62,127,0}},800,1,{},play));
+        auto nextClock=clock;nextClock.position=128;nextClock.quarter=128./RiffPreview::sync_samples_per_quarter;
+        preview.render(midi,128,1,nextClock,[&](std::size_t,bool,bool){CHECK(preview.state().playing);return true;},conflict,restore,fault);
+        CHECK(preview.state().playing&&!preview.state().waiting&&std::abs(preview.state().progress-.32)<1e-8);
+        const auto events=midi.front().view();
+        CHECK(events.size()==2&&events[0].kind==MidiKind::note_off&&events[0].data1==60&&events[1].kind==MidiKind::note_on&&events[1].data1==62);
+    }
     struct GrooveSynth final:IProcessor{
         std::array<float,2048> held{};
         float expression=1.f;bool raisedBend{};
@@ -1686,6 +1706,12 @@ void riff_preview(){
                 {{0,{0,MidiKind::cc,0,11,64}},{8,{0,MidiKind::pitch_bend,0,0,80}}},RiffPreviewOptions{true,true,true}));
             pump();CHECK(engine->riff_preview_playing());
             CHECK(std::abs(out.back()-(.25f+.25f*64.f/127.f*2.f))<1e-6f);
+            // Replace an actually sounding stateful riff (different length,
+            // pitch, latch and controls) on the same instrument route.
+            CHECK(engine->start_riff_preview(0,{{0,8,25,127,0,false,NoteRole::latch,0,350},{8,350,62,127,0}},350,
+                {{0,{0,MidiKind::cc,0,11,100}},{8,{0,MidiKind::pitch_bend,0,0,64}}},RiffPreviewOptions{true,true,false,false,true}));
+            pump();CHECK(engine->riff_preview_playing()&&!engine->riff_preview_state().waiting&&engine->state().playback==PlaybackState::playing);
+            CHECK(std::abs(out.back()-(.25f+.25f*100.f/127.f))<1e-6f);
             engine->stop_riff_preview();pump();CHECK(!engine->riff_preview_playing()&&engine->state().playback==PlaybackState::playing);
             CHECK(out.back()==.25f);
         }
