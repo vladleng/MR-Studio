@@ -340,7 +340,7 @@ public:
     void set_midi_notes(const Id&,std::vector<MidiNote>);
     // One edit/Undo entry for a UI selection spanning MIDI clips. Each target
     // carries its exact gesture baseline, so a stale target aborts the whole edit.
-    struct MidiNoteBatchEdit { Clip before; std::vector<MidiNote> notes; };
+    struct MidiNoteBatchEdit { Clip before; std::vector<MidiNote> notes; bool preserve_tessitura{}; };
     void set_midi_notes_batch(std::vector<MidiNoteBatchEdit>);
     // Transient Studio playback route. The source clip keeps its own melody.
     void set_smart_voicing_preview(std::optional<audio::SmartVoicingRoute>);

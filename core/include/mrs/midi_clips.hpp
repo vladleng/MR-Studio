@@ -13,10 +13,10 @@ private: Clip clip_;
 };
 class SetMidiNotes final : public ICommand {
 public:
-    SetMidiNotes(Id id,std::vector<MidiNote> n):id_(std::move(id)),notes_(std::move(n)){}
+    SetMidiNotes(Id id,std::vector<MidiNote> n,bool preserve_tessitura=false):id_(std::move(id)),notes_(std::move(n)),preserve_tessitura_(preserve_tessitura){}
     std::string_view name() const override{return "Edit MIDI notes";}
     void apply(Project&) const override;
-private: Id id_;std::vector<MidiNote> notes_;
+private: Id id_;std::vector<MidiNote> notes_;bool preserve_tessitura_{};
 };
 int midi_event_value(const MidiChannelEvent&);
 void set_midi_event_value(MidiChannelEvent&,int value);

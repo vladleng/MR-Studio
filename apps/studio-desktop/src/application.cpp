@@ -2286,6 +2286,10 @@ void Application::publish_midi_routes(){
                 auto& route=arrangers.back();
                 route.bass_record_degrees=bass_record_degrees(arranger.id);
                 route.articulation_keys=instrument_articulation_keys(lead->id);
+                if(lead->articulations)for(const auto& row:lead->articulations->rows){
+                    if(row.channel<0){for(auto& channel:route.articulation_keys)channel.set(row.pitch);}
+                    else route.articulation_keys[row.channel].set(row.pitch);
+                }
             }else if(automatic){
                 auto& route=arrangers.back();
                 const Timeline time(snapshot.project->time,snapshot.project->sample_rate);
@@ -3135,7 +3139,7 @@ void Application::set_riff_source_chords(const Id& id,std::vector<SourceChordMar
                 at->midi->source_chords=markers;
                 if(std::ranges::none_of(markers,[](const auto& m){return m.harmony.has_value();})){
                     at->midi->riff_adapt_enabled=false;
-                    for(auto& note:at->midi->notes){note.riff_source.reset();note.riff_literal=false;note.riff_tessitura=-1;}
+                    for(auto& note:at->midi->notes){note.riff_source.reset();note.riff_literal=false;note.riff_tessitura=-1;note.tessitura_percent=0;note.tessitura_group=0;note.tessitura_rank_percent=0;note.tessitura_chord_steps=false;note.tessitura_original_pitch=-1;}
                 }
             }
         }
@@ -3217,7 +3221,7 @@ void Application::apply_clip_riff_adapt(const Id& id){
             at->midi->notes=audio::adapt_riff_notes(p,*at,advance);
             at->midi->riff_adapt_enabled=false;at->smart_arranger_enabled=false;
             at->midi->source_chords.clear();at->midi->bass_degree_source.reset();
-            for(auto& n:at->midi->notes){n.riff_literal=false;n.riff_source.reset();n.riff_tessitura=-1;}
+            for(auto& n:at->midi->notes){n.riff_literal=false;n.riff_source.reset();n.riff_tessitura=-1;n.tessitura_percent=0;n.tessitura_group=0;n.tessitura_rank_percent=0;n.tessitura_chord_steps=false;n.tessitura_original_pitch=-1;}
         }
     } command;command.clip=id;command.advance=prelisten_ticks(at->track);
     edit_clip_command(command);
@@ -3283,16 +3287,20 @@ bool Application::preview_riff(const Id& track,MidiClip midi,const std::optional
     Track source;source.id=track;source.name=t->name;source.kind=TrackKind::instrument;source.midi_channel=t->midi_channel;source.midi_output_channel=t->midi_output_channel;source.articulations=map;preview.tracks.push_back(std::move(source));
     midi.start=0;midi.source_offset=0;require(midi.length>0&&midi.length<=max_tick,"Invalid riff preview range");for(auto& n:midi.notes)n.id=new_id();for(auto& e:midi.events)e.id=new_id();
     Clip clip;clip.id=new_id();clip.track=track;clip.name="Groove preview";clip.smart_arranger_enabled=false;clip.midi=std::move(midi);preview.clips.push_back(std::move(clip));preview.validate();
-    const std::array<Id,1> tracks{track};auto notes=audio::compile_midi_clips(preview,tracks);auto controls=audio::compile_midi_events(preview,tracks);const auto length=Timeline(preview.time,preview.sample_rate).to_samples(preview.clips.front().midi->length);
+    // Preview has its own constant-tempo project, but the selected Bass route
+    // still defines its physical range even when harmonic Sync is disabled.
+    auto baseline=preview;
+    const auto& sourceMidi=*preview.clips.front().midi;
+    const bool hasSourceHarmony=std::ranges::any_of(sourceMidi.source_chords,[](const auto& marker){return marker.harmony.has_value();});
+    const bool hasTessitura=std::ranges::any_of(sourceMidi.notes,[](const auto& note){return !note.service&&note.tessitura_percent!=0;});
+    audio::enforce_bass_range(*p,baseline.clips.front(),baseline.clips.front().midi->notes);
+    const std::array<Id,1> tracks{track};auto notes=audio::compile_midi_clips(baseline,tracks);auto controls=audio::compile_midi_events(preview,tracks);const auto length=Timeline(preview.time,preview.sample_rate).to_samples(preview.clips.front().midi->length);
     std::vector<audio::RiffPreviewVariation> variations;
-    if(options.sync&&options.riff_adapt&&!preview.clips.front().midi->source_chords.empty()){
-        const auto bar=timeline.musical_position(tick).bar;
-        // Switching a live preview starts at the current bar phase, whereas
-        // a new running preview joins the next bar. Freeze the anchor used by
-        // both harmonic preparation and the RT clock; never adapt a phrase
-        // against a different timeline position than the one it will play.
-        const auto anchor=options.next_bar?timeline.to_ticks({bar+1,1,0}):
-            options.replace&&engine_->state().playback==PlaybackState::playing?timeline.to_ticks({bar,1,0}):tick;
+    if(options.sync&&options.riff_adapt&&(hasSourceHarmony||hasTessitura)){
+        // Both marked riffs and markerless register projection use the exact
+        // origin that the RT scheduler uses for launch and replacement.
+        const auto anchor=audio::riff_preview_sync_anchor(timeline,tick,options.next_bar,options.replace,
+            engine_->state().playback==PlaybackState::playing);
         options.sync_origin_quarter=static_cast<double>(anchor)/ppq;
         auto target=*p;
         if(auto dest=std::ranges::find(target.tracks,track,&Track::id);dest!=target.tracks.end())dest->articulations=map;
@@ -3320,6 +3328,15 @@ Id Application::import_riff_clip(const Id& track,Tick start,std::string name,Mid
     require(start>=0&&start<=max_tick&&midi.length>0&&midi.length<=max_tick-start,"Riff exceeds timeline range");
     stop_riff_preview();midi.start=start;midi.source_offset=0;for(auto& n:midi.notes)n.id=new_id();for(auto& e:midi.events)e.id=new_id();
     Clip clip;clip.id=new_id();clip.track=track;clip.name=std::move(name);clip.smart_arranger_enabled=false;clip.midi=std::move(midi);const auto id=clip.id;
+    if(!clip.midi->riff_adapt_enabled&&std::ranges::any_of(clip.midi->notes,[](const auto& note){return note.tessitura_percent!=0;})){
+        auto projected=clip.midi->notes;
+        audio::apply_riff_tessitura(*p,clip,projected,prelisten_ticks(track));
+        for(std::size_t n=0;n<projected.size();++n){
+            auto& note=projected[n];
+            if(!note.service&&note.tessitura_percent!=0)note.tessitura_original_pitch=clip.midi->notes[n].pitch;
+        }
+        clip.midi->notes=std::move(projected);
+    }
     // One ordinary MIDI clip command carries notes and articulation events, so
     // its complete import can be undone/redone together with existing contracts.
     edit_clip_command(AddMidiClip{std::move(clip)});
@@ -3345,7 +3362,7 @@ void Application::set_midi_notes_batch(std::vector<MidiNoteBatchEdit> edits){
                 require(at!=p.clips.end()&&*at==item.before,"MIDI clip changed; retry note edit");
             }
             for(const auto& item:edits){
-                SetMidiNotes{item.before.id,item.notes}.apply(p);
+                SetMidiNotes{item.before.id,item.notes,item.preserve_tessitura}.apply(p);
                 // Only newly inserted notes can grow a short destination. Existing
                 // trimmed notes must not reveal their hidden tails on velocity edits.
                 auto& dest=*std::ranges::find(p.clips,item.before.id,&Clip::id)->midi;
@@ -3458,7 +3475,7 @@ Id Application::merge_midi_clips(std::vector<Id> ids){
                 else if(bass)bake_bass_notes(p,m,*bass,keys.at(at->track.value),advance.at(at->track.value));
                 m.riff_adapt_enabled=false;m.source_chords.clear();m.bass_degree_source.reset();
                 at->smart_arranger_enabled=false;
-                for(auto& note:m.notes){note.riff_source.reset();note.riff_literal=false;note.riff_tessitura=-1;}
+                for(auto& note:m.notes){note.riff_source.reset();note.riff_literal=false;note.riff_tessitura=-1;note.tessitura_percent=0;note.tessitura_group=0;note.tessitura_rank_percent=0;note.tessitura_chord_steps=false;note.tessitura_original_pitch=-1;}
                 materialized=true;
             }
             if(ids.size()==1){require(materialized,"Select at least two MIDI clips on one track");return;}
