@@ -289,6 +289,20 @@ void riff_import(){Application app;app.new_project();const auto track=app.add_in
     CHECK(app.undo()&&app.adapted_riff_notes(adaptive)==adjusted);
     CHECK(app.redo()&&app.adapted_riff_notes(adaptive)==sourceNotes);
     app.set_clip_riff_adapt_enabled(adaptive,true);CHECK(app.adapted_riff_notes(adaptive)==adjusted);
+    const auto peer=app.import_riff_clip(unmapped,20*ppq,"Peer",original,{});
+    const auto groupBefore=app.snapshot().project;
+    app.toggle_clip_riff_adapt({adaptive,peer,imported}); // plain/unmarked clips remain untouched
+    const auto groupOn=app.snapshot().project;
+    CHECK(std::ranges::find(groupOn.clips,adaptive,&Clip::id)->midi->riff_adapt_enabled);
+    CHECK(std::ranges::find(groupOn.clips,peer,&Clip::id)->midi->riff_adapt_enabled);
+    CHECK(!std::ranges::find(groupOn.clips,imported,&Clip::id)->midi->riff_adapt_enabled);
+    app.toggle_clip_riff_adapt({adaptive,peer});
+    const auto groupOff=app.snapshot().project;
+    CHECK(!std::ranges::find(groupOff.clips,adaptive,&Clip::id)->midi->riff_adapt_enabled);
+    CHECK(!std::ranges::find(groupOff.clips,peer,&Clip::id)->midi->riff_adapt_enabled);
+    CHECK(app.undo()&&app.snapshot().project==groupOn);
+    CHECK(app.undo()&&app.snapshot().project==groupBefore);
+    CHECK(app.undo()); // remove peer so remaining existing regression fixtures are unchanged
     // Arrangement G must materialize the current result even for a single clip.
     CHECK(app.merge_midi_clips({adaptive})==adaptive);
     CHECK(!findClip().midi->riff_adapt_enabled&&!findClip().smart_arranger_enabled&&findClip().midi->notes==adjusted&&findClip().midi->source_chords.empty());

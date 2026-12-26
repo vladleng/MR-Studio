@@ -73,6 +73,7 @@ public:
     juce::PopupMenu getMenuForIndex(int,const juce::String&) override;
     void menuItemSelected(int,int) override;
     void action(int);
+    bool toggleSelectedRiffAdapt(const std::optional<mrs::Id>& fallback={});
     static constexpr int exportAudioAction=721,exportToLiveAction=722;
     void showExportAudio(bool forLive=false);
     std::unique_ptr<EditorWindow> exportWindow;
@@ -848,6 +849,7 @@ public:
     void zoom(double);void fit();
     void wheel(float,juce::ModifierKeys,float,float);
     juce::Rectangle<float> clipRect(const mrs::Clip&) const;
+    juce::Rectangle<float> riffAdaptBadge(const mrs::Project&,const mrs::Clip&,juce::Rectangle<float>) const;
     bool clipInCollapsedFolder(const mrs::Clip&) const;
     mrs::Tick displaySpacing() const;
     mrs::Tick snapTick(mrs::Tick) const;
@@ -924,6 +926,7 @@ private:
     // but arrangement repaints must not rebuild map rows for every visible clip.
     std::weak_ptr<const mrs::Project> midiPreviewProject;
     std::map<std::string,DrumGridRows> midiPreviewRows;
+    std::map<std::string,std::pair<double,std::vector<mrs::MidiNote>>> midiPreviewRiffs;
     std::optional<mrs::Id> midiDropTarget(int y) const;
     mrs::Tick midiDropTick(int x) const;
     struct StretchDrag {

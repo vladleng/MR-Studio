@@ -188,6 +188,12 @@ public:
         else {arrow.startNewSubPath(centre.x-size*.5f,centre.y-size);arrow.lineTo(centre.x+size*.5f,centre.y);arrow.lineTo(centre.x-size*.5f,centre.y+size);}
         g.strokePath(arrow,juce::PathStrokeType(1.5f));
     }
+    void drawRiffAdaptGlyph(juce::Graphics& g,juce::Rectangle<float> area,bool active){
+        constexpr auto key="host-arranger";
+        const auto colour=juce::Colour(active?ConceptSkin::selection:ConceptSkin::muted);
+        auto& icon=transport.at(key);icon->replaceColour(transportColours.at(key),colour);transportColours.at(key)=colour;
+        icon->drawWithin(g,area,juce::RectanglePlacement::centred,1.f);
+    }
     void drawButtonText(juce::Graphics& g,juce::TextButton& button,bool hover,bool down) override {
         const bool smallToolbar=static_cast<bool>(button.getProperties()["mrSmallToolbarIcon"]);const float iconSize=button.getProperties().contains("mrIconSize")?static_cast<float>(button.getProperties()["mrIconSize"]):smallToolbar?14.f:20.f;
         const auto hostIcon=button.getProperties()["mrHostIcon"].toString();

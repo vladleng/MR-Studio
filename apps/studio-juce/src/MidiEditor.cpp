@@ -1476,7 +1476,14 @@ void bassPianoRollToolsSmoke(Desktop& d,const mrs::Id& id){
     bassClipPanel.roll.sync();bassClipPanel.syncToolbarPreferences();
     check(bassClipPanel.sourceChordsVisible()&&bassClipPanel.musicalLanes.getHeight()>=18,"Manual source chord shows on ordinary track");
     const auto originalY=bassClipPanel.roll.noteRect(root).getY();
-    d.app.set_clip_riff_adapt_enabled(riff,true);bassClipPanel.roll.sync();
+    d.activateClip(riff);
+    const auto markedProject=d.project();
+    const auto& markedClip=*std::ranges::find(markedProject->clips,riff,&mrs::Clip::id);
+    const juce::Rectangle<float> testBounds{100.f,50.f,200.f,80.f};
+    const auto badge=d.arrangement->riffAdaptBadge(*markedProject,markedClip,testBounds);
+    check(!badge.isEmpty()&&badge.getX()>testBounds.getX()+7.f&&badge.getBottom()<testBounds.getBottom()&&badge.getY()>testBounds.getY()+20.f,"Riff Adapt badge lies in the lower left without stealing clip trim or title");
+    check(d.keyPressed(juce::KeyPress('G',juce::ModifierKeys(juce::ModifierKeys::ctrlModifier),0)),"Ctrl+G toggles selected clip");
+    bassClipPanel.roll.sync();
     check(bassClipPanel.roll.displayedPitch(root)==50&&bassClipPanel.roll.noteRect(root).getY()==originalY-2*bassClipPanel.roll.rowHeight,"Visual adaptation follows sounded pitch without modifying source");
     check(bassClipPanel.roll.notes.front().pitch==48,"Riff projection never mutates the authored note");
     const auto projectAfter=d.project();
@@ -1484,7 +1491,8 @@ void bassPianoRollToolsSmoke(Desktop& d,const mrs::Id& id){
     auto changedChord=target;changedChord.symbol="Em";changedChord.harmony=mrs::parse_chord_harmony("Em");
     d.app.update_chord(target,changedChord);bassClipPanel.roll.sync();
     check(bassClipPanel.roll.displayedPitch(root)==52&&bassClipPanel.roll.noteRect(root).getY()==originalY-4*bassClipPanel.roll.rowHeight,"Projected notes refresh after independent Chord Track edit");
-    d.app.set_clip_riff_adapt_enabled(riff,false);bassClipPanel.roll.sync();
+    check(bassClipPanel.roll.keyPressed(juce::KeyPress('G',juce::ModifierKeys(juce::ModifierKeys::ctrlModifier),0)),"Ctrl+G also toggles from Piano Roll");
+    bassClipPanel.roll.sync();
     check(bassClipPanel.roll.noteRect(root).getY()==originalY,"Riff OFF returns the source note row");
 
 }

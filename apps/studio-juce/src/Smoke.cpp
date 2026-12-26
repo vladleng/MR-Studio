@@ -826,7 +826,7 @@ void wavDrop263Smoke(){
     check(source.replaceWithText(R"(<Riff Ver="2.1" PPQBase="480" Time-Signature="4/4" Measures="1"><String ID="2"><Note Begin="17" End="61" NoteID="48" Velocity="65" Articulation="Sus"/></String></Riff>)"),"Write isolated Groove note");
     const std::atomic<bool> cancel{false};check(groove_riff::importLibrary(library,source,{},cancel).imported==1,"Import drag fixture");
     const auto track=d.app.add_instrument_track("Groove target");d.setSize(1200,900);d.setVisible(true);d.refresh(true);
-    d.browser->groovePanel=std::make_unique<GrooveBrowser>(library,[](bool,auto){},[&]{return GrooveBrowser::Target{d.project(),track};},[](const auto&,auto,const auto&,mrs::audio::RiffPreviewOptions){return false;},[]{},[]{return mrs::audio::RiffPreviewState{};});
+    d.browser->groovePanel=std::make_unique<GrooveBrowser>(library,[](bool,auto){},[&]{return GrooveBrowser::Target{d.project(),track};},[](const auto&,auto,const auto&,mrs::audio::RiffPreviewOptions){return false;},[](bool){},[]{return mrs::audio::RiffPreviewState{};});
     auto* grooveView=d.browser->groovePanel.get();d.browser->addChildComponent(grooveView);d.browser->showGrooves();
     juce::ListBox* grooveList=nullptr;for(auto* child:grooveView->getChildren())if(auto* box=dynamic_cast<juce::ListBox*>(child))grooveList=box;
     check(grooveList&&juce::DragAndDropContainer::findParentDragContainerFor(grooveList)==static_cast<juce::DragAndDropContainer*>(&d),"Groove ListBox uses native Desktop drag container");check(!d.shortcutAllowedFor(grooveList)&&d.shortcutAllowedFor(&a),"Grooves list owns Space; arranger transport remains available");

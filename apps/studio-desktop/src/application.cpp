@@ -3147,33 +3147,55 @@ void Application::set_riff_source_chords(const Id& id,std::vector<SourceChordMar
     }
     edit_clip_command(command);
 }
+bool Application::riff_adapt_eligible(const Project& p,const Clip& c){
+    if(!c.midi)return false;
+    const auto track=std::ranges::find(p.tracks,c.track,&Track::id);
+    if(track==p.tracks.end()||track->midi_drum_mode)return false;
+    if(c.midi->riff_adapt_enabled)return true;
+    return std::ranges::any_of(c.midi->source_chords,[](const auto& marker){return marker.harmony.has_value();})&&
+        !(c.smart_arranger_enabled&&(audio::bass_arranger(p,c.track)||
+        std::ranges::any_of(p.smart_arrangers,[&](const SmartArranger& a){return a.enabled&&a.lead==c.track;})));
+}
 void Application::set_clip_riff_adapt_enabled(const Id& id,bool enabled){
+    set_clips_riff_adapt_enabled({id},enabled);
+}
+void Application::toggle_clip_riff_adapt(std::vector<Id> ids){
     require(workspace_!=Workspace::live&&!performance_plan_,"Riff Adapt is Studio-only");
     const auto p=services_.projects->state().project;
-    const auto at=std::ranges::find(p->clips,id,&Clip::id);
-    require(at!=p->clips.end()&&at->midi,"Select a MIDI clip");
-    if(at->midi->riff_adapt_enabled==enabled)return;
-    if(enabled)require(std::ranges::any_of(at->midi->source_chords,[](const auto& marker){return marker.harmony.has_value();}),"Assign a source chord before enabling Riff Adapt");
-    const auto track=std::ranges::find(p->tracks,at->track,&Track::id);
-    require(track!=p->tracks.end()&&!track->midi_drum_mode,"Riff Adapt requires a melodic MIDI track");
-    if(enabled&&at->smart_arranger_enabled&&
-        (audio::bass_arranger(*p,at->track)||std::ranges::any_of(p->smart_arrangers,[&](const SmartArranger& a){return a.enabled&&a.lead==at->track;})))
-        throw std::invalid_argument("Convert legacy Smart Arranger clip to actual MIDI before Riff Adapt");
+    std::erase_if(ids,[&](const Id& id){const auto at=std::ranges::find(p->clips,id,&Clip::id);return at==p->clips.end()||!riff_adapt_eligible(*p,*at);});
+    if(ids.empty())return;
+    const bool enabled=std::ranges::any_of(ids,[&](const Id& id){return !std::ranges::find(p->clips,id,&Clip::id)->midi->riff_adapt_enabled;});
+    set_clips_riff_adapt_enabled(std::move(ids),enabled);
+}
+void Application::set_clips_riff_adapt_enabled(std::vector<Id> ids,bool enabled){
+    require(workspace_!=Workspace::live&&!performance_plan_,"Riff Adapt is Studio-only");
+    const auto p=services_.projects->state().project;
     struct Command final:ICommand {
-        Id clip;bool enabled{};processing::ArticulationKeys keys{};
+        std::vector<std::pair<Id,processing::ArticulationKeys>> clips;bool enabled{};
         std::string_view name()const override{return enabled?"Enable Riff Adapt":"Disable Riff Adapt";}
         void apply(Project& p)const override{
-            const auto at=std::ranges::find(p.clips,clip,&Clip::id);
-            require(at!=p.clips.end()&&at->midi,"Select a MIDI clip");
-            at->midi->riff_adapt_enabled=enabled;
-            if(enabled){
-                at->smart_arranger_enabled=false; // ordinary pitches, never the legacy degree route
-                for(auto& n:at->midi->notes)if(!n.riff_source&&keys[n.channel][n.pitch]){n.service=true;n.riff_literal=false;}
+            for(const auto& [id,keys]:clips){
+                const auto at=std::ranges::find(p.clips,id,&Clip::id);
+                require(at!=p.clips.end()&&at->midi,"Select a MIDI clip");
+                at->midi->riff_adapt_enabled=enabled;
+                if(enabled){
+                    at->smart_arranger_enabled=false;
+                    for(auto& n:at->midi->notes)if(!n.riff_source&&keys[n.channel][n.pitch]){n.service=true;n.riff_literal=false;}
+                }
             }
         }
-    } command;command.clip=id;command.enabled=enabled;
-    if(enabled)command.keys=instrument_articulation_keys(at->track);
-    edit_clip_command(command);
+    } command;command.enabled=enabled;
+    for(const auto& id:ids){
+        const auto at=std::ranges::find(p->clips,id,&Clip::id);
+        require(at!=p->clips.end()&&at->midi,"Select a MIDI clip");
+        if(at->midi->riff_adapt_enabled==enabled)continue;
+        if(enabled)require(std::ranges::any_of(at->midi->source_chords,[](const auto& marker){return marker.harmony.has_value();}),"Assign a source chord before enabling Riff Adapt");
+        const auto track=std::ranges::find(p->tracks,at->track,&Track::id);
+        require(track!=p->tracks.end()&&!track->midi_drum_mode,"Riff Adapt requires a melodic MIDI track");
+        if(enabled)require(riff_adapt_eligible(*p,*at),"Convert legacy Smart Arranger clip to actual MIDI before Riff Adapt");
+        command.clips.emplace_back(id,enabled?instrument_articulation_keys(at->track):processing::ArticulationKeys{});
+    }
+    if(!command.clips.empty())edit_clip_command(command);
 }
 std::vector<MidiNote> Application::adapted_riff_notes(const Id& id)const{
     const auto p=services_.projects->state().project;
@@ -3247,7 +3269,7 @@ bool Application::preview_riff(const Id& track,MidiClip midi,const std::optional
     if(options.sync){
         require(workspace_!=Workspace::live&&!performance_plan_,"Sync preview is available in Studio only");
         require(engine_->riff_preview_sync_available(index),"Sync preview requires an available instrument route");
-        options.next_bar=engine_->state().playback==PlaybackState::playing;
+        options.next_bar=engine_->state().playback==PlaybackState::playing&&!options.replace;
     }
     if(map)map->validate();
     // The existing MIDI scheduler compiles at a constant reference tempo in
@@ -3262,14 +3284,29 @@ bool Application::preview_riff(const Id& track,MidiClip midi,const std::optional
     midi.start=0;midi.source_offset=0;require(midi.length>0&&midi.length<=max_tick,"Invalid riff preview range");for(auto& n:midi.notes)n.id=new_id();for(auto& e:midi.events)e.id=new_id();
     Clip clip;clip.id=new_id();clip.track=track;clip.name="Groove preview";clip.smart_arranger_enabled=false;clip.midi=std::move(midi);preview.clips.push_back(std::move(clip));preview.validate();
     const std::array<Id,1> tracks{track};auto notes=audio::compile_midi_clips(preview,tracks);auto controls=audio::compile_midi_events(preview,tracks);const auto length=Timeline(preview.time,preview.sample_rate).to_samples(preview.clips.front().midi->length);
-    const bool joint_start=options.sync&&!options.next_bar;
+    std::vector<audio::RiffPreviewVariation> variations;
+    if(options.sync&&options.riff_adapt&&!preview.clips.front().midi->source_chords.empty()){
+        const auto bar=timeline.musical_position(tick).bar;
+        // Switching a live preview starts at the current bar phase, whereas
+        // a new running preview joins the next bar. Freeze the anchor used by
+        // both harmonic preparation and the RT clock; never adapt a phrase
+        // against a different timeline position than the one it will play.
+        const auto anchor=options.next_bar?timeline.to_ticks({bar+1,1,0}):
+            options.replace&&engine_->state().playback==PlaybackState::playing?timeline.to_ticks({bar,1,0}):tick;
+        options.sync_origin_quarter=static_cast<double>(anchor)/ppq;
+        auto target=*p;
+        if(auto dest=std::ranges::find(target.tracks,track,&Track::id);dest!=target.tracks.end())dest->articulations=map;
+        variations=audio::prepare_harmonic_riff_preview(target,preview,track,anchor,prelisten_ticks(track),
+            notes.front(),controls.front().size());
+    }
+    const bool joint_start=options.sync&&engine_->state().playback!=PlaybackState::playing;
     // Preserve the usual stretch/ARA/live-router preparation when starting
     // the project from an idle transport. Starting preview itself does not
     // restart the device or modify the project.
     if(joint_start)prepare_transport_play(true);
     const auto current=std::ranges::find(mixer_tracks_,track);
     require(current!=mixer_tracks_.end(),"Instrument route unavailable");
-    const bool ok=engine_->start_riff_preview(static_cast<std::size_t>(current-mixer_tracks_.begin()),std::move(notes.front()),length,std::move(controls.front()),options);
+    const bool ok=engine_->start_riff_preview(static_cast<std::size_t>(current-mixer_tracks_.begin()),std::move(notes.front()),length,std::move(controls.front()),options,std::move(variations));
     // Publish the prepared request before Play so the device cannot advance
     // the project head before its synchronized preview is ready. A callback
     // arriving before the Play command simply keeps the request waiting.
