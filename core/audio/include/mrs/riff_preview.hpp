@@ -12,7 +12,14 @@ struct RiffPreviewOptions {
     // When joining running playback, wait for the next bar. A joint start
     // from stopped transport disables this flag and uses the actual head.
     bool next_bar{true};
+    bool riff_adapt{},replace{};
+    // Fixed musical anchor for prepared harmonic variants.
+    std::optional<double> sync_origin_quarter{};
 };
+struct RiffPreviewVariation {std::int64_t first_cycle{};std::vector<PlaybackMidiNote> notes;};
+// Non-RT: choose one schedule per distinct range of musical cycles.
+std::vector<RiffPreviewVariation> prepare_harmonic_riff_preview(const Project&,Project,const Id&,Tick anchor,double advance,
+    const std::vector<PlaybackMidiNote>& original,std::size_t controller_count);
 struct RiffPreviewState {bool playing{},waiting{};double progress{};};
 struct RiffPreviewClock {
     bool playing{},busy{};
@@ -27,9 +34,17 @@ struct RiffPreviewClock {
 class RiffPreview {
     struct Plan {
         MidiPlayback playback;
+        struct Variation {std::int64_t first_cycle{};std::unique_ptr<MidiPlayback> playback;};
+        std::vector<Variation> variants;
+        MidiPlayback* current{&playback};
+        void select_cycle() noexcept {
+            const auto next=std::upper_bound(variants.begin(),variants.end(),cycle,[](auto c,const Variation& v){return c<v.first_cycle;});
+            current=next==variants.begin()?&playback:std::prev(next)->playback.get();
+        }
         std::size_t track{};
         Sample length{},position{},expected_transport{-1};
-        std::uint64_t generation{},cycle{},request_serial{};
+        std::uint64_t generation{},request_serial{};
+        std::int64_t cycle{};
         RiffPreviewOptions options;
         double origin_quarter{},start_quarter{};
         bool scheduled{},started{},stateful{},rendered{};
@@ -39,12 +54,13 @@ public:
     // 48kHz at 120 BPM represents every MIDI tick exactly (25 samples/tick).
     static constexpr unsigned sync_reference_rate=48000;
     static constexpr double sync_samples_per_quarter=sync_reference_rate/2.;
-    bool start(std::size_t track,std::vector<PlaybackMidiNote> notes,Sample length,std::uint64_t generation,std::vector<PlaybackMidiEvent> controls={},RiffPreviewOptions options={},std::uint64_t request_serial=0){
+    bool start(std::size_t track,std::vector<PlaybackMidiNote> notes,Sample length,std::uint64_t generation,std::vector<PlaybackMidiEvent> controls={},RiffPreviewOptions options={},std::uint64_t request_serial=0,std::vector<RiffPreviewVariation> variants={}){
         if((notes.empty()&&controls.empty())||length<=0||length>max_sample)return false;
         std::erase_if(owners_,[](const auto& owner){return owner->retired.load(std::memory_order_acquire);});
         if(owners_.size()>=4)return false;
         auto plan=std::make_unique<Plan>();plan->track=track;plan->length=length;plan->generation=generation;plan->options=options;plan->request_serial=request_serial;
-        plan->stateful=!controls.empty()||std::ranges::any_of(notes,[](const auto& note){return note.role!=NoteRole::music||note.service;});plan->playback.prepare(std::move(notes),std::move(controls));auto* next=plan.get();owners_.push_back(std::move(plan));retire(pending_.exchange(next,std::memory_order_acq_rel));return true;
+        plan->stateful=!controls.empty()||std::ranges::any_of(notes,[](const auto& note){return note.role!=NoteRole::music||note.service;});for(auto& variation:variants){auto prepared=std::make_unique<MidiPlayback>();prepared->prepare(std::move(variation.notes),controls);plan->variants.push_back({variation.first_cycle,std::move(prepared)});}
+        plan->playback.prepare(std::move(notes),std::move(controls));auto* next=plan.get();owners_.push_back(std::move(plan));retire(pending_.exchange(next,std::memory_order_acq_rel));return true;
     }
     void stop() noexcept{retire(pending_.exchange(&stopToken_,std::memory_order_acq_rel));}
     RiffPreviewState state() const noexcept{
@@ -84,7 +100,7 @@ public:
             // track's Note Off into the new graph.
             if(!p.rendered||p.generation!=generation||p.track>=buffers.size())return true;
             processing::MidiBuffer temp;
-            if(!p.playback.render(p.position,1,false,temp,true))return false;
+            if(!p.current->render(p.position,1,false,temp,true))return false;
             for(auto event:temp.view()){event.offset=offset;if(!buffers[p.track].push(event))return false;}
             p.rendered=false;
             return true;
@@ -92,7 +108,7 @@ public:
         auto end=[&](std::uint32_t offset){
             const auto track=active_->track;
             const bool restore_authored=active_->rendered&&active_->stateful&&active_->options.sync&&active_->generation==generation;
-            const bool ok=clean(*active_,offset)&&(!restore_authored||restore(track,active_->playback,clock.position+offset,offset,buffers[track]));finish();
+            const bool ok=clean(*active_,offset)&&(!restore_authored||restore(track,*active_->current,clock.position+offset,offset,buffers[track]));finish();
             if(!ok){buffers[track].clear();fault(track);}
             return ok;
         };
@@ -111,12 +127,14 @@ public:
                 // otherwise (including an unrelated discontinuity) stop.
                 if(!p.options.loop||!clock.loop||p.expected_transport!=clock.loop->end||clock.position!=clock.loop->start){end(0);return;}
                 if(!clean(p,0)){const auto track=p.track;finish();buffers[track].clear();fault(track);return;}
-                p.position=0;p.cycle=0;p.origin_quarter=clock.quarter;p.start_quarter=clock.quarter;p.scheduled=p.started=true;
+                p.position=0;p.cycle=0;p.origin_quarter=p.options.sync_origin_quarter.value_or(clock.quarter);p.start_quarter=clock.quarter;p.scheduled=p.started=true;
+                if(p.options.sync_origin_quarter){const auto elapsed=(clock.quarter-p.origin_quarter)*sync_samples_per_quarter;p.cycle=static_cast<std::int64_t>(std::floor(elapsed/static_cast<double>(p.length)));p.position=static_cast<Sample>(std::clamp(std::llround(elapsed-static_cast<double>(p.cycle)*static_cast<double>(p.length)),0LL,static_cast<long long>(p.length-1)));}
+                p.select_cycle();
             }
             p.expected_transport=clock.position+frames;
             if(!p.scheduled){
                 p.start_quarter=clock.quarter;
-                if(p.options.next_bar&&clock.meter.valid)p.start_quarter=clock.meter.bar_quarter+clock.meter.numerator*4./clock.meter.denominator;
+                if(p.options.next_bar&&clock.meter.valid)p.start_quarter=p.options.sync_origin_quarter.value_or(clock.meter.bar_quarter+clock.meter.numerator*4./clock.meter.denominator);
                 p.scheduled=true;
             }
             if(!p.started){
@@ -125,7 +143,13 @@ public:
                 base=static_cast<std::uint32_t>(std::llround(until));
                 // Quantize the launch to the closest actual device frame, not
                 // a late UI timer; thereafter use absolute transport quarters.
-                p.origin_quarter=clock.quarter+base*clock.quarters_per_frame;
+                const auto launch=clock.quarter+base*clock.quarters_per_frame;
+                p.origin_quarter=p.options.sync_origin_quarter.value_or(p.options.replace&&clock.meter.valid?clock.meter.bar_quarter:launch);
+                const auto distance=(launch-p.origin_quarter)*sync_samples_per_quarter;
+                const auto elapsed=std::abs(distance)<.5?0.:distance;
+                p.cycle=static_cast<std::int64_t>(std::floor(elapsed/static_cast<double>(p.length)));
+                p.position=static_cast<Sample>(std::clamp(std::llround(elapsed-static_cast<double>(p.cycle)*static_cast<double>(p.length)),0LL,static_cast<long long>(p.length-1)));
+                p.select_cycle();
                 p.started=true;
             }
         }else p.started=true;
@@ -161,7 +185,7 @@ public:
                 if(end_pos>p.position){
                     if(base==0&&p.options.sync&&p.stateful)control_owner_=p.track;
                     processing::MidiBuffer temp;
-                    if(!p.playback.render(p.position,static_cast<std::uint32_t>(end_pos-p.position),true,temp)){const auto track=p.track;finish();buffers[track].clear();fault(track);return;}
+                    if(!p.current->render(p.position,static_cast<std::uint32_t>(end_pos-p.position),true,temp)){const auto track=p.track;finish();buffers[track].clear();fault(track);return;}
                     for(auto event:temp.view()){
                         const auto offset=std::clamp(std::llround((static_cast<double>(p.position)+event.offset-head)/speed),0LL,static_cast<long long>(count-1));
                         event.offset=base+static_cast<std::uint32_t>(offset);
@@ -174,7 +198,7 @@ public:
             if(boundary&&base<frames){
                 if(!p.options.loop){end(base);return;}
                 if(!clean(p,base)){const auto track=p.track;finish();buffers[track].clear();fault(track);return;}
-                p.position=0;++p.cycle;
+                p.position=0;++p.cycle;p.select_cycle();
             }
         }
         // At an exact physical chunk boundary, Note Off/reset is emitted at

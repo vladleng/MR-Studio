@@ -12,18 +12,22 @@ public:
     struct Target {std::shared_ptr<const mrs::Project> project;std::optional<mrs::Id> track;bool operator==(const Target&) const=default;};
     using GetTarget=std::function<Target()>;
     using PreviewStart=std::function<bool(const mrs::Id&,mrs::MidiClip,const std::optional<mrs::ArticulationMap>&,mrs::audio::RiffPreviewOptions)>;
-    using PreviewStop=std::function<void()>;
+    using PreviewStop=std::function<void(bool stopTransport)>;
     using PreviewState=std::function<mrs::audio::RiffPreviewState()>;
     using ResolveProfile=std::function<groove_riff::InstrumentProfile(const mrs::Track&)>;
     GrooveBrowser(juce::File rootPath,Choose choosePath,GetTarget getTarget,PreviewStart start,PreviewStop stop,PreviewState state,ResolveProfile resolve={}):root(std::move(rootPath)),choose(std::move(choosePath)),target(std::move(getTarget)),previewStart(std::move(start)),previewStop(std::move(stop)),previewState(std::move(state)),resolveProfile(std::move(resolve)){
         tooltipReady=true;
-        for(auto* c:{static_cast<juce::Component*>(&importFile),static_cast<juce::Component*>(&importFolder),static_cast<juce::Component*>(&cancelButton),static_cast<juce::Component*>(&search),static_cast<juce::Component*>(&folders),static_cast<juce::Component*>(&list),static_cast<juce::Component*>(&status),static_cast<juce::Component*>(&targetLabel),static_cast<juce::Component*>(&playButton),static_cast<juce::Component*>(&loopButton),static_cast<juce::Component*>(&syncButton)})addAndMakeVisible(c);
+        for(auto* c:{static_cast<juce::Component*>(&importFile),static_cast<juce::Component*>(&importFolder),static_cast<juce::Component*>(&cancelButton),static_cast<juce::Component*>(&search),static_cast<juce::Component*>(&folders),static_cast<juce::Component*>(&list),static_cast<juce::Component*>(&status),static_cast<juce::Component*>(&targetLabel),static_cast<juce::Component*>(&playButton),static_cast<juce::Component*>(&loopButton),static_cast<juce::Component*>(&syncButton),static_cast<juce::Component*>(&adaptButton)})addAndMakeVisible(c);
         setTitle("Grooves library");importFile.setTitle("Import Ample Sound BRiff file");importFolder.setTitle("Import Ample Sound BRiff folder");search.setTitle("Search grooves");search.setTextToShowWhenEmpty("Search grooves",juce::Colour(secondaryText));
         targetLabel.setTitle("Instrument on selected track");
-        playButton.setTitle("Preview groove through selected track at project tempo (Space in list)");playButton.onClick=[this]{togglePreview();};
+        playButton.setTitle("Preview groove through selected track at project tempo (Space in list)");playButton.onClick=[this]{togglePreview();if(isShowing())list.grabKeyboardFocus();};
         loopButton.setTitle("Loop groove");loopButton.setTooltip("Repeat the groove continuously");loopButton.setClickingTogglesState(true);loopButton.setComponentID("groove-preview-loop");
         syncButton.setTitle("Sync groove with arrangement");syncButton.setTooltip("Play with the project transport; join at the next bar when already playing");syncButton.setClickingTogglesState(true);syncButton.setComponentID("groove-preview-sync");
-        loopButton.setWantsKeyboardFocus(false);syncButton.setWantsKeyboardFocus(false);
+        adaptButton.getProperties().set("mrHostIcon","arranger");
+        adaptButton.setTitle("Riff Adapt");adaptButton.setTooltip("Adapt groove to the project Chord Track (Sync only)");adaptButton.setClickingTogglesState(true);adaptButton.setComponentID("groove-preview-riff-adapt");adaptButton.setEnabled(false);
+        syncButton.onClick=[this]{updateAdaptAvailability();};
+        adaptButton.onClick=[this]{if(previewActive&&syncButton.getToggleState())startSelectedPreview(true);};
+        loopButton.setWantsKeyboardFocus(false);syncButton.setWantsKeyboardFocus(false);adaptButton.setWantsKeyboardFocus(false);
         targetLabel.setFont(Theme::browserFont());targetLabel.setJustificationType(juce::Justification::centredLeft);list.setComponentID("mr-groove-results");
         search.setFont(Theme::browserFont());status.setFont(Theme::browserFont());status.setJustificationType(juce::Justification::centredLeft);list.setRowHeight(63);list.setColour(juce::ListBox::backgroundColourId,juce::Colour(contentSurface));
         importFile.onClick=[this]{chooseSource(false);};importFolder.onClick=[this]{chooseSource(true);};cancelButton.onClick=[this]{cancel->store(true);cancelButton.setEnabled(false);if(tuningDialog)tuningDialog->exitModalState(0);};search.onTextChange=[this]{filter();};folders.onChange=[this]{filter();};
@@ -41,7 +45,8 @@ public:
         folders.setBounds(filterRow.removeFromLeft(std::min(150,filterRow.getWidth()/2)).reduced(1));
         search.setBounds(filterRow.reduced(1));
         auto targetRow=area.removeFromTop(26);
-        auto transportControls=targetRow.removeFromRight(std::min(138,targetRow.getWidth()*2/3));
+        auto transportControls=targetRow.removeFromRight(std::min(164,targetRow.getWidth()*3/4));
+        adaptButton.setBounds(transportControls.removeFromRight(std::min(26,transportControls.getWidth()/4)).reduced(1));
         playButton.setBounds(transportControls.removeFromLeft(transportControls.getWidth()/3).reduced(1));
         loopButton.setBounds(transportControls.removeFromLeft(transportControls.getWidth()/2).reduced(1));
         syncButton.setBounds(transportControls.reduced(1));
@@ -57,13 +62,21 @@ public:
     groove_riff::InstrumentProfile profileFor(const mrs::Track& track) const{return resolveProfile?resolveProfile(track):groove_riff::trackAmpleBassProfile(track);}
     static const mrs::Track* trackFor(const Target& value){if(!value.project||!value.track)return nullptr;const auto found=std::ranges::find(value.project->tracks,*value.track,&mrs::Track::id);return found!=value.project->tracks.end()&&found->kind==mrs::TrackKind::instrument?&*found:nullptr;}
     const mrs::Track* targetTrack() const{return trackFor(current);}
-    void selectedRowsChanged(int) override {stopPreview();playButton.setEnabled(selected()!=nullptr&&targetTrack()!=nullptr);}
+    void selectedRowsChanged(int row) override {
+        if(previewActive&&row!=previewRow){if(selected()&&targetTrack())startSelectedPreview(true);else stopPreview();}
+        playButton.setEnabled(selected()!=nullptr&&targetTrack()!=nullptr);
+    }
+    void updateAdaptAvailability(){
+        const auto sync=syncButton.getToggleState();
+        if(!sync)adaptButton.setToggleState(false,juce::dontSendNotification);
+        adaptButton.setEnabled(sync);
+    }
     void resetPreviewVisual(){
         const auto oldRow=previewRow;previewActive=false;previewRow=-1;previewPosition={};
-        playButton.setButtonText("Play");loopButton.setEnabled(true);syncButton.setEnabled(true);startTimerHz(12);
+        playButton.setButtonText("Play");loopButton.setEnabled(true);syncButton.setEnabled(true);updateAdaptAvailability();startTimerHz(12);
         if(oldRow>=0&&oldRow<getNumRows())list.repaintRow(oldRow);
     }
-    void stopPreview(){if(previewActive&&previewStop)previewStop();resetPreviewVisual();}
+    void stopPreview(bool explicitStop=false){if(previewActive&&previewStop)previewStop(explicitStop&&syncButton.getToggleState());resetPreviewVisual();}
     bool hasDrag() const{return draggedRiff.has_value();}
     mrs::Tick dragLength() const{return draggedRiff?draggedRiff->length:0;}
     void clearDrag(){draggedRiff.reset();}
@@ -224,18 +237,25 @@ private:
     }
     groove_riff::PreparedRiff prepareFor(const groove_riff::Riff& riff,const mrs::Track& track,const std::optional<mrs::ArticulationMap>& map,groove_riff::InstrumentProfile profile,bool preview){const int channel=track.midi_output_channel>=0?track.midi_output_channel:std::max(0,track.midi_channel);return groove_riff::prepareProfile(riff,profile,map,channel,preview);}
     void togglePreview(){
-        if(previewActive){stopPreview();return;}refreshTarget();const auto* riff=selected();const auto* track=targetTrack();if(!riff||!track)return;
-        try{const auto profile=selectedProfile();const auto map=previewMap(profile);auto prepared=prepareFor(riff->riff,*track,map,profile,true);rememberPreviewDiagnostic(list.getSelectedRow(),prepared);if(!prepared.playable()){juce::String diagnostics;for(const auto& e:prepared.blockers)diagnostics+=groove_riff::string(e)+"\n";status.setText(prepared.blockers.empty()?juce::String("No playable events"):groove_riff::string(prepared.blockers.front()),juce::dontSendNotification);status.setTooltip(diagnostics);return;}
-            const mrs::audio::RiffPreviewOptions options{loopButton.getToggleState(),syncButton.getToggleState()};
+        if(previewActive){stopPreview(true);return;}refreshTarget();startSelectedPreview(false);
+    }
+    void startSelectedPreview(bool replace){
+        const auto* riff=selected();const auto* track=targetTrack();if(!riff||!track)return;
+        updateAdaptAvailability();
+        try{const auto profile=selectedProfile();const auto map=previewMap(profile);auto prepared=prepareFor(riff->riff,*track,map,profile,true);rememberPreviewDiagnostic(list.getSelectedRow(),prepared);if(!prepared.playable()){juce::String diagnostics;for(const auto& e:prepared.blockers)diagnostics+=groove_riff::string(e)+"\n";status.setText(prepared.blockers.empty()?juce::String("No playable events"):groove_riff::string(prepared.blockers.front()),juce::dontSendNotification);status.setTooltip(diagnostics);if(replace)stopPreview();return;}
+            mrs::audio::RiffPreviewOptions options{loopButton.getToggleState(),syncButton.getToggleState()};
+            options.riff_adapt=options.sync&&adaptButton.getToggleState();options.replace=replace;
             if(!previewStart||!previewStart(track->id,std::move(prepared.midi),map,options))
                 throw std::runtime_error(options.sync?"Sync preview unavailable: use a track without conflicting MIDI/automation":"Groove preview unavailable");
-            previewActive=true;previewRow=list.getSelectedRow();previewPosition={true,options.sync,0.};
+            const auto oldRow=previewRow;
+            previewActive=true;previewRow=list.getSelectedRow();if(!options.sync||!replace)previewPosition={true,options.sync,0.};
+            if(oldRow>=0&&oldRow!=previewRow&&oldRow<getNumRows())list.repaintRow(oldRow);
             playButton.setButtonText("Stop");loopButton.setEnabled(false);syncButton.setEnabled(false);startTimerHz(30);
             list.repaintRow(previewRow);
-            const auto caption=options.sync?juce::String("Sync preview"):juce::String("Preview at project tempo");
+            const auto caption=options.riff_adapt?juce::String("Sync + Riff Adapt"):options.sync?juce::String("Sync preview"):juce::String("Preview at project tempo");
             juce::String diagnostics=caption;for(const auto& warning:prepared.warnings)diagnostics+="\n"+groove_riff::string(warning);
             status.setText(prepared.warnings.empty()?caption:caption+" | Check ! for details",juce::dontSendNotification);status.setTooltip(diagnostics);
-        }catch(const std::exception& e){status.setText(juce::String::fromUTF8(e.what()),juce::dontSendNotification);}
+        }catch(const std::exception& e){if(replace)stopPreview();status.setText(juce::String::fromUTF8(e.what()),juce::dontSendNotification);}
     }
     void chooseSource(bool directory){
         if(work.valid()||tuningScan.valid()||pendingSource)return;
@@ -319,7 +339,7 @@ private:
                 previewPosition=next;
                 if(previewRow>=0&&previewRow<getNumRows())list.repaintRow(previewRow);
                 if(next.waiting&&syncButton.getToggleState())status.setText("Waiting for next bar",juce::dontSendNotification);
-                else if(status.getText()=="Waiting for next bar")status.setText("Sync preview",juce::dontSendNotification);
+                else if(status.getText()=="Waiting for next bar")status.setText(adaptButton.getToggleState()?"Sync + Riff Adapt":"Sync preview",juce::dontSendNotification);
             }
         }if(tuningScan.valid()&&tuningScan.wait_for(std::chrono::seconds(0))==std::future_status::ready){
             try{
@@ -331,7 +351,7 @@ private:
         }
         if(!work.valid()||work.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;try{auto result=work.get();entries=std::move(result.entries);folderNames.clear();for(const auto& e:entries)if(std::find(folderNames.begin(),folderNames.end(),e.folder)==folderNames.end())folderNames.push_back(e.folder);std::sort(folderNames.begin(),folderNames.end());folders.clear(juce::dontSendNotification);folders.addItem("All folders",1);for(std::size_t i=0;i<folderNames.size();++i)folders.addItem(folderNames[i].empty()?"Root":groove_riff::string(folderNames[i]),static_cast<int>(i)+2);folders.setSelectedId(1,juce::dontSendNotification);filter();auto message=juce::String(static_cast<int>(entries.size()))+" grooves";if(result.imported||result.duplicates||result.failed)message+=" | +"+juce::String(static_cast<int>(result.imported))+" / duplicate "+juce::String(static_cast<int>(result.duplicates))+" / failed "+juce::String(static_cast<int>(result.failed));if(result.cancelled)message+=" | Cancelled";if(result.limited)message+=" | Limit reached";status.setText(message,juce::dontSendNotification);juce::String errors;for(const auto& e:result.errors)errors+=groove_riff::string(e)+"\n";status.setTooltip(errors);}catch(const std::exception& e){status.setText(juce::String::fromUTF8(e.what()),juce::dontSendNotification);}setBusy(false);}
     juce::File root;Choose choose;GetTarget target;PreviewStart previewStart;PreviewStop previewStop;PreviewState previewState;ResolveProfile resolveProfile;bool previewActive{};int previewRow{-1};mrs::audio::RiffPreviewState previewPosition{};std::optional<groove_riff::Riff> draggedRiff;groove_riff::InstrumentProfile activeProfile{groove_riff::InstrumentProfile::unverified};Target current;std::vector<groove_riff::LibraryEntry> entries;std::vector<std::string> folderNames;std::vector<std::size_t> visible;
-    juce::TextButton importFile{"Import file"},importFolder{"Import folder"},cancelButton{"Cancel"},playButton{"Play"},loopButton{"Loop"},syncButton{"Sync"};juce::TextEditor search;juce::ComboBox folders;juce::Label status,targetLabel;struct Results final:juce::ListBox {
+    juce::TextButton importFile{"Import file"},importFolder{"Import folder"},cancelButton{"Cancel"},playButton{"Play"},loopButton{"Loop"},syncButton{"Sync"},adaptButton;juce::TextEditor search;juce::ComboBox folders;juce::Label status,targetLabel;struct Results final:juce::ListBox {
         explicit Results(GrooveBrowser& browser):juce::ListBox("Grooves",&browser),owner(browser){}
         bool keyPressed(const juce::KeyPress& k) override{
             if(k.isKeyCode(juce::KeyPress::spaceKey)&&!k.getModifiers().isAnyModifierKeyDown()){

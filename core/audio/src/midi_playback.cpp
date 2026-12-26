@@ -1,4 +1,5 @@
 #include <mrs/midi_playback.hpp>
+#include <mrs/riff_preview.hpp>
 #include <mrs/smart_voicing.hpp>
 #include <algorithm>
 #include <bitset>
@@ -93,6 +94,50 @@ std::vector<std::vector<PlaybackMidiNote>> compile_midi_clips(const Project& p,s
     for(const auto& notes:result){MidiPlayback prepared;prepared.prepare(notes);} // reject budgets before model commit
     return result;
 }
+std::vector<RiffPreviewVariation> prepare_harmonic_riff_preview(const Project& target,Project preview,const Id& track,
+        Tick anchor,double advance,const std::vector<PlaybackMidiNote>& original,std::size_t controller_count){
+    if(preview.clips.size()!=1||!preview.clips.front().midi||preview.clips.front().midi->length<=0||anchor<0||anchor>max_tick)
+        throw std::invalid_argument("Invalid harmony preview source");
+    const auto riff_length=preview.clips.front().midi->length;
+    auto cycle_at=[&](Tick t){const auto delta=t-anchor;return delta/riff_length-(delta%riff_length<0?1:0);};
+    // Every harmonic boundary may change the variant that crosses it.
+    // The entire intervening run of cycles shares a single prepared
+    // schedule, so long pieces need not expand every loop occurrence.
+    std::vector<std::int64_t> cuts{cycle_at(0)};
+    auto add_boundary=[&](Tick t){const auto cycle=cycle_at(t);cuts.push_back(cycle);cuts.push_back(cycle+1);};
+    for(std::size_t n=0;n<target.chords.size();++n){
+        add_boundary(target.chords[n].start);add_boundary(target.chords[n].end);
+        if(n+1<target.chords.size())add_boundary(prelisten_start(target.chords[n],target.chords[n+1],advance));
+    }
+    const Timeline timeline(target.time,target.sample_rate);
+    for(const auto& key:target.keys)add_boundary(timeline.to_ticks({key.bar,1,0}));
+    std::ranges::sort(cuts);cuts.erase(std::unique(cuts.begin(),cuts.end()),cuts.end());
+    // Bound prepared control-thread memory. Division avoids overflowing a
+    // product with externally supplied riff/event counts.
+    constexpr std::size_t budget=262144;
+    if(cuts.size()>4096||original.size()>budget||controller_count>budget-original.size()||
+       cuts.size()>budget/std::max<std::size_t>(1,original.size()+controller_count))
+        throw std::invalid_argument("Groove harmony preview exceeds prepared schedule capacity");
+    std::vector<RiffPreviewVariation> variations;
+    auto adapted=preview.clips.front();
+    if(adapted.midi->source_chords.empty())return variations;
+    adapted.midi->riff_adapt_enabled=true;
+    const std::array<Id,1> tracks{track};
+    for(const auto cycle:cuts){
+        // The first cycle can begin before tick zero. The normal shared
+        // adaptation routine clamps each onset to >=0, and scheduler chase
+        // only starts at the nonnegative project phase.
+        const auto start=anchor+cycle*riff_length;
+        if(start>max_tick-riff_length)continue;
+        adapted.midi->start=start;
+        preview.clips.front().midi->notes=adapt_riff_notes(target,adapted,advance);
+        auto prepared=compile_midi_clips(preview,tracks);
+        const auto& prior=variations.empty()?original:variations.back().notes;
+        if(prepared.front()!=prior)variations.push_back({cycle,std::move(prepared.front())});
+    }
+    return variations;
+}
+
 namespace {
 void compile_cc(const MidiClip& clip,const TimeMap& map,const Timeline& time,
                 std::vector<PlaybackMidiEvent>& lane){

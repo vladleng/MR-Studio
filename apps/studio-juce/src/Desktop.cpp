@@ -2290,6 +2290,14 @@ bool Desktop::shortcutAllowedFor(juce::Component* focused) const {
 }
 bool Desktop::workspaceShortcut(const juce::KeyPress& k){if(standaloneLive)return false;if(homeVisible||k.getModifiers().isAnyModifierKeyDown()||juce::Component::getCurrentlyModalComponent())return false;
     if(k.getKeyCode()==juce::KeyPress::F2Key){run([&]{toggleEditor();});return true;}if(k.getKeyCode()==juce::KeyPress::F3Key){const bool open=app.workspace()!=mrs::desktop::Workspace::mix;if(open&&clipEditorOpen())toggleEditor();setWorkspace(open?mrs::desktop::Workspace::mix:mrs::desktop::Workspace::arrange);return true;}if(k.getKeyCode()==juce::KeyPress::F5Key){sidebar=!sidebar;resized();repaint();return true;}return false;}
+bool Desktop::toggleSelectedRiffAdapt(const std::optional<mrs::Id>& fallback){
+    if(standaloneLive||app.workspace()==mrs::desktop::Workspace::live||app.recording())return false;
+    const auto p=project();std::vector<mrs::Id> clipIds;
+    for(const auto& clip:p->clips)if((selectedClips.contains(clip.id.value)||(selectedClips.empty()&&selectedClip==clip.id))&&mrs::desktop::Application::riff_adapt_eligible(*p,clip))clipIds.push_back(clip.id);
+    if(clipIds.empty()&&fallback){const auto at=std::ranges::find(p->clips,*fallback,&mrs::Clip::id);if(at!=p->clips.end()&&mrs::desktop::Application::riff_adapt_eligible(*p,*at))clipIds.push_back(*fallback);}
+    if(clipIds.empty())return false;
+    run([&]{app.toggle_clip_riff_adapt(std::move(clipIds));});return true;
+}
 bool Desktop::keyPressed(const juce::KeyPress& k){if(workspaceShortcut(k))return true;if(!shortcutAllowed())return false;
     if(!standaloneLive&&!app.recording()&&k.getModifiers().isCtrlDown()&&!k.getModifiers().isAltDown()&&!k.getModifiers().isShiftDown()&&k.getKeyCode()==','){action(717);return true;}
     if(k.getKeyCode()==juce::KeyPress::escapeKey&&livePendingItem.isNotEmpty()){cancelLiveSwitch();return true;}
@@ -2299,7 +2307,7 @@ bool Desktop::keyPressed(const juce::KeyPress& k){if(workspaceShortcut(k))return
     if(k.getKeyCode()==juce::KeyPress::escapeKey&&separationJob&&(separationJob->status().state==mr::separation::State::running||separationJob->status().state==mr::separation::State::ready)){separationJob->cancel();return true;}
 #endif
     if(homeVisible){if(k.getModifiers().isCtrlDown()&&k.getKeyCode()=='O'){action(2);return true;}if(k.getModifiers().isCtrlDown()&&k.getKeyCode()=='N'){action(1);return true;}return false;}
-    auto c=k.getKeyCode();if(k.getModifiers().isAltDown())return false;if(k.getModifiers().isCtrlDown()){if(c=='D'&&(arrangement->sections->hasSelection()||arrangement->chords->hasSelection()||arrangement->markers->hasSelection())){action(45);return true;}if(c=='E'&&!standaloneLive){action(exportAudioAction);return true;}if(c=='Z'){action(10);return true;}if(c=='Y'){action(11);return true;}if(c=='S'){action(3);return true;}if(c=='O'){action(2);return true;}if(c=='N'){action(1);return true;}return false;}
+    auto c=k.getKeyCode();if(k.getModifiers().isAltDown())return false;if(k.getModifiers().isCtrlDown()){if((c=='G'||c=='g')&&!k.getModifiers().isShiftDown())return toggleSelectedRiffAdapt();if(c=='D'&&(arrangement->sections->hasSelection()||arrangement->chords->hasSelection()||arrangement->markers->hasSelection())){action(45);return true;}if(c=='E'&&!standaloneLive){action(exportAudioAction);return true;}if(c=='Z'){action(10);return true;}if(c=='Y'){action(11);return true;}if(c=='S'){action(3);return true;}if(c=='O'){action(2);return true;}if(c=='N'){action(1);return true;}return false;}
     if(k.getModifiers().isShiftDown()){
         if(c!='M'||k.getModifiers().isCommandDown()||standaloneLive||
            app.workspace()==mrs::desktop::Workspace::live||app.recording())return false;
@@ -3250,6 +3258,12 @@ juce::MouseCursor bracketCursor(bool right,bool stretch=false){
 }
 }
 juce::MouseCursor noteTrimCursor(bool right){return bracketCursor(right);}
+juce::Rectangle<float> Arrangement::riffAdaptBadge(const mrs::Project& p,const mrs::Clip& c,juce::Rectangle<float> r) const{
+    if(owner.standaloneLive||owner.app.workspace()==mrs::desktop::Workspace::live||clipInCollapsedFolder(c)||
+       r.getWidth()<30.f||r.getHeight()<38.f||!mrs::desktop::Application::riff_adapt_eligible(p,c))return {};
+    // Keep the 7 px clip trim handles intact and the top title separate.
+    return {r.getX()+8.f,r.getBottom()-17.f,14.f,14.f};
+}
 int Arrangement::edgeAt(const mrs::Clip& c,juce::Point<float> point) const{
     const auto r=clipRect(c);if(clipInCollapsedFolder(c)||!r.contains(point))return 0;
     const auto l=point.x-r.getX(),right=r.getRight()-point.x;
@@ -3322,6 +3336,10 @@ void Arrangement::mouseMove(const juce::MouseEvent& e){
     if(owner.app.recording()){setMouseCursor(juce::MouseCursor::NormalCursor);return;}
     if(const auto id=clipAt(e.position)){
         const auto p=owner.project();const auto c=std::find_if(p->clips.begin(),p->clips.end(),[&](const auto& clip){return clip.id==*id;});
+        if(!e.mods.isAnyModifierKeyDown()&&riffAdaptBadge(*p,*c,clipRect(*c)).contains(e.position)){
+            setTooltip(c->midi->riff_adapt_enabled?"Disable Riff Adapt (Ctrl+G)":"Enable Riff Adapt (Ctrl+G)");
+            setMouseCursor(juce::MouseCursor::PointingHandCursor);return;
+        }
         if(!c->midi&&!clipInCollapsedFolder(*c)&&!e.mods.isAnyModifierKeyDown()&&
            (!owner.standaloneLive||owner.app.engine()->state().playback!=mrs::PlaybackState::playing)){
             const bool selected=c->id==owner.selectedClip||owner.selectedClips.contains(c->id.value);
@@ -3495,7 +3513,7 @@ void drawClipMute(juce::Graphics& g,juce::Rectangle<float> bounds,juce::Colour i
 }
 void Arrangement::paint(juce::Graphics& g){g.fillAll(juce::Colour(arrangementCanvas));g.setColour(juce::Colour(surface));g.fillRect(0,0,left,getHeight());g.setFont(Theme::detailFont());g.setColour(juce::Colours::lightgrey);
     const auto p=owner.project();mrs::Timeline time(p->time,p->sample_rate);
-    if(!owner.standaloneLive&&midiPreviewProject.lock()!=p){midiPreviewProject=p;midiPreviewRows.clear();}
+    if(!owner.standaloneLive&&midiPreviewProject.lock()!=p){midiPreviewProject=p;midiPreviewRows.clear();midiPreviewRiffs.clear();}
     g.drawText("Tracks",8,0,90,20,juce::Justification::left);
     if(!owner.standaloneLive){
         const auto active=owner.displayState().loop;
@@ -3611,7 +3629,20 @@ void Arrangement::paint(juce::Graphics& g){g.fillAll(juce::Colour(arrangementCan
                     return r.getX()+static_cast<float>((time.to_samples(midi->start+noteTick-midi->source_offset)-clipStart)/total*r.getWidth());
                 };
                 const auto previewEnd=midi->source_offset+midi->length;
-                for(const auto& n:midi->notes){
+                const std::vector<mrs::MidiNote>* displayNotes=&midi->notes;
+                std::vector<mrs::MidiNote> gestureNotes;
+                if(midi->riff_adapt_enabled){
+                    const auto advance=owner.app.prelisten_ticks(c.track);
+                    if(editedClip||ghost||stretching){
+                        gestureNotes=mrs::audio::adapt_riff_notes(*p,c,advance);displayNotes=&gestureNotes;
+                    }else{
+                        const auto entry=midiPreviewRiffs.find(c.id.value);
+                        if(entry==midiPreviewRiffs.end()||entry->second.first!=advance)
+                            midiPreviewRiffs.insert_or_assign(c.id.value,std::pair{advance,mrs::audio::adapt_riff_notes(*p,c,advance)});
+                        displayNotes=&midiPreviewRiffs.at(c.id.value).second;
+                    }
+                }
+                for(const auto& n:*displayNotes){
                     const auto begin=std::max(n.start,midi->source_offset),end=std::min(n.start+n.length,previewEnd);
                     if(drums?(n.start<midi->source_offset||n.start>=previewEnd):begin>=end)continue;
                     const float x=xAt(begin);
@@ -3633,6 +3664,11 @@ void Arrangement::paint(juce::Graphics& g){g.fillAll(juce::Colour(arrangementCan
                         hit.lineTo(x,cy+radius);hit.lineTo(x-radius,cy);hit.closeSubPath();g.fillPath(hit);
                     }else g.fillRect(x,y,juce::jmax(2.f,xAt(end)-x),3.f);
                 }
+            }
+            if(const auto badge=riffAdaptBadge(*p,c,r);!badge.isEmpty()){
+                g.setColour(juce::Colour(surface).withAlpha(.94f));g.fillRoundedRectangle(badge,2.f);
+                owner.theme.drawRiffAdaptGlyph(g,badge.reduced(1.f),midi->riff_adapt_enabled);
+                if(midi->riff_adapt_enabled){g.setColour(juce::Colour(ConceptSkin::selection));g.drawRoundedRectangle(badge,2.f,1.f);}
             }
             if(c.muted)drawClipMute(g,r,clipInk);
             return;
@@ -3817,6 +3853,10 @@ void Arrangement::mouseDown(const juce::MouseEvent& e){
     rangeSource.reset();dragGroup.clear();dragTrackDelta=0;copyDrag=false;dragMoved=false;transcriptionDrop=false;selectingAudioRange=false;
     if(const auto id=clipAt(e.position)){
         const auto c=std::find_if(p->clips.begin(),p->clips.end(),[&](const auto& clip){return clip.id==*id;});
+        if(!owner.knifeMode&&!owner.app.recording()&&!e.mods.isCtrlDown()&&!e.mods.isAltDown()&&!e.mods.isShiftDown()&&riffAdaptBadge(*p,*c,clipRect(*c)).contains(e.position)){
+            drag.reset();dragGroup.clear();owner.activateClip(c->id);
+            owner.run([&]{owner.app.set_clip_riff_adapt_enabled(c->id,!c->midi->riff_adapt_enabled);});repaint();return;
+        }
         if(e.mods.isCtrlDown()&&!c->midi&&!owner.app.recording()&&!owner.standaloneLive){
             owner.activateClip(c->id);drag.reset();dragGroup.clear();selectingAudioRange=true;
             audioRangeAnchor=rangePoint(*c,e.position.x);
@@ -4376,7 +4416,7 @@ void Browser::showGrooves(){
         groovePanel=std::make_unique<GrooveBrowser>(library,[safe](bool directory,std::function<void(const juce::File&)> picked){
             if(safe)safe->owner.choose(juce::FileBrowserComponent::openMode|(directory?juce::FileBrowserComponent::canSelectDirectories:juce::FileBrowserComponent::canSelectFiles),std::move(picked),directory?"*":"*.briff");},[safe]{return safe?GrooveBrowser::Target{safe->owner.project(),safe->owner.selectedTrack}:GrooveBrowser::Target{};},
             [safe](const mrs::Id& id,mrs::MidiClip clip,const std::optional<mrs::ArticulationMap>& map,mrs::audio::RiffPreviewOptions options){return safe&&safe->owner.app.preview_riff(id,std::move(clip),map,options);},
-            [safe]{if(safe)safe->owner.app.stop_riff_preview();},[safe]{return safe?safe->owner.app.riff_preview_state():mrs::audio::RiffPreviewState{};},
+            [safe](bool stopTransport){if(safe){if(stopTransport)safe->owner.run([&]{safe->owner.app.stop();});else safe->owner.app.stop_riff_preview();}},[safe]{return safe?safe->owner.app.riff_preview_state():mrs::audio::RiffPreviewState{};},
             [safe](const mrs::Track& track){return safe?groove_riff::trackAmpleBassProfile(track,safe->owner.catalog):groove_riff::InstrumentProfile::unverified;});
         addChildComponent(groovePanel.get());groovePanel->setLookAndFeel(owner.assetLookAndFeel());
     }

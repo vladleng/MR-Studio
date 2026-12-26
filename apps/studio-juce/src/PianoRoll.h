@@ -664,6 +664,10 @@ public:
             if(!grooveKeyHeld){grooveKeyHeld=down;applyRememberedGroove();}
             return true;
         }
+        if(!owner.standaloneLive&&mods.isCtrlDown()&&!mods.isAltDown()&&!mods.isShiftDown()&&(code=='G'||code=='g')){
+            if(juce::Component::getCurrentlyModalComponent())return false;
+            cancel();const bool handled=owner.toggleSelectedRiffAdapt(id);sync();if(handled&&changed)changed();return handled;
+        }
         if(code==juce::KeyPress::escapeKey){cancel();return true;}
         if(!mods.isAnyModifierKeyDown()&&(code=='1'||code=='3')){setSplitTool(code=='3');return true;}
         if(mods.isCtrlDown()&&!mods.isAltDown()){

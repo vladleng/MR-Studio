@@ -8,6 +8,7 @@
 #include <mrs/recording.hpp>
 #include <mrs/midi_recording.hpp>
 #include <mrs/waveform.hpp>
+#include <mrs/musical.hpp>
 #include <algorithm>
 #include <bit>
 #include <chrono>
@@ -1531,6 +1532,30 @@ void momentary_restore(){
 void riff_preview(){
     momentary_restore();
     using namespace mrs::processing;
+    {
+        Project target;target.id=new_id();target.title="Harmonic groove";
+        Track track;track.id=new_id();track.name="Bass";track.kind=TrackKind::instrument;
+        target.tracks={track};target.chords={{new_id(),"D",0,2*ppq},{new_id(),"F",2*ppq,4*ppq}};
+        Project preview=target;preview.chords.clear();Clip clip;clip.id=new_id();clip.track=track.id;clip.name="Source";
+        clip.midi=MidiClip{0,ppq,0,{{new_id(),0,ppq/4,48,100,0},{new_id(),ppq/2,ppq/4,52,80,0}}};
+        clip.midi->source_chords={{0,ppq,"C",parse_chord_harmony("C")}};
+        preview.clips={clip};const auto saved=preview;
+        const auto original=compile_midi_clips(preview,std::array{track.id}).front();
+        const auto variants=prepare_harmonic_riff_preview(target,preview,track.id,ppq/2,0.,original,0);
+        const auto at=[&](std::int64_t cycle)->const auto&{
+            const auto next=std::upper_bound(variants.begin(),variants.end(),cycle,[](auto x,const auto& v){return x<v.first_cycle;});
+            return next==variants.begin()?original:std::prev(next)->notes;
+        };
+        // Negative cycle crosses the project start; valid sounding onset
+        // at zero is adapted. Cycle 1 crosses the D -> F chord boundary.
+        CHECK(at(-1)[1].pitch%12==6&&at(0)[0].pitch%12==2&&at(0)[1].pitch%12==6);
+        CHECK(at(1)[0].pitch%12==2&&at(1)[1].pitch%12==9);
+        CHECK(at(2)[0].pitch%12==5&&at(2)[1].pitch%12==9);
+        CHECK(at(4)==original&&preview==saved);
+        const auto early=prepare_harmonic_riff_preview(target,preview,track.id,ppq/2,ppq/2,original,0);
+        const auto pre=std::upper_bound(early.begin(),early.end(),1,[](auto x,const auto& v){return x<v.first_cycle;});
+        CHECK(pre!=early.begin()&&std::prev(pre)->notes[0].pitch%12==5);
+    }
     struct GrooveSynth final:IProcessor{
         std::array<float,2048> held{};
         float expression=1.f;bool raisedBend{};
@@ -1609,9 +1634,35 @@ void riff_preview(){
         const auto joining=engine->riff_preview_state();CHECK(joining.playing&&!joining.waiting&&std::abs(joining.progress-.875)<1e-8);
         pump();CHECK(!engine->riff_preview_playing());
 
+        // A live switch starts at the musical phase of the current bar;
+        // it must not wait for a new bar or stop/restart the accompaniment.
+        // On this meter, the current bar starts at sample 1500.
+        CHECK(engine->start_riff_preview(0,{{0,1000,60,127,0}},1000,{},RiffPreviewOptions{true,true,false,false,true}));
+        const auto switchHead=engine->state().sample;
+        pump();CHECK(engine->state().playback==PlaybackState::playing);
+        CHECK(!engine->riff_preview_state().waiting&&engine->riff_preview_playing());
+        const auto expectedPhase=std::fmod(static_cast<double>(switchHead+128-1500),1000.)/1000.;
+        CHECK(std::abs(engine->riff_preview_state().progress-expectedPhase)<1e-8);
+        engine->stop_riff_preview();pump();
+
+        // Prepared harmonic variations are selected by actual musical cycle.
+        // Changing schedule at a loop edge must release the old adapted key
+        // without touching the continuing accompaniment or allocating in RT.
+        graph.click_time.meters={{1,4,4}};graph.meters.clear();graph.inserts={synth(),synth()};
+        engine->prepare({48000,0,2,128,17,workers},graph);
+        RiffPreviewOptions harmonic{true,true,false,true,false,0.};
+        CHECK(engine->start_riff_preview(0,{{0,64,60,127,0}},64,{},harmonic,
+            {{1,{{0,64,62,64,0}}},{2,{{0,64,64,32,0}}}}));
+        CHECK(engine->enqueue({ControlKind::play}));pump();
+        for(int frame=0;frame<128;++frame)
+            CHECK(std::abs(out[static_cast<std::size_t>(frame)*2]-(frame<64?.5f:.25f+.25f*64.f/127.f))<1e-6f);
+        pump();CHECK(std::abs(out.back()-(.25f+.25f*32.f/127.f))<1e-6f);
+        CHECK(engine->enqueue({ControlKind::stop}));pump();CHECK(out.back()==0.f);
+
         // A genuinely empty instrument with a default articulation map,
         // and a muted populated MIDI clip, compile to empty lanes. Verify
         // live transport sync with the real compiler, CC, bend and latch.
+        graph.click_time.meters={{1,1,64}};graph.meters.clear();
         Project previewProject;previewProject.id=new_id();previewProject.title="Sync gap";previewProject.sample_rate=48000;
         Track previewTrack;previewTrack.id=new_id();previewTrack.name="Bass";previewTrack.kind=TrackKind::instrument;
         ArticulationMap map;map.name="Test map";map.default_id="sustain";map.rows={{"sustain","Sustain"}};

@@ -20,20 +20,21 @@ void grooveBrowserSmoke(){
     std::vector<mrs::processing::VstPlugin> catalogue{{"abj.vst3","test-abj","Ample Bass J","Ample Sound","4.0",true}};
     requireTest(groove_riff::trackAmpleBassProfile(track,catalogue)==P::ampleJ&&groove_riff::trackAmpleBassProfile(track)==P::ampleJUnknown,"Recognize version from exact catalogue record only");
     auto generic=track;generic.inserts.clear();generic.name="Ample Bass J";requireTest(groove_riff::trackAmpleBassProfile(generic,catalogue)==P::unverified,"Editable track name never identifies plugin");
-    project->tracks.push_back(track);bool playing{},waiting{};double progress{};mrs::audio::RiffPreviewOptions requested;int starts{},stops{};
-    auto browser=std::make_unique<GrooveBrowser>(library,[](bool,auto){},[&]{return GrooveBrowser::Target{project,track.id};},[&](const mrs::Id& id,mrs::MidiClip clip,const std::optional<mrs::ArticulationMap>& map,mrs::audio::RiffPreviewOptions options){requested=options;requireTest(id==track.id&&map&&*map==groove_riff::profileMap(P::ampleJ)&&clip.notes.size()==1&&clip.notes.front().pitch==48&&clip.notes.front().start==34&&clip.articulations.front().row=="ks24","Preview prepared clip and target without track map");++starts;playing=true;return true;},[&]{++stops;playing=false;},[&]{return mrs::audio::RiffPreviewState{playing,waiting,progress};},[&](const mrs::Track& selected){return groove_riff::trackAmpleBassProfile(selected,catalogue);});
+    project->tracks.push_back(track);bool playing{},waiting{};double progress{};mrs::audio::RiffPreviewOptions requested;bool sourceMarkers{};int starts{},stops{},transportStops{};
+    auto browser=std::make_unique<GrooveBrowser>(library,[](bool,auto){},[&]{return GrooveBrowser::Target{project,track.id};},[&](const mrs::Id& id,mrs::MidiClip clip,const std::optional<mrs::ArticulationMap>& map,mrs::audio::RiffPreviewOptions options){requested=options;sourceMarkers=!clip.source_chords.empty();requireTest(id==track.id&&map&&*map==groove_riff::profileMap(P::ampleJ)&&clip.notes.size()==1&&clip.notes.front().pitch==48&&clip.notes.front().start==34&&clip.articulations.front().row=="ks24","Preview prepared clip and target without track map");++starts;playing=true;return true;},[&](bool stopTransport){++stops;if(stopTransport)++transportStops;playing=false;},[&]{return mrs::audio::RiffPreviewState{playing,waiting,progress};},[&](const mrs::Track& selected){return groove_riff::trackAmpleBassProfile(selected,catalogue);});
     requireTest(browser->targetLabel.getText()=="Ample Bass J"&&browser->targetTrack()!=nullptr,"Groove target is initialized before native peer attachment");
     browser->setSize(192,400);browser->work.wait();browser->timerCallback();requireTest(browser->getNumRows()==1&&browser->getLocalBounds().contains(browser->playButton.getBounds())&&browser->getLocalBounds().contains(browser->list.getBounds()),"Compact Groove browser bounds");
     requireTest(browser->targetLabel.getText()=="Ample Bass J"&&browser->targetLabel.getText()!=groove_riff::string(track.name),"Header shows actual VSTi, not track label");
     for(int width:{192,260,440,600,960}){
         browser->setSize(width,400);
-        const std::array<const juce::Component*,11> controls{&browser->importFile,&browser->importFolder,&browser->cancelButton,&browser->search,&browser->folders,&browser->list,&browser->status,&browser->targetLabel,&browser->playButton,&browser->loopButton,&browser->syncButton};
+        const std::array<const juce::Component*,12> controls{&browser->importFile,&browser->importFolder,&browser->cancelButton,&browser->search,&browser->folders,&browser->list,&browser->status,&browser->targetLabel,&browser->playButton,&browser->loopButton,&browser->syncButton,&browser->adaptButton};
         for(std::size_t i=0;i<controls.size();++i){
             requireTest(browser->getLocalBounds().contains(controls[i]->getBounds())&&!controls[i]->getBounds().isEmpty(),"Groove header controls fit responsive browser");
             for(std::size_t j=i+1;j<controls.size();++j)requireTest(!controls[i]->getBounds().intersects(controls[j]->getBounds()),"Groove header controls do not overlap");
         }
         requireTest(browser->folders.getY()==browser->search.getY()&&browser->folders.getWidth()<=150,"Folders and search share compact row");
         requireTest(browser->folders.getY()<browser->targetLabel.getY()&&browser->targetLabel.getY()==browser->playButton.getY()&&browser->playButton.getRight()<=width-4,"Selected instrument below the filter with transport on its right");
+        requireTest(browser->adaptButton.getX()>browser->syncButton.getX()&&browser->adaptButton.getY()==browser->syncButton.getY(),"Adapt is immediately right of Sync");
         requireTest(browser->list.getY()<90,"No permanent source/profile selector rows");
     }
     browser->setSize(192,400);
@@ -114,24 +115,44 @@ void grooveBrowserSmoke(){
         requireTest(browser->tooltipText.isEmpty()&&browser->tooltipAt(0,badgeCentre(0)).isEmpty(),"Filter/reload invalidates previous diagnostics");
     }
     browser->list.selectRow(0);requireTest(browser->list.keyPressed(juce::KeyPress(juce::KeyPress::spaceKey))&&playing&&starts==1,"Space did not preview selected riff without a track map");{auto edited=std::make_shared<mrs::Project>(*project);edited->title="Unrelated title edit";project=edited;browser->refreshTarget();requireTest(playing&&starts==1&&stops==0,"Unrelated project snapshot does not stop preview");}requireTest(browser->list.keyPressed(juce::KeyPress(juce::KeyPress::spaceKey))&&playing&&starts==1,"Held Space must not retrigger preview");browser->list.keyStateChanged(false);requireTest(browser->list.keyPressed(juce::KeyPress(juce::KeyPress::spaceKey))&&!playing&&stops==1,"Space did not stop preview");browser->list.keyStateChanged(false);
-    browser->loopButton.setToggleState(true,juce::dontSendNotification);
-    browser->syncButton.setToggleState(true,juce::dontSendNotification);
+    // A second independent riff with the same pitched fixture and one source chord.
+    auto second=browser->entries.front();second.riff.name="Second";second.riff.chords.push_back({0,second.riff.length,"C","Maj","","",{}});
+    browser->entries.push_back(second);browser->filter();browser->list.selectRow(0);
+    requireTest(!browser->adaptButton.isEnabled(),"Riff Adapt is disabled without Sync");
+    browser->togglePreview();const auto soloStarts=starts;
+    browser->list.keyPressed(juce::KeyPress(juce::KeyPress::downKey));
+    requireTest(playing&&starts==soloStarts+1&&requested.replace&&!requested.sync&&!requested.riff_adapt&&browser->previewRow==1&&transportStops==0,"Down switches solo preview without stopping transport");
+    browser->togglePreview();requireTest(!playing&&transportStops==0,"Solo Stop only stops preview");
+    browser->list.selectRow(0);browser->loopButton.setToggleState(true,juce::dontSendNotification);
+    browser->syncButton.setToggleState(true,juce::dontSendNotification);browser->syncButton.onClick();
+    requireTest(browser->adaptButton.isEnabled(),"Riff Adapt is enabled by Sync");
+    browser->adaptButton.setToggleState(true,juce::dontSendNotification);
     browser->togglePreview();
-    requireTest(playing&&requested.loop&&requested.sync&&browser->previewRow==0&&!browser->loopButton.isEnabled(),"Loop and Sync are passed to actual preview start");
+    requireTest(playing&&requested.loop&&requested.sync&&requested.riff_adapt&&!requested.replace&&browser->previewRow==0&&!browser->loopButton.isEnabled(),"Loop and Sync are passed to actual preview start");
     waiting=true;progress=0.;browser->timerCallback();
     requireTest(browser->previewPosition.waiting,"Preview display waits for actual start");
     waiting=false;progress=.5;browser->timerCallback();
     requireTest(!browser->previewPosition.waiting&&browser->previewPosition.progress==.5,"Playhead follows real normalized scheduler position");
+    const auto syncStarts=starts;
+    browser->list.keyPressed(juce::KeyPress(juce::KeyPress::downKey));
+    requireTest(playing&&starts==syncStarts+1&&requested.replace&&requested.sync&&requested.riff_adapt&&sourceMarkers&&browser->previewRow==1&&browser->previewPosition.progress==.5&&transportStops==0,"Down replaces synced riff at existing phase without stopping");
+    browser->list.keyPressed(juce::KeyPress(juce::KeyPress::upKey));
+    requireTest(starts==syncStarts+2&&requested.replace&&browser->previewRow==0,"Up switches back while playing");
+    browser->adaptButton.setToggleState(false,juce::dontSendNotification);browser->adaptButton.onClick();
+    requireTest(starts==syncStarts+3&&requested.replace&&!requested.riff_adapt&&requested.sync,"Adapt can be toggled while synced preview plays");
     progress=.03;browser->timerCallback();
     requireTest(browser->previewPosition.progress==.03,"Playhead follows scheduler loop wrap without timer drift");
     juce::Image cursorImage(juce::Image::ARGB,180,26,true,juce::SoftwareImageType{});
     {juce::Graphics graphics(cursorImage);graphics.fillAll(juce::Colour(panel));GrooveBrowser::paintPreviewPlayhead(graphics,{0,0,180,26},{true,false,.5});}
     const auto x=juce::roundToInt(GrooveBrowser::previewPlayheadX({0,0,180,26},.5));
     requireTest(cursorImage.getPixelAt(x,10).getBrightness()>juce::Colour(panel).getBrightness()&&cursorImage.getPixelAt(20,10)==juce::Colour(panel),"Render one thin preview playhead at the actual position");
-    playing=false;browser->timerCallback();
+    browser->togglePreview();requireTest(!playing&&transportStops==1,"Explicit Sync Stop also stops transport");
+    browser->togglePreview();playing=false;browser->timerCallback();
+    requireTest(transportStops==1,"Natural preview end does not stop transport");
     requireTest(!browser->previewActive&&browser->previewRow<0&&browser->loopButton.isEnabled(),"Finished preview removes the playhead and releases controls");
     browser->loopButton.setToggleState(false,juce::dontSendNotification);
-    browser->syncButton.setToggleState(false,juce::dontSendNotification);
+    browser->syncButton.setToggleState(false,juce::dontSendNotification);browser->syncButton.onClick();
+    requireTest(!browser->adaptButton.isEnabled()&&!browser->adaptButton.getToggleState(),"Disabling Sync clears Adapt");
     // Inspect a completed software raster, not an active Direct2D drawing context.
     juce::Image preview(juce::Image::ARGB,180,26,true,juce::SoftwareImageType{});
     {juce::Graphics graphics(preview);GrooveBrowser::paintPreview(graphics,browser->selected()->riff,{0,0,180,26});}

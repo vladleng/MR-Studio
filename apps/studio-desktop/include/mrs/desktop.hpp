@@ -329,6 +329,9 @@ public:
     void set_clip_smart_arranger_enabled(const Id&,bool);
     void set_riff_source_chords(const Id&,std::vector<SourceChordMarker>);
     void set_clip_riff_adapt_enabled(const Id&,bool);
+    static bool riff_adapt_eligible(const Project&,const Clip&);
+    void toggle_clip_riff_adapt(std::vector<Id>);
+    void set_clips_riff_adapt_enabled(std::vector<Id>,bool);
     void apply_clip_riff_adapt(const Id&);
     std::vector<MidiNote> adapted_riff_notes(const Id&) const;
     Id create_midi_clip(const Id& track,Tick start,Tick length=4*ppq);
