@@ -33,6 +33,64 @@ public:
         avcodec_free_context(&decoder);
         avformat_close_input(&input);
     }
+    // Analysis uses its own demuxer. Starting a child process here could
+    // inherit an open staging file during a simultaneous master export.
+    void readPeaks(const std::string& path,std::vector<float>& peaks,std::stop_token stop){
+        check(juce::File::isAbsolutePath(juce::String::fromUTF8(path.c_str())));
+        check(avformat_open_input(&input,path.c_str(),av_find_input_format("mov"),nullptr)>=0);
+        check(avformat_find_stream_info(input,nullptr)>=0);
+        for(unsigned j=0;j<input->nb_streams;++j)
+            if(input->streams[j]->codecpar->codec_type==AVMEDIA_TYPE_AUDIO){index=int(j);break;}
+        if(index<0)return;
+        const auto* params=input->streams[index]->codecpar;
+        auto* codec=avcodec_find_decoder(params->codec_id);
+        check(codec!=nullptr);
+        decoder=avcodec_alloc_context3(codec);
+        check(decoder && avcodec_parameters_to_context(decoder,params)>=0 && avcodec_open2(decoder,codec,nullptr)>=0);
+        packet=av_packet_alloc();frame=av_frame_alloc();
+        check(packet && frame);
+        int64_t cursor=0;
+        while(!stop.stop_requested()){
+            av_packet_unref(packet);
+            const int result=av_read_frame(input,packet);
+            if(result>=0 && packet->stream_index!=index)continue;
+            check(avcodec_send_packet(decoder,result<0?nullptr:packet)>=0);
+            while(!stop.stop_requested() && avcodec_receive_frame(decoder,frame)>=0){
+                const auto fmt=static_cast<AVSampleFormat>(frame->format);
+                const auto packed=av_get_packed_sample_fmt(fmt);
+                const bool planar=av_sample_fmt_is_planar(fmt)!=0;
+                const int channels=frame->ch_layout.nb_channels;
+                check(frame->sample_rate>0 && channels>0);
+                if(frame->best_effort_timestamp!=AV_NOPTS_VALUE){
+                    const auto originTime=input->start_time==AV_NOPTS_VALUE?0:input->start_time;
+                    cursor=av_rescale_q(frame->best_effort_timestamp,input->streams[index]->time_base,{1,frame->sample_rate})
+                        -av_rescale_q(originTime,{1,AV_TIME_BASE},{1,frame->sample_rate});
+                }
+                for(int n=0;n<frame->nb_samples;++n,++cursor){
+                    if(cursor<0)continue;
+                    const auto bin=size_t(av_rescale_rnd(cursor,1000,frame->sample_rate,AV_ROUND_DOWN));
+                    check(bin<86400000);
+                    if(peaks.size()<=bin)peaks.resize(bin+1);
+                    for(int ch=0;ch<channels;++ch){
+                        const auto* data=frame->extended_data[planar?ch:0];
+                        const int pos=planar?n:n*channels+ch;
+                        float level{};
+                        switch(packed){
+                            case AV_SAMPLE_FMT_FLT:level=reinterpret_cast<const float*>(data)[pos];break;
+                            case AV_SAMPLE_FMT_DBL:level=float(reinterpret_cast<const double*>(data)[pos]);break;
+                            case AV_SAMPLE_FMT_S16:level=reinterpret_cast<const int16_t*>(data)[pos]/32768.f;break;
+                            case AV_SAMPLE_FMT_S32:level=reinterpret_cast<const int32_t*>(data)[pos]/2147483648.f;break;
+                            case AV_SAMPLE_FMT_S64:level=float(reinterpret_cast<const int64_t*>(data)[pos]/9223372036854775808.);break;
+                            case AV_SAMPLE_FMT_U8:level=(int(data[pos])-128)/128.f;break;
+                            default:return;
+                        }
+                        peaks[bin]=std::max(peaks[bin],std::min(1.f,std::abs(level)));
+                    }
+                }
+            }
+            if(result<0)break;
+        }
+    }
     void open(const std::string& path){
         const auto local=juce::String::fromUTF8(path.c_str());
         check(juce::File::isAbsolutePath(local) && juce::File(local).existsAsFile());
@@ -178,7 +236,7 @@ class VideoLane final : public juce::Component, private juce::Timer {
         juce::ChildProcess child;
         bool started{};
         ~CameraPipe(){if(started && child.isRunning())child.kill();}
-        size_t pull(const juce::StringArray& args,std::span<float> output,std::stop_token stop){
+        void pull(const juce::StringArray& args,std::span<float> output,std::stop_token stop){
             if(!started){
                 started=child.start(args,juce::ChildProcess::wantStdOut);
                 if(!started)throw std::runtime_error("Cannot start camera audio");
@@ -190,7 +248,6 @@ class VideoLane final : public juce::Component, private juce::Timer {
                 remaining=remaining.subspan(size_t(got));
             }
             std::fill(remaining.begin(),remaining.end(),std::byte{});
-            return output.size()-remaining.size()/sizeof(float);
         }
     };
     // One peak per millisecond of source time. Edits only change the viewport.
@@ -210,19 +267,8 @@ class VideoLane final : public juce::Component, private juce::Timer {
             if(stop.stop_requested())return;
             auto peaks=std::make_shared<Peaks>();
             try{
-                CameraPipe pipe;
-                juce::StringArray args{ffmpeg(),"-v","quiet","-nostdin","-f","mov","-i",
-                    juce::String::fromUTF8(file.c_str()),"-map","0:a:0","-ac","2","-ar","48000","-f","f32le","pipe:1"};
-                std::array<float,96*64> block;
-                while(!stop.stop_requested()){
-                    const auto n=pipe.pull(args,block,stop);
-                    for(size_t j=0;j<n;j+=96){
-                        float peak=0;
-                        for(size_t k=j;k<j+96;++k)peak=std::max(peak,std::abs(block[k]));
-                        peaks->push_back(std::min(1.f,peak));
-                    }
-                    if(n<block.size())break;
-                }
+                VideoReader source;
+                source.readPeaks(file,*peaks,stop);
             }catch(...){}
             if(!stop.stop_requested())juce::MessageManager::callAsync([safe,file,peaks,stop]{
                 if(safe && !stop.stop_requested() && safe->waves.contains(file)){
