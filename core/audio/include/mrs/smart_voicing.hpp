@@ -62,7 +62,11 @@ BassDegree bass_context_degree(const LiveVoicingTimeline::Harmony&,int pitch,
 // Source harmony uses the same authored chord and functional context as Bass.
 std::vector<SourceChordMarker> capture_riff_source_chords(const Project&,const MidiClip&,
     double advance_ticks=0.,const std::optional<SmartVoicingKey>& key_override={});
-std::vector<MidiNote> adapt_riff_notes(const Project&,const Clip&,double advance_ticks=0.);
+// Control-thread projection; notes contain the baseline or harmonically adapted pitches.
+void apply_riff_tessitura(const Project&,const Clip&,std::vector<MidiNote>& notes,double advance_ticks=0.,bool capture_ranks=false);
+std::vector<MidiNote> adapt_riff_notes(const Project&,const Clip&,double advance_ticks=0.,bool capture_ranks=false);
+// Capture current relative ranks without changing source pitches or other metadata.
+void lock_riff_tessitura_ranks(const Project&,const Clip&,std::vector<MidiNote>& notes,double advance_ticks=0.);
 // State belongs to the existing non-RT MIDI bridge.
 class LiveMelodyVoicing {
 public:
@@ -84,6 +88,10 @@ private:
 using SmartVoicingParts = std::array<std::vector<PlaybackMidiNote>, 4>;
 using ArrangerDestinations = std::array<std::vector<std::size_t>, 4>;
 const SmartArranger* bass_arranger(const Project&,const Id& track);
+// Fold only out-of-range musical pitches by octave, without relabeling keyswitches.
+int bass_range_pitch(int pitch,int minimum_pitch,const std::bitset<128>& reserved={}) noexcept;
+void enforce_bass_range(const Project&,const Clip&,std::vector<MidiNote>&);
+
 bool arranger_replaces_track_midi(const Project&, const Track&);
 ArrangerDestinations arranger_destinations(const Project&, std::span<const Id>, const SmartArranger&);
 void apply_project_arrangers(const Project&, std::span<const Id>,

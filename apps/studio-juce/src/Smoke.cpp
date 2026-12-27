@@ -2564,15 +2564,29 @@ void chordTrackSmoke(){
           PianoRoll::harmonicGuideRole(*guideChord,64)==Role::extension&&
           PianoRoll::harmonicGuideRole(*guideChord,68)==Role::alteration&&
           PianoRoll::harmonicGuideRole(*halfDim,65)==Role::core,"Ordinary guide marks slash bass, extensions, alterations and structural flat fifth");
-    { // Register gestures use actual editor selection; one Undo restores the previous pitches.
+    { // Bipolar tessitura gestures use actual editor selection; one Undo restores previous pitches.
         const auto initialNotes=bassRoll.notes;
         bassRoll.selected={initialNotes.front().id.value};
-        bassRoll.setTessitura(61);
-        check(bassRoll.notes.front().pitch==61&&bassRoll.notes.back().pitch==initialNotes.back().pitch&&bassRoll.tessituraAnchor()==61,"Tessitura changes only selected notes");
+        const auto immutableBefore=d.project();
+        bassRoll.beginTessituraPreview();
+        bassRoll.previewTessitura(100,false);
+        check(d.project()==immutableBefore&&bassRoll.notes==initialNotes&&
+            bassRoll.displayedPitch(initialNotes.front())==initialNotes.front().pitch+12&&
+            bassRoll.displayedPitch(initialNotes.back())==initialNotes.back().pitch,"Live tessitura moves only selected displayed notes before commit");
+        bassRoll.clearTessituraPreview();
+        check(d.project()==immutableBefore&&bassRoll.displayedPitch(initialNotes.front())==initialNotes.front().pitch,"Cancel restores display without editing project");
+        bassRoll.beginTessituraPreview();bassRoll.previewTessitura(100,false);bassRoll.commitTessituraPreview(100,false);
+        check(bassRoll.notes.front().pitch==initialNotes.front().pitch+12&&bassRoll.notes.back().pitch==initialNotes.back().pitch&&bassRoll.tessituraSettings().first==100,"Tessitura raises only selected notes");
         check(d.app.undo(),"Undo selected tessitura gesture");bassRoll.sync();
-        bassRoll.selected.clear();bassRoll.setTessitura(52);
-        check(bassRoll.notes.front().pitch==49&&bassRoll.notes.back().pitch==55,"Tessitura without selection shifts the entire clip preserving contour");
+        bassRoll.selected.clear();bassRoll.setTessitura(-50);
+        check(bassRoll.notes.front().pitch==initialNotes.front().pitch&&bassRoll.notes.back().pitch==initialNotes.back().pitch-12,"Negative tessitura lowers highest note first");
+        bassRoll.setTessitura(100);
+        check(bassRoll.notes.front().pitch==initialNotes.front().pitch+12&&bassRoll.notes.back().pitch==initialNotes.back().pitch+12,"Positive full tessitura raises entire clip");
+        bassRoll.setTessitura(0);
+        check(bassRoll.notes==initialNotes,"Neutral tessitura restores original pitches and metadata");
+        check(d.app.undo(),"Undo neutral gesture");bassRoll.sync();
         check(d.app.undo(),"Undo whole clip tessitura gesture");bassRoll.sync();
+        check(d.app.undo(),"Undo highest-note gesture");bassRoll.sync();
         check(bassRoll.notes==initialNotes,"Tessitura Undo restores source pitch and metadata");
     }
     bassPianoRollToolsSmoke(d,bassClip);

@@ -9,6 +9,7 @@
 #include <mrs/midi_recording.hpp>
 #include <mrs/waveform.hpp>
 #include <mrs/musical.hpp>
+#include <mrs/smart_voicing.hpp>
 #include <algorithm>
 #include <bit>
 #include <chrono>
@@ -1555,6 +1556,63 @@ void riff_preview(){
         const auto early=prepare_harmonic_riff_preview(target,preview,track.id,ppq/2,ppq/2,original,0);
         const auto pre=std::upper_bound(early.begin(),early.end(),1,[](auto x,const auto& v){return x<v.first_cycle;});
         CHECK(pre!=early.begin()&&std::prev(pre)->notes[0].pitch%12==5);
+    }
+    {
+        Project target;target.id=new_id();target.title="Markerless chord-step groove";target.sample_rate=48000;
+        Track track;track.id=new_id();track.name="Bass";track.kind=TrackKind::instrument;
+        target.tracks={track};target.chords={{new_id(),"C",0,4*ppq},{new_id(),"Dm",4*ppq,4*ppq+ppq/2},{new_id(),"C",4*ppq+ppq/2,8*ppq}};
+        Project preview=target;preview.chords.clear();Clip clip;clip.id=new_id();clip.track=track.id;clip.name="Markerless";
+        clip.midi=MidiClip{0,ppq,0,{{new_id(),0,ppq,52,93,0}}};
+        auto& note=clip.midi->notes.front();note.tessitura_percent=100;note.tessitura_chord_steps=true;
+        preview.clips={clip};const auto saved=preview;
+        const Timeline timeline(target.time,target.sample_rate);
+        const auto anchor=riff_preview_sync_anchor(timeline,2*ppq,true,false,true);
+        CHECK(anchor==4*ppq&&riff_preview_sync_anchor(timeline,4*ppq+3*ppq/4,false,true,true)==anchor);
+        CHECK(riff_preview_sync_anchor(timeline,2*ppq,false,false,false)==2*ppq);
+        const auto original=compile_midi_clips(preview,std::array{track.id}).front();
+        const auto variants=prepare_harmonic_riff_preview(target,preview,track.id,anchor,0.,original,0);
+        const auto at=[&](const std::vector<RiffPreviewVariation>& choices,std::int64_t cycle)->int{
+            const auto next=std::upper_bound(choices.begin(),choices.end(),cycle,[](auto x,const auto& v){return x<v.first_cycle;});
+            return next==choices.begin()?original.front().pitch:std::prev(next)->notes.front().pitch;
+        };
+        // At request time bar 1 has C; actual Sync launch bar 2 is Dm.
+        // Subsequent loops must follow the actual chord, not latch the launch pitch.
+        CHECK(at(variants,-1)==55&&at(variants,0)==53&&at(variants,1)==55&&preview==saved);
+        auto positioned=clip;positioned.midi->start=anchor;auto dropped=positioned.midi->notes;
+        apply_riff_tessitura(target,positioned,dropped,0.);
+        CHECK(dropped.front().pitch==at(variants,0));
+        auto octave=preview;octave.clips.front().midi->notes.front().tessitura_chord_steps=false;
+        const auto octaves=prepare_harmonic_riff_preview(target,octave,track.id,anchor,0.,original,0);
+        CHECK(at(octaves,0)==64&&at(octaves,1)==64);
+        auto neutral=preview;neutral.clips.front().midi->notes.front().tessitura_percent=0;
+        CHECK(prepare_harmonic_riff_preview(target,neutral,track.id,anchor,0.,original,0).empty());
+
+        RiffPreview player;std::vector<MidiBuffer> midi(1);
+        RiffPreviewOptions options{true,true,true};options.riff_adapt=true;
+        options.sync_origin_quarter=double(anchor)/ppq;
+        const auto rate=RiffPreview::sync_samples_per_quarter;
+        const auto length=static_cast<Sample>(rate);
+        CHECK(player.start(0,original,length,1,{},options,0,variants));
+        const auto render=[&](const RiffPreviewClock& clock){
+            midi.front().clear();allocation_check::count=0;allocation_check::frees=0;allocation_check::enabled=true;
+            player.render(midi,16,1,clock,[](std::size_t,bool,bool){return true;},[](std::size_t,Sample,Sample){return false;},
+                [](std::size_t,const MidiPlayback&,Sample,std::uint32_t,MidiBuffer&){return true;},[](std::size_t){CHECK(false);});
+            allocation_check::enabled=false;CHECK(allocation_check::count==0&&allocation_check::frees==0);
+        };
+        // Actual scheduled launch occurs eight samples into this device block.
+        render({true,true,4*length-8,4.-8./rate,1./rate,{4,4,0.,true},{}});
+        CHECK(player.state().playing&&!player.state().waiting);
+        CHECK(std::ranges::any_of(midi.front().view(),[](const auto& event){return event.kind==MidiKind::note_on&&event.data1==53&&event.offset==8;}));
+        // Replace later in bar 2, after the target chord changed to C:
+        // chase the note from its true bar-start onset (still F), not G.
+        options.next_bar=false;options.replace=true;
+        const auto replacement=riff_preview_sync_anchor(timeline,4*ppq+3*ppq/4,false,true,true);
+        options.sync_origin_quarter=double(replacement)/ppq;
+        CHECK(player.start(0,original,length,1,{},options,0,prepare_harmonic_riff_preview(target,preview,track.id,replacement,0.,original,0)));
+        render({true,true,4*length+3*length/4,4.75,1./rate,{4,4,4.,true},{}});
+        CHECK(player.state().playing&&!player.state().waiting);
+        CHECK(std::ranges::any_of(midi.front().view(),[](const auto& event){return event.kind==MidiKind::note_on&&event.data1==53&&event.offset==0;}));
+        CHECK(!std::ranges::any_of(midi.front().view(),[](const auto& event){return event.kind==MidiKind::note_on&&event.data1==55;}));
     }
     {
         // Observe the state at the precise handoff boundary, where the UI

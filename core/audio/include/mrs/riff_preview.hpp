@@ -17,6 +17,8 @@ struct RiffPreviewOptions {
     std::optional<double> sync_origin_quarter{};
 };
 struct RiffPreviewVariation {std::int64_t first_cycle{};std::vector<PlaybackMidiNote> notes;};
+// Shared control-thread anchor for preview projection and RT launch.
+Tick riff_preview_sync_anchor(const Timeline&,Tick head,bool next_bar,bool replace,bool playing);
 // Non-RT: choose one schedule per distinct range of musical cycles.
 std::vector<RiffPreviewVariation> prepare_harmonic_riff_preview(const Project&,Project,const Id&,Tick anchor,double advance,
     const std::vector<PlaybackMidiNote>& original,std::size_t controller_count);

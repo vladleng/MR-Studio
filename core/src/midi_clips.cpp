@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <stdexcept>
 #include <cmath>
+#include <unordered_map>
 namespace mrs {
 namespace {
 auto find_clip(Project& p,const Id& id){auto i=std::find_if(p.clips.begin(),p.clips.end(),[&](const auto& c){return c.id==id;});if(i==p.clips.end())throw std::invalid_argument("unknown clip");return i;}
@@ -40,7 +41,18 @@ void AddMidiClip::apply(Project& p) const{instrument(p,clip_.track);if(!clip_.mi
 void SetMidiNotes::apply(Project& p) const{
     auto& clip=*midi_clip(p,id_)->midi;
     if(clip.notes==notes_)return;
-    clip.notes=notes_;
+    auto next=notes_;
+    if(!preserve_tessitura_){
+        // A manual pitch change becomes the new authored baseline. Do not
+        // discard it when the ordinary tessitura dial is operated later.
+        std::unordered_map<std::string,int> old_pitches;
+        for(const auto& n:clip.notes)if(n.tessitura_original_pitch>=0)old_pitches.emplace(n.id.value,n.pitch);
+        for(auto& n:next)if(n.tessitura_original_pitch>=0){
+            const auto prior=old_pitches.find(n.id.value);
+            if(prior!=old_pitches.end()&&prior->second!=n.pitch){n.tessitura_original_pitch=-1;n.tessitura_percent=0;n.tessitura_group=0;n.tessitura_rank_percent=0;n.tessitura_chord_steps=false;}
+        }
+    }
+    clip.notes=std::move(next);
     // Literal edits supersede the degree snapshot from before the Bake.
     // Re-enabling Bass must not resurrect old notes over the user's edits.
     clip.bass_degree_source.reset();
@@ -60,7 +72,7 @@ std::vector<MidiNote> transform_midi_notes(const MidiClip& clip,std::span<const 
     const auto snapped=[&](Tick tick){return static_cast<Tick>(std::llround(static_cast<double>(tick)/edit.grid))*edit.grid;};
     for(auto& n:notes)if(chosen(n)){
         const Tick originalEnd=n.start+n.length,limit=std::max(clip.source_offset+clip.length,originalEnd);
-        if(edit.kind==NoteEditKind::transpose){n.pitch+=transpose;continue;}
+        if(edit.kind==NoteEditKind::transpose){n.pitch+=transpose;if(transpose&&n.tessitura_original_pitch>=0){n.tessitura_original_pitch=-1;n.tessitura_percent=0;n.tessitura_group=0;n.tessitura_rank_percent=0;n.tessitura_chord_steps=false;}continue;}
         if(edit.kind==NoteEditKind::velocity){const auto value=edit.mode==NoteValueMode::set?edit.value:edit.mode==NoteValueMode::add?n.velocity+edit.value:n.velocity*edit.value/100.;n.velocity=static_cast<int>(std::clamp(std::round(value),1.,127.));continue;}
         if(edit.kind==NoteEditKind::quantize){
             if(edit.starts){const auto target=clip.source_offset+snapped(n.start-clip.source_offset);const auto next=static_cast<Tick>(std::llround(n.start+(target-n.start)*edit.strength/100.));n.start=std::clamp(next,std::min(clip.source_offset,n.start),std::max(std::min(clip.source_offset,n.start),limit-n.length));}
