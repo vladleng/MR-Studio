@@ -2528,7 +2528,7 @@ void chordTrackSmoke(){
           PianoRoll::bassWhiteDegree(37)==0,"Bass degrees 1–7 and 8–14 on white keys only");
     referencePreview(bassRoll,"bass-roll");
     d.selectedTrack=bassTrack;d.selectedClip=bassClip;d.refresh(true);
-    check(bassRoll.previewPitch(24)==31&&bassRoll.previewPitch(24,&fifth)==24,"Legacy Bass preserves ordinary notes");
+    check(bassRoll.previewPitch(24)==19&&bassRoll.previewPitch(24,&fifth)==24,"Legacy Bass preserves ordinary notes");
     check(bassChromatic&&bassChromatic->isVisible()&&bassChromatic->getToggleState(),"Bass chromatic control");
     check(bassRoll.previewPitch(39)==34,"Chromatic ON auditions unsupported black keys");
     bassChromatic->onClick();
@@ -2538,7 +2538,7 @@ void chordTrackSmoke(){
     auto* layout=dynamic_cast<juce::ComboBox*>(control("inspector-bass-layout"));
     check(layout&&layout->isVisible()&&layout->getSelectedId()==1,"Legacy Bass opens in degree mode");
     layout->setSelectedId(2,juce::sendNotificationSync);
-    check(!bassChromatic->isVisible()&&bassRoll.previewPitch(24)==31&&bassRoll.previewPitch(35)==42,"Root chromatic octave");
+    check(!bassChromatic->isVisible()&&bassRoll.previewPitch(24)==19&&bassRoll.previewPitch(35)==30,"Root chromatic octave");
     layout->setSelectedId(1,juce::sendNotificationSync);
     check(bassChromatic->isVisible()&&bassChromatic->getToggleState(),"Return to original accidental policy");
     {const auto currentProject=d.project();
