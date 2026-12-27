@@ -78,6 +78,14 @@ void lifecycle(int stems){
     const auto project=temp.root/"saved"/"song.mrsproject";app.save_project(project);
     const auto saved=persistence::load_project(project);check(saved.project.separation_results.size()==1,"Archive roundtrip");
     for(const auto& f:saved.project.separation_results.front().stems){check(fs::path(f.source).is_relative()&&f.source.starts_with("song.assets/separation/"),"Durable relative separation reference");check(sha256_file(project.parent_path()/fs::path(f.source))==f.sha256,"Durable asset checksum");}
+    const auto version=app.create_project_version("song alternate");
+    const auto fork=persistence::load_project(version);
+    check(fork.project.id!=saved.project.id,"Version owns a distinct identity");
+    for(const auto& f:fork.project.separation_results.front().stems){
+        check(f.source.starts_with("song alternate.assets/separation/"),"Version separation assets isolated");
+        check(sha256_file(version.parent_path()/fs::path(f.source))==f.sha256,"Version stem integrity");
+    }
+    check(persistence::load_project(project).project==saved.project,"Source separation archive was preserved");
     const auto moved=temp.root/"relocated"/"other.mrsproject";app.save_project(moved);
     check(sha256_file(original)==originalHash,"Original WAV changed");
     fs::remove_all(project.parent_path());fs::remove_all(temp.root/"job");fs::remove(original);

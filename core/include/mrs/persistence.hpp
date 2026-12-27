@@ -86,6 +86,8 @@ void restore_pitch_analyses(const ProjectDocument&, pitch::AnalysisCache&);
 enum class SavePoint { temporary_synced, backup_synced, before_replace };
 using SaveHook = std::function<void(SavePoint)>; // fault injection/diagnostics
 void save_project(const std::filesystem::path&, const ProjectDocument&, SaveHook = {});
+// Atomic, no-overwrite publication for a distinct project document.
+void create_project(const std::filesystem::path&, const ProjectDocument&);
 void save_show(const std::filesystem::path&, const ShowDocument&, SaveHook = {});
 ProjectDocument load_project(const std::filesystem::path&);
 

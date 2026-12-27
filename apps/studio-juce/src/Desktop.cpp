@@ -1203,6 +1203,14 @@ catch(const std::exception& error){
     reportSaveError(juce::String::fromUTF8(error.what()));
     throw; // Callers must retain dirty state and stop pending close/open actions.
 }
+void Desktop::saveVersion(const juce::String& name){
+    if(standaloneLive||liveDocument)throw std::runtime_error("Save as Version is available for Studio projects only");
+    const auto version=app.create_project_version(std::filesystem::path(name.trim().toWideCharPointer()));
+    const juce::File file(juce::String(version.wstring().c_str()));
+    if(home)home->capture(file,*arrangement);
+    openFile(file);
+    message="Saved new version: "+file.getFileNameWithoutExtension();
+}
 void Desktop::saveLiveAs(const juce::File& requested) try {
     if(!standaloneLive||!liveDocument)throw std::runtime_error("Open a native Show first");
     if(app.recording()||app.engine()->state().playback==mrs::PlaybackState::playing||
@@ -1696,7 +1704,7 @@ juce::PopupMenu Desktop::getMenuForIndex(int n,const juce::String&){juce::PopupM
     }
     // Existing menus retain their action IDs after inserting Options next to File.
     const int originalIndex = n > 1 ? n - 1 : n;
-    if(originalIndex==0){m.addItem(6,"Project home");m.addItem(8,"Close project",projectSessionStarted);m.addItem(1,"New project");m.addItem(2,"Open project...");m.addItem(3,"Save");m.addItem(4,"Save as...");m.addItem(5,"Import WAV...");
+    if(originalIndex==0){m.addItem(6,"Project home");m.addItem(8,"Close project",projectSessionStarted);m.addItem(1,"New project");m.addItem(2,"Open project...");m.addItem(3,"Save");m.addItem(4,"Save as...");if(!standaloneLive&&!liveDocument&&!homeVisible)m.addItem(61901,"Save as Version...",!app.recording()&&!app.export_active()&&app.engine()->state().playback!=mrs::PlaybackState::playing);m.addItem(5,"Import WAV...");
 #ifdef MRS_VIDEO
     if(!standaloneLive&&!homeVisible)m.addItem(54801,"Import video...");
 #endif
@@ -1924,6 +1932,15 @@ void Desktop::action(int n){
     }
     if(n==8){confirmDiscard([this]{run([&]{closeEditors();cancelPreview();app.pause();app.new_project();liveDocument.reset();liveFile=juce::File();liveShowLease.reset();prepareLiveInterface(false);app.workspace(mrs::desktop::Workspace::arrange);resetDevice();selectedTrack.reset();selectedClip.reset();selectedClips.clear();refresh(true);showProjectHome(true);projectSessionStarted=false;home->rescan();});});return;}
     if(n==6){app.pause();showProjectHome(true);home->rescan();return;}
+    if(n==61901){
+        if(standaloneLive||liveDocument||homeVisible)return;
+        if(app.path().empty()){action(4);return;}
+        const auto original=app.path();
+        textDialog("Save as Version",documentFile().getFileNameWithoutExtension()+" - Version",[this,original](juce::String name){
+            if(app.path()!=original)throw std::runtime_error("Project changed; reopen Save as Version");
+            saveVersion(name);
+        });return;
+    }
     if(n>=1000){auto at=static_cast<std::size_t>(n-1000);if(at<prefs.recent_projects.size()){const auto f=juce::File(label(prefs.recent_projects[at]));confirmDiscard([this,f]{run([&]{openFile(f);});});}return;}
     if(n==1 || n==2){confirmDiscard([this,n]{run([&]{if(n==1){const bool session=app.audio_name()!="Offline clock (no sound)"&&app.audio_name()!="Disconnected";closeEditors();const bool leavingLive=liveDocument.has_value()||app.workspace()==mrs::desktop::Workspace::live;app.new_project(session?prefs.rate:48000);liveDocument.reset();liveFile=juce::File();liveShowLease.reset();prepareLiveInterface(false);if(leavingLive)app.workspace(mrs::desktop::Workspace::arrange);resetDevice();selectedClip.reset();selectedTrack.reset();refresh(true);showProjectHome(false);reconnectDevice(session);}else choose(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles,[this](const auto& f){openFile(f);},"*.mrsproject;*.mrlive");});});}
     else if(n==3){if(documentFile()==juce::File())action(4);else saveFile(documentFile());}

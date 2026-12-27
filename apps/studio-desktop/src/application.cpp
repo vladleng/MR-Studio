@@ -678,6 +678,39 @@ ai::Page Application::ai_tool_query(const ai::ToolCall& call,std::shared_ptr<con
     return ai_query(call.key,std::get<ai::Query>(call.arguments),snapshot->context.selection,{ai_permissions_.stored_plugin_parameters});
 }
 void Application::save_project(const std::filesystem::path& requested) {
+    save_project_impl(requested,false);
+}
+std::filesystem::path Application::create_project_version(const std::filesystem::path& name) {
+    require_not_playing();
+    require(!path_.empty() && std::filesystem::is_regular_file(path_),"Save the project before creating a version");
+    require(!wav_import_status_.busy,"Wait for audio import to finish before creating a version");
+    require(!name.empty() && name==name.filename() && name!="." && name!="..","Enter a version filename, not a path");
+    auto filename=name;
+    auto extension=filename.extension().wstring();
+    std::transform(extension.begin(),extension.end(),extension.begin(),[](wchar_t c){return static_cast<wchar_t>(c>=L'A'&&c<=L'Z'?c+L'a'-L'A':c);});
+    if(extension!=L".mrsproject")filename+=L".mrsproject";
+    const auto stem=filename.stem().wstring();
+    require(!stem.empty() && stem.size()<=180 && stem.front()!=L' ' && stem.back()!=L' ' && stem.back()!=L'.',
+        "Enter a valid version name");
+    require(std::none_of(stem.begin(),stem.end(),[](wchar_t c){return c<32 || std::wstring_view(LR"bad(<>:"/\|?*)bad").find(c)!=std::wstring_view::npos;}),
+        "Version name contains an invalid filename character");
+    auto reserved=stem.substr(0,stem.find(L'.'));
+    std::transform(reserved.begin(),reserved.end(),reserved.begin(),[](wchar_t c){return static_cast<wchar_t>(c>=L'a'&&c<=L'z'?c-L'a'+L'A':c);});
+    require(reserved!=L"CON"&&reserved!=L"PRN"&&reserved!=L"AUX"&&reserved!=L"NUL"&&
+            !(reserved.size()==4&&(reserved.starts_with(L"COM")||reserved.starts_with(L"LPT"))&&reserved[3]>=L'1'&&reserved[3]<=L'9'),
+            "Version name is reserved by the operating system");
+    const auto destination=path_.parent_path()/filename;
+    const auto available=[](const std::filesystem::path& p){
+        return std::filesystem::symlink_status(p).type()==std::filesystem::file_type::not_found;
+    };
+    auto backup=destination;backup+=L".bak";auto recovery=destination;recovery+=L".autosave";
+    auto thumbnail=destination;thumbnail+=L".arrange.png";auto assets=destination;assets.replace_extension(L".assets");
+    require(available(destination)&&available(backup)&&available(recovery)&&available(thumbnail)&&available(assets),
+        "A version or its saved data already exists; choose another name");
+    save_project_impl(destination,true);
+    return destination;
+}
+void Application::save_project_impl(const std::filesystem::path& requested,bool new_version) {
     poll_reverbs();
     require_not_recording();
     const auto path = std::filesystem::absolute(requested).lexically_normal();
@@ -687,8 +720,10 @@ void Application::save_project(const std::filesystem::path& requested) {
 #endif
     auto document = snapshot();
     capture_insert_state(document.project);
+    if(new_version){document.project.id=new_id();document.project.title=utf8(path.stem());}
     // Validate identity BEFORE adding content to an existing project directory.
     if (std::filesystem::exists(path)) {
+        require(!new_version,"Version already exists; choose another name");
         const auto previous = persistence::load_project(path);
         require(previous.project.id == document.project.id && previous.generation <= document.generation,"project identity/generation mismatch");
     }
@@ -717,8 +752,10 @@ void Application::save_project(const std::filesystem::path& requested) {
         require(document.generation<std::numeric_limits<std::uint64_t>::max(),"generation overflow");++document.generation;
         // Allocate the complete Undo transaction now; publish only after the
         // archive has been saved successfully. Failure leaves the menu intact.
-        cleanup_transaction=services_.projects->prepare_transaction(&cleanup);
-        require(cleanup_transaction!=nullptr,"Project store cannot stage missing-result cleanup");
+        if(!new_version){
+            cleanup_transaction=services_.projects->prepare_transaction(&cleanup);
+            require(cleanup_transaction!=nullptr,"Project store cannot stage missing-result cleanup");
+        }
     }
     std::set<std::string> keys, current;
     const auto require_clip_source=[&](const Clip& clip){if(!clip.midi&&clip.source!="mrs:demo-tone"){keys.insert(clip.source);current.insert(clip.source);}};
@@ -780,6 +817,11 @@ void Application::save_project(const std::filesystem::path& requested) {
         if(!clip.midi&&clip.pitch)
             old_pitch_paths.try_emplace(clip.source,
                 std::filesystem::absolute(resolve(clip.source)).lexically_normal());
+    if(new_version){
+        // Unlike Save As, publish exclusively; the old session/archive remains
+        // intact until the caller opens the new identity. MediaCopy reuses shared Media.
+        persistence::create_project(path,document);copies.commit();return;
+    }
     persistence::save_project(path,document); copies.commit();
     path_ = path; asset_root_ = root; owned_media_ = std::move(owned);
     // Runtime keys/Undo are stable; move only their physical disk backing.

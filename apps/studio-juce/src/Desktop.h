@@ -123,6 +123,7 @@ public:
     void deleteLiveItem(const juce::String& item);
     void openFile(const juce::File&);
     void saveFile(const juce::File&);
+    void saveVersion(const juce::String& name);
     void saveLiveAs(const juce::File&);
     void reportSaveError(const juce::String&);
     void newLiveShow();

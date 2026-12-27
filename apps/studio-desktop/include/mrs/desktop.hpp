@@ -441,6 +441,8 @@ public:
     void open_project(const std::filesystem::path&);
     void import_wav(const std::filesystem::path&);
     void save_project(const std::filesystem::path&);
+    // Create a sibling version without writing the current document. The UI then opens it normally.
+    std::filesystem::path create_project_version(const std::filesystem::path& name);
     bool dirty() const;
     const std::filesystem::path& path() const { return path_; }
     persistence::ProjectDocument snapshot() const;
@@ -734,6 +736,7 @@ private:
     void require_not_recording() const;
     std::filesystem::path path_, asset_root_;
     struct RetainedSeparation {Id result;SeparationFile file;};
+    void save_project_impl(const std::filesystem::path&,bool new_version);
     std::map<std::string,RetainedSeparation> separation_files_;
     std::vector<std::shared_ptr<void>> separation_media_;
     void retain_separation_files(const SeparationResult&);

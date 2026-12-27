@@ -91,12 +91,12 @@ struct Temporary {
 void atomic(const fs::path& destination, std::string_view bytes) {
     Temporary temp(destination); synced_file(temp.path,bytes,temp.created); replace(temp.path,destination);
 }
-void atomic_create(const fs::path& destination, std::string_view bytes) {
+void atomic_create(const fs::path& destination, std::string_view bytes,const char* operation="create new drum map (existing files are not overwritten)") {
     Temporary temp(destination); synced_file(temp.path, bytes, temp.created);
 #ifdef _WIN32
-    if (!MoveFileExW(temp.path.c_str(), destination.c_str(), MOVEFILE_WRITE_THROUGH)) io_error("create new drum map (existing files are not overwritten)");
+    if (!MoveFileExW(temp.path.c_str(), destination.c_str(), MOVEFILE_WRITE_THROUGH)) io_error(operation);
 #else
-    if (::link(temp.path.c_str(), destination.c_str()) != 0) io_error("create new drum map (existing files are not overwritten)");
+    if (::link(temp.path.c_str(), destination.c_str()) != 0) io_error(operation);
 #endif
 }
 template<class Validate> void save(const fs::path& path, std::string_view bytes, Validate validate, const SaveHook& hook) {
@@ -202,6 +202,10 @@ void save_project(const fs::path& path, const ProjectDocument& d, SaveHook hook)
         const auto old = decode_project(v);
         if (old.project.id != d.project.id || old.generation > d.generation) throw std::invalid_argument("project identity/generation mismatch");
     },hook);
+}
+void create_project(const fs::path& path, const ProjectDocument& d) {
+    if(path.filename().empty())throw std::invalid_argument("archive path requires a filename");
+    atomic_create(path,encode(d),"create project version (existing files are not overwritten)");
 }
 void save_show(const fs::path& path, const ShowDocument& d, SaveHook hook) {
     auto bytes = encode(d); save(path,bytes,[&](std::string_view v) {

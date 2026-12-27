@@ -1,4 +1,6 @@
 #include <mrs/desktop.hpp>
+#include <mrs/sha256.hpp>
+#include <mrs/project_folders.hpp>
 #include "../apps/studio-desktop/src/arranger_control.hpp"
 #include <mrs/musical.hpp>
 #include <mrs/clip_render_plan.hpp>
@@ -698,7 +700,86 @@ void freeze_recovery() {
     CHECK(document.project.freeze_for(track.id) != nullptr &&
           document.project.freeze_for(track.id)->originals.front().id == original.id);
 }
+void project_versions(){
+    namespace fs=std::filesystem;
+    Directory dir;Application app;app.new_project(48000);
+    rejects([&]{app.create_project_version("Unsaved");});
+    const auto wav1=dir.path/"one.wav",wav2=dir.path/"two.wav";
+    wav_tone(wav1,1,48000,48000);wav_tone(wav2,2,48000,48000);
+    app.import_wav(wav1);app.queue_wav_import({wav2});
+    eventually([&]{app.poll();return !app.wav_import_status().busy;});
+    const auto midi=app.add_instrument_track("MIDI");
+    const auto clip=app.create_midi_clip(midi,0,ppq);
+    app.set_midi_notes(clip,{{new_id(),0,ppq/2,36,95,0}});
+    const auto source=dir.path/"camera.mov";std::ofstream(source)<<"external camera";
+    app.set_video({{source.string(),0,0,48000,48000,25,true}});
+    const auto original=dir.path/"Song"/"Song.mrsproject";
+    app.save_project(original);
+    auto doc=app.snapshot();
+    // Opaque unavailable ARA data and native processor state are still saved.
+    AraBinding binding;binding.source=doc.project.clips.front().source;binding.persistent_id="version-ara";
+    binding.module=(dir.path/"missing-ara.vst3").string();binding.class_id="missing-class";binding.factory_id="factory";
+    binding.version="1";binding.archive_id="opaque";binding.archive={std::byte{1},std::byte{3}};
+    binding.component_state={std::byte{7}};binding.controller_state={std::byte{8}};
+    binding.checksum=17;binding.source_checksum=99;doc.project.ara_bindings={binding};
+    NativeInsert plugin;plugin.id=new_id();plugin.kind=InsertKind::gain;plugin.gain=.8f;
+    doc.project.tracks.front().inserts.push_back(plugin);
+    persistence::save_project(original,doc);app.open_project(original);
+    const auto first=persistence::load_project(original);
+    const auto originalHash=sha256_file(original),backupHash=sha256_file(original.string()+".bak");
+    const auto media=original.parent_path()/"Media",mixdown=original.parent_path()/"Mixdown";
+    const auto files=[&](const fs::path& folder){
+        std::map<fs::path,std::string> result;
+        for(const auto& entry:fs::recursive_directory_iterator(folder))
+            if(entry.is_regular_file())result.emplace(entry.path().lexically_relative(folder),sha256_file(entry.path()));
+        return result;
+    };
+    wav_tone(mixdown/"mix.wav",2,48000,48000);
+    const auto beforeMedia=files(media),beforeMix=files(mixdown);
+    CHECK(beforeMedia.size()==2&&beforeMix.size()==1);
+    auto mix=first.project.tracks.front().mix;mix.gain=.5f;
+    app.set_track_mix(first.project.tracks.front().id,mix);
+    CHECK(app.dirty());
+    auto oldRecovery=first;oldRecovery.generation+=1;
+    persistence::save_autosave(original,oldRecovery);
+    const auto autosaveHash=sha256_file(original.string()+".autosave");
+    rejects([&]{app.create_project_version("Song");});
+    rejects([&]{app.create_project_version("../escape");});
+    rejects([&]{app.create_project_version("NUL");});
+    std::ofstream(original.parent_path()/"Orphan.mrsproject.autosave")<<"not ours";
+    rejects([&]{app.create_project_version("Orphan");});
+    const auto version=app.create_project_version("Alternative 2");
+    CHECK(version==original.parent_path()/"Alternative 2.mrsproject"&&app.path()==original&&app.dirty());
+    CHECK(sha256_file(original)==originalHash&&sha256_file(original.string()+".bak")==backupHash&&
+        sha256_file(original.string()+".autosave")==autosaveHash);
+    CHECK(files(media)==beforeMedia&&files(mixdown)==beforeMix&&sha256_file(source)==sha256("external camera"));
+    const auto variant=persistence::load_project(version);
+    CHECK(variant.project.id!=first.project.id&&variant.project.title=="Alternative 2");
+    CHECK(variant.project.tracks.front().mix==mix&&variant.project.clips==first.project.clips);
+    CHECK(variant.project.video==first.project.video&&variant.project.ara_bindings==first.project.ara_bindings);
+    CHECK(variant.project.tracks.front().inserts==first.project.tracks.front().inserts);
+    const auto variantHash=sha256_file(version);
+    rejects([&]{app.create_project_version("Alternative 2.mrsproject");});
+    rejects([&]{persistence::create_project(version,first);});
+    CHECK(sha256_file(version)==variantHash);
+    app.open_project(version);CHECK(!app.dirty()&&app.path()==version&&app.snapshot().project.id==variant.project.id);
+    app.rename_track(variant.project.tracks.front().id,"Alternative track");app.save_project(version);
+    const auto secondHash=sha256_file(version);
+    auto recovery=app.snapshot();recovery.generation+=1;persistence::save_autosave(version,recovery);
+    CHECK(persistence::recover_project(version).document.project.id==variant.project.id);
+    CHECK(persistence::recover_project(original).document.project.id==first.project.id);
+    rejects([&]{persistence::save_autosave(original,recovery);});
+    app.open_project(original);CHECK(app.snapshot().project.tracks.front().mix==first.project.tracks.front().mix);
+    app.rename_track(first.project.tracks.front().id,"Original track");app.save_project(original);
+    CHECK(sha256_file(version)==secondHash);
+    app.open_project(version);CHECK(app.snapshot().project.tracks.front().name=="Alternative track");
+    const auto independent=project_folder_file(dir.path/"Independent.mrsproject");app.save_project(independent);
+    CHECK(independent.parent_path()!=original.parent_path()&&files(independent.parent_path()/"Media")==beforeMedia&&
+        files(independent.parent_path()/"Mixdown")==beforeMix);
+    CHECK(persistence::load_project(independent).project.video==first.project.video);
+}
 void files() {
+    project_versions();
     Directory dir; Application app; auto path = dir.path / std::filesystem::path(std::u8string(u8"Песня.mrsproject"));
     auto id = app.services().projects->state().project->id; app.save_project(path); CHECK(!app.dirty());
     app.rename_track(app.services().projects->state().project->tracks.front().id,"Saved"); CHECK(app.dirty()); app.save_project(path);

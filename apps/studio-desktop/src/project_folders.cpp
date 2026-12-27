@@ -59,7 +59,9 @@ fs::path MediaCopy::copy(const fs::path& source, const fs::path& relative) {
         auto name = fs::path(new_id().value+"-"); name += destination.filename().native();
         destination = destination.parent_path()/name;
     }
-    auto temporary = destination.parent_path()/("mrs-copy-"+new_id().value+".partial");
+    // Stage at the project root: derived version paths can already be long,
+    // and a temporary UUID must not push an otherwise legal destination past MAX_PATH.
+    auto temporary = root_/("mrs-copy-"+new_id().value+".partial");
     bool made{}, published{};
     try {
         made = fs::copy_file(actual,temporary,fs::copy_options::none);

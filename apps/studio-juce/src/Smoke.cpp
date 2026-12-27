@@ -1128,6 +1128,23 @@ void projectHomeSmoke(){
     }),"ungrouped projects shown directly with saved arrangement");
     home.openFile(home.documentFile());
     check(homeThumbnail(home.documentFile())==thumbnail,"reopen saved project");
+    {
+        const auto baseVersion=home.documentFile();const auto firstId=home.project()->id;
+        const auto sharedMix=baseVersion.getSiblingFile("Mixdown").getChildFile("shared.wav");
+        check(sharedMix.replaceWithText("mix fixture"),"shared mixdown fixture");
+        home.app.add_audio_track("Version only");home.saveVersion("Alternative");
+        const auto alternate=home.documentFile();
+        check(alternate!=baseVersion&&alternate.getParentDirectory()==baseVersion.getParentDirectory()&&
+              home.project()->id!=firstId&&!home.app.dirty(),"Save as Version switches current project");
+        home.home->flushWrites();
+        check(homeThumbnail(alternate).existsAsFile()&&homeThumbnail(baseVersion)==thumbnail&&thumbnail.existsAsFile(),
+              "Each version owns its thumbnail");
+        const auto versions=findHomeProjects(baseVersion.getParentDirectory());
+        check(versions.files.size()==2&&std::all_of(versions.files.begin(),versions.files.end(),[&](const auto& item){
+            return item.image.isValid()&&item.mixes.size()==1&&item.mixes.front()==sharedMix;
+        }),"HOME lists versions separately with shared Mixdown and own previews");
+        home.openFile(baseVersion);check(home.project()->id==firstId&&home.project()->tracks.empty(),"Original project unchanged");
+    }
     home.action(6);check(home.projectHomeVisible()&&home.canReturnToProject(),"File Project home returns to library");for(auto* c:home.home->getChildren())if(c->getComponentID()=="home-resume"){check(c->isVisible(),"Resume available for loaded project");dynamic_cast<juce::TextButton*>(c)->onClick();}check(!home.projectHomeVisible(),"Resume returns to same project");home.action(6);const auto previous=home.app.path();home.run([&]{home.openFile(folder.getChildFile("missing.mrsproject"));});check(home.projectHomeVisible()&&home.app.path()==previous&&!home.message.isEmpty(),"missing project preserves session and library error");
     const auto bad=folder.getChildFile("corrupt.mrsproject");check(bad.replaceWithText("not a project"),"corrupt fixture");home.run([&]{home.openFile(bad);});check(home.projectHomeVisible()&&home.app.path()==previous&&!home.message.isEmpty(),"corrupt project preserves loaded session");
     home.action(1);check(!home.projectHomeVisible()&&home.app.path().empty()&&home.project()->tracks.empty(),"New project leaves home with empty workspace");
@@ -1163,13 +1180,13 @@ void projectHomeSmoke(){
     home.run([&]{home.openFile(broken);});check(home.app.services().projects==preserved&&home.liveFile==showFile&&!home.message.isEmpty(),"invalid show preserves current model/document");
     auto missing=LiveDocument::read(showFile);missing.projects[0]=folder.getChildFile("absent.mrsproject");missing.write(broken);
     home.run([&]{home.openFile(broken);});check(home.app.services().projects==preserved&&home.liveFile==showFile,"missing song preserves open show");
-    auto all=findHomeProjects(folder);check(all.files.size()==5,"Home discovers both show and Studio documents");
+    auto all=findHomeProjects(folder);check(all.files.size()==6,"Home discovers versions, show and Studio documents");
     home.home->scanRoot(folder);for(int attempt=0;attempt<200&&home.home->loading();++attempt){std::this_thread::sleep_for(std::chrono::milliseconds(5));home.home->pollScan();}
-    check(home.home->projectCount()==3,"Studio tab excludes same-name Live show");
+    check(home.home->projectCount()==4,"Studio tab includes version and excludes same-name Live show");
     for(auto* c:home.home->getChildren())if(c->getComponentID()=="home-live-tab")dynamic_cast<juce::TextButton*>(c)->onClick();
     check(home.home->projectCount()==2&&home.home->projectFile(0).hasFileExtension("mrlive"),"MR Live tab contains only shows");
     for(auto* c:home.home->getChildren())if(c->getComponentID()=="home-studio-tab")dynamic_cast<juce::TextButton*>(c)->onClick();
-    check(home.home->projectCount()==3&&home.home->projectFile(0).hasFileExtension("mrsproject"),"switching back restores Studio list");
+    check(home.home->projectCount()==4&&home.home->projectFile(0).hasFileExtension("mrsproject"),"switching back restores Studio list");
     home.openFile(a);check(!home.liveDocument&&home.app.workspace()==mrs::desktop::Workspace::arrange,"ordinary project leaves Live document mode");
     home.home.reset();check(folder.deleteRecursively(),"home fixture cleanup");
 }
