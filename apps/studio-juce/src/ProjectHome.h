@@ -2,11 +2,29 @@
 #include "Desktop.h"
 #include "HomeDesign.h"
 #include <BinaryData.h>
+#include <map>
+#include <set>
+#include <thread>
 #include <mrs/version.hpp>
 namespace ui {
-struct HomeProject {juce::File file;juce::String relative;std::int64_t modified{};};
-struct HomeProjects {std::vector<HomeProject> files;juce::String error;};
-inline HomeProjects findHomeProjects(const juce::File& root,const std::atomic<bool>* cancel=nullptr){
+#if defined(MRS_PROJECT_IMPORT_UI)
+void decodeMp3(const std::filesystem::path&,const std::filesystem::path&,std::stop_token);
+#endif
+inline juce::File homeThumbnail(const juce::File& file){
+    return file.getSiblingFile(file.getFileName()+".arrange.png");
+}
+struct HomeProject {
+    juce::File file;
+    juce::String relative;
+    std::int64_t modified{},bytes{};
+    bool folder{};
+    int indent{};
+    juce::Image image;
+    std::vector<juce::File> mixes;
+};
+using HomeCovers=std::map<juce::String,juce::String>;
+struct HomeProjects {std::vector<HomeProject> files,folders;juce::String error;};
+inline HomeProjects findHomeProjects(const juce::File& root,const std::atomic<bool>* cancel=nullptr,const HomeCovers& covers={}){
     HomeProjects result;const std::filesystem::path base(root.getFullPathName().toWideCharPointer());std::error_code ec;
     if(!std::filesystem::exists(base,ec)){if(ec)result.error=juce::String(ec.message());return result;}
     std::filesystem::recursive_directory_iterator it(base,std::filesystem::directory_options::skip_permission_denied,ec),end;
@@ -14,8 +32,34 @@ inline HomeProjects findHomeProjects(const juce::File& root,const std::atomic<bo
         if(cancel&&cancel->load())return {};
         const auto entry=*it;std::error_code status;
         if(entry.path().filename().native().starts_with(L".mrs-dawproject-")||entry.is_symlink(status))it.disable_recursion_pending();
+        else if(entry.is_directory(status)){
+            juce::File dir(juce::String(entry.path().wstring().c_str()));
+            HomeProject node;
+            node.file=dir;
+            node.relative=juce::String(entry.path().lexically_relative(base).wstring().c_str());
+            node.folder=true;
+            if(auto cover=covers.find(dir.getFullPathName());cover!=covers.end()){
+                auto image=juce::ImageFileFormat::loadFrom(juce::File(cover->second));
+                if(image.isValid()){
+                    const auto scale=std::min({1.,900./image.getWidth(),400./image.getHeight()});
+                    node.image=image.rescaled(std::max(1,int(image.getWidth()*scale)),std::max(1,int(image.getHeight()*scale)));
+                }
+            }
+            result.folders.push_back(std::move(node));
+        }
         else if(entry.is_regular_file(status)&&(juce::String(entry.path().extension().wstring().c_str()).equalsIgnoreCase(".mrsproject")||juce::String(entry.path().extension().wstring().c_str()).equalsIgnoreCase(".mrlive"))){
-            juce::File f(juce::String(entry.path().wstring().c_str()));result.files.push_back({f,juce::String(entry.path().lexically_relative(base).wstring().c_str()),f.getLastModificationTime().toMilliseconds()});
+            juce::File f(juce::String(entry.path().wstring().c_str()));HomeProject item;
+            item.file=f;
+            item.relative=juce::String(entry.path().lexically_relative(base).wstring().c_str());
+            item.modified=f.getLastModificationTime().toMilliseconds();
+            item.bytes=f.getSize();
+            if(f.hasFileExtension("mrsproject")){
+                item.image=juce::ImageFileFormat::loadFrom(homeThumbnail(f));
+                auto mixes=f.getParentDirectory().getChildFile("Mixdown").findChildFiles(juce::File::findFiles,false);
+                for(const auto& mix:mixes)if(mix.hasFileExtension("wav;mp3"))item.mixes.push_back(mix);
+                std::sort(item.mixes.begin(),item.mixes.end());
+            }
+            result.files.push_back(std::move(item));
         }
         it.increment(ec);
     }
@@ -112,6 +156,7 @@ public:
 // home-studio-tab, home-live-tab, home-resume.
 class ProjectHome final : public juce::Component,private juce::ListBoxModel,private juce::Timer {
 public:
+    friend void projectHomeSmoke();
     juce::Rectangle<int> listPanel;
     explicit ProjectHome(Desktop& d):owner(d),root(juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("MR Studio")),list("MR Studio projects",this){
 
@@ -143,19 +188,30 @@ public:
         };
 #endif
         filter.onTextChange=[this]{applyFilter();};
+        setupLibrary();
         startTimerHz(10);
     }
-    ~ProjectHome() override{list.removeMouseListener(this);setLookAndFeel(nullptr);stopTimer();cancel=true;if(worker.valid())worker.wait();list.setModel(nullptr);}
-    void rescan(){if(worker.valid()){rescanPending=true;return;}cancel=false;const auto folder=root;worker=std::async(std::launch::async,[this,folder]{return findHomeProjects(folder,&cancel);});scanning=true;reload.setEnabled(false);repaint();}
+    ~ProjectHome() override{stopMix();mixList.setModel(nullptr);list.removeMouseListener(this);setLookAndFeel(nullptr);stopTimer();cancel=true;if(worker.valid())worker.wait();list.setModel(nullptr);
+        flushWrites();}
+    void rescan(){if(worker.valid()){rescanPending=true;return;}cancel=false;const auto folder=root;worker=std::async(std::launch::async,[this,folder,art=covers]{return findHomeProjects(folder,&cancel,art);});scanning=true;reload.setEnabled(false);repaint();}
     bool loading() const{return scanning;}
-    void visibilityChanged() override{if(isVisible())resized();}
+    void visibilityChanged() override{if(isVisible())resized();else stopMix();}
     void scanRoot(const juce::File& folder){root=folder;rescan();}
-    void pollScan(){if(!worker.valid()||worker.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;auto result=worker.get();projects=std::move(result.files);error=result.error;scanning=false;reload.setEnabled(true);applyFilter();if(rescanPending){rescanPending=false;rescan();}}
-    std::size_t projectCount() const{return visible.size();}
-    const juce::File& projectFile(std::size_t i) const{return projects.at(visible.at(i)).file;}
-    void openRow(int row){if(row<0||row>=static_cast<int>(visible.size()))return;const auto file=projectFile(static_cast<std::size_t>(row));juce::Component::SafePointer<Desktop> safe(&owner);juce::MessageManager::callAsync([safe,file]{if(safe&&file.hasFileExtension("mrlive")){safe->run([&]{safe->launchLive(file,false);});return;}if(safe)safe->confirmDiscard([safe,file]{if(safe)safe->run([&]{safe->openFile(file);});});});}
+    void pollScan(){if(!worker.valid()||worker.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;auto result=worker.get();projects=std::move(result.files);
+        fileCount=projects.size();
+        for(auto& dir:result.folders)projects.push_back(std::move(dir));error=result.error;scanning=false;reload.setEnabled(true);applyFilter();if(rescanPending){rescanPending=false;rescan();}}
+    std::size_t projectCount() const{return matches.size();}
+    const juce::File& projectFile(std::size_t i) const{return projects.at(matches.at(i)).file;}
+    void openRow(int row){if(row<0||row>=static_cast<int>(visible.size()))return;const auto& node=projects[visible[row]];
+        if(node.folder){
+            if(filter.getText().isNotEmpty())filter.setText(juce::String(),false);
+            if(!collapsed.erase(node.relative))collapsed.insert(node.relative);
+            persist();
+            applyFilter();return;
+        }
+        const auto file=node.file;juce::Component::SafePointer<Desktop> safe(&owner);juce::MessageManager::callAsync([safe,file]{if(safe&&file.hasFileExtension("mrlive")){safe->run([&]{safe->launchLive(file,false);});return;}if(safe)safe->confirmDiscard([safe,file]{if(safe)safe->run([&]{safe->openFile(file);});});});}
     void resized() override{
-        const int pad=20,top=44,rightW=narrow()?0:328,gap=16;
+        const int pad=20,top=44,rightW=narrow()?0:(live?328:372),gap=16;
         const int headY=top+26,actionsY=headY+82,contentY=actionsY+54,footerY=getHeight()-34;
         const int width=juce::jmax(320,getWidth()-2*pad);
         studioTab.setBounds(pad+width-172,headY+2,84,32);liveTab.setBounds(pad+width-88,headY+2,84,32);
@@ -169,10 +225,16 @@ public:
         searchIcon.setBounds(filter.getX()+11,filter.getY()+11,14,14);
         const int listW=rightW?width-rightW-gap:width;
         listPanel={pad,contentY,listW,juce::jmax(80,footerY-contentY-14)};
+        view.setBounds(pad+12,contentY+6,134,30);
+        sort.setBounds(pad+154,contentY+6,174,30);
+        view.setVisible(!live);sort.setVisible(!live);
+        const int mixY=contentY+266;
+        mixList.setBounds(listPanel.getRight()+gap+12,mixY+32,rightW-24>0?rightW-24:0,juce::jmax(0,footerY-mixY-52-soundHeight()));
+        mixList.setVisible(!live&&rightW>0);
         list.setBounds(listPanel.getX(),listPanel.getY()+70,listPanel.getWidth(),juce::jmax(40,listPanel.getHeight()-70));
     }
     void paint(juce::Graphics& g) override{
-        const int pad=20,top=44,rightW=narrow()?0:328,gap=16;
+        const int pad=20,top=44,rightW=narrow()?0:(live?328:372),gap=16;
         const int headY=top+26,actionsY=headY+82,contentY=actionsY+54,footerY=getHeight()-34;
         const int width=juce::jmax(320,getWidth()-2*pad);
         g.fillAll(HomeDesign::canvas());
@@ -196,7 +258,7 @@ public:
         if(!activeTab.isEmpty()){g.setColour(HomeDesign::raised());g.fillRoundedRectangle(activeTab,16.f);g.setColour(HomeDesign::lineStrong());g.drawRoundedRectangle(activeTab.reduced(.5f),16.f,1.f);}
         // panels
         paintPanel(g,listPanel);
-        const int rowsBottom=list.getY()+static_cast<int>(visible.size())*64;
+        const int rowsBottom=list.getY()+static_cast<int>(visible.size())*list.getRowHeight();
         const int emptyTop=juce::jmax(listPanel.getY()+72,rowsBottom);
         if(listPanel.getBottom()-emptyTop>48){
             juce::Graphics::ScopedSaveState saved(g);
@@ -213,22 +275,32 @@ public:
             curve(g,low-54.f,34.f,HomeDesign::accent().withAlpha(.12f),1.2f);
             curve(g,low-84.f,20.f,HomeDesign::muted().withAlpha(.07f),1.f);
         }
-        if(rightW){const int cardH=juce::jmin(268,listPanel.getHeight()-16);paintPanel(g,{listPanel.getRight()+gap,contentY,rightW,cardH});
-            const int soundY=contentY+cardH+16;if(footerY-soundY>90)paintPanel(g,{listPanel.getRight()+gap,soundY,rightW,juce::jmin(150,footerY-soundY-14)});}
+        if(rightW){const int cardH=juce::jmin(live?268:250,listPanel.getHeight()-16);paintPanel(g,{listPanel.getRight()+gap,contentY,rightW,cardH});
+            const int soundY=contentY+cardH+16;if(live&&footerY-soundY>90)paintPanel(g,{listPanel.getRight()+gap,soundY,rightW,juce::jmin(150,footerY-soundY-14)});}
         // list headers
         g.setFont(HomeDesign::monoSmallCaps(10.5f));g.setColour(HomeDesign::muted());
-        g.drawText(juce::String::fromUTF8("НЕДАВНИЕ"),listPanel.getX()+16,contentY+14,160,16,juce::Justification::centredLeft,false);
-        g.drawText(juce::String(static_cast<int>(visible.size()))+" / "+juce::String(static_cast<int>(projects.size())),listPanel.getRight()-120,contentY+14,104,16,juce::Justification::centredRight,false);
+        if(live)g.drawText(juce::String::fromUTF8("НЕДАВНИЕ"),listPanel.getX()+16,contentY+14,160,16,juce::Justification::centredLeft,false);
+        g.drawText(juce::String(static_cast<int>(matches.size()))+" / "+juce::String(static_cast<int>(fileCount)),listPanel.getRight()-120,contentY+14,104,16,juce::Justification::centredRight,false);
         const auto cols=juce::Rectangle<int>(listPanel.getX(),contentY+40,listPanel.getWidth(),30);
         g.setColour(HomeDesign::line());g.fillRect(cols.getX(),cols.getBottom(),cols.getWidth(),1);
         g.setFont(HomeDesign::monoSmallCaps(10.f));g.setColour(HomeDesign::muted());
         g.drawText(juce::String::fromUTF8("ПРОЕКТ"),cols.getX()+16,cols.getY()+8,200,14,juce::Justification::centredLeft,false);
         g.drawText(juce::String::fromUTF8("ИЗМЕНЁН"),cols.getRight()-236,cols.getY()+8,130,14,juce::Justification::centredLeft,false);
-        g.drawText(juce::String::fromUTF8("РАЗМЕР"),cols.getRight()-100,cols.getY()+8,84,14,juce::Justification::centredLeft,false);
+        g.drawText(live?juce::String::fromUTF8("РАЗМЕР"):juce::String::fromUTF8("ЭСКИЗ"),cols.getRight()-100,cols.getY()+8,84,14,juce::Justification::centredLeft,false);
         // right column content
-        if(rightW){paintDetails(g,{listPanel.getRight()+gap,contentY,rightW,juce::jmin(268,listPanel.getHeight()-16)});
-            const int cardH=juce::jmin(268,listPanel.getHeight()-16);const int soundY=contentY+cardH+16;
-            if(footerY-soundY>90)paintSound(g,{listPanel.getRight()+gap,soundY,rightW,juce::jmin(150,footerY-soundY-14)});}
+        if(rightW){paintDetails(g,{listPanel.getRight()+gap,contentY,rightW,juce::jmin(live?268:250,listPanel.getHeight()-16)});
+            const int cardH=juce::jmin(live?268:250,listPanel.getHeight()-16);const int soundY=contentY+cardH+16;
+            if(!live){
+                auto box=juce::Rectangle<int>(listPanel.getRight()+gap,contentY+266,rightW,footerY-contentY-280-soundHeight());
+                if(soundHeight()){
+                    auto sound=box.withY(box.getBottom()+16).withHeight(soundHeight()-16);
+                    paintPanel(g,sound);paintSound(g,sound);
+                }
+                if(box.getHeight()>30){
+                    paintPanel(g,box);g.setColour(HomeDesign::muted());g.setFont(HomeDesign::uiSemibold(13.f));
+                    g.drawText("Mixdown  /  "+juce::String(static_cast<int>(mixes.size())),box.reduced(16,0).removeFromTop(32),juce::Justification::centredLeft);
+                }
+            }else if(footerY-soundY>90)paintSound(g,{listPanel.getRight()+gap,soundY,rightW,juce::jmin(150,footerY-soundY-14)});}
         // footer
         g.setColour(HomeDesign::line());g.fillRect(0,footerY,getWidth(),1);
         g.setFont(HomeDesign::mono(10.5f));g.setColour(HomeDesign::muted());
@@ -241,6 +313,18 @@ public:
         if(visible.empty()){g.setFont(HomeDesign::ui(13.f));g.setColour(HomeDesign::muted());
             g.drawText(scanning?juce::String::fromUTF8("Поиск проектов…"):filter.getText().isEmpty()?(live?juce::String::fromUTF8("Показов не найдено. Создайте показ или откройте его из другого места."):juce::String::fromUTF8("Проектов не найдено. Начните с «Новый проект».")):juce::String::fromUTF8("Ничего не найдено"),
                 list.getBounds().reduced(16),juce::Justification::centred);}
+    }
+    void capture(const juce::File& file,Arrangement& arrange){
+        if(!file.hasFileExtension("mrsproject")||arrange.getLocalBounds().isEmpty())return;
+        const auto scale=std::min(360.f/arrange.getWidth(),220.f/arrange.getHeight());
+        auto image=arrange.createComponentSnapshot(arrange.getLocalBounds(),true,scale,juce::SoftwareImageType{});
+        writes.addJob([image,target=homeThumbnail(file)]{
+            juce::TemporaryFile temp(target);
+            auto out=temp.getFile().createOutputStream();
+            if(!out||!juce::PNGImageFormat().writeImageToStream(image,*out))return;
+            out->flush();if(out->getStatus().failed())return;
+            out.reset();temp.overwriteTargetFileWithTemporary();
+        });
     }
 private:
     struct RowButton final:public juce::TextButton {
@@ -255,9 +339,9 @@ private:
     };
     class NameRow final:public juce::Component {
     public:
-        RowButton name;
+        RowButton name;int inset{16};
         NameRow(){setInterceptsMouseClicks(false,true);addAndMakeVisible(name);}
-        void resized() override {const int w=juce::GlyphArrangement::getStringWidthInt(HomeDesign::uiSemibold(15.f),name.label.isEmpty()?name.getButtonText():name.label);name.setBounds(16,10,juce::jmax(0,juce::jmin(getWidth()-32,w+2)),22);}
+        void resized() override {const int w=juce::GlyphArrangement::getStringWidthInt(HomeDesign::uiSemibold(15.f),name.label.isEmpty()?name.getButtonText():name.label);name.setBounds(inset,getHeight()/2-22,juce::jmax(0,juce::jmin(getWidth()-inset-244,w+2)),22);}
     };
     void paintStudioWordmark(juce::Graphics& g,int headY,int actionsY)const{
         if(live||owner.standaloneLive)return;
@@ -286,7 +370,7 @@ private:
         g.drawText(juce::String::fromUTF8("ВЫБРАННЫЙ ПРОЕКТ"),area.getX()+16,area.getY()+14,200,16,juce::Justification::centredLeft,false);
         g.setColour(HomeDesign::line());g.fillRect(area.getX(),area.getY()+40,area.getWidth(),1);
         const auto row=list.getSelectedRow();const HomeProject* item=row>=0&&row<static_cast<int>(visible.size())?&projects[visible[static_cast<std::size_t>(row)]]:nullptr;
-        if(!item){g.setFont(HomeDesign::ui(12.5f));g.setColour(HomeDesign::muted());
+        if(!item||item->folder){g.setFont(HomeDesign::ui(12.5f));g.setColour(HomeDesign::muted());
             g.drawText(juce::String::fromUTF8("Выберите проект в списке, чтобы увидеть детали."),area.reduced(16,0).withTrimmedTop(56),juce::Justification::topLeft,true);return;}
         int y=area.getY()+54;
         g.setFont(HomeDesign::display(19.f));g.setColour(HomeDesign::text());
@@ -295,7 +379,7 @@ private:
         g.drawFittedText(item->relative,area.getX()+16,y,area.getWidth()-32,32,juce::Justification::topLeft,2);y+=38;
         detailLine(g,area,y,juce::String::fromUTF8("Тип"),item->file.hasFileExtension("mrlive")?juce::String::fromUTF8("Показ Live"):juce::String::fromUTF8("Проект студии"));y+=26;
         detailLine(g,area,y,juce::String::fromUTF8("Изменён"),modifiedText(*item));y+=26;
-        detailLine(g,area,y,juce::String::fromUTF8("Размер"),humanSize(item->file.getSize()));y+=26;
+        detailLine(g,area,y,juce::String::fromUTF8("Размер"),humanSize(item->bytes));y+=26;
         detailLine(g,area,y,juce::String::fromUTF8("Формат"),item->file.getFileExtension().toUpperCase());y+=30;
         if(y+30<area.getBottom()){
             g.setFont(HomeDesign::ui(11.5f));g.setColour(HomeDesign::muted());
@@ -333,17 +417,19 @@ private:
         return juce::String(static_cast<int>(owner.project()->sample_rate/1000.))+juce::String::fromUTF8(" кГц  ·  I ")+ms(status.input_latency_ms)+juce::String::fromUTF8(" / O ")+ms(status.output_latency_ms)+" ms";
     }
     juce::String summaryLine()const{
-        const auto count=static_cast<int>(projects.size());
+        const auto count=static_cast<int>(fileCount);
         juce::String text=juce::String(count)+juce::String::fromUTF8(" проектов");
-        if(!projects.empty())text+=juce::String::fromUTF8("  ·  последний изменён ")+modifiedText(projects.front());
+        if(fileCount)text+=juce::String::fromUTF8("  ·  последний изменён ")+modifiedText(projects.front());
         return text;
     }
+    int soundHeight()const{return getHeight()>=840?120:0;}
     bool narrow()const{return getWidth()<1040;}
     juce::Component* refreshComponentForRow(int row,bool,juce::Component* existing) override {
         if(row<0||row>=getNumRows()){delete existing;return nullptr;}
+        if(projects[visible[row]].folder){delete existing;return nullptr;}
         auto* item=dynamic_cast<NameRow*>(existing);if(!item){delete existing;item=new NameRow;}
         const auto& project=projects[visible[static_cast<std::size_t>(row)]];
-        item->name.label=project.file.getFileNameWithoutExtension();
+        item->inset=16+project.indent;item->name.label=project.file.getFileNameWithoutExtension();
         item->name.setButtonText(item->name.label);
         item->name.setTitle("Open "+project.file.getFileName());item->name.setTooltip(project.relative);
         juce::Component::SafePointer<ProjectHome> safe(this);item->name.onClick=[safe,row]{if(safe)safe->openRow(row);};item->resized();return item;
@@ -359,9 +445,15 @@ private:
         g.setColour(HomeDesign::line().withAlpha(.55f));g.fillRect(0,height-1,width,1);
         if(selected){g.setColour(HomeDesign::accent());g.fillRoundedRectangle(0.f,8.f,2.f,static_cast<float>(height-16),1.f);}
         g.setColour(HomeDesign::muted());g.setFont(HomeDesign::projectPathFont());
-        g.drawText(item.relative,16,34,width-260,16,juce::Justification::centredLeft,true);
-        g.setFont(HomeDesign::mono(12.f));g.drawText(modifiedText(item),width-236,24,130,16,juce::Justification::centredLeft,false);
-        g.drawText(humanSize(item.file.getSize()),width-100,24,84,16,juce::Justification::centredLeft,false);
+        if(item.folder){paintFolder(g,item,bounds);return;}
+        g.drawText(item.relative,16+item.indent,height/2+2,width-260-item.indent,16,juce::Justification::centredLeft,true);
+        g.setFont(HomeDesign::mono(12.f));g.drawText(modifiedText(item),width-236,height/2-8,130,16,juce::Justification::centredLeft,false);
+        if(!live){
+            auto frame=bounds.withLeft(width-100).reduced(6,0).withSizeKeepingCentre(88,46);
+            g.setColour(HomeDesign::line());g.fillRoundedRectangle(frame.toFloat(),4.f);
+            if(item.image.isValid())g.drawImageWithin(item.image,frame.getX(),frame.getY(),88,46,juce::RectanglePlacement::centred);
+            else {g.setColour(HomeDesign::muted());for(int i=0;i<3;++i)g.fillRect(frame.getX()+16,frame.getY()+12+i*9,54-i*10,3);}
+        }else g.drawText(humanSize(item.bytes),width-100,24,84,16,juce::Justification::centredLeft,false);
         if(item.file.hasFileExtension("mrlive")){
             const auto pill=juce::Rectangle<float>(static_cast<float>(width-270),static_cast<float>(height-39),40.f,17.f);
             g.setColour(HomeDesign::warn().withAlpha(.14f));g.fillRoundedRectangle(pill,4.f);
@@ -376,10 +468,236 @@ private:
         if(row!=hoverRow){hoverRow=row;list.repaint();}
     }
     void mouseExit(const juce::MouseEvent&) override{if(hoverRow!=-1){hoverRow=-1;list.repaint();}}
-    void listBoxItemClicked(int row,const juce::MouseEvent& e) override{list.selectRow(row);if(e.mods.isLeftButtonDown()&&e.getNumberOfClicks()>1)openRow(row);repaint();}
+    void listBoxItemClicked(int row,const juce::MouseEvent& e) override{if(row<0||row>=getNumRows())return;
+        const auto& node=projects[visible[row]];
+        if(node.folder){
+            if(e.mods.isPopupMenu()||e.x>=list.getWidth()-120)chooseCover(node.file);
+            else if(e.getNumberOfClicks()==1)openRow(row);
+            return;
+        }
+        list.selectRow(row);if(e.mods.isLeftButtonDown()&&e.getNumberOfClicks()>1)openRow(row);repaint();}
     void returnKeyPressed(int row) override{openRow(row);}
-    void applyFilter(){studioTab.setToggleState(!live,juce::dontSendNotification);liveTab.setToggleState(live,juce::dontSendNotification);list.deselectAllRows();visible.clear();for(std::size_t i=0;i<projects.size();++i)if(projects[i].file.hasFileExtension(live?"mrlive":"mrsproject")&&projects[i].relative.containsIgnoreCase(filter.getText()))visible.push_back(i);list.updateContent();repaint();}
-    void timerCallback() override{try{pollScan();if(owner.canReturnToProject()!=resume.isVisible())resized();repaint();}catch(const std::exception& e){scanning=false;reload.setEnabled(true);error=juce::String::fromUTF8(e.what());repaint();}}
+    struct MixModel final:juce::ListBoxModel {
+        ProjectHome& page;
+        explicit MixModel(ProjectHome& p):page(p){}
+        int getNumRows() override{return static_cast<int>(page.mixes.size());}
+        void paintListBoxItem(int row,juce::Graphics& g,int width,int height,bool selected) override{
+            if(row<0||row>=getNumRows())return;
+            if(selected)g.fillAll(HomeDesign::raised());
+            const bool active=row==page.playing;
+            g.setColour(active?HomeDesign::accent():HomeDesign::text());
+            if(active)g.fillRect(6,10,10,10);
+            else {juce::Path icon;icon.addTriangle(6,9,6,21,16,15);g.fillPath(icon);}
+            g.setFont(HomeDesign::ui(13.f));
+            g.drawText(page.mixes[row].getFileName(),26,0,width-30,height,juce::Justification::centredLeft,true);
+        }
+        void listBoxItemClicked(int row,const juce::MouseEvent&) override{page.toggleMix(row);}
+        void returnKeyPressed(int row) override{page.toggleMix(row);}
+    };
+    std::vector<juce::File> mixes;
+    MixModel mixModel{*this};
+    juce::ListBox mixList{"Mixdown",&mixModel};
+    int playing{-1};
+    std::stop_source decodeStop;
+    using Temp=std::shared_ptr<juce::TemporaryFile>;
+    Temp decoded;
+    std::future<Temp> decoding;
+    juce::File pendingMix;
+    void stopMix(){
+        decodeStop.request_stop();
+        if(playing>=0)owner.app.stop_library_preview();
+        playing=-1;pendingMix=juce::File();decoded.reset();mixList.repaint();
+    }
+    void selectedRowsChanged(int row) override{
+        stopMix();mixes.clear();
+        if(row>=0&&row<getNumRows())mixes=projects[visible[row]].mixes;
+        mixList.deselectAllRows();mixList.updateContent();repaint();
+    }
+    void startMix(const juce::File& file){
+        if(!owner.app.play_library_preview(std::filesystem::path(file.getFullPathName().toWideCharPointer()))){
+            stopMix();error=juce::String::fromUTF8("Проверьте настройки аудиоустройства");
+        }
+    }
+    void toggleMix(int row){
+        const bool same=row==playing;
+        stopMix();error.clear();
+        if(same||row<0||row>=static_cast<int>(mixes.size()))return;
+        owner.run([&]{
+            if(owner.app.audio_name()=="Offline clock (no sound)"||owner.app.audio_name()=="Disconnected")
+                owner.reconnectDevice(true);
+            if(!owner.testing&&owner.app.audio_name()=="Offline clock (no sound)"){owner.audioSettings();return;}
+            playing=row;
+            const auto file=mixes[row];
+            if(file.hasFileExtension("mp3"))pendingMix=file;
+            else startMix(file);
+        });
+    }
+    void pollMix(){
+#if defined(MRS_PROJECT_IMPORT_UI)
+        if(decoding.valid()){
+            if(decoding.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
+            auto temp=decoding.get();
+            if(!decodeStop.stop_requested()){
+                decoded=std::move(temp);
+                if(decoded)startMix(decoded->getFile());
+                else {stopMix();error=juce::String::fromUTF8("Не удалось прочитать MP3");}
+            }
+        }
+        if(pendingMix!=juce::File()){
+            decodeStop=std::stop_source{};
+            decoding=std::async(std::launch::async,[file=pendingMix,token=decodeStop.get_token()]()->Temp{
+                try{
+                    auto temp=std::make_shared<juce::TemporaryFile>(".wav");
+                    decodeMp3(std::filesystem::path(file.getFullPathName().toWideCharPointer()),
+                              std::filesystem::path(temp->getFile().getFullPathName().toWideCharPointer()),token);
+                    return temp;
+                }catch(...){return {};}
+            });
+            pendingMix=juce::File();return;
+        }
+#endif
+        if(playing>=0){
+            const auto state=owner.app.library_preview_state();
+            if(state.failed)error=juce::String::fromUTF8("Не удалось прочитать аудиофайл");
+            if(state.failed||!state.playing)stopMix();
+        }
+    }
+
+    HomeAction view{"",HomeAction::ghost},sort{"",HomeAction::ghost};
+    HomeCovers covers;
+    std::set<juce::String> collapsed;
+    std::size_t fileCount{};
+    std::vector<std::size_t> matches;
+    int order{};
+    bool cards{};
+    juce::File settings;
+    std::unique_ptr<juce::FileChooser> coverPicker;
+    juce::ThreadPool writes{1};
+    void setupLibrary(){
+        if(!owner.testing&&!owner.standaloneLive){
+            settings=juce::File(juce::String(owner.prefsFile.wstring().c_str())).getSiblingFile("home-library.xml");
+            restoreSettings();
+        }
+        setupControls();
+    }
+    void restoreSettings(){
+        if(auto xml=juce::XmlDocument::parse(settings)){
+                cards=xml->getBoolAttribute("cards");
+                order=juce::jlimit(0,3,xml->getIntAttribute("order"));
+                for(auto* entry:xml->getChildIterator()){
+                    if(entry->hasTagName("closed"))collapsed.insert(entry->getStringAttribute("path"));
+                    else if(entry->hasTagName("cover"))covers[entry->getStringAttribute("folder")]=entry->getStringAttribute("image");
+                }
+        }
+    }
+    void setupControls(){
+        view.setComponentID("home-view");sort.setComponentID("home-sort");
+        mixList.setComponentID("home-mixdown");mixList.setRowHeight(30);
+        mixList.setColour(juce::ListBox::backgroundColourId,juce::Colours::transparentBlack);
+        addAndMakeVisible(view);addAndMakeVisible(sort);addAndMakeVisible(mixList);
+        view.onClick=[this]{cards=!cards;applyFilter();persist();};
+        sort.onClick=[this]{order=(order+1)%4;applyFilter();persist();};
+        applyFilter();
+    }
+    void flushWrites(){
+        while(auto* job=writes.getJob(0))writes.waitForJobToFinish(job,-1);
+    }
+    void persist(){
+        if(settings==juce::File())return;
+        juce::XmlElement xml("home");
+        xml.setAttribute("cards",cards);xml.setAttribute("order",order);
+        for(const auto& path:collapsed)xml.createNewChildElement("closed")->setAttribute("path",path);
+        for(const auto& [folder,image]:covers){
+            auto* entry=xml.createNewChildElement("cover");
+            entry->setAttribute("folder",folder);entry->setAttribute("image",image);
+        }
+        writes.addJob([file=settings,data=xml.toString()]{file.replaceWithText(data);});
+    }
+    void chooseCover(juce::File folder){
+        coverPicker=std::make_unique<juce::FileChooser>(juce::String::fromUTF8("Обложка папки"),juce::File{},"*.jpg;*.jpeg;*.png");
+        juce::Component::SafePointer<ProjectHome> safe(this);
+        coverPicker->launchAsync(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles,
+            [safe,folder](const juce::FileChooser& picker){
+                auto image=picker.getResult();
+                if(!safe||image==juce::File())return;
+                safe->covers[folder.getFullPathName()]=image.getFullPathName();
+                safe->cards=true;safe->persist();safe->rescan();
+            });
+    }
+    void paintFolder(juce::Graphics& g,const HomeProject& node,juce::Rectangle<int> bounds){
+        auto box=bounds.reduced(10,4).withTrimmedLeft(node.indent);
+        if(cards){
+            g.setColour(HomeDesign::raised());g.fillRoundedRectangle(box.toFloat(),6.f);
+            if(node.image.isValid()){
+                juce::Graphics::ScopedSaveState save(g);
+                g.reduceClipRegion(box);g.drawImage(node.image,box.toFloat(),juce::RectanglePlacement::fillDestination);
+            }
+            box=box.removeFromBottom(32);
+            g.setColour(juce::Colours::black.withAlpha(.66f));g.fillRect(box);
+        }
+        const auto x=float(box.getX()+10),y=float(box.getCentreY());
+        g.setColour(HomeDesign::accent());
+        juce::Path arrow;
+        if(collapsed.contains(node.relative)&&filter.getText().isEmpty())arrow.addTriangle(x,y-5,x,y+5,x+6,y);
+        else arrow.addTriangle(x,y-3,x+10,y-3,x+5,y+3);
+        g.fillPath(arrow);g.fillRoundedRectangle(float(x+18),float(y-5),19,13,2);
+        g.fillRoundedRectangle(float(x+18),float(y-8),9,7,2);
+        g.setFont(HomeDesign::ui(12.f));
+        g.drawText(juce::String::fromUTF8("Обложка…"),box.removeFromRight(100),juce::Justification::centred);
+        g.setColour(HomeDesign::text());g.setFont(HomeDesign::uiSemibold(15.f));
+        g.drawText(node.file.getFileName(),box.withTrimmedLeft(58),juce::Justification::centredLeft,true);
+    }
+    void applyFilter(){
+        studioTab.setToggleState(!live,juce::dontSendNotification);liveTab.setToggleState(live,juce::dontSendNotification);
+        view.setButtonText(juce::String::fromUTF8(cards?"Карточки":"Дерево"));
+        const char* labels[]={"Сначала новые","Сначала старые","Название А → Я","Название Я → А"};
+        sort.setButtonText(juce::String::fromUTF8(labels[order]));
+        list.deselectAllRows();selectedRowsChanged(-1);visible.clear();matches.clear();
+        std::map<juce::String,std::vector<std::size_t>> children;
+        std::set<juce::String> parents,projectDirs;
+        const auto query=filter.getText();
+        for(std::size_t i=0;i<fileCount;++i){
+            const auto& item=projects[i];
+            if(!item.file.hasFileExtension(live?"mrlive":"mrsproject")||!item.relative.containsIgnoreCase(query))continue;
+            matches.push_back(i);
+            if(live)continue;
+            auto parent=item.file.getParentDirectory();
+            projectDirs.insert(parent.getFullPathName());
+            children[parent.getFullPathName()].push_back(i);
+            while(parent!=root&&parents.insert(parent.getFullPathName()).second)parent=parent.getParentDirectory();
+        }
+        if(live)visible=matches;
+        else {
+            for(auto i=fileCount;i<projects.size();++i){
+                const auto& dir=projects[i];
+                const bool internal=projectDirs.contains(dir.file.getParentDirectory().getFullPathName())&&
+                    (dir.file.getFileName().equalsIgnoreCase("Media")||dir.file.getFileName().equalsIgnoreCase("Mixdown"));
+                if(parents.contains(dir.file.getFullPathName())||(query.isEmpty()&&!internal))
+                    children[dir.file.getParentDirectory().getFullPathName()].push_back(i);
+            }
+            auto visit=[&](auto&& self,const juce::File& dir,int indent)->void{
+                auto& rows=children[dir.getFullPathName()];
+                std::sort(rows.begin(),rows.end(),[this](auto a,auto b){
+                    const auto& left=projects[a];const auto& right=projects[b];
+                    if(left.folder!=right.folder)return left.folder;
+                    if(!left.folder&&order<2&&left.modified!=right.modified)
+                        return order==0?left.modified>right.modified:left.modified<right.modified;
+                    const int cmp=left.file.getFileName().compareNatural(right.file.getFileName());
+                    return !left.folder&&order==3?cmp>0:cmp<0;
+                });
+                for(auto index:rows){
+                    auto& node=projects[index];node.indent=indent;visible.push_back(index);
+                    if(node.folder&&(query.isNotEmpty()||!collapsed.contains(node.relative)))
+                        self(self,node.file,std::min(144,indent+16));
+                }
+            };
+            visit(visit,root,0);
+        }
+        list.setRowHeight(cards&&!live?96:64);
+        list.updateContent();resized();repaint();
+    }
+
+    void timerCallback() override{try{pollScan();pollMix();if(owner.canReturnToProject()!=resume.isVisible())resized();repaint();}catch(const std::exception& e){scanning=false;reload.setEnabled(true);error=juce::String::fromUTF8(e.what());repaint();}}
     Theme homeTheme;
     Desktop& owner;juce::File root;juce::ListBox list;int hoverRow{-1};bool live{};
     HomeAction createLive{juce::String::fromUTF8("Новый показ"),HomeAction::ghost};

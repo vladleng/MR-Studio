@@ -601,7 +601,7 @@ public:
         name.setText(juce::File::createLegalFileName(juce::String::fromUTF8(p->title.c_str())),false);
         const auto root=owner.app.path().empty()?juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("MR Studio"):
             juce::File(juce::String(owner.app.path().parent_path().wstring().c_str()));
-        portableFolder=root.getChildFile("Exports").getFullPathName();
+        portableFolder=root.getChildFile(owner.standaloneLive?"Exports":"Mixdown").getFullPathName();
         folder.setReadOnly(true);
         const auto configureDestination=[this]{
             folder.setText(directMode()?showFile:portableFolder,false);
@@ -657,7 +657,7 @@ public:
         };
         range.onChange=[this]{updateRange();};name.onTextChange=[this]{updateRange();};
         start.onClick=[this]{begin();};cancel.onClick=[this]{requestClose();};
-        reveal.onClick=[this]{if(finished){if(liveExport)output.revealToUser();else output.getParentDirectory().revealToUser();}};reveal.setVisible(false);
+        reveal.onClick=[this]{if(finished){output.revealToUser();}};reveal.setVisible(false);
         selectFormat(liveExport?1:owner.view.exportFormat);setSize(liveExport?700:580,liveExport?700:500);
     }
     ~ExportAudioPanel()override{

@@ -1194,7 +1194,8 @@ void Desktop::saveFile(const juce::File& f) try {
         }
         const bool bindingsChanged=showState.itemProjects!=liveDocument->itemProjects;showState.write(file);if(bindingsChanged)liveUndo.clearUndoHistory();liveDocument=std::move(showState);liveFile=file;if(nextLease)liveShowLease=std::move(nextLease);liveSavedSnapshot=liveDocument->savedComparisonSnapshot();liveSavedPluginEdits=app.plugin_edit_revision();updateLiveDirty();++liveUiRevision;remember();refresh();return;
     }
-    auto destination=path(f);if(destination!=app.path())destination=mrs::desktop::project_folder_file(destination);app.save_project(destination);remember();refresh();}
+    auto destination=path(f);if(destination!=app.path())destination=mrs::desktop::project_folder_file(destination);app.save_project(destination);remember();refresh();
+    if(!standaloneLive&&home)home->capture(documentFile(),*arrangement);}
 catch(const std::exception& error){
     reportSaveError(juce::String::fromUTF8(error.what()));
     throw; // Callers must retain dirty state and stop pending close/open actions.
@@ -4136,7 +4137,7 @@ std::vector<juce::Rectangle<float>> Arrangement::pendingWavDropRects() const {
     return result;
 }
 #if defined(MRS_PROJECT_IMPORT_UI)
-static void decodeMp3(const std::filesystem::path& input,const std::filesystem::path& output,std::stop_token stop){
+void decodeMp3(const std::filesystem::path& input,const std::filesystem::path& output,std::stop_token stop){
     auto reader=openMp3(juce::File(juce::String(input.wstring().c_str())));
     std::unique_ptr<juce::OutputStream> out=juce::File(juce::String(output.wstring().c_str())).createOutputStream();
     if(!out)throw std::runtime_error("Cannot create decoded audio");
@@ -4623,6 +4624,7 @@ void exportAudioSmoke(){
     d.app.import_wav(sourcePath);
     d.app.set_track_color(d.project()->tracks.front().id,0x25a7cd);
     d.refresh(true);d.showProjectHome(false);
+    d.app.save_project(std::filesystem::path(temp.root.getChildFile("Demo.mrsproject").getFullPathName().toWideCharPointer()));
     d.view.exportFormat=1;d.view.exportRange=1;
     d.action(Desktop::exportAudioAction);
     check(d.exportWindow&&d.exportWindow->isVisible(),"File menu opens export window");
@@ -4635,7 +4637,8 @@ void exportAudioSmoke(){
     for(auto* component:std::array<juce::Component*,9>{&exportPanel->wav,&exportPanel->mp3,&exportPanel->name,&exportPanel->range,&exportPanel->renderSpeed,&exportPanel->folder,&exportPanel->bar,&exportPanel->detail,&exportPanel->start})
         check(!component->getBounds().isEmpty()&&exportPanel->getLocalBounds().contains(component->getBounds()),"export control bounds");
     const auto before=d.app.services().projects->state();
-    exportPanel->folder.setText(temp.root.getFullPathName(),false);
+    check(juce::File(exportPanel->folder.getText()).getFileName()=="Mixdown","default Studio Mixdown");
+    check(juce::File(exportPanel->folder.getText())==temp.root.getChildFile("Mixdown"),"Mixdown beside saved project");
     exportPanel->name.setText("mix",false);exportPanel->updateRange();exportPanel->start.onClick();
     if(!exportPanel->busy||!d.app.export_active())throw std::runtime_error("export worker did not start: "+exportPanel->detail.getText().toStdString());
     const auto limit=std::chrono::steady_clock::now()+std::chrono::seconds(15);
@@ -4643,10 +4646,31 @@ void exportAudioSmoke(){
         exportPanel->timerCallback();std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     if(exportPanel->busy||!exportPanel->finished||d.app.export_active())throw std::runtime_error("export did not complete: "+exportPanel->detail.getText().toStdString());
-    const auto result=temp.root.getChildFile("mix.wav");
+    const auto result=temp.root.getChildFile("Mixdown/mix.wav");
+    check(exportPanel->output==result&&!temp.root.getChildFile("Exports").exists(),"export reveal target and no Exports");
     const auto info=mrs::audio::inspect_wav(std::filesystem::path(result.getFullPathName().toWideCharPointer()));
     check(info.sample_rate==48000&&info.bits==24&&info.channels==2&&info.frame_count==96000,"WAV produced through dialog");
     check(d.app.services().projects->state().project==before.project,"export preserves project");
+    {
+        const auto library=findHomeProjects(temp.root);
+        check(std::any_of(library.files.begin(),library.files.end(),[&](const auto& entry){
+            return entry.file.getFileName()=="Demo.mrsproject"&&entry.mixes==std::vector<juce::File>{result};
+        }),"HOME finds exported mix beside project");
+        auto previewEngine=std::make_unique<mrs::audio::AudioEngine>();
+        auto& engine=*previewEngine;
+        engine.prepare({48000,0,2,128},{});
+        engine.play_library_preview(std::filesystem::path(result.getFullPathName().toWideCharPointer()));
+        std::array<float,256> block{};
+        bool heard=false;
+        for(int n=0;n<300&&!heard;++n){
+            engine.process(nullptr,block.data(),128);
+            heard=std::any_of(block.begin(),block.end(),[](float v){return std::abs(v)>.0001f;});
+            if(!heard)juce::Thread::sleep(2);
+        }
+        check(heard,"preview exported mix without opening a project");
+        engine.stop_library_preview();
+        check(!engine.library_preview_state().playing,"preview stops");
+    }
     exportPanel->start.onClick();
     check(!exportPanel->busy&&exportPanel->operation.getText()=="Export failed"&&result.existsAsFile(),"dialog refuses overwrite");
     d.exportWindow->closeButtonPressed();
