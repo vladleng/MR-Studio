@@ -88,7 +88,24 @@ std::vector<std::vector<PlaybackMidiNote>> compile_midi_clips(const Project& p,s
                 [origin](const auto& n){return n.start==origin&&n.role==NoteRole::latch&&n.lane==0;});
             if(!at_origin&&(notes.size()!=first_switch||std::ranges::any_of(m.notes,[&](const auto& n){
                 return n.start<right&&n.start+n.length>left;
-            })))add(map.default_id,m.start,m.start,inherited(left),0,0,limit);
+            }))){
+                // A temporary switch at clip entry owns its physical channel.
+                // Keep the implicit default for the release, never send it
+                // alongside the attack (also when seeking past the lead-in).
+                const auto channel=def->channel<0?inherited(left):def->channel;
+                auto resume=origin;
+                bool superseded=false;
+                for(auto i=first_switch;i<notes.size();++i){
+                    const auto& sw=notes[i];
+                    if(sw.start>resume)break;
+                    if(sw.channel!=channel)continue;
+                    if(sw.role==NoteRole::latch){superseded=true;continue;}
+                    if(sw.role==NoteRole::momentary)resume=std::max(resume,sw.end);
+                }
+                if((resume==origin||!superseded)&&resume<limit)
+                    notes.push_back({resume,resume+samples(map.pulse_ms),static_cast<std::uint8_t>(def->pitch),
+                        static_cast<std::uint8_t>(def->velocity),static_cast<std::uint8_t>(channel),false,NoteRole::latch,0,limit});
+            }
         }
     }
     for(const auto& notes:result){MidiPlayback prepared;prepared.prepare(notes);} // reject budgets before model commit

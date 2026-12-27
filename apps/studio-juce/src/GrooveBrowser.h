@@ -434,7 +434,7 @@ private:
     kit::MRKnob tessituraKnob{{"groove-preview-register","Tessitura",kit::Unit::percent,-100,100,0,1,kit::Mapping::bipolar,0},kit::KnobSize::mini};
     kit::MRButton tessituraMode{"Octaves"};
     bool pendingTessituraPreview{};int audibleTessituraPercent{};juce::uint32 lastTessituraPreview{};
-    Results list{*this};ScopedTooltipWindow tooltips{*this};std::shared_ptr<std::atomic<bool>> cancel=std::make_shared<std::atomic<bool>>(false);std::future<groove_riff::LibraryResult> work;
+    Results list{*this};ScopedTooltipWindow tooltips{list};std::shared_ptr<std::atomic<bool>> cancel=std::make_shared<std::atomic<bool>>(false);std::future<groove_riff::LibraryResult> work;
     std::future<groove_riff::TuningScan> tuningScan;std::optional<juce::File> pendingSource;
     std::vector<groove_riff::TuningRequest> tuningRequests;groove_riff::TuningAssignments tuningAssignments;
     std::size_t nextTuning{};juce::Component::SafePointer<juce::AlertWindow> tuningDialog;

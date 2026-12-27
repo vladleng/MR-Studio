@@ -1529,6 +1529,24 @@ void momentary_restore(){
     player.prepare(compile_midi_clips(project,std::array{track.id}).front());
     const auto boundary=Timeline(project.time,project.sample_rate).to_samples(ppq);
     render(0,static_cast<std::uint32_t>(boundary+1));CHECK(count(static_cast<std::uint32_t>(boundary),MidiKind::note_on,0,24,80)==1);
+    // Start from bar 15 with a temporary switch on row 2 and a 10 ms lead.
+    {
+        auto song=project;
+        song.tracks.front().articulations->lead_ms=10;
+        auto& midi=*song.clips.front().midi;
+        midi.start=56*ppq;
+        midi.articulations.front().length=ppq/4;
+        const Timeline time(song.time,song.sample_rate);
+        const auto start=time.to_samples(midi.start);
+        const auto duration=static_cast<std::uint32_t>(time.to_samples(midi.start+ppq/4)-start);
+        for(const auto offset:{0u,1000u}){
+            player.prepare(compile_midi_clips(song,std::array{track.id}).front());
+            render(start-offset,duration+offset+1);
+            CHECK(count(duration+offset,MidiKind::note_on,0,24,80)==1);
+            CHECK(std::ranges::count_if(buffer.view(),[](const auto& e){return e.kind==MidiKind::note_on&&e.data1==24;})==1);
+            CHECK(std::ranges::count_if(buffer.view(),[](const auto& e){return e.kind==MidiKind::note_on&&e.data1==26;})==1);
+        }
+    }
     // A default on lane zero must not mask a newer switch on the same channel.
     for(bool adapt:{false,true}){
         auto song=project;

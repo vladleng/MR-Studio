@@ -53,6 +53,7 @@ void grooveBrowserSmoke(){
             "Groove playhead timing remains horizontally aligned after enlarging the note preview");
     }
     const auto badgeCentre=[&](int row){const auto bounds=browser->list.getRowPosition(row,true);return GrooveBrowser::diagnosticBounds(bounds.getWidth()).getCentre()+bounds.getPosition();};
+    requireTest(browser->tooltips.getTipFor(browser->loopButton).isEmpty(),"Grooves only shows row diagnostics");
     juce::Label outside;
     outside.setTooltip("Articulation");
     requireTest(browser->tooltips.getTipFor(outside).isEmpty(),"Grooves ignores editor tooltips");
