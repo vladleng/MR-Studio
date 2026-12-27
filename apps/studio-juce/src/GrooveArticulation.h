@@ -165,6 +165,10 @@ struct ProfileDiagnostics {
 inline void appendUnique(std::vector<std::string>& values,std::string value){
     if(std::find(values.begin(),values.end(),value)==values.end()&&values.size()<128)values.push_back(std::move(value));
 }
+inline bool pairedLegato(const Event& e){
+    return (e.legato=="legato-slide"||e.legato=="hammer-on-pull-off")&&
+        (e.articulation=="palm-mute"||e.articulation=="slap"||e.articulation=="pop");
+}
 inline Tick sourceGate(const Event& event){
     const auto duration=event.end-event.start;
     if(!event.source.contains("Duration-Percentage"))return duration;
@@ -192,7 +196,8 @@ inline ProfileDiagnostics inspectProfile(const Riff& riff,InstrumentProfile prof
         const auto& e=riff.events[i];
         if(normalizedName(get(e.source,"Muted"))=="true"||!e.velocity){appendUnique(result.information,"Muted source events are intentionally not played");continue;}
         if(e.kind==EventKind::unresolved){appendUnique(result.blockers,"Unresolved source pitch: select original tuning");continue;}
-        const auto semantic=eventRole(e);
+        const bool pair=pairedLegato(e)&&profilePitch(profile,e.articulation)&&profilePitch(profile,e.legato);
+        const auto semantic=pair?e.legato:eventRole(e);
         const auto pitch=profilePitch(profile,semantic);
         if(e.pitch||pitch)result.hasPlayableEvents=true;
         if(!semantic.empty()&&semantic!="sustain"&&!pitch)
@@ -210,8 +215,9 @@ inline ProfileDiagnostics inspectProfile(const Riff& riff,InstrumentProfile prof
             }
             if((semantic=="dead-pop"||semantic=="dead-slap"||semantic=="dead-note")&&e.velocity>63&&profile!=InstrumentProfile::ampleMetal)
                 appendUnique(result.warnings,"Dead technique requires low note velocity: "+semantic);
-            if((semantic=="pop"||semantic=="slap"||semantic=="palm-mute")&&e.velocity<64&&profile!=InstrumentProfile::ampleMetal)
-                appendUnique(result.warnings,"Technique may select dead variant at low velocity: "+semantic);
+            const auto& baseRole=pair?e.articulation:semantic;
+            if((baseRole=="pop"||baseRole=="slap"||baseRole=="palm-mute")&&e.velocity<64&&profile!=InstrumentProfile::ampleMetal)
+                appendUnique(result.warnings,"Technique may select dead variant at low velocity: "+baseRole);
             if((profile==InstrumentProfile::ampleRay5||profile==InstrumentProfile::ampleMetal||profile==InstrumentProfile::ampleMetalUnknown)&&semantic=="sustain"&&e.velocity<64)appendUnique(result.warnings,"Metal low Sustain velocity may select Palm Mute or Dead Note");
             const bool accent127=profile==InstrumentProfile::ampleRay5||profile==InstrumentProfile::ampleMetal||profile==InstrumentProfile::ampleLegacyJP||profile==InstrumentProfile::ampleLegacyBass;
             if(semantic=="accent"&&e.velocity<(accent127?127:126))
@@ -320,7 +326,24 @@ inline PreparedRiff prepareMapped(const Riff& riff,int channel,Resolve resolve,b
         if(normalizedName(get(e.source,"Muted"))=="true"||e.velocity==0){unique(result.information,"Muted or zero-velocity source events remain in the library but are not played");continue;}
         if(e.kind==EventKind::unresolved){unique(result.blockers,"Unresolved source pitch: import with the original instrument tuning");continue;}
         const auto duration=sourceGate(e);
-        const auto semantic=eventRole(e);const mrs::Articulation* row=resolve(semantic);
+        auto semantic=eventRole(e);
+        // Emit the base latch once and let the usual legato path process
+        // the overlap, continuation and gate on its own momentary lane.
+        if(!strict&&e.pitch&&pairedLegato(e)){
+            const auto* base=resolve(e.articulation);
+            const auto* leg=resolve(e.legato);
+            if(leg&&leg->momentary&&(!base||!base->momentary)){
+                semantic=e.legato;
+                if(!base)unique(result.warnings,"No verified base articulation: "+e.articulation);
+                else if(activeLatch[0]!=base->id){
+                    if(atPosition.emplace(std::pair{e.start,0},result.midi.articulations.size()).second){
+                        activeLatch[0]=base->id;
+                        result.midi.articulations.push_back({e.start,duration,base->id,0,0});
+                    }else unique(result.warnings,"Conflicting simultaneous target articulations");
+                }
+            }
+        }
+        const mrs::Articulation* row=resolve(semantic);
         if(!semantic.empty()&&!row&&(semantic!="sustain"))unique(strict?result.blockers:result.warnings,"No unique target articulation: "+semantic);
         if(e.kind==EventKind::unpitched&&(!row||!row->momentary)){
             unique(strict?result.blockers:result.warnings,"Unpitched effect needs an explicit momentary target: "+semantic);if(!strict)continue;

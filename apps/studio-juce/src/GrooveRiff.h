@@ -152,8 +152,8 @@ inline std::string documentedFxRole(std::string_view value){
     if(value=="Hit Rim")return "fx-hit-rim";
     if(value=="Hit Top (Palm Mute)")return "fx-hit-top-palm";
     if(value=="Hit Top (Finger Mute)")return "fx-hit-top-finger";
-    if(value=="Hit Top (Mute)")return "fx-hit-top-mute";
-    if(value=="Hit Top (Open)")return "fx-hit-top-open";
+    if(value=="Hit Top (Mute)"||value=="Hit Top(mute)")return "fx-hit-top-mute";
+    if(value=="Hit Top (Open)"||value=="Hit Top(open)")return "fx-hit-top-open";
     if(!value.starts_with("FX Slide")&&!value.starts_with("Fx Slide"))return {};
     for(int string=2;string<=6;++string){
         const auto suffix=std::to_string(string);

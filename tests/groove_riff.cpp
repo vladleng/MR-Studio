@@ -149,10 +149,42 @@ int main(int argc,char** argv){try{
     const auto overlap=riff::importAmple(R"(<Riff Ver="2.1" PPQBase="480" Time-Signature="4/4" Measures="1"><String ID="3"><Note Begin="60" End="125" NoteID="42" Fret="2" Velocity="64" Articulation="Sus" Legato="Hammer-On/Pull-Off"/><Note Begin="120" End="180" NoteID="44" Fret="4" Velocity="80" Articulation="Sus"/></String></Riff>)","Overlap");
     const auto legPrepared=riff::prepareProfile(overlap,Profile::ampleJ,riff::profileMap(Profile::ampleJ),0,true);
     check(legPrepared.playable()&&legPrepared.midi.notes.size()==2&&legPrepared.midi.articulations.size()==1&&legPrepared.midi.articulations.front().row=="ks29"&&legPrepared.midi.articulations.front().length==240,"Preserve written overlapping gates and hold legato through second note");
+    auto pair=overlap;
+    pair.events.front().articulation="palm-mute";
+    const auto both=riff::prepareProfile(pair,Profile::ampleJ,riff::profileMap(Profile::ampleJ),0,true);
+    check(both.midi.notes.size()==2&&both.midi.articulations.size()==2&&both.midi.articulations[0].row=="ks26"&&both.midi.articulations[1].row=="ks29"&&both.midi.articulations[1].length==240,"PM with hammer needs both switches without extra music");
+    check(riff::role("Hit Top(mute)")=="fx-hit-top-mute"&&riff::role("Hit Top(open)")=="fx-hit-top-open","Acoustic body aliases");
+    check(riff::profilePitch(Profile::ampleAcoustic, riff::role("Hit Top(mute)"))==80&&!riff::profilePitch(Profile::ampleJ, riff::role("Hit Top(open)")),"Acoustic FX must not trigger J switches");
+    for(const auto& [technique,key]:std::array<std::pair<const char*,const char*>,3>{{{"palm-mute","ks26"},{"slap","ks31"},{"pop","ks33"}}}){
+        pair.events.front().articulation=technique;
+        const auto target=riff::profileMap(Profile::ampleJ);
+        const auto auditionPair=riff::prepareProfile(pair,Profile::ampleJ,target,0,true);
+        const auto droppedPair=riff::prepareProfile(pair,Profile::ampleJ,target,0);
+        const auto& switches=droppedPair.midi.articulations;
+        // The drop materialises the preview's implicit Sustain before the first onset.
+        check(switches.size()==3&&switches[0].row=="ks24"&&switches[0].start==0&&switches[1].row==key&&switches[2].row=="ks29"&&
+              std::ranges::equal(std::span(switches).subspan(1),auditionPair.midi.articulations),"Compound switches match after drop");
+    }
+    const auto acousticPair=riff::prepareProfile(pair,Profile::ampleAcoustic,{},0,true);
+    check(acousticPair.midi.articulations.size()==1&&acousticPair.midi.articulations.front().row=="ks29"&&!acousticPair.warnings.empty(),"Unsupported Pop keeps hammer without guessing a switch");
     auto gap=overlap;gap.events.front().end=gap.events[1].start-2;
     check(riff::inspectProfile(overlap,Profile::ampleJ).warnings.empty()&&!riff::inspectProfile(gap,Profile::ampleJ).warnings.empty(),"Legato gap is diagnosed before preview, genuine overlap is not");
     const auto gapPreview=riff::prepareProfile(gap,Profile::ampleJ,riff::profileMap(Profile::ampleJ),0,true);
     check(gapPreview.playable()&&std::ranges::any_of(gapPreview.warnings,[](const auto& warning){return warning.find("Legato needs")!=std::string::npos;}),"Gap remains playable with the same warning as badge inspector");
-    for(int i=1;i<argc;++i){std::ifstream input(argv[i],std::ios::binary);check(input.good(),"Sample not readable");const std::string bytes{std::istreambuf_iterator<char>(input),{}};auto r=riff::importAmple(bytes,"Private sample");check(riff::decode(riff::encode(r))==r,"Private sample round-trip");std::cout<<"Private sample "<<i<<": "<<r.events.size()<<" events, "<<r.chords.size()<<" chord regions, "<<r.warnings.size()<<" warnings, round-trip PASS\n";}
+    for(int i=1;i<argc;++i){std::ifstream input(argv[i],std::ios::binary);check(input.good(),"Sample not readable");const std::string bytes{std::istreambuf_iterator<char>(input),{}};auto r=riff::importAmple(bytes,"Private sample");check(riff::decode(riff::encode(r))==r,"Private sample round-trip");for(auto profile:{Profile::ampleAcoustic,Profile::ampleJ}){
+        auto destination=riff::profileMap(profile);
+        const auto preview=riff::prepareProfile(r,profile,destination,0,true);
+        const auto drop=riff::prepareProfile(r,profile,destination,0);
+        check(preview.playable()&&drop.playable(),"Sample playback preparation");
+        std::cout<<(profile==Profile::ampleJ?"ABJ":"ABA")<<" music="<<preview.midi.notes.size()<<" switches="<<preview.midi.articulations.size()<<" transferred="<<drop.midi.articulations.size();
+        for(int p:{26,28,29,80,81,82,92,93}){
+            const auto key="ks"+std::to_string(p);
+            const auto count=std::ranges::count(preview.midi.articulations,key,&mrs::ArticulationEvent::row);
+            check(count==std::ranges::count(drop.midi.articulations,key,&mrs::ArticulationEvent::row),"Preview/drop switch count mismatch");
+            std::cout<<" "<<p<<"="<<count;
+        }
+        std::cout<<"\n";
+    }
+    std::cout<<"Private sample "<<i<<": "<<r.events.size()<<" events, "<<r.chords.size()<<" chord regions, "<<r.warnings.size()<<" warnings, round-trip PASS\n";}
     std::cout<<"Groove riff contracts PASS\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
