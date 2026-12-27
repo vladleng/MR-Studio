@@ -1012,8 +1012,8 @@ void projectHomeSmoke(){
     }
     const auto folder=juce::File::getSpecialLocation(juce::File::tempDirectory).getNonexistentChildFile("mrs-home-upd6","",false);check(folder.createDirectory().wasOk(),"home temporary root");
     Desktop home(true,true);check(home.projectHomeVisible()&&home.project()->tracks.empty()&&!home.arrangement->isVisible(),"startup home without demo tracks");bool initialClose=false;home.confirmDiscard([&]{initialClose=true;});check(initialClose,"initial home has no invisible-project save prompt");
-    home.app.new_project(48000,"First project");const auto a=folder.getChildFile("Projects/First/First.mrsproject");home.app.save_project(std::filesystem::path(a.getFullPathName().toWideCharPointer()));
-    home.app.new_project(48000,"Duplicate name");const auto b=folder.getChildFile("Projects/Second/First.MRSPROJECT");home.app.save_project(std::filesystem::path(b.getFullPathName().toWideCharPointer()));
+    home.app.new_project(48000,"First project");const auto a=folder.getChildFile("Projects/Album/First/First.mrsproject");home.app.save_project(std::filesystem::path(a.getFullPathName().toWideCharPointer()));
+    home.app.new_project(48000,"Duplicate name");const auto b=folder.getChildFile("Projects/Album/Second/First.MRSPROJECT");home.app.save_project(std::filesystem::path(b.getFullPathName().toWideCharPointer()));
     check(folder.getChildFile("directory.mrsproject").createDirectory().wasOk(),"folder with project suffix");check(folder.getChildFile("notes.txt").replaceWithText("not a project"),"home unrelated file fixture");
     auto found=findHomeProjects(folder);check(found.error.isEmpty()&&found.files.size()==2&&found.files[0].relative!=found.files[1].relative,"recursive case-insensitive files only, duplicates retained");
     home.home->scanRoot(folder);for(int attempt=0;attempt<200&&home.home->loading();++attempt){std::this_thread::sleep_for(std::chrono::milliseconds(5));home.home->pollScan();}check(!home.home->loading()&&home.home->projectCount()==2,"asynchronous library scan");
@@ -1021,7 +1021,7 @@ void projectHomeSmoke(){
     for(auto size:std::array<juce::Point<int>,2>{juce::Point<int>{1200,700},juce::Point<int>{1400,850}}){home.setSize(size.x,size.y);for(float scale:{1.f,1.25f,1.5f,2.f}){auto image=home.createComponentSnapshot(home.getLocalBounds(),true,scale,juce::SoftwareImageType{});auto stream=juce::File::getCurrentWorkingDirectory().getChildFile("juce-home-"+juce::String(size.x)+"-"+juce::String(static_cast<int>(scale*100))+"-preview.png").createOutputStream();check(stream!=nullptr,"home preview stream");stream->setPosition(0);stream->truncate();check(juce::PNGImageFormat().writeImageToStream(image,*stream),"home snapshot");}}
     juce::ListBox* homeList=nullptr;for(auto* child:home.home->getChildren())if(child->getComponentID()=="home-project-list")homeList=dynamic_cast<juce::ListBox*>(child);
     check(homeList&&homeList->getMouseCursor()==juce::MouseCursor(juce::MouseCursor::NormalCursor),"home list blank area has normal cursor");
-    check(homeList->getListBoxModel()->getNumRows()==1&&homeList->getListBoxModel()->getNameForRow(0)=="Projects","only actual groups, initially closed");
+    check(homeList->getListBoxModel()->getNumRows()==1&&homeList->getListBoxModel()->getNameForRow(0).endsWith("Album"),"only actual groups, initially closed");
     home.home->openRow(0);
     check(homeList->getListBoxModel()->getNumRows()==3,"group contains projects without wrapper directories");
     int projectRow=0;
@@ -1089,10 +1089,42 @@ void projectHomeSmoke(){
     home.saveFile(home.documentFile());
     const auto thumbnail=homeThumbnail(home.documentFile());
     for(int n=0;n<200&&!thumbnail.existsAsFile();++n)juce::Thread::sleep(5);
-    check(juce::ImageFileFormat::loadFrom(thumbnail).isValid(),"saved arrangement thumbnail");
+    const auto original=juce::ImageFileFormat::loadFrom(thumbnail);
+    check(original.isValid()&&original.getBounds()==home.arrangement->getLocalBounds(),"full-size saved arrangement thumbnail");
+    {
+        const auto plain=folder.getChildFile("BrowserTest");
+        const auto direct=plain.getChildFile("Projects/Song/Song.mrsproject");
+        check(direct.getParentDirectory().createDirectory().wasOk()&&home.documentFile().copyFileTo(direct),"direct project fixture");
+        const auto flat=findHomeProjects(plain);
+        check(flat.folders.empty()&&flat.files.size()==1&&flat.files.front().group==plain,"skip standard Projects container");
+        check(plain.deleteRecursively(),"remove direct project fixture");
+    }
+    home.showProjectHome(true);
+    home.home->openSnapshot(home.documentFile());
+    for(int n=0;n<400&&!home.home->snapshot;++n){
+        MSG message{};
+        while(PeekMessageW(&message,nullptr,0,0,PM_REMOVE)){TranslateMessage(&message);DispatchMessageW(&message);}
+        juce::Thread::sleep(5);
+    }
+    auto* viewer=home.home->snapshot.get();
+    check(viewer&&viewer->isVisible()&&viewer->getPeer()&&viewer->isResizable(),"open resizable native arrangement viewer");
+    const auto initial=viewer->getContentComponent()->getLocalBounds();
+    check(std::abs(initial.getWidth()-original.getWidth()*.30)<=1&&std::abs(initial.getHeight()-original.getHeight()*.30)<=1,"viewer starts at 30 percent");
+    viewer->getConstrainer()->setBoundsForComponent(viewer,viewer->getBounds().withWidth(initial.getWidth()+100),false,false,false,true);
+    auto enlarged=viewer->getContentComponent()->getLocalBounds();
+    check(enlarged.getWidth()>initial.getWidth()&&std::abs(enlarged.getHeight()-double(enlarged.getWidth())*original.getHeight()/original.getWidth())<=1,"right edge scales image proportionally");
+    {
+        auto stream=juce::File::getCurrentWorkingDirectory().getChildFile("home-arrangement.png").createOutputStream();
+        check(stream!=nullptr,"viewer screenshot stream");stream->setPosition(0);stream->truncate();
+        check(juce::PNGImageFormat().writeImageToStream(viewer->createComponentSnapshot(viewer->getLocalBounds()),*stream),"viewer screenshot");
+    }
+    viewer->closeButtonPressed();
+    check(!viewer->isVisible()&&home.projectHomeVisible(),"closing preview leaves HOME visible");
+    home.showProjectHome(false);
+    check(!home.home->snapshot,"leaving HOME releases preview");
     const auto single=findHomeProjects(home.documentFile().getParentDirectory().getParentDirectory());
     check(single.folders.empty()&&single.files.size()==2&&std::any_of(single.files.begin(),single.files.end(),[&](const auto& item){
-        return item.file==home.documentFile()&&item.image.isValid()&&item.group==folder.getChildFile("Projects");
+        return item.file==home.documentFile()&&item.image.isValid()&&item.group==folder.getChildFile("Projects/Album");
     }),"ungrouped projects shown directly with saved arrangement");
     home.openFile(home.documentFile());
     check(homeThumbnail(home.documentFile())==thumbnail,"reopen saved project");

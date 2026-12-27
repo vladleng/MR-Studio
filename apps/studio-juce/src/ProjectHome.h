@@ -55,7 +55,12 @@ inline HomeProjects findHomeProjects(const juce::File& root,const std::atomic<bo
             item.modified=f.getLastModificationTime().toMilliseconds();
             item.bytes=f.getSize();
             if(f.hasFileExtension("mrsproject")){
-                item.image=juce::ImageFileFormat::loadFrom(homeThumbnail(f));
+                auto saved=juce::ImageFileFormat::loadFrom(homeThumbnail(f));
+                if(saved.isValid()){
+                    const double scale=std::min({1.,480./saved.getWidth(),270./saved.getHeight()});
+                    item.image=saved.rescaled(juce::jmax(1,juce::roundToInt(saved.getWidth()*scale)),
+                                              juce::jmax(1,juce::roundToInt(saved.getHeight()*scale)));
+                }
                 auto mixes=f.getParentDirectory().getChildFile("Mixdown").findChildFiles(juce::File::findFiles,false);
                 for(const auto& mix:mixes)if(mix.hasFileExtension("wav;mp3"))item.mixes.push_back(mix);
                 std::sort(item.mixes.begin(),item.mixes.end());
@@ -72,13 +77,18 @@ inline HomeProjects findHomeProjects(const juce::File& root,const std::atomic<bo
         for(auto dir=item.file.getParentDirectory();dir!=root&&dir!=dir.getParentDirectory();dir=dir.getParentDirectory())
             ++descendants[dir.getFullPathName()];
     }
+    // Projects is the standard storage root, not a user-created group.
+    const auto storage=root.getChildFile("Projects");
+    auto browserParent=[&](const juce::File& dir){return dir==storage?root:dir;};
     std::set<juce::String> groups;
     for(auto& item:result.files)if(item.file.hasFileExtension("mrsproject")){
         auto dir=item.file.getParentDirectory();
         if(dir!=root&&descendants[dir.getFullPathName()]==1)dir=dir.getParentDirectory();
-        item.group=dir;
+        item.group=browserParent(dir);
         while(dir!=root&&groups.insert(dir.getFullPathName()).second)dir=dir.getParentDirectory();
     }
+    groups.erase(storage.getFullPathName());
+    for(auto& folder:result.folders)folder.group=browserParent(folder.file.getParentDirectory());
     std::erase_if(result.folders,[&](const auto& dir){return !groups.contains(dir.file.getFullPathName());});
     std::sort(result.files.begin(),result.files.end(),[](const auto& a,const auto& b){if(a.modified!=b.modified)return a.modified>b.modified;return a.relative.compareIgnoreCase(b.relative)<0;});return result;
 }
@@ -207,11 +217,11 @@ public:
         setupLibrary();
         startTimerHz(10);
     }
-    ~ProjectHome() override{stopMix();mixList.setModel(nullptr);list.removeMouseListener(this);setLookAndFeel(nullptr);stopTimer();cancel=true;if(worker.valid())worker.wait();list.setModel(nullptr);
+    ~ProjectHome() override{closeSnapshot();stopMix();mixList.setModel(nullptr);list.removeMouseListener(this);setLookAndFeel(nullptr);stopTimer();cancel=true;if(worker.valid())worker.wait();list.setModel(nullptr);
         flushWrites();}
     void rescan(){if(worker.valid()){rescanPending=true;return;}cancel=false;const auto folder=root;worker=std::async(std::launch::async,[this,folder,art=covers]{return findHomeProjects(folder,&cancel,art);});scanning=true;reload.setEnabled(false);repaint();}
     bool loading() const{return scanning;}
-    void visibilityChanged() override{if(isVisible())resized();else stopMix();}
+    void visibilityChanged() override{if(isVisible())resized();else {closeSnapshot();stopMix();}}
     void scanRoot(const juce::File& folder){root=folder;rescan();}
     void pollScan(){if(!worker.valid()||worker.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;auto result=worker.get();projects=std::move(result.files);
         fileCount=projects.size();
@@ -305,12 +315,12 @@ public:
         g.setFont(HomeDesign::monoSmallCaps(10.f));g.setColour(HomeDesign::muted());
         if(grid()){
             const auto label=filter.getText().isNotEmpty()?juce::String::fromUTF8("РЕЗУЛЬТАТЫ ПОИСКА"):
-                currentGroup==root?juce::String::fromUTF8("ПРОЕКТЫ"):currentGroup.getRelativePathFrom(root);
+                currentGroup==root?juce::String::fromUTF8("ПРОЕКТЫ"):currentGroup.getRelativePathFrom(currentGroup.isAChildOf(root.getChildFile("Projects"))?root.getChildFile("Projects"):root);
             g.drawText(label,cols.withTrimmedLeft(back.isVisible()?128:16),juce::Justification::centredLeft,true);
         }else{
         g.drawText(juce::String::fromUTF8("ПРОЕКТ"),cols.getX()+16,cols.getY()+8,200,14,juce::Justification::centredLeft,false);
-        g.drawText(juce::String::fromUTF8("ИЗМЕНЁН"),cols.getRight()-236,cols.getY()+8,130,14,juce::Justification::centredLeft,false);
-        g.drawText(live?juce::String::fromUTF8("РАЗМЕР"):juce::String::fromUTF8("ЭСКИЗ"),cols.getRight()-100,cols.getY()+8,84,14,juce::Justification::centredLeft,false);
+        g.drawText(juce::String::fromUTF8("ИЗМЕНЁН"),cols.getRight()-(live?236:264),cols.getY()+8,130,14,juce::Justification::centredLeft,false);
+        g.drawText(live?juce::String::fromUTF8("РАЗМЕР"):juce::String::fromUTF8("ЭСКИЗ"),cols.getRight()-(live?100:128),cols.getY()+8,84,14,juce::Justification::centredLeft,false);
         }
         // right column content
         if(rightW){paintDetails(g,{listPanel.getRight()+gap,contentY,rightW,juce::jmin(live?268:250,listPanel.getHeight()-16)});
@@ -341,8 +351,7 @@ public:
     }
     void capture(const juce::File& file,Arrangement& arrange){
         if(!file.hasFileExtension("mrsproject")||arrange.getLocalBounds().isEmpty())return;
-        const auto scale=std::min(360.f/arrange.getWidth(),220.f/arrange.getHeight());
-        auto image=arrange.createComponentSnapshot(arrange.getLocalBounds(),true,scale,juce::SoftwareImageType{});
+        auto image=arrange.createComponentSnapshot(arrange.getLocalBounds(),true,1.f,juce::SoftwareImageType{});
         writes.addJob([image,target=homeThumbnail(file)]{
             juce::TemporaryFile temp(target);
             auto out=temp.getFile().createOutputStream();
@@ -352,6 +361,60 @@ public:
         });
     }
 private:
+    // Native resizing includes the Windows frame. Apply the ratio to the image only.
+    struct ImageBounds final:juce::ComponentBoundsConstrainer {
+        EditorWindow* window{};
+        void checkBounds(juce::Rectangle<int>& bounds,const juce::Rectangle<int>& previous,
+                         const juce::Rectangle<int>& limits,bool top,bool left,bool bottom,bool right) override{
+            juce::BorderSize<int> frame;
+            if(window&&window->getPeer())
+                if(auto border=window->getPeer()->getFrameSizeIfPresent())frame=*border;
+            frame.subtractFrom(bounds);
+            juce::ComponentBoundsConstrainer::checkBounds(bounds,frame.subtractedFrom(previous),limits,top,left,bottom,right);
+            frame.addTo(bounds);
+        }
+    } imageBounds;
+    std::unique_ptr<EditorWindow> snapshot;
+    std::uint64_t snapshotRequest{};
+    void closeSnapshot(){
+        ++snapshotRequest;
+        snapshot.reset();imageBounds.window=nullptr;
+    }
+    void displaySnapshot(const juce::String& title,const juce::Image& image){
+        if(!image.isValid()){error=juce::String::fromUTF8("Не удалось открыть снимок аранжировки");return;}
+        auto content=std::make_unique<juce::ImageComponent>();
+        content->setImage(image,juce::RectanglePlacement::centred);
+        const int w=juce::jmax(1,juce::roundToInt(image.getWidth()*.30));
+        const int h=juce::jmax(1,juce::roundToInt(image.getHeight()*.30));
+        content->setSize(w,h);
+        snapshot=std::make_unique<EditorWindow>(title,content.release(),false);
+        snapshot->setBackgroundColour(juce::Colour(studioDialogBackground));
+        snapshot->setLookAndFeel(&homeTheme);
+        snapshot->setResizable(true,false);
+        imageBounds.window=snapshot.get();
+        imageBounds.setMinimumSize(juce::jmin(w,160),juce::jmin(h,60));
+        imageBounds.setFixedAspectRatio(double(image.getWidth())/image.getHeight());
+        snapshot->setConstrainer(&imageBounds);
+        snapshot->centreAroundComponent(this,w,h);
+        snapshot->setOwner(owner);
+        snapshot->setVisible(true);
+        snapshot->toFront(true);
+    }
+    void openSnapshot(const juce::File& project){
+        closeSnapshot();
+        const auto request=snapshotRequest;
+        juce::Component::SafePointer<ProjectHome> safe(this);
+        writes.addJob([safe,request,project]{
+            auto image=juce::ImageFileFormat::loadFrom(homeThumbnail(project));
+            juce::MessageManager::callAsync([safe,request,project,image]{
+                if(safe&&safe->snapshotRequest==request&&safe->isVisible())
+                    safe->displaySnapshot(project.getFileNameWithoutExtension(),image);
+            });
+        });
+    }
+    static juce::Rectangle<int> previewFrame(int width,int height){
+        return {width-128,(height-56)/2,120,56};
+    }
     struct RowButton final:public juce::TextButton {
         explicit RowButton(const juce::String& text=juce::String()):juce::TextButton(text){setComponentID("home-project-name");setMouseCursor(juce::MouseCursor::PointingHandCursor);setWantsKeyboardFocus(false);}
         juce::String label;
@@ -366,7 +429,7 @@ private:
     public:
         RowButton name;int inset{16};
         NameRow(){setInterceptsMouseClicks(false,true);addAndMakeVisible(name);}
-        void resized() override {const int w=juce::GlyphArrangement::getStringWidthInt(HomeDesign::uiSemibold(15.f),name.label.isEmpty()?name.getButtonText():name.label);name.setBounds(inset,getHeight()/2-22,juce::jmax(0,juce::jmin(getWidth()-inset-244,w+2)),22);}
+        void resized() override {const int w=juce::GlyphArrangement::getStringWidthInt(HomeDesign::uiSemibold(15.f),name.label.isEmpty()?name.getButtonText():name.label);name.setBounds(inset,getHeight()/2-22,juce::jmax(0,juce::jmin(getWidth()-inset-272,w+2)),22);}
     };
     void paintStudioWordmark(juce::Graphics& g,int headY,int actionsY)const{
         if(live||owner.standaloneLive)return;
@@ -473,13 +536,13 @@ private:
         if(selected){g.setColour(HomeDesign::accent());g.fillRoundedRectangle(0.f,8.f,2.f,static_cast<float>(height-16),1.f);}
         g.setColour(HomeDesign::muted());g.setFont(HomeDesign::projectPathFont());
         if(item.folder){paintFolder(g,item,bounds);return;}
-        g.drawText(item.relative,16+item.indent,height/2+2,width-260-item.indent,16,juce::Justification::centredLeft,true);
-        g.setFont(HomeDesign::mono(12.f));g.drawText(modifiedText(item),width-236,height/2-8,130,16,juce::Justification::centredLeft,false);
+        g.drawText(item.relative,16+item.indent,height/2+2,width-(live?260:288)-item.indent,16,juce::Justification::centredLeft,true);
+        g.setFont(HomeDesign::mono(12.f));g.drawText(modifiedText(item),width-(live?236:264),height/2-8,130,16,juce::Justification::centredLeft,false);
         if(!live){
-            auto frame=bounds.withLeft(width-100).reduced(6,0).withSizeKeepingCentre(88,46);
+            const auto frame=previewFrame(width,height);
             g.setColour(HomeDesign::line());g.fillRoundedRectangle(frame.toFloat(),4.f);
-            if(item.image.isValid())g.drawImageWithin(item.image,frame.getX(),frame.getY(),88,46,juce::RectanglePlacement::centred);
-            else {g.setColour(HomeDesign::muted());for(int i=0;i<3;++i)g.fillRect(frame.getX()+16,frame.getY()+12+i*9,54-i*10,3);}
+            if(item.image.isValid())g.drawImage(item.image,frame.toFloat(),juce::RectanglePlacement::centred);
+            else {g.setColour(HomeDesign::muted());for(int i=0;i<3;++i)g.fillRect(frame.getCentreX()-27,frame.getCentreY()-11+i*9,54-i*10,3);}
         }else g.drawText(humanSize(item.bytes),width-100,24,84,16,juce::Justification::centredLeft,false);
         if(item.file.hasFileExtension("mrlive")){
             const auto pill=juce::Rectangle<float>(static_cast<float>(width-270),static_cast<float>(height-39),40.f,17.f);
@@ -505,7 +568,11 @@ private:
                 if(node.folder){
                     if(e.mods.isPopupMenu()||(e.x>=tile(col).getRight()-82&&e.y>=tile(col).getBottom()-34))chooseCover(node.file);
                     else if(e.getNumberOfClicks()==1)openRow(index);
-                }else if(e.mods.isLeftButtonDown()&&e.getNumberOfClicks()>1)openRow(index);
+                }else if(e.mods.isLeftButtonDown()){
+                    if(node.image.isValid()&&e.y<tile(col).getBottom()-34){
+                        if(e.getNumberOfClicks()==1)openSnapshot(node.file);
+                    }else if(e.getNumberOfClicks()>1)openRow(index);
+                }
                 return;
             }
             return;
@@ -516,7 +583,13 @@ private:
             else if(e.getNumberOfClicks()==1)openRow(row);
             return;
         }
-        list.selectRow(row);if(e.mods.isLeftButtonDown()&&e.getNumberOfClicks()>1)openRow(row);repaint();}
+        list.selectRow(row);
+        if(!live&&node.image.isValid()&&e.mods.isLeftButtonDown()&&
+           previewFrame(e.eventComponent->getWidth(),list.getRowHeight()).contains(e.getPosition())){
+            if(e.getNumberOfClicks()==1)openSnapshot(node.file);
+            return;
+        }
+        if(e.mods.isLeftButtonDown()&&e.getNumberOfClicks()>1)openRow(row);repaint();}
     void returnKeyPressed(int row) override{openRow(itemAt(row));}
     struct MixModel final:juce::ListBoxModel {
         ProjectHome& page;
@@ -683,7 +756,10 @@ private:
     }
     void setupControls(){
         back.setComponentID("home-up");addChildComponent(back);
-        back.onClick=[this]{currentGroup=currentGroup.getParentDirectory();applyFilter();};
+        back.onClick=[this]{
+            for(const auto& folder:projects)if(folder.folder&&folder.file==currentGroup){currentGroup=folder.group;break;}
+            applyFilter();
+        };
         view.setComponentID("home-view");sort.setComponentID("home-sort");
         mixList.setComponentID("home-mixdown");mixList.setRowHeight(30);
         mixList.setColour(juce::ListBox::backgroundColourId,juce::Colours::transparentBlack);
@@ -731,6 +807,7 @@ private:
         g.drawText(node.file.getFileName(),box.withTrimmedLeft(58),juce::Justification::centredLeft,true);
     }
     void applyFilter(){
+        closeSnapshot();
         studioTab.setToggleState(!live,juce::dontSendNotification);liveTab.setToggleState(live,juce::dontSendNotification);
         view.setButtonText(juce::String::fromUTF8(cards?"Карточки":"Дерево"));
         const char* labels[]={"Сначала новые","Сначала старые","Название А → Я","Название Я → А"};
@@ -751,7 +828,7 @@ private:
             for(auto i=fileCount;i<projects.size();++i){
                 const auto& dir=projects[i];
                 if(dir.file==currentGroup)valid=true;
-                if(query.isEmpty())children[dir.file.getParentDirectory().getFullPathName()].push_back(i);
+                if(query.isEmpty())children[dir.group.getFullPathName()].push_back(i);
             }
             if(!valid)currentGroup=root;
             auto visit=[&](auto&& self,const juce::File& dir,int indent)->void{
