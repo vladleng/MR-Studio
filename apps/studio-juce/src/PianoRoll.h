@@ -352,7 +352,7 @@ public:
     void updateRiffProjection(const std::shared_ptr<const mrs::Project>& project){
         std::map<std::string,double> advances;
         for(const auto& source:project->clips)
-            if(source.midi&&(source.midi->riff_adapt_enabled||(!source.smart_arranger_enabled&&mrs::audio::bass_arranger(*project,source.track)))&&
+            if(source.midi&&source.midi->riff_adapt_enabled&&
                 (source.track==track||ghostTrackIds.contains(source.track.value)))
                 advances.try_emplace(source.track.value,owner.app.prelisten_ticks(source.track));
         if(riffProjectionProject==project&&riffProjectionAdvances==advances)return;
@@ -361,7 +361,7 @@ public:
         riffProjectionProject=project;riffProjectionAdvances=std::move(advances);
         riffPitches.clear();
         for(const auto& source:project->clips){
-            if(!source.midi||!riffProjectionAdvances.contains(source.track.value)||(source.smart_arranger_enabled&&!source.midi->riff_adapt_enabled))continue;
+            if(!source.midi||!riffProjectionAdvances.contains(source.track.value)||!source.midi->riff_adapt_enabled)continue;
             const auto projected=mrs::audio::adapt_riff_notes(*project,source,riffProjectionAdvances.at(source.track.value));
             for(std::size_t n=0;n<projected.size();++n)
                 riffPitches.emplace(projected[n].id.value,RiffPitchProjection{source.midi->notes[n].pitch,projected[n].pitch});
@@ -369,7 +369,7 @@ public:
     }
     void updateRiffGestureProjection(){
         const auto project=owner.project();
-        const auto projected=[&](const auto& source){return source.midi&&(source.midi->riff_adapt_enabled||(!source.smart_arranger_enabled&&mrs::audio::bass_arranger(*project,source.track)));};
+        const auto projected=[](const auto& source){return source.midi&&source.midi->riff_adapt_enabled;};
         if(beforeContext.empty()||(!std::ranges::any_of(beforeContext,projected)&&!std::ranges::any_of(contextClips,projected)))return;
         // Clear original and copied IDs so transfers into ordinary clips do
         // not inherit the source clip's projected pitch. The next sync after
