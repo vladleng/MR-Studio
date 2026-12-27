@@ -16,6 +16,7 @@ inline juce::File homeThumbnail(const juce::File& file){
 struct HomeProject {
     juce::File file;
     juce::String relative;
+    juce::File group;
     std::int64_t modified{},bytes{};
     bool folder{};
     int indent{};
@@ -64,6 +65,21 @@ inline HomeProjects findHomeProjects(const juce::File& root,const std::atomic<bo
         it.increment(ec);
     }
     if(ec)result.error=juce::String(ec.message());
+    // A project owns its leaf directory. Only its ancestors are browser groups.
+    // Count before filtering so a search cannot change a project's parent.
+    std::map<juce::String,int> descendants;
+    for(const auto& item:result.files)if(item.file.hasFileExtension("mrsproject")){
+        for(auto dir=item.file.getParentDirectory();dir!=root&&dir!=dir.getParentDirectory();dir=dir.getParentDirectory())
+            ++descendants[dir.getFullPathName()];
+    }
+    std::set<juce::String> groups;
+    for(auto& item:result.files)if(item.file.hasFileExtension("mrsproject")){
+        auto dir=item.file.getParentDirectory();
+        if(dir!=root&&descendants[dir.getFullPathName()]==1)dir=dir.getParentDirectory();
+        item.group=dir;
+        while(dir!=root&&groups.insert(dir.getFullPathName()).second)dir=dir.getParentDirectory();
+    }
+    std::erase_if(result.folders,[&](const auto& dir){return !groups.contains(dir.file.getFullPathName());});
     std::sort(result.files.begin(),result.files.end(),[](const auto& a,const auto& b){if(a.modified!=b.modified)return a.modified>b.modified;return a.relative.compareIgnoreCase(b.relative)<0;});return result;
 }
 
@@ -204,9 +220,8 @@ public:
     const juce::File& projectFile(std::size_t i) const{return projects.at(matches.at(i)).file;}
     void openRow(int row){if(row<0||row>=static_cast<int>(visible.size()))return;const auto& node=projects[visible[row]];
         if(node.folder){
-            if(filter.getText().isNotEmpty())filter.setText(juce::String(),false);
-            if(!collapsed.erase(node.relative))collapsed.insert(node.relative);
-            persist();
+            if(grid())currentGroup=node.file;
+            else if(!expanded.erase(node.relative))expanded.insert(node.relative);
             applyFilter();return;
         }
         const auto file=node.file;juce::Component::SafePointer<Desktop> safe(&owner);juce::MessageManager::callAsync([safe,file]{if(safe&&file.hasFileExtension("mrlive")){safe->run([&]{safe->launchLive(file,false);});return;}if(safe)safe->confirmDiscard([safe,file]{if(safe)safe->run([&]{safe->openFile(file);});});});}
@@ -231,7 +246,11 @@ public:
         const int mixY=contentY+266;
         mixList.setBounds(listPanel.getRight()+gap+12,mixY+32,rightW-24>0?rightW-24:0,juce::jmax(0,footerY-mixY-52-soundHeight()));
         mixList.setVisible(!live&&rightW>0);
+        if(!grid()){columns=1;columnIndex=0;}
         list.setBounds(listPanel.getX(),listPanel.getY()+70,listPanel.getWidth(),juce::jmax(40,listPanel.getHeight()-70));
+        back.setVisible(grid()&&currentGroup!=root&&filter.getText().isEmpty());
+        back.setBounds(pad+12,contentY+40,102,26);
+        layoutRows();
     }
     void paint(juce::Graphics& g) override{
         const int pad=20,top=44,rightW=narrow()?0:(live?328:372),gap=16;
@@ -258,7 +277,7 @@ public:
         if(!activeTab.isEmpty()){g.setColour(HomeDesign::raised());g.fillRoundedRectangle(activeTab,16.f);g.setColour(HomeDesign::lineStrong());g.drawRoundedRectangle(activeTab.reduced(.5f),16.f,1.f);}
         // panels
         paintPanel(g,listPanel);
-        const int rowsBottom=list.getY()+static_cast<int>(visible.size())*list.getRowHeight();
+        const int rowsBottom=list.getY()+getGridRows()*list.getRowHeight();
         const int emptyTop=juce::jmax(listPanel.getY()+72,rowsBottom);
         if(listPanel.getBottom()-emptyTop>48){
             juce::Graphics::ScopedSaveState saved(g);
@@ -284,9 +303,15 @@ public:
         const auto cols=juce::Rectangle<int>(listPanel.getX(),contentY+40,listPanel.getWidth(),30);
         g.setColour(HomeDesign::line());g.fillRect(cols.getX(),cols.getBottom(),cols.getWidth(),1);
         g.setFont(HomeDesign::monoSmallCaps(10.f));g.setColour(HomeDesign::muted());
+        if(grid()){
+            const auto label=filter.getText().isNotEmpty()?juce::String::fromUTF8("РЕЗУЛЬТАТЫ ПОИСКА"):
+                currentGroup==root?juce::String::fromUTF8("ПРОЕКТЫ"):currentGroup.getRelativePathFrom(root);
+            g.drawText(label,cols.withTrimmedLeft(back.isVisible()?128:16),juce::Justification::centredLeft,true);
+        }else{
         g.drawText(juce::String::fromUTF8("ПРОЕКТ"),cols.getX()+16,cols.getY()+8,200,14,juce::Justification::centredLeft,false);
         g.drawText(juce::String::fromUTF8("ИЗМЕНЁН"),cols.getRight()-236,cols.getY()+8,130,14,juce::Justification::centredLeft,false);
         g.drawText(live?juce::String::fromUTF8("РАЗМЕР"):juce::String::fromUTF8("ЭСКИЗ"),cols.getRight()-100,cols.getY()+8,84,14,juce::Justification::centredLeft,false);
+        }
         // right column content
         if(rightW){paintDetails(g,{listPanel.getRight()+gap,contentY,rightW,juce::jmin(live?268:250,listPanel.getHeight()-16)});
             const int cardH=juce::jmin(live?268:250,listPanel.getHeight()-16);const int soundY=contentY+cardH+16;
@@ -369,7 +394,7 @@ private:
         g.setFont(HomeDesign::monoSmallCaps(10.5f));g.setColour(HomeDesign::muted());
         g.drawText(juce::String::fromUTF8("ВЫБРАННЫЙ ПРОЕКТ"),area.getX()+16,area.getY()+14,200,16,juce::Justification::centredLeft,false);
         g.setColour(HomeDesign::line());g.fillRect(area.getX(),area.getY()+40,area.getWidth(),1);
-        const auto row=list.getSelectedRow();const HomeProject* item=row>=0&&row<static_cast<int>(visible.size())?&projects[visible[static_cast<std::size_t>(row)]]:nullptr;
+        const auto row=itemAt(list.getSelectedRow());const HomeProject* item=row>=0&&row<static_cast<int>(visible.size())?&projects[visible[static_cast<std::size_t>(row)]]:nullptr;
         if(!item||item->folder){g.setFont(HomeDesign::ui(12.5f));g.setColour(HomeDesign::muted());
             g.drawText(juce::String::fromUTF8("Выберите проект в списке, чтобы увидеть детали."),area.reduced(16,0).withTrimmedTop(56),juce::Justification::topLeft,true);return;}
         int y=area.getY()+54;
@@ -425,7 +450,7 @@ private:
     int soundHeight()const{return getHeight()>=840?120:0;}
     bool narrow()const{return getWidth()<1040;}
     juce::Component* refreshComponentForRow(int row,bool,juce::Component* existing) override {
-        if(row<0||row>=getNumRows()){delete existing;return nullptr;}
+        if(grid()||row<0||row>=getNumRows()){delete existing;return nullptr;}
         if(projects[visible[row]].folder){delete existing;return nullptr;}
         auto* item=dynamic_cast<NameRow*>(existing);if(!item){delete existing;item=new NameRow;}
         const auto& project=projects[visible[static_cast<std::size_t>(row)]];
@@ -434,9 +459,11 @@ private:
         item->name.setTitle("Open "+project.file.getFileName());item->name.setTooltip(project.relative);
         juce::Component::SafePointer<ProjectHome> safe(this);item->name.onClick=[safe,row]{if(safe)safe->openRow(row);};item->resized();return item;
     }
-    int getNumRows() override{return static_cast<int>(visible.size());}
-    juce::String getNameForRow(int row) override{return row>=0&&row<getNumRows()?projects[visible[static_cast<std::size_t>(row)]].relative:juce::String();}
+    int getGridRows()const{return (static_cast<int>(visible.size())+columns-1)/columns;}
+    int getNumRows() override{return getGridRows();}
+    juce::String getNameForRow(int row) override{return row>=0&&row<getNumRows()?projects[visible[row*columns]].relative:juce::String();}
     void paintListBoxItem(int row,juce::Graphics& g,int width,int height,bool selected) override{
+        if(grid()){if(row>=0)paintTiles(g,row,selected);return;}
         if(row<0||row>=getNumRows())return;const auto& item=projects[visible[static_cast<std::size_t>(row)]];
         const auto bounds=juce::Rectangle<int>(0,0,width,height);
         const bool hovered=hoverRow==row;
@@ -469,6 +496,20 @@ private:
     }
     void mouseExit(const juce::MouseEvent&) override{if(hoverRow!=-1){hoverRow=-1;list.repaint();}}
     void listBoxItemClicked(int row,const juce::MouseEvent& e) override{if(row<0||row>=getNumRows())return;
+        if(grid()){
+            for(int col=0;col<columns;++col){
+                const int index=row*columns+col;
+                if(!tile(col).contains(e.getPosition())||index>=static_cast<int>(visible.size()))continue;
+                const auto& node=projects[visible[index]];
+                columnIndex=col;selectedRowsChanged(row);list.repaint();
+                if(node.folder){
+                    if(e.mods.isPopupMenu()||(e.x>=tile(col).getRight()-82&&e.y>=tile(col).getBottom()-34))chooseCover(node.file);
+                    else if(e.getNumberOfClicks()==1)openRow(index);
+                }else if(e.mods.isLeftButtonDown()&&e.getNumberOfClicks()>1)openRow(index);
+                return;
+            }
+            return;
+        }
         const auto& node=projects[visible[row]];
         if(node.folder){
             if(e.mods.isPopupMenu()||e.x>=list.getWidth()-120)chooseCover(node.file);
@@ -476,7 +517,7 @@ private:
             return;
         }
         list.selectRow(row);if(e.mods.isLeftButtonDown()&&e.getNumberOfClicks()>1)openRow(row);repaint();}
-    void returnKeyPressed(int row) override{openRow(row);}
+    void returnKeyPressed(int row) override{openRow(itemAt(row));}
     struct MixModel final:juce::ListBoxModel {
         ProjectHome& page;
         explicit MixModel(ProjectHome& p):page(p){}
@@ -510,7 +551,8 @@ private:
     }
     void selectedRowsChanged(int row) override{
         stopMix();mixes.clear();
-        if(row>=0&&row<getNumRows())mixes=projects[visible[row]].mixes;
+        const int index=itemAt(row);
+        if(index>=0&&index<static_cast<int>(visible.size()))mixes=projects[visible[index]].mixes;
         mixList.deselectAllRows();mixList.updateContent();repaint();
     }
     void startMix(const juce::File& file){
@@ -565,7 +607,57 @@ private:
 
     HomeAction view{"",HomeAction::ghost},sort{"",HomeAction::ghost};
     HomeCovers covers;
-    std::set<juce::String> collapsed;
+    std::set<juce::String> expanded;
+    juce::File currentGroup;
+    HomeAction back{juce::String::fromUTF8("← Назад"),HomeAction::ghost};
+    int columns{1},tileWidth{192},columnIndex{};
+    bool grid()const{return cards&&!live;}
+    int itemAt(int row)const{return row<0?-1:row*columns+columnIndex;}
+    juce::Rectangle<int> tile(int column)const{
+        return {12+column*(tileWidth+12),6,tileWidth,tileWidth/16*9};
+    }
+    void layoutRows(){
+        const int available=juce::jmax(32,list.getWidth()-44);
+        const int count=grid()?juce::jmax(1,available/230):1;
+        if(columns!=count){columnIndex=0;list.deselectAllRows();selectedRowsChanged(-1);}
+        columns=count;
+        tileWidth=juce::jmax(16,((available+12)/columns-12)/16*16);
+        list.setRowHeight(grid()?tile(0).getHeight()+12:64);
+        list.updateContent();
+    }
+    void paintTiles(juce::Graphics& g,int row,bool selected){
+        for(int col=0;col<columns;++col){
+            const int index=row*columns+col;
+            if(index>=static_cast<int>(visible.size()))break;
+            const auto& node=projects[visible[index]];
+            auto box=tile(col);
+            const auto frame=box.toFloat();
+            juce::Path shape;shape.addRoundedRectangle(frame,7.f);
+            juce::Graphics::ScopedSaveState save(g);g.reduceClipRegion(shape);
+            g.setColour(HomeDesign::raised());g.fillRect(box);
+            if(node.image.isValid()){
+                g.drawImage(node.image,frame,node.folder?juce::RectanglePlacement::fillDestination:juce::RectanglePlacement::centred);
+            }else{
+                const float x=frame.getCentreX()-24,y=frame.getCentreY()-26;
+                g.setColour(node.folder?HomeDesign::accent():HomeDesign::muted().withAlpha(.55f));
+                if(node.folder){
+                    g.fillRoundedRectangle(x,y,48,31,4);g.fillRoundedRectangle(x,y-6,21,12,3);
+                }else for(int i=0;i<3;++i)g.fillRoundedRectangle(x,y+float(i*10),48.f-float(i*7),5,2);
+            }
+            auto caption=box.removeFromBottom(34);
+            g.setColour(juce::Colours::black.withAlpha(.74f));g.fillRect(caption);
+            if(node.folder){
+                g.setColour(HomeDesign::accent());g.setFont(HomeDesign::ui(12.f));
+                g.drawText(juce::String::fromUTF8("Обложка…"),caption.removeFromRight(82),juce::Justification::centred);
+                g.fillRoundedRectangle(float(caption.getX()+10),float(caption.getY()+13),15,10,2);
+                g.fillRoundedRectangle(float(caption.getX()+10),float(caption.getY()+10),7,5,1);
+                caption.removeFromLeft(22);
+            }
+            g.setColour(HomeDesign::text());g.setFont(HomeDesign::uiSemibold(14.f));
+            g.drawText(node.folder?node.file.getFileName():node.file.getFileNameWithoutExtension(),caption.reduced(10,0),juce::Justification::centredLeft,true);
+            if(selected&&columnIndex==col){g.setColour(HomeDesign::accent());g.drawRoundedRectangle(frame.reduced(1.f),6.f,2.f);}
+        }
+    }
     std::size_t fileCount{};
     std::vector<std::size_t> matches;
     int order{};
@@ -585,12 +677,13 @@ private:
                 cards=xml->getBoolAttribute("cards");
                 order=juce::jlimit(0,3,xml->getIntAttribute("order"));
                 for(auto* entry:xml->getChildIterator()){
-                    if(entry->hasTagName("closed"))collapsed.insert(entry->getStringAttribute("path"));
-                    else if(entry->hasTagName("cover"))covers[entry->getStringAttribute("folder")]=entry->getStringAttribute("image");
+                    if(entry->hasTagName("cover"))covers[entry->getStringAttribute("folder")]=entry->getStringAttribute("image");
                 }
         }
     }
     void setupControls(){
+        back.setComponentID("home-up");addChildComponent(back);
+        back.onClick=[this]{currentGroup=currentGroup.getParentDirectory();applyFilter();};
         view.setComponentID("home-view");sort.setComponentID("home-sort");
         mixList.setComponentID("home-mixdown");mixList.setRowHeight(30);
         mixList.setColour(juce::ListBox::backgroundColourId,juce::Colours::transparentBlack);
@@ -606,7 +699,6 @@ private:
         if(settings==juce::File())return;
         juce::XmlElement xml("home");
         xml.setAttribute("cards",cards);xml.setAttribute("order",order);
-        for(const auto& path:collapsed)xml.createNewChildElement("closed")->setAttribute("path",path);
         for(const auto& [folder,image]:covers){
             auto* entry=xml.createNewChildElement("cover");
             entry->setAttribute("folder",folder);entry->setAttribute("image",image);
@@ -626,19 +718,10 @@ private:
     }
     void paintFolder(juce::Graphics& g,const HomeProject& node,juce::Rectangle<int> bounds){
         auto box=bounds.reduced(10,4).withTrimmedLeft(node.indent);
-        if(cards){
-            g.setColour(HomeDesign::raised());g.fillRoundedRectangle(box.toFloat(),6.f);
-            if(node.image.isValid()){
-                juce::Graphics::ScopedSaveState save(g);
-                g.reduceClipRegion(box);g.drawImage(node.image,box.toFloat(),juce::RectanglePlacement::fillDestination);
-            }
-            box=box.removeFromBottom(32);
-            g.setColour(juce::Colours::black.withAlpha(.66f));g.fillRect(box);
-        }
         const auto x=float(box.getX()+10),y=float(box.getCentreY());
         g.setColour(HomeDesign::accent());
         juce::Path arrow;
-        if(collapsed.contains(node.relative)&&filter.getText().isEmpty())arrow.addTriangle(x,y-5,x,y+5,x+6,y);
+        if(!expanded.contains(node.relative))arrow.addTriangle(x,y-5,x,y+5,x+6,y);
         else arrow.addTriangle(x,y-3,x+10,y-3,x+5,y+3);
         g.fillPath(arrow);g.fillRoundedRectangle(float(x+18),float(y-5),19,13,2);
         g.fillRoundedRectangle(float(x+18),float(y-8),9,7,2);
@@ -654,27 +737,23 @@ private:
         sort.setButtonText(juce::String::fromUTF8(labels[order]));
         list.deselectAllRows();selectedRowsChanged(-1);visible.clear();matches.clear();
         std::map<juce::String,std::vector<std::size_t>> children;
-        std::set<juce::String> parents,projectDirs;
+        columnIndex=0;
         const auto query=filter.getText();
         for(std::size_t i=0;i<fileCount;++i){
             const auto& item=projects[i];
             if(!item.file.hasFileExtension(live?"mrlive":"mrsproject")||!item.relative.containsIgnoreCase(query))continue;
             matches.push_back(i);
-            if(live)continue;
-            auto parent=item.file.getParentDirectory();
-            projectDirs.insert(parent.getFullPathName());
-            children[parent.getFullPathName()].push_back(i);
-            while(parent!=root&&parents.insert(parent.getFullPathName()).second)parent=parent.getParentDirectory();
+            if(!live)children[(query.isEmpty()?item.group:root).getFullPathName()].push_back(i);
         }
         if(live)visible=matches;
         else {
+            bool valid=false;
             for(auto i=fileCount;i<projects.size();++i){
                 const auto& dir=projects[i];
-                const bool internal=projectDirs.contains(dir.file.getParentDirectory().getFullPathName())&&
-                    (dir.file.getFileName().equalsIgnoreCase("Media")||dir.file.getFileName().equalsIgnoreCase("Mixdown"));
-                if(parents.contains(dir.file.getFullPathName())||(query.isEmpty()&&!internal))
-                    children[dir.file.getParentDirectory().getFullPathName()].push_back(i);
+                if(dir.file==currentGroup)valid=true;
+                if(query.isEmpty())children[dir.file.getParentDirectory().getFullPathName()].push_back(i);
             }
+            if(!valid)currentGroup=root;
             auto visit=[&](auto&& self,const juce::File& dir,int indent)->void{
                 auto& rows=children[dir.getFullPathName()];
                 std::sort(rows.begin(),rows.end(),[this](auto a,auto b){
@@ -683,18 +762,18 @@ private:
                     if(!left.folder&&order<2&&left.modified!=right.modified)
                         return order==0?left.modified>right.modified:left.modified<right.modified;
                     const int cmp=left.file.getFileName().compareNatural(right.file.getFileName());
+                    if(!cmp)return left.relative.compareNatural(right.relative)<0;
                     return !left.folder&&order==3?cmp>0:cmp<0;
                 });
                 for(auto index:rows){
                     auto& node=projects[index];node.indent=indent;visible.push_back(index);
-                    if(node.folder&&(query.isNotEmpty()||!collapsed.contains(node.relative)))
+                    if(node.folder&&!grid()&&expanded.contains(node.relative))
                         self(self,node.file,std::min(144,indent+16));
                 }
             };
-            visit(visit,root,0);
+            visit(visit,grid()&&query.isEmpty()?currentGroup:root,0);
         }
-        list.setRowHeight(cards&&!live?96:64);
-        list.updateContent();resized();repaint();
+        resized();list.getViewport()->setViewPosition(0,0);repaint();
     }
 
     void timerCallback() override{try{pollScan();pollMix();if(owner.canReturnToProject()!=resume.isVisible())resized();repaint();}catch(const std::exception& e){scanning=false;reload.setEnabled(true);error=juce::String::fromUTF8(e.what());repaint();}}

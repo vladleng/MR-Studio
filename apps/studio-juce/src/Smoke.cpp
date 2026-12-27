@@ -1021,29 +1021,37 @@ void projectHomeSmoke(){
     for(auto size:std::array<juce::Point<int>,2>{juce::Point<int>{1200,700},juce::Point<int>{1400,850}}){home.setSize(size.x,size.y);for(float scale:{1.f,1.25f,1.5f,2.f}){auto image=home.createComponentSnapshot(home.getLocalBounds(),true,scale,juce::SoftwareImageType{});auto stream=juce::File::getCurrentWorkingDirectory().getChildFile("juce-home-"+juce::String(size.x)+"-"+juce::String(static_cast<int>(scale*100))+"-preview.png").createOutputStream();check(stream!=nullptr,"home preview stream");stream->setPosition(0);stream->truncate();check(juce::PNGImageFormat().writeImageToStream(image,*stream),"home snapshot");}}
     juce::ListBox* homeList=nullptr;for(auto* child:home.home->getChildren())if(child->getComponentID()=="home-project-list")homeList=dynamic_cast<juce::ListBox*>(child);
     check(homeList&&homeList->getMouseCursor()==juce::MouseCursor(juce::MouseCursor::NormalCursor),"home list blank area has normal cursor");
+    check(homeList->getListBoxModel()->getNumRows()==1&&homeList->getListBoxModel()->getNameForRow(0)=="Projects","only actual groups, initially closed");
+    home.home->openRow(0);
+    check(homeList->getListBoxModel()->getNumRows()==3,"group contains projects without wrapper directories");
     int projectRow=0;
     while(projectRow<homeList->getListBoxModel()->getNumRows()&&!homeList->getListBoxModel()->getNameForRow(projectRow).endsWithIgnoreCase("First.mrsproject"))++projectRow;
-    check(projectRow>=2&&projectRow<homeList->getListBoxModel()->getNumRows(),"HOME hierarchy above first project");
+    check(projectRow==1&&projectRow<homeList->getListBoxModel()->getNumRows(),"HOME hierarchy above first project");
     {
         auto& page=*home.home;
         const int parent=projectRow-1;
         const auto dir=page.projects[page.visible[parent]].file;
-        check(dir==a.getParentDirectory(),"project resources excluded from folder rows");
+        check(dir==a.getParentDirectory().getParentDirectory(),"project resources excluded from folder rows");
         page.openRow(parent);
-        check(page.getNumRows()>parent&&page.getNameForRow(projectRow)!=a.getRelativePathFrom(folder),"collapse project folder");
+        check(page.getNumRows()==1,"collapse project folder");
         page.openRow(parent);
         auto sibling=page.projects[page.visible[projectRow]];
         sibling.file=dir.getChildFile("Alpha.mrsproject");
         sibling.relative=sibling.file.getRelativePathFrom(folder);
         sibling.modified+=1000;
+        const auto other=page.projects[0].file==b?0:1;
+        const auto originalTime=page.projects[other].modified;
+        page.projects[other].modified=page.projects[1-other].modified-1000;
+        sibling.modified=page.projects[1-other].modified+1000;
         page.projects.insert(page.projects.begin()+page.fileCount,sibling);
         ++page.fileCount;
         for(int order=0;order<4;++order){
             page.order=order;page.applyFilter();
             check(page.projects[page.visible[parent]].file==dir&&
-                  page.projects[page.visible[projectRow]].file==(order%2==0?sibling.file:a)&&
-                  page.projects[page.visible[projectRow+1]].file==(order%2==0?a:sibling.file),"four sort modes within folder");
+                  page.projects[page.visible[order%2==0?projectRow:projectRow+2]].file==sibling.file&&
+                  page.projects[page.visible[order%2==0?projectRow+1:projectRow]].file==(order==1?b:a),"four sort modes within folder");
         }
+        page.projects[other].modified=originalTime;
         page.projects.erase(page.projects.begin()+ --page.fileCount);
         page.order=0;page.applyFilter();
         const auto cover=juce::File::getCurrentWorkingDirectory().getChildFile("juce-home-1200-100-preview.png");
@@ -1056,10 +1064,16 @@ void projectHomeSmoke(){
         page.rescan();
         for(int n=0;n<400&&page.loading();++n){juce::Thread::sleep(5);page.pollScan();}
         check(!page.loading()&&page.projects[page.visible[parent]].image.isValid(),"load assigned folder cover");
-        homeList->selectRow(projectRow);
+        check(page.tile(0).getWidth()*9==page.tile(0).getHeight()*16,"16:9 folder");
+        page.openRow(0);
+        check(page.back.isVisible()&&page.visible.size()==2&&page.getNumRows()==1&&page.columns>=2,"group opens into project grid");
+        check(page.tile(1).getWidth()*9==page.tile(1).getHeight()*16&&!page.tile(0).intersects(page.tile(1)),"16:9 projects");
+        page.columnIndex=1;homeList->selectRow(0);
+        check(page.itemAt(homeList->getSelectedRow())==1,"select second project in row");
         auto stream=juce::File::getCurrentWorkingDirectory().getChildFile("home-cards.png").createOutputStream();
         check(stream!=nullptr,"create cards snapshot");stream->setPosition(0);stream->truncate();
         check(juce::PNGImageFormat().writeImageToStream(home.createComponentSnapshot(home.getLocalBounds()),*stream),"cards snapshot");
+        page.back.onClick();check(page.visible.size()==1&&!page.back.isVisible(),"return to root group");
         page.view.onClick();page.order=0;page.applyFilter();
     }
     homeList->scrollToEnsureRowIsOnscreen(projectRow);
@@ -1076,6 +1090,10 @@ void projectHomeSmoke(){
     const auto thumbnail=homeThumbnail(home.documentFile());
     for(int n=0;n<200&&!thumbnail.existsAsFile();++n)juce::Thread::sleep(5);
     check(juce::ImageFileFormat::loadFrom(thumbnail).isValid(),"saved arrangement thumbnail");
+    const auto single=findHomeProjects(home.documentFile().getParentDirectory().getParentDirectory());
+    check(single.folders.empty()&&single.files.size()==2&&std::any_of(single.files.begin(),single.files.end(),[&](const auto& item){
+        return item.file==home.documentFile()&&item.image.isValid()&&item.group==folder.getChildFile("Projects");
+    }),"ungrouped projects shown directly with saved arrangement");
     home.openFile(home.documentFile());
     check(homeThumbnail(home.documentFile())==thumbnail,"reopen saved project");
     home.action(6);check(home.projectHomeVisible()&&home.canReturnToProject(),"File Project home returns to library");for(auto* c:home.home->getChildren())if(c->getComponentID()=="home-resume"){check(c->isVisible(),"Resume available for loaded project");dynamic_cast<juce::TextButton*>(c)->onClick();}check(!home.projectHomeVisible(),"Resume returns to same project");home.action(6);const auto previous=home.app.path();home.run([&]{home.openFile(folder.getChildFile("missing.mrsproject"));});check(home.projectHomeVisible()&&home.app.path()==previous&&!home.message.isEmpty(),"missing project preserves session and library error");
