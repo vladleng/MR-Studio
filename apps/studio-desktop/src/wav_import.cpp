@@ -65,8 +65,10 @@ struct Application::PreparedWavImport {
             }
             const auto size=fs::file_size(original);const auto modified=fs::last_write_time(original);
             const auto ext=paths[index].extension().native();
-            const bool compressed=decode&&ext.size()==4&&ext[0]=='.'&&(ext[1]=='m'||ext[1]=='M')&&
-                                  (ext[2]=='p'||ext[2]=='P')&&ext[3]=='3';
+            auto lower=ext;
+            for(auto& c:lower)if(c>='A'&&c<='Z')c=static_cast<decltype(lower)::value_type>(c-'A'+'a');
+            const bool compressed=decode&&(lower==fs::path(".mp3").native()||lower==fs::path(".mov").native()||
+                                           lower==fs::path(".mp4").native());
             auto input=original;
             if(compressed){
                 input=staging()/("decoded-"+std::to_string(index)+".wav");
@@ -106,6 +108,7 @@ struct Application::WavImportJob {
     fs::path project_path;
     std::optional<Id> target;
     Sample start{};
+    std::optional<VideoRegion> camera;
 };
 struct Application::PlaybackPreparation {
     std::stop_source stop;
@@ -238,7 +241,7 @@ void Application::import_wavs(const std::vector<fs::path>& paths,std::optional<I
     validate_wav_import(paths.size(),target,start);
     auto prepared=prepare_wav_import_sync(paths);commit_wav_import(prepared,target,start);
 }
-void Application::commit_wav_import(const std::shared_ptr<PreparedWavImport>& prepared,std::optional<Id> target,Sample start){
+void Application::commit_wav_import(const std::shared_ptr<PreparedWavImport>& prepared,std::optional<Id> target,Sample start,std::optional<VideoRegion> camera){
     validate_wav_import(prepared->entries.size(),target,start);
     std::unique_ptr<MediaCopy> copies;if(!path_.empty())copies=std::make_unique<MediaCopy>(asset_root_);
     std::map<fs::path,fs::path> adopted;
@@ -272,8 +275,14 @@ void Application::commit_wav_import(const std::shared_ptr<PreparedWavImport>& pr
         require_import(data->sample_rate==services_.projects->state().project->sample_rate,"Project rate changed during WAV import");
         require_import(data->frames()<=std::numeric_limits<Sample>::max()-start,"WAV drop exceeds timeline range");
         const auto track=target?*target:new_id();
-        if(!target)tracks.push_back({track,import_text(entry.original.stem()),TrackKind::audio,{}});
-        clips.push_back({new_id(),track,import_text(entry.original.filename()),start,data->frames(),0,source});
+        if(camera){
+            require_import(camera->offset+camera->length<=data->frames(),"Decoded camera audio is shorter than video");
+            tracks.push_back({track,import_text(entry.original.stem())+" - Camera",TrackKind::audio,{}});
+            clips.push_back({new_id(),track,"Camera audio",start,camera->length,camera->offset,source});
+        }else{
+            if(!target)tracks.push_back({track,import_text(entry.original.stem()),TrackKind::audio,{}});
+            clips.push_back({new_id(),track,import_text(entry.original.filename()),start,data->frames(),0,source});
+        }
         if(target)start+=data->frames();
     }
     // Allocate retention before publishing the command: Undo may retain these paths.
@@ -281,7 +290,22 @@ void Application::commit_wav_import(const std::shared_ptr<PreparedWavImport>& pr
     const auto revision=services_.projects->state().revision;std::vector<std::string> cached;
     try{
         for(auto& [source,data]:decoded){cache_asset(source,std::move(data));cached.push_back(source);}
-        edit(ImportAudio{std::move(tracks),std::move(clips)});
+        if(camera){
+            struct ExtractCamera final : ICommand {
+                VideoRegion expected;
+                ImportAudio imported;
+                ExtractCamera(VideoRegion region, std::vector<Track> t,std::vector<Clip> c)
+                    :expected(std::move(region)),imported(std::move(t),std::move(c)){}
+                std::string_view name()const override{return "Extract camera audio";}
+                void apply(Project& p)const override{
+                    auto at=std::find(p.video.begin(),p.video.end(),expected);
+                    require_import(at!=p.video.end()&&!at->camera_detached,"Video changed or audio already detached");
+                    imported.apply(p);
+                    at->camera_detached=true;
+                }
+            };
+            edit(ExtractCamera{*camera,std::move(tracks),std::move(clips)});
+        }else edit(ImportAudio{std::move(tracks),std::move(clips)});
         if(copies)copies->commit();
         prepared->entries.clear();
         if(copies&&!prepared->staging.empty()){
@@ -297,14 +321,16 @@ void Application::commit_wav_import(const std::shared_ptr<PreparedWavImport>& pr
         throw;
     }
 }
-void Application::queue_wav_import(const std::vector<fs::path>& paths,std::optional<Id> target,Sample start,AudioDecoder decode){
+void Application::queue_wav_import(const std::vector<fs::path>& paths,std::optional<Id> target,Sample start,AudioDecoder decode,std::optional<VideoRegion> camera){
     require_import(!wav_import_job_,"Finish or cancel the current WAV import first");
     require_import(retired_imports_.size()<2,"Previous WAV import is still cancelling");
     validate_wav_import(paths.size(),target,start);
+    if(camera)require_import(!target&&paths.size()==1&&decode&&!camera->camera_detached&&camera->start==start,
+                              "Invalid camera audio import");
     std::size_t used{};for(const auto& [key,cached]:assets_){(void)key;used+=cached.data->samples.size()*sizeof(float);}
     require_import(used<=512*1024*1024,"Project audio cache exceeds 512 MiB");
     auto job=std::make_shared<WavImportJob>();job->projects=services_.projects;job->revision=services_.projects->state().revision;
-    job->project_path=path_;job->target=target;job->start=start;
+    job->project_path=path_;job->target=target;job->start=start;job->camera=std::move(camera);
     const auto root=path_.empty()?fs::path{}:asset_root_;const auto rate=services_.projects->state().project->sample_rate;
     // Worker captures no Application, GUI, device or mutable command/model state.
     job->result=std::async(std::launch::async,[paths,rate,root,decode,budget=512*1024*1024-used,
@@ -331,8 +357,8 @@ void Application::poll_wav_import(){
         auto prepared=job->result.get();
         require_import(job->projects==services_.projects&&job->revision==services_.projects->state().revision&&job->project_path==path_,
             "WAV import cancelled: project changed; drop the files again");
-        const auto count=prepared->entries.size();commit_wav_import(prepared,job->target,job->start);
-        wav_import_status_.progress=1;wav_import_status_.message="Imported "+std::to_string(count)+" WAV file(s)";
+        const auto count=prepared->entries.size();commit_wav_import(prepared,job->target,job->start,job->camera);
+        wav_import_status_.progress=1;wav_import_status_.message=job->camera?"Camera audio added to arrangement":"Imported "+std::to_string(count)+" WAV file(s)";
     }catch(const std::exception& error){wav_import_status_.message=std::string("WAV import failed: ")+error.what();}
 }
 void Application::stop_wav_imports(){

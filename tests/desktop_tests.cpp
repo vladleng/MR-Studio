@@ -1939,6 +1939,20 @@ void video_regions() {
     app.save_project(dir.path/"copy.mrsproject");
     app.open_project(dir.path/"copy.mrsproject");
     CHECK(app.snapshot().project.video==linked);
+    // Camera audio import is the normal async audio path, with an atomic video-detach flag.
+    app.queue_wav_import({moved},{},linked[1].start,
+        [](const auto&,const auto& output,std::stop_token){wav_tone(output,1,48000,144000);},linked[1]);
+    eventually([&]{app.poll();return !app.wav_import_status().busy;});
+    auto detached=linked;detached[1].camera_detached=true;
+    const auto imported=app.snapshot().project;
+    CHECK(imported.video==detached&&imported.tracks.size()==1&&imported.clips.size()==1);
+    CHECK(imported.clips[0].start==linked[1].start&&imported.clips[0].source_offset==linked[1].offset
+          &&imported.clips[0].length==linked[1].length);
+    CHECK(app.undo()&&app.snapshot().project.video==linked&&app.snapshot().project.clips.empty());
+    CHECK(app.redo()&&app.snapshot().project==imported);
+    app.save_project(dir.path/"copy.mrsproject");
+    app.open_project(dir.path/"copy.mrsproject");
+    CHECK(app.snapshot().project.video==detached&&app.snapshot().project.clips.size()==1);
     int copies=0;
     for(auto& item:std::filesystem::recursive_directory_iterator(dir.path))
         if(item.path().extension()==".mov")++copies;

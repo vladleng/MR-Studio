@@ -272,8 +272,8 @@ public:
     void reorder_track(const Id&, std::size_t index);
     void import_wavs(const std::vector<std::filesystem::path>&,std::optional<Id> target={},Sample start=0);
     // UI uses background preparation; command/model publication stays on poll().
-    using AudioDecoder=void(*)(const std::filesystem::path&,const std::filesystem::path&,std::stop_token);
-    void queue_wav_import(const std::vector<std::filesystem::path>&,std::optional<Id> target={},Sample start=0,AudioDecoder decode=nullptr);
+    using AudioDecoder=std::function<void(const std::filesystem::path&,const std::filesystem::path&,std::stop_token)>;
+    void queue_wav_import(const std::vector<std::filesystem::path>&,std::optional<Id> target={},Sample start=0,AudioDecoder decode=nullptr,std::optional<VideoRegion> camera={});
     void cancel_wav_import();
     struct WavImportStatus {bool busy{};float progress{};std::uint64_t revision{};std::string message;};
     WavImportStatus wav_import_status() const;
@@ -749,7 +749,7 @@ private:
     std::vector<std::shared_ptr<WavImportJob>> retired_imports_;
     WavImportStatus wav_import_status_;
     std::shared_ptr<PreparedWavImport> prepare_wav_import_sync(const std::vector<std::filesystem::path>&);
-    void commit_wav_import(const std::shared_ptr<PreparedWavImport>&,std::optional<Id>,Sample);
+    void commit_wav_import(const std::shared_ptr<PreparedWavImport>&,std::optional<Id>,Sample,std::optional<VideoRegion> camera={});
     void validate_wav_import(std::size_t,std::optional<Id>,Sample) const;
     void poll_wav_import();
     std::unique_ptr<transcription::Controller> transcription_;

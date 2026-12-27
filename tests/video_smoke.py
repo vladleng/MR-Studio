@@ -32,6 +32,8 @@ def main():
     ff('-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=25:d=6',
        '-f', 'lavfi', '-i', 'sine=d=6:r=48000:f=500',
        '-c:v', 'libopenh264', '-g', '25', '-c:a', 'pcm_s16le', 'test.mov')
+    ff('-display_rotation', '180', '-i', 'test.mov', '-map', '0', '-c', 'copy', 'rot180.mov')
+    ff('-display_rotation', '90', '-i', 'test.mov', '-map', '0', '-c', 'copy', 'rot90.mov')
     ff('-f', 'lavfi', '-i', 'sine=d=6:r=48000:f=1000', '-ac', '2', 'mix.wav')
     source = root / 'test.mov'
     original = hashlib.sha256(source.read_bytes()).digest()
@@ -59,6 +61,13 @@ def main():
             crossings = sum(a < 0 <= b for a, b in zip(samples, samples[1:]))
             assert abs(crossings-freq) < 4, (name, i, crossings)
         print(name, 'PASS: 75 identical video packets and two independent audio streams')
+    mix = probe('render-mix.mov', '-show_streams')['streams']
+    assert len(mix) == 2 and mix[1]['tags']['handler_name'] == 'MR Studio Mix'
+    assert [p['data_hash'] for p in packets('render-mix.mov')] == expected
+    rotation = lambda name: probe(name, '-show_streams', '-select_streams', 'v:0')['streams'][0]['side_data_list'][0]['rotation']
+    assert abs(rotation('render-rot.mov')) == abs(rotation('rot180.mov')) == 180
+    assert [p['data_hash'] for p in packets('render-rot.mov')] == expected
+    print('Mix only and rotated stream copy PASS')
 
 
 if __name__ == '__main__':

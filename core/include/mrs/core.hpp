@@ -624,6 +624,7 @@ struct VideoRegion {
     std::string source;
     Sample start{}, offset{}, length{}, source_length{};
     double fps{};
+    bool camera_detached{}; // Camera audio is represented by an ordinary audio clip.
     bool operator==(const VideoRegion&) const = default;
 };
 struct Project {

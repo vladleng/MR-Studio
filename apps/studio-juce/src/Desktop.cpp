@@ -1700,7 +1700,11 @@ juce::PopupMenu Desktop::getMenuForIndex(int n,const juce::String&){juce::PopupM
 #ifdef MRS_VIDEO
     if(!standaloneLive&&!homeVisible)m.addItem(54801,"Import video...");
 #endif
-    if(!standaloneLive){const bool canExport=!homeVisible&&!liveDocument&&!app.recording()&&!app.export_active()&&app.engine()->state().playback!=mrs::PlaybackState::playing;m.addItem(exportAudioAction,"Export Audio... (Ctrl+E)",canExport);m.addItem(exportToLiveAction,"Export to MR Live...",canExport);}
+    if(!standaloneLive){const bool canExport=!homeVisible&&!liveDocument&&!app.recording()&&!app.export_active()&&app.engine()->state().playback!=mrs::PlaybackState::playing;m.addItem(exportAudioAction,"Export Audio... (Ctrl+E)",canExport);
+#ifdef MRS_VIDEO
+        m.addItem(exportVideoAction,"Export Video...",canExport&&!project()->video.empty());
+#endif
+        m.addItem(exportToLiveAction,"Export to MR Live...",canExport);}
 #if defined(MRS_PROJECT_IMPORT_UI)
         if(!standaloneLive)m.addSubMenu("Import Project...",projectImportMenu());
 #endif
@@ -1851,6 +1855,7 @@ void Desktop::action(int n){
     if(app.export_active())return;
 #ifdef MRS_VIDEO
     if(n==54801 && arrangement->video){arrangement->video->importVideo();return;}
+    if(n==exportVideoAction && arrangement->video&&!standaloneLive&&!homeVisible&&!liveDocument){arrangement->video->showExport();return;}
 #endif
     if(n==exportAudioAction||n==exportToLiveAction){run([&]{showExportAudio(n==exportToLiveAction);});return;}
 #if defined(MRS_DRUM_MAP_UI)
@@ -5494,14 +5499,35 @@ void videoSmoke(std::function<void(juce::String)> done){
                     throw std::runtime_error(("Video import: "+view.message).toStdString());
                 if(!lane.window->screen.getImage().isValid())throw std::runtime_error("Player has no decoded frame");
                 if(lane.thumbs.empty() || !lane.thumbs.begin()->second.isValid())throw std::runtime_error("Thumbnail missing");
+                if(!lane.sound.getToggleState()||!lane.window->isAlwaysOnTop())throw std::runtime_error("Camera or floating player default");
+                VideoReader reader,rot180,rot90;
+                reader.open(root.getChildFile("test.mov").getFullPathName().toStdString());
+                rot180.open(root.getChildFile("rot180.mov").getFullPathName().toStdString());
+                rot90.open(root.getChildFile("rot90.mov").getFullPathName().toStdString());
+                const auto normal=reader.read(0,128);
+                const auto upside=rot180.read(0,128);
+                const auto portrait=rot90.read(0,128);
+                if(upside.getWidth()!=normal.getWidth()||upside.getHeight()!=normal.getHeight()||
+                   upside.getPixelAt(7,11)!=normal.getPixelAt(normal.getWidth()-8,normal.getHeight()-12)||
+                   portrait.getWidth()!=normal.getHeight()||portrait.getHeight()!=normal.getWidth()||
+                   portrait.getPixelAt(7,11)!=normal.getPixelAt(normal.getWidth()-12,7))
+                    throw std::runtime_error("Display matrix rotation failed");
                 const auto shot=view.createComponentSnapshot(view.getLocalBounds());
                 juce::FileOutputStream stream(root.getChildFile("video-ui.png"));
                 juce::PNGImageFormat{}.writeImageToStream(shot,stream);
                 for(const auto* name:{"render.mov","render.mp4"}){
                     auto file=root.getChildFile(name);
-                    lane.exportVideo(file);
+                    lane.exportVideo(file,true);
                     if(file.getSize()==0)throw std::runtime_error(("Export: "+view.message).toStdString());
                 }
+                lane.exportVideo(root.getChildFile("render-mix.mov"));
+                if(root.getChildFile("render-mix.mov").getSize()==0)throw std::runtime_error("Mix-only export failed");
+                const auto original=view.project()->video;
+                auto rotated=original;rotated.front().source=root.getChildFile("rot180.mov").getFullPathName().toStdString();
+                view.app.set_video(rotated);
+                lane.exportVideo(root.getChildFile("render-rot.mov"),true);
+                if(root.getChildFile("render-rot.mov").getSize()==0)throw std::runtime_error(("Rotated export: "+view.message).toStdString());
+                view.app.set_video(original);
 #ifdef MRS_HAS_ASIO
                 if(juce::JUCEApplication::getInstance()->getCommandLineParameters().contains("--video-asio")){
                     auto device=mrs::audio::make_asio_device();
@@ -5538,7 +5564,18 @@ void videoSmoke(std::function<void(juce::String)> done){
                     return;
                 }
 #endif
-                done({});
+                auto trimmed=original;trimmed.front().start=48000;trimmed.front().offset=24000;trimmed.front().length=96000;
+                view.app.set_video(trimmed);lane.extractAudio(0);
+                juce::Timer::callAfterDelay(1800,[desktop,done]{
+                    try{
+                        auto& view=*desktop;
+                        const auto& p=*view.project();
+                        if(view.app.wav_import_status().busy||!p.video.front().camera_detached||p.clips.size()!=2||
+                           p.clips.back().start!=48000||p.clips.back().source_offset!=24000||p.clips.back().length!=96000)
+                            throw std::runtime_error(("Camera extraction: "+juce::String(view.app.wav_import_status().message)).toStdString());
+                        done({});
+                    }catch(const std::exception& e){done(juce::String::fromUTF8(e.what()));}
+                });
             }catch(const std::exception& e){done(juce::String::fromUTF8(e.what()));}
         });
     }catch(const std::exception& e){done(juce::String::fromUTF8(e.what()));}

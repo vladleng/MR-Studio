@@ -2,10 +2,12 @@
 #include <thread>
 #include <mrs/library_preview.hpp>
 #include <condition_variable>
+#include <cstring>
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libswscale/swscale.h>
+#include <libavutil/display.h>
 }
 
 namespace ui {
@@ -18,6 +20,7 @@ class VideoReader {
     int index{-1};
     int64_t origin{}, last{AV_NOPTS_VALUE};
     AVRational base{};
+    int rotation{}; // Counterclockwise quarter turns from container display metadata.
     static void check(bool ok){if(!ok)throw std::runtime_error("Cannot decode video. Check file or Relink.");}
 public:
     double duration{}, fps{};
@@ -41,6 +44,12 @@ public:
         auto* s=input->streams[index];
         base=s->time_base;
         origin=s->start_time==AV_NOPTS_VALUE?0:s->start_time;
+        if(const auto* sd=av_packet_side_data_get(s->codecpar->coded_side_data,s->codecpar->nb_coded_side_data,AV_PKT_DATA_DISPLAYMATRIX);
+           sd&&sd->size>=9*sizeof(int32_t)){
+            int32_t matrix[9];std::memcpy(matrix,sd->data,sizeof(matrix));
+            const auto angle=av_display_rotation_get(matrix);
+            if(std::isfinite(angle))rotation=(int(std::lround(angle/90.0))%4+4)%4;
+        }
         fps=av_q2d(av_guess_frame_rate(input,s,nullptr));
         duration=s->duration>0?s->duration*av_q2d(base):input->duration/double(AV_TIME_BASE);
         check(fps>0 && fps<=1000 && duration>0 && duration<8640000);
@@ -62,10 +71,14 @@ public:
                 result+=std::to_string(value)+":";
             if(par->extradata_size)result.append(reinterpret_cast<const char*>(par->extradata),par->extradata_size);
         }
+        result+=std::to_string(rotation)+":";
         return result;
     }
+    double originSeconds()const{return origin*av_q2d(base);}
+    int quarterTurns()const{return rotation;}
     bool camera()const{return av_find_best_stream(input,AVMEDIA_TYPE_AUDIO,-1,-1,nullptr,0)>=0;}
-    void verify(double seconds,bool expectCamera)const{
+    void verify(double seconds,bool expectCamera,int expectedRotation)const{
+        if(rotation!=expectedRotation)throw std::runtime_error("Video display orientation changed during stream copy");
         unsigned audio=0;
         for(unsigned i=0;i<input->nb_streams;++i){
             const auto* stream=input->streams[i];
@@ -115,13 +128,26 @@ public:
         const int w=std::min(limit,frame->width),h=std::max(1,w*frame->height/frame->width);
         check(w>0 && h<=4096);
         juce::Image image(juce::Image::ARGB,w,h,false,juce::SoftwareImageType{});
+        {
         juce::Image::BitmapData pixels(image,juce::Image::BitmapData::writeOnly);
         scaler=sws_getCachedContext(scaler,frame->width,frame->height,static_cast<AVPixelFormat>(frame->format),
             w,h,AV_PIX_FMT_BGRA,SWS_BILINEAR,nullptr,nullptr,nullptr);
         uint8_t* dst[]{pixels.data,nullptr,nullptr,nullptr};
         int stride[]{pixels.lineStride,0,0,0};
         check(scaler && sws_scale(scaler,frame->data,frame->linesize,0,frame->height,dst,stride)==h);
-        return image;
+        }
+        if(!rotation)return image;
+        juce::Image rotated(juce::Image::ARGB,rotation%2?h:w,rotation%2?w:h,false,juce::SoftwareImageType{});
+        {
+            juce::Image::BitmapData src(image,juce::Image::BitmapData::readOnly);
+            juce::Image::BitmapData dst(rotated,juce::Image::BitmapData::writeOnly);
+            for(int y=0;y<h;++y)for(int x=0;x<w;++x){
+                const int dx=rotation==1?y:rotation==2?w-1-x:h-1-y;
+                const int dy=rotation==1?w-1-x:rotation==2?h-1-y:x;
+                std::memcpy(dst.getPixelPointer(dx,dy),src.getPixelPointer(x,y),sizeof(juce::PixelARGB));
+            }
+        }
+        return rotated;
     }
 };
 class VideoWindow final : public juce::DocumentWindow {
@@ -131,6 +157,10 @@ public:
         screen.setImagePlacement(juce::RectanglePlacement::centred);
         setContentNonOwned(&screen,false);
         setResizable(true,true);
+        setAlwaysOnTop(true);
+        setWantsKeyboardFocus(false);
+        setMouseClickGrabsKeyboardFocus(false);
+        screen.setWantsKeyboardFocus(false);
         centreWithSize(800,480);
     }
     ~VideoWindow() override{clearContentComponent();}
@@ -171,7 +201,7 @@ class VideoLane final : public juce::Component, private juce::Timer {
         monitorToken=0;monitorIndex=-1;
     }
     void monitor(int index,Sample now){
-        if(index<0 || !sound.getToggleState() || d.displayState().playback!=mrs::PlaybackState::playing ||
+        if(index<0 || seen[index].camera_detached || !sound.getToggleState() || d.displayState().playback!=mrs::PlaybackState::playing ||
            d.app.recording() || d.app.export_active()){
             if(monitorToken)stopCamera();
             return;
@@ -200,7 +230,7 @@ class VideoLane final : public juce::Component, private juce::Timer {
             monitorIndex=index;monitorEngine=engine;
         }catch(...){sound.setToggleState(false,juce::dontSendNotification);}
     }
-    juce::TextButton add{"+"},player{"Player"},back{"<"},forward{">"},exportButton{"Export"};
+    juce::TextButton add{"+"},player{"Player"},back{"<"},forward{">"};
     std::unique_ptr<VideoWindow> window;
     void step(int direction){
         const auto now=Sample(d.visualSample());
@@ -318,21 +348,53 @@ class VideoLane final : public juce::Component, private juce::Timer {
             });
     }
     friend void videoSmoke(std::function<void(juce::String)>);
-    void exportVideo(juce::File destination={});
+    void exportVideo(juce::File destination={},bool includeCamera=false);
+    void extractAudio(int index){
+        const auto project=d.project();
+        if(index<0||index>=int(project->video.size())||project->video[index].camera_detached)return;
+        const auto region=project->video[index];
+        const int sr=rate();
+        const auto source=juce::File(juce::String::fromUTF8(region.source.c_str()));
+        const auto tool=juce::File::getSpecialLocation(juce::File::currentExecutableFile).getSiblingFile("ffmpeg.exe");
+        d.run([&]{
+            if(!source.existsAsFile()||!tool.existsAsFile())throw std::runtime_error("Missing video source or FFmpeg runtime");
+            d.app.queue_wav_import({std::filesystem::path(source.getFullPathName().toWideCharPointer())},{},region.start,
+                [tool,sr,region](const auto& input,const auto& output,std::stop_token stop){
+                    const auto path=juce::String(input.wstring().c_str());
+                    VideoReader probe;probe.open(path.toStdString());
+                    if(!probe.camera())throw std::runtime_error("Video has no camera audio");
+                    const double duration=double(region.source_length)/sr;
+                    const auto filter="asetpts=PTS-("+juce::String(probe.originSeconds(),9)+")/TB,aresample=async=1:first_pts=0,apad";
+                    juce::StringArray args{tool.getFullPathName(),"-v","error","-nostdin","-n","-copyts","-i",path,
+                        "-map","0:a:0","-af",filter,"-t",juce::String(duration,9),"-ar",juce::String(sr),
+                        "-c:a","pcm_s24le",juce::String(output.wstring().c_str())};
+                    juce::ChildProcess child;
+                    if(!child.start(args))throw std::runtime_error("Cannot launch camera decoder");
+                    while(!child.waitForProcessToFinish(50)){
+                        if(stop.stop_requested()){
+                            child.kill();child.waitForProcessToFinish(1000);
+                            throw std::runtime_error("Camera audio import cancelled");
+                        }
+                    }
+                    if(child.getExitCode()!=0)throw std::runtime_error("Cannot decode camera audio");
+                },region);
+        });
+    }
 public:
+    void showExport(){exportVideo();}
     VideoLane(Desktop& desktop,Arrangement& arrangement):d(desktop),a(arrangement){
-        sound.setClickingTogglesState(true);sound.setTooltip("Monitor camera audio (excluded from master mix)");
-        for(auto* b:{&sound,&add,&player,&back,&forward,&exportButton})addAndMakeVisible(*b);
+        sound.setClickingTogglesState(true);sound.setToggleState(true,juce::dontSendNotification);
+        sound.setTooltip("Monitor source camera audio (excluded from master mix). Extract audio to edit and mix it.");
+        for(auto* b:{&sound,&add,&player,&back,&forward})addAndMakeVisible(*b);
         add.setTooltip("Import MP4 or MOV");add.onClick=[this]{choose(-1);};
         player.onClick=[this]{show();};
         back.setTooltip("Previous frame");back.onClick=[this]{step(-1);};
         forward.setTooltip("Next frame");forward.onClick=[this]{step(1);};
-        exportButton.onClick=[this]{exportVideo();};
         startTimerHz(60);
     }
     void resized() override{
-        player.setBounds(78,5,72,23);exportButton.setBounds(154,5,82,23);
-        sound.setBounds(154,33,50,23);
+        player.setBounds(78,5,72,23);
+        sound.setBounds(154,5,82,23);
         back.setBounds(78,33,34,23);forward.setBounds(116,33,34,23);add.setBounds(208,33,28,23);
     }
     ~VideoLane() override{stopTimer();stopCamera();pool.removeAllJobs(true,-1);}
@@ -408,12 +470,12 @@ public:
             menu.addItem(5,"Remove fragment",selected>=0);
             menu.addItem(6,"Previous frame",selected>=0);
             menu.addItem(7,"Next frame",selected>=0);
-            menu.addItem(8,"Export Start / End...");
+            menu.addItem(8,"Extract audio to track",selected>=0&&!clips[selected].camera_detached);
             menu.showMenuAsync(studioPopupOptions(this,e.getScreenPosition()),[safe=juce::Component::SafePointer<VideoLane>(this),clips,index=selected,t=at(e.x)](int n)mutable{
                 if(!safe || !n || clips!=safe->d.project()->video)return;
                 if(n==1)return safe->choose(-1);
                 if(n==2)return safe->show();
-                if(n==8)return safe->exportVideo();
+                if(n==8)return safe->extractAudio(index);
                 if(index<0)return;
                 auto& c=clips[index];
                 if(n==4)return safe->choose(index);

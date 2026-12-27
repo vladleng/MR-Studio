@@ -664,9 +664,13 @@ std::string serialize(const Project& p) {
             out<<point.bar<<' '<<(point.key?point.key->tonic:-1)<<' '<<(point.key?static_cast<int>(point.key->mode):0)<<'\n';
     }
     if(!p.video.empty()){
-        section(out,"VIDEO_1",p.video);
-        for(const auto& v:p.video)
-            out<<std::quoted(v.source)<<' '<<v.start<<' '<<v.offset<<' '<<v.length<<' '<<v.source_length<<' '<<std::setprecision(17)<<v.fps<<'\n';
+        const bool detached=std::any_of(p.video.begin(),p.video.end(),[](const auto& v){return v.camera_detached;});
+        section(out,detached?"VIDEO_2":"VIDEO_1",p.video);
+        for(const auto& v:p.video){
+            out<<std::quoted(v.source)<<' '<<v.start<<' '<<v.offset<<' '<<v.length<<' '<<v.source_length<<' '<<std::setprecision(17)<<v.fps;
+            if(detached)out<<' '<<int(v.camera_detached);
+            out<<'\n';
+        }
     }
     out << "END\n";
     auto result = out.str();
@@ -1008,11 +1012,13 @@ Project deserialize(std::string_view bytes) {
         }
         in>>ending;check_stream(in);
     }
-    if(ending=="VIDEO_1"){
+    if(ending=="VIDEO_1"||ending=="VIDEO_2"){
+        const bool detached=ending=="VIDEO_2";
         const auto size=count(in);
         for(std::size_t i=0;i<size;++i){
             VideoRegion v;
             in>>std::quoted(v.source)>>v.start>>v.offset>>v.length>>v.source_length>>v.fps;
+            if(detached){int flag{};in>>flag;if(flag!=0&&flag!=1)throw std::invalid_argument("invalid video camera flag");v.camera_detached=flag!=0;}
             check_stream(in);
             p.video.push_back(std::move(v));
         }

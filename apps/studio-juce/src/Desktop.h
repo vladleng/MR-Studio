@@ -74,7 +74,7 @@ public:
     void menuItemSelected(int,int) override;
     void action(int);
     bool toggleSelectedRiffAdapt(const std::optional<mrs::Id>& fallback={});
-    static constexpr int exportAudioAction=721,exportToLiveAction=722;
+    static constexpr int exportAudioAction=721,exportToLiveAction=722,exportVideoAction=54802;
     void showExportAudio(bool forLive=false);
     std::unique_ptr<EditorWindow> exportWindow;
 #if defined(MRS_PROJECT_IMPORT_UI)
