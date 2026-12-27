@@ -1529,6 +1529,31 @@ void momentary_restore(){
     player.prepare(compile_midi_clips(project,std::array{track.id}).front());
     const auto boundary=Timeline(project.time,project.sample_rate).to_samples(ppq);
     render(0,static_cast<std::uint32_t>(boundary+1));CHECK(count(static_cast<std::uint32_t>(boundary),MidiKind::note_on,0,24,80)==1);
+    // A default on lane zero must not mask a newer switch on the same channel.
+    for(bool adapt:{false,true}){
+        auto song=project;
+        song.tracks.front().articulations->rows.push_back({"alt","Alternate",0,25,85,-1,false});
+        auto& midi=*song.clips.front().midi;
+        midi.articulations={{ppq/4,ppq/4,"alt",1,0},{ppq/2,ppq/2,"pm",0,0}};
+        song.clips.front().smart_arranger_enabled=false;
+        midi.riff_adapt_enabled=adapt;
+        if(adapt){
+            midi.source_chords={{0,2*ppq,"C",parse_chord_harmony("C")}};
+            song.chords={{new_id(),"D",0,2*ppq}};
+            midi.notes.front().tessitura_percent=100;
+        }
+        const auto saved=deserialize(serialize(song));
+        CHECK(song==saved);
+        player.prepare(compile_midi_clips(saved,std::array{track.id}).front());
+        render(0,static_cast<std::uint32_t>(boundary+1));
+        CHECK(song==saved);
+        const auto at=static_cast<std::uint32_t>(boundary);
+        CHECK(count(0,MidiKind::note_on,0,24,80)==1);
+        CHECK(count(at/4,MidiKind::note_on,0,25,85)==1);
+        CHECK(count(at/2,MidiKind::note_on,0,26,90)==1);
+        CHECK(count(at,MidiKind::note_off,0,26,0)==1);
+        CHECK(count(at,MidiKind::note_on,0,25,85)==1&&count(at,MidiKind::note_on,0,24,80)==0);
+    }
 }
 void riff_preview(){
     momentary_restore();

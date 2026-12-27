@@ -412,7 +412,7 @@ public:
         }
         // Only legacy clip notes need interpretation. Keyboard input follows the track.
         if(note){
-            if(!clipUsesArranger(*project,sourceId))return mrs::audio::bass_range_pitch(pitch,bass->bass_minimum_pitch());
+            if(!clipUsesArranger(*project,sourceId))return pitch;
         }else{
             if(drums||pitch<0||pitch>127)return pitch;
             auto articulationKeys=owner.app.instrument_articulation_keys(track)[0];
@@ -420,10 +420,10 @@ public:
             if(destination!=project->tracks.end()&&destination->articulations)for(const auto& row:destination->articulations->rows)
                 if(row.channel<=0)articulationKeys.set(row.pitch);
             if(articulationKeys[pitch])return pitch;
-            if(!owner.app.bass_record_degrees(bass->id))return mrs::audio::bass_range_pitch(pitch,bass->bass_minimum_pitch(),articulationKeys);
+            if(!owner.app.bass_record_degrees(bass->id))return pitch;
         }
         const auto harmony=mrs::audio::arranger_harmony_at(*project,tick,owner.app.prelisten_ticks(track));
-        return mrs::audio::bass_context_degree(harmony,pitch,bass->settings.key,bass->bass_minimum_pitch(),bass->bass_chromatic,bass->bass_tessitura,bass->bass_root_chromatic).pitch;
+        return mrs::audio::bass_context_degree(harmony,pitch,bass->settings.key,-1,bass->bass_chromatic,bass->bass_tessitura,bass->bass_root_chromatic).pitch;
     }
     int auditionPitch() const{return sounding;}
     mrs::Tick playheadTick() const{const auto p=owner.project();return mrs::Timeline(p->time,p->sample_rate).to_ticks(owner.displayState().sample);}
@@ -485,7 +485,7 @@ public:
             const auto pitch=127-static_cast<int>((e.y-ruler)/rowHeight);
             if(const auto* bass=activeBass(*project);bass&&insideActive(e.position.x)){
                 const auto degree=mrs::audio::bass_context_degree(mrs::audio::arranger_harmony_at(*project,tick,owner.app.prelisten_ticks(track)),pitch,
-                    bass->settings.key,bass->bass_minimum_pitch(),bass->bass_chromatic,bass->bass_tessitura,bass->bass_root_chromatic);
+                    bass->settings.key,-1,bass->bass_chromatic,bass->bass_tessitura,bass->bass_root_chromatic);
                 if(degree.pitch>=0&&degree.role!=mrs::audio::BassRole::plain)tip=bassDegreeLabel(pitch,degree)+"  →  "+noteName(degree.pitch);
             }else if(!bass&&harmonyGuideEnabled()&&pitch>=0&&pitch<128){
                 if(const auto chord=mrs::harmony_at(*project,tick)){

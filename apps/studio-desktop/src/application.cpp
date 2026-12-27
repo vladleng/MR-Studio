@@ -2278,7 +2278,7 @@ void Application::publish_midi_routes(){
             arrangers.push_back({*source,std::move(destinations),arranger.distribution,
                 arranger.input==SmartArrangerInput::live_direct ? std::nullopt : std::optional{arranger.settings},
                 false,arranger.id,automatic,recording,!automatic||recording||lead->midi_monitor||track_armed(lead->id),
-                arranger.type==SmartArrangerType::bass,arranger.bass_minimum_pitch(),
+                arranger.type==SmartArrangerType::bass,-1,
                 arranger.bass_chromatic,arranger.bass_root_chromatic,arranger.bass_tessitura});
             if(arrangers.back().melody)
                 arrangers.back().prepare_prelisten(*snapshot.project,prelisten_ticks(*arranger.lead));
@@ -3064,7 +3064,7 @@ void bake_bass_notes(const Project& p,MidiClip& midi,const SmartArranger& bass,
         if(begin<end&&!note.service&&!(bass.bass_root_chromatic&&keys[note.channel][note.pitch])){
             const auto on=time.to_samples(midi.start+begin-left);
             const auto degree=audio::bass_context_degree(harmony.at(on),note.pitch,bass.settings.key,
-                bass.bass_minimum_pitch(),bass.bass_chromatic,bass.bass_tessitura,bass.bass_root_chromatic);
+                -1,bass.bass_chromatic,bass.bass_tessitura,bass.bass_root_chromatic);
             // Keep authored notes even if the degree mode could not map them.
             if(degree.pitch>=0)note.pitch=degree.pitch;
         }
@@ -3287,14 +3287,10 @@ bool Application::preview_riff(const Id& track,MidiClip midi,const std::optional
     Track source;source.id=track;source.name=t->name;source.kind=TrackKind::instrument;source.midi_channel=t->midi_channel;source.midi_output_channel=t->midi_output_channel;source.articulations=map;preview.tracks.push_back(std::move(source));
     midi.start=0;midi.source_offset=0;require(midi.length>0&&midi.length<=max_tick,"Invalid riff preview range");for(auto& n:midi.notes)n.id=new_id();for(auto& e:midi.events)e.id=new_id();
     Clip clip;clip.id=new_id();clip.track=track;clip.name="Groove preview";clip.smart_arranger_enabled=false;clip.midi=std::move(midi);preview.clips.push_back(std::move(clip));preview.validate();
-    // Preview has its own constant-tempo project, but the selected Bass route
-    // still defines its physical range even when harmonic Sync is disabled.
-    auto baseline=preview;
     const auto& sourceMidi=*preview.clips.front().midi;
     const bool hasSourceHarmony=std::ranges::any_of(sourceMidi.source_chords,[](const auto& marker){return marker.harmony.has_value();});
     const bool hasTessitura=std::ranges::any_of(sourceMidi.notes,[](const auto& note){return !note.service&&note.tessitura_percent!=0;});
-    audio::enforce_bass_range(*p,baseline.clips.front(),baseline.clips.front().midi->notes);
-    const std::array<Id,1> tracks{track};auto notes=audio::compile_midi_clips(baseline,tracks);auto controls=audio::compile_midi_events(preview,tracks);const auto length=Timeline(preview.time,preview.sample_rate).to_samples(preview.clips.front().midi->length);
+    const std::array<Id,1> tracks{track};auto notes=audio::compile_midi_clips(preview,tracks);auto controls=audio::compile_midi_events(preview,tracks);const auto length=Timeline(preview.time,preview.sample_rate).to_samples(preview.clips.front().midi->length);
     std::vector<audio::RiffPreviewVariation> variations;
     if(options.sync&&options.riff_adapt&&(hasSourceHarmony||hasTessitura)){
         // Both marked riffs and markerless register projection use the exact

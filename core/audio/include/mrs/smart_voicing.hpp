@@ -90,7 +90,6 @@ using ArrangerDestinations = std::array<std::vector<std::size_t>, 4>;
 const SmartArranger* bass_arranger(const Project&,const Id& track);
 // Fold only out-of-range musical pitches by octave, without relabeling keyswitches.
 int bass_range_pitch(int pitch,int minimum_pitch,const std::bitset<128>& reserved={}) noexcept;
-void enforce_bass_range(const Project&,const Clip&,std::vector<MidiNote>&);
 
 bool arranger_replaces_track_midi(const Project&, const Track&);
 ArrangerDestinations arranger_destinations(const Project&, std::span<const Id>, const SmartArranger&);

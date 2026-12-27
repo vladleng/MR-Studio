@@ -603,13 +603,10 @@ struct SmartArranger {
     SmartArrangerInput input{SmartArrangerInput::track};
     SmartVoicingSettings settings{};
     DirectMidiDistribution distribution{DirectMidiDistribution::top_down};
-    int bass_strings{}; // 0 preserves the range of projects saved before string selection.
+    int bass_strings{}; // Legacy snapshot field only. Preserve on round trip, never constrain pitch.
     bool bass_chromatic{true}; // Legacy accidental policy in degree mode.
     bool bass_root_chromatic{};
     int bass_tessitura{-1}; // Legacy at -1; otherwise concert MIDI anchor for the C1 root row.
-    [[nodiscard]] int bass_minimum_pitch() const noexcept {
-        return bass_strings==4 ? 28 : bass_strings==5 ? 23 : -1;
-    }
     bool operator==(const SmartArranger&) const = default;
 };
 enum class ProjectMode { major = 1, minor = 2 };

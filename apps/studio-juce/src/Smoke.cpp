@@ -2286,7 +2286,6 @@ void chordTrackSmoke(){
     }
     auto* arranger=dynamic_cast<juce::TextButton*>(control("inspector-smart-arranger"));
     auto* mode=dynamic_cast<juce::ComboBox*>(control("inspector-arranger-mode"));
-    auto* bassRange=dynamic_cast<juce::ComboBox*>(control("inspector-bass-range"));
     auto* bassRecord=dynamic_cast<juce::TextButton*>(control("inspector-bass-record-degrees"));
     auto* bassChromatic=dynamic_cast<juce::TextButton*>(control("inspector-bass-chromatic"));
     auto* role=dynamic_cast<juce::ComboBox*>(control("inspector-arranger-role"));
@@ -2339,11 +2338,7 @@ void chordTrackSmoke(){
     check(mode->getText()=="Bass"&&!advanced->isVisible()&&!presets->isVisible()&&
           d.project()->smart_arrangers.back().type==mrs::SmartArrangerType::bass&&
           d.project()->smart_arrangers.front().type==mrs::SmartArrangerType::smart_voicing,"independent Bass selector");
-    check(bassRange&&bassRange->isVisible()&&bassRange->getSelectedId()==4&&
-          d.project()->smart_arrangers.back().bass_minimum_pitch()==28,"New Bass has four-string range");
-    bassRange->setSelectedId(5,juce::sendNotificationSync);
-    check(d.message.isEmpty()&&d.project()->smart_arrangers.back().bass_minimum_pitch()==23&&
-          d.project()->smart_arrangers.front().bass_strings==0,"Five-string range changes only the selected Bass");
+    check(!control("inspector-bass-range")&&d.project()->smart_arrangers.back().bass_strings==0,"Bass has no string selector");
     const bool showInspector=d.inspectorVisible;
     d.inspectorVisible=true;d.resized();d.refresh();
     check(d.inspectorPanelVisible()&&mode->isShowing()&&mode->getWidth()>80&&mode->getHeight()>0,"Bass mode layout");
@@ -2533,11 +2528,7 @@ void chordTrackSmoke(){
           PianoRoll::bassWhiteDegree(37)==0,"Bass degrees 1–7 and 8–14 on white keys only");
     referencePreview(bassRoll,"bass-roll");
     d.selectedTrack=bassTrack;d.selectedClip=bassClip;d.refresh(true);
-    check(bassRange->isVisible()&&bassRange->getSelectedId()==0,"Legacy Bass retains the unrestricted range");
-    bassRange->setSelectedId(4,juce::sendNotificationSync);
-    check(bassRoll.previewPitch(24)==31&&bassRoll.previewPitch(24,&fifth)==24,"Bass range folds live input only");
-    bassRange->setSelectedId(5,juce::sendNotificationSync);
-    check(bassRoll.previewPitch(24)==31&&bassRoll.previewPitch(24,&fifth)==24,"Five strings preserve ordinary notes");
+    check(bassRoll.previewPitch(24)==31&&bassRoll.previewPitch(24,&fifth)==24,"Legacy Bass preserves ordinary notes");
     check(bassChromatic&&bassChromatic->isVisible()&&bassChromatic->getToggleState(),"Bass chromatic control");
     check(bassRoll.previewPitch(39)==34,"Chromatic ON auditions unsupported black keys");
     bassChromatic->onClick();

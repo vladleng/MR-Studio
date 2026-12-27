@@ -107,7 +107,7 @@ void bass_take(const NativeInsert& fx,int strings,bool chromatic){
     ArrangerMidiRouter router(*engine);
     ArrangerMidiInputRoute route{0,{},DirectMidiDistribution::top_down,mode.settings};
     route.bass=true;route.recording=true;route.destinations[0]={0};
-    route.bass_minimum_pitch=mode.bass_minimum_pitch();
+    route.bass_minimum_pitch=-1;
     route.bass_tessitura=mode.bass_tessitura;
     route.bass_root_chromatic=mode.bass_root_chromatic;
     route.bass_record_degrees=app.bass_record_degrees(mode.id);
@@ -170,7 +170,7 @@ void bass_take(const NativeInsert& fx,int strings,bool chromatic){
         for(int i=0;i<29;++i)pump();
     }else for(int i=0;i<185;++i)pump();
     if(chromatic){
-        const int root=strings==4?38:26;
+        const int root=26;
         for(int i=0;i<12;++i)strike(static_cast<std::uint8_t>(24+i),root+i);
         for(int i=0;i<152;++i)pump();
     }else{

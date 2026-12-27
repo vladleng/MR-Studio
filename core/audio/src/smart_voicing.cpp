@@ -276,7 +276,7 @@ RiffDegreeMap riff_degrees(const LiveVoicingTimeline::Harmony& harmony){
 }
 int riff_note_pitch(int pitch,const LiveVoicingTimeline::Harmony& source,
                     const LiveVoicingTimeline::Harmony& target,const RiffDegreeMap& from,const RiffDegreeMap& to,
-                    int floor,bool& structural){
+                    bool& structural){
     structural=true;
     if(!source.chord||!target.chord)return pitch;
     const bool unchanged=source.chord==target.chord&&source.key==target.key&&source.next==target.next;
@@ -310,7 +310,7 @@ int riff_note_pitch(int pitch,const LiveVoicingTimeline::Harmony& source,
     }
     if(unchanged)return pitch;
     int result=pitch+delta;
-    while(result<std::max(0,floor))result+=12;
+    while(result<0)result+=12;
     while(result>127)result-=12;
     return result;
 }
@@ -398,14 +398,13 @@ std::vector<MidiNote> adapt_riff_notes(const Project& p,const Clip& clip,double 
     if(!clip.midi)return {};
     const auto& m=*clip.midi;
     auto notes=m.notes;
-    if(!m.riff_adapt_enabled||m.source_chords.empty()){enforce_bass_range(p,clip,notes);return notes;}
+    if(!m.riff_adapt_enabled||m.source_chords.empty())return notes;
     const Timeline time(p.time,p.sample_rate);
     const LiveVoicingTimeline target(p,advance_ticks);
     const auto track=std::ranges::find(p.tracks,clip.track,&Track::id);
     const auto* bass=bass_arranger(p,clip.track);
     if(track!=p.tracks.end()&&track->midi_drum_mode)return notes;
     std::vector<bool> eligible(notes.size()),chromatic(notes.size());
-    const auto floor=bass?bass->bass_minimum_pitch():-1;
     std::optional<LiveVoicingTimeline::Harmony> previous_from,previous_to;
     RiffDegreeMap from_degrees,to_degrees;
     for(std::size_t i=0;i<notes.size();++i){
@@ -434,7 +433,7 @@ std::vector<MidiNote> adapt_riff_notes(const Project& p,const Clip& clip,double 
         if(previous_from!=from){from_degrees=riff_degrees(from);previous_from=from;}
         if(previous_to!=to){to_degrees=riff_degrees(to);previous_to=to;}
         bool structural{};
-        note.pitch=riff_note_pitch(note.pitch,from,to,from_degrees,to_degrees,floor,structural);
+        note.pitch=riff_note_pitch(note.pitch,from,to,from_degrees,to_degrees,structural);
         eligible[i]=true;chromatic[i]=!structural;
     }
     // When a source chromatic approach resolves by a half-step into an
@@ -452,7 +451,7 @@ std::vector<MidiNote> adapt_riff_notes(const Project& p,const Clip& clip,double 
             next.start<=original.start||next.start>original.start+original.length+ppq||
             original.channel!=next.channel||std::abs(interval)!=1)continue;
         const int approached=notes[j].pitch+interval;
-        if(approached>=std::max(0,floor)&&approached<=127)notes[i].pitch=approached;
+        if(approached>=0&&approached<=127)notes[i].pitch=approached;
     }
     apply_riff_tessitura(p,clip,notes,advance_ticks,capture_ranks);
     return notes;
@@ -463,8 +462,6 @@ void apply_riff_tessitura(const Project& p,const Clip& clip,std::vector<MidiNote
     const auto& m=*clip.midi;
     const auto track=std::ranges::find(p.tracks,clip.track,&Track::id);
     if(track!=p.tracks.end()&&track->midi_drum_mode)return;
-    const auto* bass=bass_arranger(p,clip.track);
-    const auto floor=bass?bass->bass_minimum_pitch():-1;
     // Protect known note-based switches: do not introduce a new pitch
     // collision with a service event or another explicitly reserved row.
     // Choose the closest safe octave, or preserve the authored pitch.
@@ -531,7 +528,7 @@ void apply_riff_tessitura(const Project& p,const Clip& clip,std::vector<MidiNote
                     }
                 }
             }
-            if(candidate>=std::max(0,floor)&&candidate<=127&&!reserved[note.channel][candidate])note.pitch=candidate;
+            if(candidate>=0&&candidate<=127&&!reserved[note.channel][candidate])note.pitch=candidate;
         }
         first=end;
     }
@@ -540,13 +537,13 @@ void apply_riff_tessitura(const Project& p,const Clip& clip,std::vector<MidiNote
         if(!musical(i))continue;
         int candidate=note.pitch;
         if(note.riff_tessitura>=0)candidate+=shifts[note.riff_tessitura];
-        while(candidate<std::max(0,floor))candidate+=12;
+        while(candidate<0)candidate+=12;
         while(candidate>127)candidate-=12;
         // Never introduce new collisions with known articulation pitches.
         if(!reserved[note.channel][candidate]){note.pitch=candidate;continue;}
         for(int octave=12;octave<128;octave+=12){
             if(candidate+octave<=127&&!reserved[note.channel][candidate+octave]){note.pitch=candidate+octave;break;}
-            if(candidate-octave>=std::max(0,floor)&&!reserved[note.channel][candidate-octave]){note.pitch=candidate-octave;break;}
+            if(candidate-octave>=0&&!reserved[note.channel][candidate-octave]){note.pitch=candidate-octave;break;}
         }
     }
 }
@@ -886,23 +883,6 @@ int bass_range_pitch(int pitch,int minimum_pitch,const std::bitset<128>& reserve
     // a different pitch class or trigger an articulation; keep authored pitch.
     return pitch;
 }
-void enforce_bass_range(const Project& project,const Clip& clip,std::vector<MidiNote>& notes){
-    const auto* bass=bass_arranger(project,clip.track);
-    if(!bass||bass->bass_minimum_pitch()<0||(clip.smart_arranger_enabled&&clip.midi&&!clip.midi->riff_adapt_enabled))return;
-    const auto track=std::ranges::find(project.tracks,clip.track,&Track::id);
-    if(track==project.tracks.end()||track->midi_drum_mode)return;
-    processing::ArticulationKeys reserved{};
-    if(track->articulations)for(const auto& row:track->articulations->rows){
-        if(row.channel<0){for(auto& channel:reserved)channel.set(row.pitch);}
-        else reserved[row.channel].set(row.pitch);
-    }
-    for(const auto& note:notes)if(note.service)reserved[note.channel].set(note.pitch);
-    for(auto& note:notes){
-        if(note.service||(!note.riff_source&&reserved[note.channel].test(note.pitch)))continue;
-        note.pitch=bass_range_pitch(note.pitch,bass->bass_minimum_pitch(),reserved[note.channel]);
-    }
-}
-
 bool arranger_replaces_track_midi(const Project& project, const Track& track) {
     if (bass_arranger(project,track.id))return true;
     if (!track.arranger_part || project.freeze_for(track.id)) return false;
@@ -992,7 +972,7 @@ void apply_project_arrangers(const Project& project, std::span<const Id> mixer_t
                 auto out=lane.begin();
                 for(auto note:lane){
                     if(!note.smart_arranger_enabled){*out++=note;continue;}
-                    const auto mapped=bass_context_degree(timeline.at(note.start),note.pitch,bass->settings.key,bass->bass_minimum_pitch(),
+                    const auto mapped=bass_context_degree(timeline.at(note.start),note.pitch,bass->settings.key,-1,
                                                   bass->bass_chromatic,bass->bass_tessitura,bass->bass_root_chromatic);
                     if(mapped.pitch<0)continue;
                     note.pitch=static_cast<std::uint8_t>(mapped.pitch);

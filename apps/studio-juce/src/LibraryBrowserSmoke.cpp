@@ -53,6 +53,9 @@ void grooveBrowserSmoke(){
             "Groove playhead timing remains horizontally aligned after enlarging the note preview");
     }
     const auto badgeCentre=[&](int row){const auto bounds=browser->list.getRowPosition(row,true);return GrooveBrowser::diagnosticBounds(bounds.getWidth()).getCentre()+bounds.getPosition();};
+    juce::Label outside;
+    outside.setTooltip("Articulation");
+    requireTest(browser->tooltips.getTipFor(outside).isEmpty(),"Grooves ignores editor tooltips");
     requireTest(browser->tooltipAt(0,badgeCentre(0)).isEmpty(),"Clean Groove has no diagnostic tooltip, even over badge location");
     browser->entries.front().riff.warnings={"Missing source articulation"};browser->invalidateDiagnostic();
     requireTest(browser->tooltipAt(0,badgeCentre(0)).isEmpty(),"Stale import-only warning does not paint a badge for known playback");

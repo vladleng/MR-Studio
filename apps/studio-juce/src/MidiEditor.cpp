@@ -3,6 +3,7 @@
 #endif
 #include <set>
 #include "PianoRoll.h"
+#include "ScopedTooltipWindow.h"
 #include "ArticulationLane.h"
 #include "ArticulationEditor.h"
 #include "MidiGroovePanel.h"
@@ -1026,6 +1027,7 @@ private:
     struct RollViewport : juce::Viewport {std::function<void()> changed;void visibleAreaChanged(const juce::Rectangle<int>&) override{if(changed)changed();}};
     PianoRoll roll;ControllerPanel controllerLane;RollViewport viewport;bool showDetails{};bool firstLayout{true};
     ArticulationLane artLane{owner,roll,viewport,id};
+    ScopedTooltipWindow editorTips{*this};
     bool fullScreenActive{},returnAttached{};
     juce::TextButton pointer{""},split{""},follow{"Follow playhead"},gridSnap{""},playheadMode{"Resume"};juce::ComboBox noteColors;NoteGridButton noteGrid;
     juce::TextButton quantizeButton{"Q"},grooveButton{"G"};juce::Component quantizePanel;

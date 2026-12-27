@@ -414,7 +414,7 @@ void riff_import(){Application app;app.new_project();const auto track=app.add_in
     CHECK(!oldClip->smart_arranger_enabled&&!oldClip->midi->source_chords.empty()&&oldClip->midi->notes.front().pitch%12==2);
     app.set_clip_riff_adapt_enabled(legacy,true);
     CHECK(app.undo()&&app.undo()&&app.snapshot().project==beforeLegacy);
-    // Same chord and missing source markers must still honor Bass range.
+    // Same chord and missing source markers ignore legacy string limits.
     auto rangeProject=app.snapshot().project;
     auto& rangeBass=rangeProject.smart_arrangers.back();rangeBass.enabled=true;rangeBass.bass_strings=4;
     Clip ranged; ranged.track=legacyTrack;ranged.smart_arranger_enabled=false;ranged.midi=MidiClip{};
@@ -422,25 +422,25 @@ void riff_import(){Application app;app.new_project();const auto track=app.add_in
     ranged.midi->source_chords={{0,ppq,"Dm",parse_chord_harmony("Dm")}};
     ranged.midi->notes={{new_id(),0,ppq/2,26,80,0},{new_id(),ppq,ppq/2,24,80,0,true},{new_id(),2*ppq,ppq/2,23,80,0}};
     auto fourString=audio::adapt_riff_notes(rangeProject,ranged,0.);
-    CHECK(fourString[0].pitch==38&&fourString[1].pitch==24&&fourString[2].pitch==35);
+    CHECK(fourString[0].pitch==26&&fourString[1].pitch==24&&fourString[2].pitch==23);
     rangeBass.bass_strings=5;
     auto fiveString=audio::adapt_riff_notes(rangeProject,ranged,0.);
     CHECK(fiveString[0].pitch==26&&fiveString[1].pitch==24&&fiveString[2].pitch==23);
-    // Range selection is physical MIDI pitch, independent of Studio octave labels.
+    // Markerless clips also keep their original register.
     rangeBass.bass_strings=4;
     ranged.midi->length=3*ppq;
     ranged.midi->source_chords.clear();
-    CHECK(audio::adapt_riff_notes(rangeProject,ranged,0.)[0].pitch==38);
+    CHECK(audio::adapt_riff_notes(rangeProject,ranged,0.)[0].pitch==26);
     ranged.midi->riff_adapt_enabled=false;
-    CHECK(audio::adapt_riff_notes(rangeProject,ranged,0.)[0].pitch==38);
+    CHECK(audio::adapt_riff_notes(rangeProject,ranged,0.)[0].pitch==26);
     rangeProject.clips={ranged};
     const auto ordinaryRange=audio::compile_midi_clips(rangeProject,std::array{legacyTrack});
-    CHECK(ordinaryRange[0][0].pitch==38&&ordinaryRange[0][1].pitch==24&&ordinaryRange[0][2].pitch==35);
+    CHECK(ordinaryRange[0][0].pitch==26&&ordinaryRange[0][1].pitch==24&&ordinaryRange[0][2].pitch==23);
     auto& mappedBassTrack=*std::ranges::find(rangeProject.tracks,legacyTrack,&Track::id);
     mappedBassTrack.articulations=ArticulationMap{"Bass map","",10,30,{{"switch","Switch",0,26,70,-1,false}}};
     CHECK(audio::adapt_riff_notes(rangeProject,ranged,0.)[0].pitch==26);
     ranged.midi->notes[0].riff_source=RiffNoteHarmony{*parse_chord_harmony("Dm"),{},{}};
-    CHECK(audio::adapt_riff_notes(rangeProject,ranged,0.)[0].pitch==38);
+    CHECK(audio::adapt_riff_notes(rangeProject,ranged,0.)[0].pitch==26);
     CHECK(audio::bass_range_pitch(26,28)==38&&audio::bass_range_pitch(38,28)==38&&audio::bass_range_pitch(26,23)==26);
     // Captured context snapshots anticipations, including minor dominant function.
     Project capture=app.snapshot().project;capture.chords.clear();
@@ -1233,7 +1233,7 @@ void prelisten_project(){
     CHECK(off.size()==3&&off[0].pitch==36&&off[1].pitch==36&&off[2].pitch==36);
     app.set_track_prelisten(bass,0.,16);
     const auto on=app.engine()->stopped_graph().midi_notes.front();
-    CHECK(on.size()==3&&on[0].pitch==36&&on[1].pitch==38&&on[2].pitch==36);
+    CHECK(on.size()==3&&on[0].pitch==36&&on[1].pitch==26&&on[2].pitch==36);
     for(std::size_t i=0;i<on.size();++i)
         CHECK(on[i].start==off[i].start&&on[i].end==off[i].end&&on[i].velocity==off[i].velocity);
     CHECK(app.snapshot().project==source);
@@ -1274,7 +1274,7 @@ void prelisten_persistence(){
     CHECK(reopened.snapshot().project==model);
     reopened.connect(std::make_unique<ManualDevice>(),{0,48000,128,{}, {0,1}});
     const auto notes=reopened.engine()->stopped_graph().midi_notes.front();
-    CHECK(notes.size()==1&&notes.front().pitch==38);
+    CHECK(notes.size()==1&&notes.front().pitch==26);
     reopened.set_track_prelisten(bass,12.375,prelisten_off);
     CHECK(reopened.engine()->stopped_graph().midi_notes.front().front().pitch==36);
     reopened.save_project(saved);
@@ -1495,7 +1495,7 @@ void bass_range_and_clip_bypass() {
         app.set_midi_notes(clip,{{new_id(),0,ppq,26,93,2}});
     const auto before=app.snapshot().project;
     app.connect(std::make_unique<ManualDevice>(),{0,48000,128,{}, {0,1}});
-    CHECK(app.engine()->stopped_graph().midi_notes.front()[0].pitch==38);
+    CHECK(app.engine()->stopped_graph().midi_notes.front()[0].pitch==26);
     app.set_clip_smart_arranger_enabled(dry,false);
     const auto pitches=[&]{
         std::array<float,256> buffer{};
@@ -1505,15 +1505,15 @@ void bass_range_and_clip_bypass() {
         CHECK(lane.size()==2);
         return (std::array{int(lane[0].pitch),int(lane[1].pitch)});
     };
-    CHECK((pitches()==std::array{38,38}));
-    CHECK(app.undo()&&(pitches()==std::array{38,38}));
-    CHECK(app.redo()&&(pitches()==std::array{38,38}));
+    CHECK((pitches()==std::array{26,26}));
+    CHECK(app.undo()&&(pitches()==std::array{26,26}));
+    CHECK(app.redo()&&(pitches()==std::array{26,26}));
     mode.bass_strings=5;
     app.set_smart_arranger(mode);
-    CHECK((pitches()==std::array{38,26}));
+    CHECK((pitches()==std::array{26,26}));
     auto expected_dry=before.clips[0].midi;
     expected_dry->bass_degree_source=expected_dry->notes;
-    expected_dry->notes[0].pitch=38;
+    expected_dry->notes[0].pitch=26;
     CHECK(app.snapshot().project.clips[0].midi==expected_dry);
     CHECK(app.snapshot().project.clips[1].midi==before.clips[1].midi);
     const auto copy=app.duplicate_clip(dry);

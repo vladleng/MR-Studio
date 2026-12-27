@@ -253,7 +253,7 @@ public:
     void setTargets(std::optional<mrs::Id> track,std::optional<mrs::Id> folderId,bool projectChanged){
         if(track==targetTrack&&folderId==targetFolder){if(projectChanged)sync();return;}
         stretchMode.hidePopup();
-        arrangerRole.hidePopup();arrangerMode.hidePopup();bassRange.hidePopup();bassLayout.hidePopup();
+        arrangerRole.hidePopup();arrangerMode.hidePopup();bassLayout.hidePopup();
         targetTrack=track;targetFolder=folderId;sync();
     }
     void syncStretchAvailability(){
@@ -262,7 +262,7 @@ public:
         artMap.setEnabled(stopped);artEdit.setEnabled(stopped);
         arranger.setEnabled(stopped);arrangerRouting.setEnabled(stopped);
         arrangerRole.setEnabled(stopped);arrangerMode.setEnabled(stopped);
-        bassRange.setEnabled(stopped);bassLayout.setEnabled(stopped);bassChromatic.setEnabled(stopped);
+        bassLayout.setEnabled(stopped);bassChromatic.setEnabled(stopped);
         const auto instance=currentArranger();
         const bool editable=stopped||(instance&&instance->input==mrs::SmartArrangerInput::track);
         choices.setEnabled(editable);
@@ -327,9 +327,7 @@ public:
                 prelistenBase.setBounds(row.removeFromRight(62).reduced(2,4));
                 prelistenLabel.setBounds(row);
             }
-            if(bassRange.isVisible()){
-                bassRange.setBounds(area.removeFromTop(24));
-                area.removeFromTop(4);
+            if(bassLayout.isVisible()){
                 bassLayout.setBounds(area.removeFromTop(24));
                 if(bassChromatic.isVisible()){
                     area.removeFromTop(4);
@@ -501,17 +499,6 @@ private:
             addChildComponent(box);
         };
         configure(arrangerMode,"inspector-arranger-mode","Режим",{"Smart Voicing","Bass"});
-        configure(bassRange,"inspector-bass-range","Диапазон баса",{});
-        bassRange.setTextWhenNothingSelected(label("Без ограничения"));
-        bassRange.addItem(label("4 струны · E0"),4);
-        bassRange.addItem(label("5 струн · B-1"),5);
-        bassRange.onChange=[this]{
-            auto next=currentArranger();
-            const auto strings=bassRange.getSelectedId();
-            if(!next||next->type!=mrs::SmartArrangerType::bass||(strings!=4&&strings!=5))return;
-            next->bass_strings=strings;
-            applyArranger(std::move(*next));
-        };
         configure(bassLayout,"inspector-bass-layout","Раскладка баса",{});
         bassLayout.addItem(label("Ступени аккорда"),1);
         bassLayout.addItem(label("Хроматика от тоники аккорда"),2);
@@ -573,8 +560,6 @@ private:
             auto next=currentArranger();
             if(!next||!arrangerMode.getSelectedId())return;
             const auto type=static_cast<mrs::SmartArrangerType>(arrangerMode.getSelectedId());
-            if(type==mrs::SmartArrangerType::bass&&next->type!=type&&next->bass_strings==0)
-                next->bass_strings=4;
             next->type=type;
             next->input=mrs::SmartArrangerInput::track;
             applyArranger(std::move(*next));
@@ -688,8 +673,6 @@ private:
             prelisten.value=owner.app.track_prelisten(*current->lead)/mrs::desktop::max_prelisten;
             showPrelisten(prelisten.value);prelisten.repaint();
         }
-        bassRange.setVisible(bass);
-        bassRange.setSelectedId(bass?current->bass_strings:0,juce::dontSendNotification);
         bassLayout.setVisible(bass);
         bassLayout.setSelectedId(bass?(current->bass_root_chromatic?2:1):0,juce::dontSendNotification);
         bassChromatic.setVisible(bass&&!current->bass_root_chromatic);
@@ -940,7 +923,7 @@ private:
     std::weak_ptr<mrs::IProjectStore> openProject;
     std::vector<mrs::Id> openArrangers;
     Choices choices;
-    juce::ComboBox arrangerRole,arrangerMode,bassRange,bassLayout;
+    juce::ComboBox arrangerRole,arrangerMode,bassLayout;
     juce::TextButton bassRecord,bassChromatic;
     Handle prelisten{false};
     juce::Label prelistenLabel;
