@@ -29,6 +29,9 @@
 #include "SectionTrack.h"
 #include "TempoTrack.h"
 #include "MarkerTrack.h"
+#ifdef MRS_VIDEO
+#include "VideoLane.h"
+#endif
 #include "MusicalLaneControls.h"
 #include "ProjectHome.h"
 #include "LiveWorkspace.h"
@@ -1693,7 +1696,11 @@ juce::PopupMenu Desktop::getMenuForIndex(int n,const juce::String&){juce::PopupM
     }
     // Existing menus retain their action IDs after inserting Options next to File.
     const int originalIndex = n > 1 ? n - 1 : n;
-    if(originalIndex==0){m.addItem(6,"Project home");m.addItem(8,"Close project",projectSessionStarted);m.addItem(1,"New project");m.addItem(2,"Open project...");m.addItem(3,"Save");m.addItem(4,"Save as...");m.addItem(5,"Import WAV...");if(!standaloneLive){const bool canExport=!homeVisible&&!liveDocument&&!app.recording()&&!app.export_active()&&app.engine()->state().playback!=mrs::PlaybackState::playing;m.addItem(exportAudioAction,"Export Audio... (Ctrl+E)",canExport);m.addItem(exportToLiveAction,"Export to MR Live...",canExport);}
+    if(originalIndex==0){m.addItem(6,"Project home");m.addItem(8,"Close project",projectSessionStarted);m.addItem(1,"New project");m.addItem(2,"Open project...");m.addItem(3,"Save");m.addItem(4,"Save as...");m.addItem(5,"Import WAV...");
+#ifdef MRS_VIDEO
+    if(!standaloneLive&&!homeVisible)m.addItem(54801,"Import video...");
+#endif
+    if(!standaloneLive){const bool canExport=!homeVisible&&!liveDocument&&!app.recording()&&!app.export_active()&&app.engine()->state().playback!=mrs::PlaybackState::playing;m.addItem(exportAudioAction,"Export Audio... (Ctrl+E)",canExport);m.addItem(exportToLiveAction,"Export to MR Live...",canExport);}
 #if defined(MRS_PROJECT_IMPORT_UI)
         if(!standaloneLive)m.addSubMenu("Import Project...",projectImportMenu());
 #endif
@@ -1842,6 +1849,9 @@ void Desktop::openDrumMaps(std::optional<mrs::Id> target) {
 void Desktop::menuItemSelected(int n,int){action(n);}
 void Desktop::action(int n){
     if(app.export_active())return;
+#ifdef MRS_VIDEO
+    if(n==54801 && arrangement->video){arrangement->video->importVideo();return;}
+#endif
     if(n==exportAudioAction||n==exportToLiveAction){run([&]{showExportAudio(n==exportToLiveAction);});return;}
 #if defined(MRS_DRUM_MAP_UI)
     if (n == 720) {
@@ -2956,7 +2966,11 @@ private:Desktop& owner;int kind;
 };
 }
 bool Arrangement::laneVisible(int index)const{return index>=0&&index<6&&(index!=5||!owner.standaloneLive)&&(owner.view.musicalLanes&(1<<index));}
-int Arrangement::headerHeight()const{constexpr std::array<int,6> heights{24,33,24,32,32,32};int y=20;for(int i=0;i<6;++i)if(laneVisible(i))y+=heights[i];return y;}
+int Arrangement::headerHeight()const{constexpr std::array<int,6> heights{24,33,24,32,32,32};int y=20;
+#ifdef MRS_VIDEO
+    if(video && !owner.project()->video.empty())y+=62;
+#endif
+    for(int i=0;i<6;++i)if(laneVisible(i))y+=heights[i];return y;}
 void Arrangement::setLaneVisible(int index,bool visible){
     if(index<0||index>=6||(index==5&&owner.standaloneLive)||visible==laneVisible(index))return;
     juce::PopupMenu::dismissAllActiveMenus();keys->sync(true);meters->sync(true);tempos->sync(true);sections->sync(true);chords->sync(true);markers->sync(true);
@@ -3129,7 +3143,11 @@ static std::unique_ptr<juce::AudioFormatReader> openMp3(const juce::File& input)
     return reader;
 }
 #endif
-Arrangement::Arrangement(Desktop& d):owner(d),playhead([this]{const float x=static_cast<float>(left+owner.visualSample()/owner.project()->sample_rate*pixelsPerSecond-horizontal);return x>=left&&x<getWidth()?juce::Rectangle<float>{x,0.f,1.f,static_cast<float>(getHeight())}:juce::Rectangle<float>{};}){setWantsKeyboardFocus(true);addAndMakeVisible(rowsBody);rowsBody.setInterceptsMouseClicks(false,true);meters=std::make_unique<MeterTrack>(owner,*this);addAndMakeVisible(*meters);keys=std::make_unique<KeyTrack>(owner,*this);addAndMakeVisible(*keys);tempos=std::make_unique<TempoTrack>(owner,*this);addAndMakeVisible(*tempos);sections=std::make_unique<SectionTrack>(owner,*this);addAndMakeVisible(*sections);chords=std::make_unique<ChordTrack>(owner,*this);addAndMakeVisible(*chords);markers=std::make_unique<MarkerTrack>(owner,*this);addAndMakeVisible(*markers);addAndMakeVisible(playhead);
+Arrangement::Arrangement(Desktop& d):owner(d),playhead([this]{const float x=static_cast<float>(left+owner.visualSample()/owner.project()->sample_rate*pixelsPerSecond-horizontal);return x>=left&&x<getWidth()?juce::Rectangle<float>{x,0.f,1.f,static_cast<float>(getHeight())}:juce::Rectangle<float>{};}){setWantsKeyboardFocus(true);addAndMakeVisible(rowsBody);rowsBody.setInterceptsMouseClicks(false,true);meters=std::make_unique<MeterTrack>(owner,*this);addAndMakeVisible(*meters);keys=std::make_unique<KeyTrack>(owner,*this);addAndMakeVisible(*keys);tempos=std::make_unique<TempoTrack>(owner,*this);addAndMakeVisible(*tempos);sections=std::make_unique<SectionTrack>(owner,*this);addAndMakeVisible(*sections);chords=std::make_unique<ChordTrack>(owner,*this);addAndMakeVisible(*chords);markers=std::make_unique<MarkerTrack>(owner,*this);addAndMakeVisible(*markers);
+#ifdef MRS_VIDEO
+    if(!owner.standaloneLive){video=std::make_shared<VideoLane>(owner,*this);addAndMakeVisible(*video);}
+#endif
+    addAndMakeVisible(playhead);
     const juce::Component::SafePointer<Arrangement> safe(this);
     dropWorker=std::jthread([this,safe](std::stop_token stop){
         for(;;){
@@ -3164,6 +3182,9 @@ void Arrangement::rebuild(){fileDragExit({});std::vector<std::unique_ptr<Strip>>
 void Arrangement::resized(){if(layoutTrackHeight!=trackHeight)rebuildFolderLayout();vertical=juce::jlimit(0.f,static_cast<float>(juce::jmax(0,contentHeight-1)),vertical);
     const std::array<juce::Component*,6> lanes{markers.get(),sections.get(),chords.get(),tempos.get(),meters.get(),keys.get()};
     constexpr std::array<int,6> heights{24,33,24,32,32,32};int laneY=20;
+#ifdef MRS_VIDEO
+    if(video){const bool active=!owner.project()->video.empty();video->setVisible(active);video->setBounds(0,20,getWidth(),62);if(active)laneY+=62;}
+#endif
     for(int i=0;i<6;++i){const bool visible=laneVisible(i);lanes[i]->setVisible(visible);lanes[i]->setBounds(0,laneY,getWidth(),visible?heights[i]:0);if(visible)laneY+=heights[i];laneButtons[i]->setVisible(i!=5||!owner.standaloneLive);laneButtons[i]->setBounds((owner.standaloneLive?112:96)+i*26,0,24,20);laneButtons[i]->setToggleState(visible,juce::dontSendNotification);}
     rowsBody.setBounds(0,headerHeight(),left-6,juce::jmax(0,getHeight()-headerHeight()));
     const bool typed=owner.trackLayout()&&owner.trackLayout()->hasVariant(TrackHeaderLayout::Type::folder);
@@ -4053,7 +4074,11 @@ void Arrangement::mouseDoubleClick(const juce::MouseEvent& e){
 }
 void Arrangement::zoom(double factor){const double anchor=juce::jmax(0.,(getWidth()-left)*.5);const auto before=(horizontal+anchor)/pixelsPerSecond;pixelsPerSecond=juce::jlimit(.1,2400.,pixelsPerSecond*factor);horizontal=juce::jmax(0.,before*pixelsPerSecond-anchor);resized();repaint();}
 void Arrangement::fit(){const auto p=owner.project();const mrs::Timeline t(p->time,p->sample_rate);mrs::Sample end=p->sample_rate*16;for(const auto& c:p->clips)end=juce::jmax(end,mrs::clip_end(c,t));horizontal=0;pixelsPerSecond=juce::jlimit(.1,2400.,(getWidth()-left)*static_cast<double>(p->sample_rate)/end);repaint();}
-bool Arrangement::isInterestedInFileDrag(const juce::StringArray& files){if(files.isEmpty())return false;bool midi=juce::File(files[0]).hasFileExtension("mid;midi");for(const auto& f:files)if(!juce::File(f).hasFileExtension(midi?"mid;midi":owner.standaloneLive?"wav":"wav;mp3"))return false;return true;}
+bool Arrangement::isInterestedInFileDrag(const juce::StringArray& files){if(files.isEmpty())return false;
+#ifdef MRS_VIDEO
+    if(video && files.size()==1 && juce::File(files[0]).hasFileExtension("mp4;mov"))return true;
+#endif
+    bool midi=juce::File(files[0]).hasFileExtension("mid;midi");for(const auto& f:files)if(!juce::File(f).hasFileExtension(midi?"mid;midi":owner.standaloneLive?"wav":"wav;mp3"))return false;return true;}
 std::optional<mrs::Id> Arrangement::midiDropTarget(int y) const {const int at=trackAt(static_cast<float>(y));const auto p=owner.project();if(y>=headerHeight()&&at>=0&&at<static_cast<int>(p->tracks.size())&&p->tracks[static_cast<std::size_t>(at)].kind==mrs::TrackKind::instrument)return p->tracks[static_cast<std::size_t>(at)].id;return {};}
 mrs::Tick Arrangement::midiDropTick(int x) const {const auto p=owner.project();return mrs::Timeline(p->time,p->sample_rate).to_ticks(x<left?0:sampleAt(static_cast<float>(x)));}
 void Arrangement::fileDragMove(const juce::StringArray& files,int x,int y){
@@ -4153,6 +4178,9 @@ void decodeMp3(const std::filesystem::path& input,const std::filesystem::path& o
 }
 #endif
 void Arrangement::filesDropped(const juce::StringArray& files,int x,int y){
+#ifdef MRS_VIDEO
+    if(video && files.size()==1 && juce::File(files[0]).hasFileExtension("mp4;mov")){fileDragExit(files);video->drop(files[0],x);return;}
+#endif
     std::vector<DropWave> waves;{std::lock_guard lock(dropMutex);if(files==dropFiles)waves=dropWaves;}
     fileDragExit(files);owner.run([&]{
     if(!isInterestedInFileDrag(files)||y<headerHeight())throw std::runtime_error("Drop WAV, MP3 or MIDI files below the ruler");
@@ -4184,6 +4212,12 @@ bool Arrangement::isInterestedInDragSource(const SourceDetails& details){
         (text=="mrs-library-wav"&&!owner.browser->selectedLibrarySamples().isEmpty());
 }
 void Arrangement::itemDropped(const SourceDetails& details){
+#ifdef MRS_VIDEO
+    if(video && details.description.toString()=="mrs-sample-files"){
+        const auto files=owner.browser->selectedSamples();
+        if(files.size()==1 && juce::File(files[0]).hasFileExtension("mp4;mov")){filesDropped(files,details.localPosition.x,details.localPosition.y);return;}
+    }
+#endif
     if(details.description.toString()=="mrs-groove-riff"){
         grooveDropPoint.reset();repaint();
         if(!owner.browser->hasGrooveDrag())return;
@@ -4325,7 +4359,7 @@ void Browser::showFiles(bool files){if(libraryVisible&&libraryPanel)libraryPanel
     libraryTab.setToggleState(false,juce::dontSendNotification);bookmarksButton.setVisible(files&&!owner.standaloneLive);locations.setVisible(files);breadcrumbView.setVisible(files);for(auto* component:{static_cast<juce::Component*>(&fileTree),static_cast<juce::Component*>(&folderPath),static_cast<juce::Component*>(&parentFolder),static_cast<juce::Component*>(&chooseFolder)})component->setVisible(files);
     assistantVisible=false;if(assistant)assistant->setVisible(false);aiTab.setToggleState(false,juce::dontSendNotification);
     tree.setVisible(!files);scanButton.setVisible(!files);search.setVisible(!files);vstTab.setToggleState(!files,juce::dontSendNotification);filesTab.setToggleState(files,juce::dontSendNotification);repaint();}
-juce::StringArray Browser::selectedSamples() const {juce::StringArray files;for(int i=0;i<fileTree.getNumSelectedFiles();++i){auto file=fileTree.getSelectedFile(i);if(file.existsAsFile()&&file.hasFileExtension("wav;mp3;mid;midi"))files.add(file.getFullPathName());}return files;}
+juce::StringArray Browser::selectedSamples() const {juce::StringArray files;for(int i=0;i<fileTree.getNumSelectedFiles();++i){auto file=fileTree.getSelectedFile(i);if(file.existsAsFile()&&file.hasFileExtension("wav;mp3;mid;midi;mp4;mov"))files.add(file.getFullPathName());}return files;}
 juce::StringArray Browser::selectedLibrarySamples() const {
     return libraryPanel?libraryPanel->selectedLibrarySamples():juce::StringArray{};
 }
@@ -5435,3 +5469,79 @@ void ui::Desktop::showExportAudio(bool forLive){
     exportWindow->onClose=[content]{content->requestClose();};
     exportWindow->setVisible(true);applyGraphiteWindowCaption(*exportWindow);exportWindow->enterModalState(true,nullptr,false);
 }
+
+#ifdef MRS_VIDEO
+namespace ui {
+void videoSmoke(std::function<void(juce::String)> done){
+    try{
+        const auto root=juce::File::getCurrentWorkingDirectory();
+        auto desktop=std::make_shared<Desktop>(true);
+        auto& d=*desktop;
+        d.app.disconnect();d.app.new_project();
+        d.app.import_wav(std::filesystem::path(root.getChildFile("mix.wav").getFullPathName().toWideCharPointer()));
+        d.app.add_marker("Start",mrs::ppq*5/2);
+        d.app.add_marker("End",mrs::ppq*8);
+        d.setWorkspace(mrs::desktop::Workspace::arrange);d.refresh(true);
+        d.setSize(1280,800);d.addToDesktop(juce::ComponentPeer::windowIsTemporary);d.setVisible(true);
+        auto& a=*d.arrangement;
+        a.pixelsPerSecond=100.;
+        a.filesDropped({root.getChildFile("test.mov").getFullPathName()},a.left,200);
+        juce::Timer::callAfterDelay(1800,[desktop,done,root]{
+            try{
+                auto& view=*desktop;
+                auto& lane=*view.arrangement->video;
+                if(view.project()->video.empty() || !lane.window || !lane.window->isVisible())
+                    throw std::runtime_error(("Video import: "+view.message).toStdString());
+                if(!lane.window->screen.getImage().isValid())throw std::runtime_error("Player has no decoded frame");
+                if(lane.thumbs.empty() || !lane.thumbs.begin()->second.isValid())throw std::runtime_error("Thumbnail missing");
+                const auto shot=view.createComponentSnapshot(view.getLocalBounds());
+                juce::FileOutputStream stream(root.getChildFile("video-ui.png"));
+                juce::PNGImageFormat{}.writeImageToStream(shot,stream);
+                for(const auto* name:{"render.mov","render.mp4"}){
+                    auto file=root.getChildFile(name);
+                    lane.exportVideo(file);
+                    if(file.getSize()==0)throw std::runtime_error(("Export: "+view.message).toStdString());
+                }
+#ifdef MRS_HAS_ASIO
+                if(juce::JUCEApplication::getInstance()->getCommandLineParameters().contains("--video-asio")){
+                    auto device=mrs::audio::make_asio_device();
+                    const auto devices=device->enumerate();
+                    const auto it=std::find_if(devices.begin(),devices.end(),[](const auto& dev){
+                        return juce::String(dev.name).containsIgnoreCase("Komplete Audio");
+                    });
+                    if(it==devices.end())throw std::runtime_error("Komplete Audio ASIO unavailable");
+                    view.app.set_master_gain(0.f);
+                    view.app.connect(std::move(device),{it->index,48000,128,{}, {0,1}});
+                    view.app.services().transport->set_loop(mrs::LoopRange{0,96000});
+                    view.app.play();
+                    juce::Timer::callAfterDelay(1100,[desktop]{
+                        desktop->run([&]{desktop->app.seek(72000);});
+                    });
+                    juce::Timer::callAfterDelay(5400,[desktop,done,root]{
+                        try{
+                            auto& app=desktop->app;
+                            const auto s=app.device_status();
+                            const auto state=app.engine()->state();
+                            const auto m=app.engine()->metrics();
+                            app.stop();app.disconnect();
+                            const auto info=juce::String("rate=")+juce::String(s.sample_rate)+" frames="+juce::String(m.min_frames)+".."+juce::String(m.max_frames)
+                                +" callbacks="+juce::String((juce::int64)m.callbacks)+" max_ns="+juce::String((juce::int64)m.max_callback_ns)
+                                +" misses="+juce::String((juce::int64)m.deadline_misses)
+                                +" xruns="+juce::String((juce::int64)(m.output_overflows+m.output_underflows+m.input_overflows+m.input_underflows))
+                                +" position="+juce::String((juce::int64)state.sample);
+                            root.getChildFile("asio.txt").replaceWithText(info);
+                            done(s.sample_rate==48000 && m.min_frames==128 && m.max_frames==128 && m.callbacks>1000 &&
+                                !m.output_overflows && !m.output_underflows && !m.input_overflows && !m.input_underflows &&
+                                !m.deadline_misses && state.loop && state.sample<96000 && state.playback==mrs::PlaybackState::playing?juce::String{}:info);
+                        }catch(const std::exception& e){done(juce::String::fromUTF8(e.what()));}
+                    });
+                    return;
+                }
+#endif
+                done({});
+            }catch(const std::exception& e){done(juce::String::fromUTF8(e.what()));}
+        });
+    }catch(const std::exception& e){done(juce::String::fromUTF8(e.what()));}
+}
+}
+#endif

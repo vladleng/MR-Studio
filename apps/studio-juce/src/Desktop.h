@@ -897,6 +897,9 @@ public:
     std::unique_ptr<class SectionTrack> sections;
     std::unique_ptr<ChordTrack> chords;
     std::unique_ptr<class MarkerTrack> markers;
+#ifdef MRS_VIDEO
+    std::shared_ptr<class VideoLane> video;
+#endif
 private:
     Desktop& owner;
     // One bounded latest-request worker; no WAV I/O in drag/paint callbacks.
@@ -1026,7 +1029,11 @@ private:
     bool assistantVisible{};
     juce::TextEditor folderPath;
     juce::TimeSliceThread fileThread{"MR Studio file browser"};
+#ifdef MRS_VIDEO
+    juce::WildcardFileFilter fileFilter{"*.wav;*.mp3;*.mid;*.midi;*.mp4;*.mov","*","Audio, MIDI and video"};
+#else
     juce::WildcardFileFilter fileFilter{"*.wav;*.mp3;*.mid;*.midi","*","Audio and MIDI files"};
+#endif
     juce::DirectoryContentsList directory{&fileFilter,fileThread};
     juce::FileTreeComponent fileTree{directory};
     bool filesVisible{};

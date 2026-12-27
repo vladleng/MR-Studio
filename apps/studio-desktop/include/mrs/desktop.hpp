@@ -416,6 +416,7 @@ public:
     std::vector<Id> transform_markers(const std::vector<Marker>&,Tick delta,bool copy);
     void remove_markers(const std::vector<Marker>&);
     Id copy_chord(const Chord& expected, Tick start);
+    void set_video(std::vector<VideoRegion>);
     Id add_marker(std::string name, Tick tick, MarkerKind kind = MarkerKind::generic);
     void update_marker(const Marker& expected, Marker value);
     void remove_marker(const Marker& expected);

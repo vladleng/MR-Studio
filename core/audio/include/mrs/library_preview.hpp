@@ -18,6 +18,8 @@ struct PreviewRange {
     std::int64_t first{},end{};
     std::function<std::shared_ptr<const AudioData>(std::stop_token)> prepare;
     double semitones{}; // Relative to the prepared PCM, editor preview only.
+    // Optional sequential stereo source, pulled only by the preview worker.
+    std::function<void(std::span<float>,std::stop_token)> camera_audio{};
 };
 
 // Optional, user-triggered sample audition through the existing audio callback.

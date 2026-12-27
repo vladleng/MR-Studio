@@ -663,6 +663,11 @@ std::string serialize(const Project& p) {
         for(const auto& point:p.keys)
             out<<point.bar<<' '<<(point.key?point.key->tonic:-1)<<' '<<(point.key?static_cast<int>(point.key->mode):0)<<'\n';
     }
+    if(!p.video.empty()){
+        section(out,"VIDEO_1",p.video);
+        for(const auto& v:p.video)
+            out<<std::quoted(v.source)<<' '<<v.start<<' '<<v.offset<<' '<<v.length<<' '<<v.source_length<<' '<<std::setprecision(17)<<v.fps<<'\n';
+    }
     out << "END\n";
     auto result = out.str();
     if (result.size() > max_bytes) throw std::invalid_argument("snapshot byte limit exceeded");
@@ -1002,6 +1007,17 @@ Project deserialize(std::string_view bytes) {
             p.keys.push_back(point);
         }
         in>>ending;check_stream(in);
+    }
+    if(ending=="VIDEO_1"){
+        const auto size=count(in);
+        for(std::size_t i=0;i<size;++i){
+            VideoRegion v;
+            in>>std::quoted(v.source)>>v.start>>v.offset>>v.length>>v.source_length>>v.fps;
+            check_stream(in);
+            p.video.push_back(std::move(v));
+        }
+        in>>ending;
+        check_stream(in);
     }
     if(ending!="END")throw std::invalid_argument("invalid snapshot ending");
     in >> std::ws;

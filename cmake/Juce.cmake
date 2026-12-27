@@ -478,6 +478,19 @@ endif()
 
 endif() # MRS_BUILD_LIVE
 
+set(MRS_FFMPEG_ROOT "${CMAKE_SOURCE_DIR}/build/548-probe/ffmpeg-n8.1-latest-win64-lgpl-shared-8.1" CACHE PATH "Optional Studio FFmpeg 8.1 shared LGPL SDK")
+if(WIN32 AND EXISTS "${MRS_FFMPEG_ROOT}/include/libavformat/avformat.h")
+  target_compile_definitions(MoonRiverStudioJuce PRIVATE MRS_VIDEO=1)
+  target_include_directories(MoonRiverStudioJuce SYSTEM PRIVATE "${MRS_FFMPEG_ROOT}/include")
+  foreach(lib avformat avcodec avutil swscale)
+    target_link_libraries(MoonRiverStudioJuce PRIVATE "${MRS_FFMPEG_ROOT}/lib/${lib}.lib")
+  endforeach()
+  foreach(binary avformat-62.dll avcodec-62.dll avutil-60.dll swscale-9.dll swresample-6.dll avfilter-11.dll avdevice-62.dll ffmpeg.exe)
+    add_custom_command(TARGET MoonRiverStudioJuce POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
+      "${MRS_FFMPEG_ROOT}/bin/${binary}" "$<TARGET_FILE_DIR:MoonRiverStudioJuce>" VERBATIM)
+  endforeach()
+endif()
+
 if(MRS_ENABLE_PITCHNET AND BUILD_TESTING)
   add_executable(mrs_pitch_net_tests tests/pitch_net_tests.cpp)
   target_link_libraries(mrs_pitch_net_tests PRIVATE mrs_desktop)

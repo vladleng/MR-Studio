@@ -2657,7 +2657,7 @@ bool Application::history_preserves_plugins(bool redo) const {
     auto time_before=*services_.projects->state().project;time_before.time=target->time;if(time_before==*target)return true;
     auto before=*services_.projects->state().project;before.folders=target->folders;
     if(before.tracks.size()==target->tracks.size())for(std::size_t i=0;i<before.tracks.size();++i)before.tracks[i].folder=target->tracks[i].folder;
-    before.chords=target->chords;before.markers=target->markers;before.sections=target->sections;
+    before.video=target->video;before.chords=target->chords;before.markers=target->markers;before.sections=target->sections;
     if(before.clips.size()==target->clips.size())for(std::size_t i=0;i<before.clips.size();++i){before.clips[i].color=target->clips[i].color;before.clips[i].name=target->clips[i].name;}
     return before==*target;
 }
@@ -2752,7 +2752,7 @@ bool Application::history(bool redo) {
     auto metadata_before = before;
     metadata_before.folders = after.folders;
     metadata_before.chords = after.chords;
-    metadata_before.markers = after.markers;metadata_before.sections=after.sections;
+    metadata_before.video=after.video;metadata_before.markers = after.markers;metadata_before.sections=after.sections;
     if(metadata_before.tracks.size()==after.tracks.size())for(std::size_t i=0;i<after.tracks.size();++i){metadata_before.tracks[i].color=after.tracks[i].color;metadata_before.tracks[i].folder=after.tracks[i].folder;}
     if(metadata_before.clips.size()==after.clips.size())for(std::size_t i=0;i<after.clips.size();++i){metadata_before.clips[i].color=after.clips[i].color;metadata_before.clips[i].name=after.clips[i].name;}
     if (metadata_before == after){
@@ -3648,7 +3648,7 @@ void Application::edit_metadata(const ICommand& command,bool staged) {
     auto candidate = *before;
     command.apply(candidate); candidate.validate();
     if (candidate == *before) return;
-    auto unchanged = candidate; unchanged.chords = before->chords; unchanged.markers = before->markers;unchanged.sections=before->sections;unchanged.keys=before->keys;
+    auto unchanged = candidate; unchanged.video=before->video;unchanged.chords = before->chords; unchanged.markers = before->markers;unchanged.sections=before->sections;unchanged.keys=before->keys;
     require(unchanged == *before, "Metadata command must only edit musical lanes");
     if(section_ranges_changed(*before,candidate)){require_not_playing();require(!engine_->state().count_remaining,"End count-in before editing section bounds");require(!engine_->state().loop,"Turn off loop before editing section bounds");}
     auto document=snapshot();document.project=candidate;document.validate();
@@ -3699,6 +3699,16 @@ Id Application::copy_chord(const Chord& expected, Tick start) {
 }
 Id Application::add_marker(std::string name,Tick tick,MarkerKind kind) {
     const auto id=new_id();edit_metadata(AddMarker{{id,std::move(name),tick,kind}});return id;
+}
+void Application::set_video(std::vector<VideoRegion> regions) {
+    struct EditVideo final : ICommand {
+        std::vector<VideoRegion> value;
+        std::string_view name() const override { return "Edit video"; }
+        void apply(Project& p) const override { p.video=value; }
+    } command;
+    std::sort(regions.begin(),regions.end(),[](const auto& a,const auto& b){return a.start<b.start;});
+    command.value=std::move(regions);
+    edit_metadata(command);
 }
 void Application::update_marker(const Marker& expected,Marker value) { edit_metadata(UpdateMarker{expected,std::move(value)}); }
 void Application::remove_marker(const Marker& expected) {

@@ -87,6 +87,23 @@ function Get-PackageInputs([string]$Build, [bool]$LiveOnly, [bool]$StudioOnly, [
     }
     if(!$LiveOnly){
         $studioRuntime=Join-Path $Build 'MoonRiverStudioJuce_artefacts/Release'
+        $videoCache=Join-Path $Build 'CMakeCache.txt'
+        if(Test-Path -LiteralPath $videoCache){
+            $videoRoot=(Select-String -LiteralPath $videoCache -Pattern '^MRS_FFMPEG_ROOT:PATH=').Line -replace '^MRS_FFMPEG_ROOT:PATH=',''
+            if($videoRoot -and (Test-Path -LiteralPath "$videoRoot/include/libavformat/avformat.h")){
+                foreach($line in (Get-Content -LiteralPath "$PSScriptRoot/FFmpeg.sha256")){
+                    if($line -notmatch '^([0-9A-F]{64})  ([a-z0-9-]+\.(?:dll|exe))$'){throw 'Invalid FFmpeg manifest'}
+                    $name=$Matches[2]
+                    $expected=$Matches[1]
+                    $inputs[$name]=if($Phase -eq 'configured'){"$videoRoot/bin/$name"}else{Join-Path $studioRuntime $name}
+                    if($Phase -ne 'prepared' -and (Get-FileHash -LiteralPath $inputs[$name]).Hash -ne $expected){
+                        throw "FFmpeg binary differs from the verified LGPL build: $name"
+                    }
+                }
+                $inputs['FFmpeg-LGPL.txt']="$videoRoot/LICENSE.txt"
+                $inputs['FFmpeg-NOTICE.txt']=Join-Path $PSScriptRoot 'FFmpeg-NOTICE.txt'
+            }
+        }
         foreach($name in (Get-PitchNetPackageNames)){
             if($Phase -eq 'prepared'){$inputs[$name]=''}
             elseif($Phase -eq 'configured'){

@@ -1,0 +1,13 @@
+MR Studio uses replaceable shared libraries from FFmpeg (https://ffmpeg.org/)
+under the GNU Lesser General Public License version 3 or later. See FFmpeg-LGPL.txt.
+This local test package uses unmodified Windows x64 shared binaries from
+https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases
+FFmpeg n8.1.4-49-gaa9f7a5289, build 20261226, LGPL shared, no GPL or nonfree.
+Archive SHA256 80b01360293b119e015f3158e4534f9100e86371ac56b1e013077aa2cea2ded1
+Upstream https://github.com/FFmpeg/FFmpeg/tree/aa9f7a5289
+Build scripts https://github.com/FFmpeg-Builds/FFmpeg-Builds
+Configuration: ffmpeg.exe -buildconf
+The libraries can be replaced by ABI-compatible builds. Reverse engineering
+for debugging modifications to these libraries is permitted.
+Local evaluation only. Provide complete corresponding sources and dependency
+notices before redistribution.

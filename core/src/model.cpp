@@ -151,6 +151,14 @@ const InstrumentFreeze* Project::freeze_for(const Id& track) const noexcept {
     return at==instrument_freezes.end()?nullptr:&*at;
 }
 void Project::validate() const {
+    Sample videoEnd{};
+    for(const auto& v:video) {
+        require(!v.source.empty() && v.start>=videoEnd && v.offset>=0 && v.length>0 &&
+                v.source_length>=v.length && v.offset<=v.source_length-v.length &&
+                v.start<=std::numeric_limits<Sample>::max()-v.length && v.fps>0 && v.fps<=1000,
+                "Invalid or overlapping video regions");
+        videoEnd=v.start+v.length;
+    }
     require(version == schema_version, "unsupported project schema");
     require(ara_bindings.size()<=8,"ARA supports up to eight source bindings");
     std::unordered_set<std::string> ara_sources,ara_ids;std::size_t ara_bytes{};

@@ -25,7 +25,7 @@ void LibraryPreviewStream::play(std::filesystem::path path,std::uint32_t rate,do
     submit({0,std::move(path),rate,fraction});
 }
 std::uint64_t LibraryPreviewStream::play(PreviewRange range,std::uint32_t rate){
-    if(!range.prepare||range.first<0||range.end<=range.first||!rate||
+    if((!range.prepare&&!range.camera_audio)||(range.camera_audio&&(range.prepare||range.semitones!=0))||range.first<0||range.end<=range.first||!rate||
        !std::isfinite(range.semitones)||std::abs(range.semitones)>48.)
         throw std::invalid_argument("Invalid editor preview range");
     return submit({0,{},rate,0,std::move(range)});
@@ -136,7 +136,11 @@ void LibraryPreviewStream::worker(std::stop_token stop){
             if(!active(processed))continue;
             std::shared_ptr<const AudioData> pcm;
             WavFile disk;
-            if(request.range.prepare){
+            if(request.range.camera_audio){
+                disk.frame_count=request.range.end-request.range.first;
+                disk.channels=2;
+                disk.sample_rate=request.output_rate;
+            }else if(request.range.prepare){
                 pcm=request.range.prepare(request.stop);
                 if(!active(processed))continue;
                 if(!pcm||pcm->sample_rate!=request.output_rate||request.range.end>pcm->frames())
@@ -168,7 +172,8 @@ void LibraryPreviewStream::worker(std::stop_token stop){
                         static_cast<std::uint64_t>(wav.frame_count)-cacheBegin);
                     const auto offset=request.range.first+static_cast<Sample>(cacheBegin);
                     auto block=std::span<float>(cache).first(static_cast<std::size_t>(cacheCount)*wav.channels);
-                    if(!pcm)wav.read(offset,block);
+                    if(request.range.camera_audio)request.range.camera_audio(block,request.stop);
+                    else if(!pcm)wav.read(offset,block);
                     else if(pcm->file)pcm->file->read(offset,block);
                     else std::copy_n(pcm->samples.data()+static_cast<std::size_t>(offset)*wav.channels,
                                      block.size(),block.data());
@@ -190,7 +195,9 @@ void LibraryPreviewStream::worker(std::stop_token stop){
                 const auto b=std::min<std::uint64_t>(a+1,static_cast<std::uint64_t>(wav.frame_count-1));
                 const auto blend=static_cast<float>(std::clamp(position-a,0.,1.));
                 const auto interp=[&](std::uint32_t channel){
-                    const float v0=sample(a,channel),v1=sample(b,channel);
+                    const float v0=sample(a,channel);
+                    if(request.range.camera_audio)return std::isfinite(v0)?v0:0.f;
+                    const float v1=sample(b,channel);
                     const auto v=v0+(v1-v0)*blend;
                     return std::isfinite(v)?v:0.f;
                 };

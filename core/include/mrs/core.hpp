@@ -620,6 +620,12 @@ struct KeyPoint {
     std::optional<ProjectKey> key;
     bool operator==(const KeyPoint&) const = default;
 };
+struct VideoRegion {
+    std::string source;
+    Sample start{}, offset{}, length{}, source_length{};
+    double fps{};
+    bool operator==(const VideoRegion&) const = default;
+};
 struct Project {
     static constexpr float minimum_master_gain=0,maximum_master_gain=16,initial_master_gain=1;
     std::uint32_t version{schema_version};
@@ -634,6 +640,7 @@ struct Project {
     std::vector<Marker> markers;
     std::vector<Chord> chords;
     std::vector<ArrangerSection> sections;
+    std::vector<VideoRegion> video;
     float master_gain{initial_master_gain};
     std::vector<int> master_outputs{}; // empty = first selected mono/stereo hardware outputs
     std::vector<NativeInsert> master_inserts{};

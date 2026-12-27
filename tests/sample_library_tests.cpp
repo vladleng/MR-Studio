@@ -493,6 +493,23 @@ void audition_mixes_single_device(){
     engine.process(nullptr,output.data(),128);
     check(!engine.editor_preview_active(interrupted)&&!engine.play_editor_preview({0,48000,prepare}),
           "Project playback must take priority over editor audition");
+    mrs::audio::PreviewRange camera;
+    camera.end=48000;
+    const auto caller=std::this_thread::get_id();
+    camera.camera_audio=[caller](std::span<float> samples,std::stop_token){
+        if(std::this_thread::get_id()==caller)throw std::runtime_error("Camera decoding on callback thread");
+        std::fill(samples.begin(),samples.end(),.125f);
+    };
+    const auto monitor=engine.play_editor_preview(std::move(camera));
+    bool heard=false;
+    for(int attempt=0;attempt<200&&!heard;++attempt){
+        engine.process(nullptr,output.data(),128);
+        heard=std::any_of(output.begin(),output.end(),[](float v){return std::abs(v-.125f*.65f)<.00001f;});
+        if(!heard)std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    check(heard&&engine.editor_preview_active(monitor),"Camera monitoring during playback");
+    engine.stop_editor_preview(monitor);
+    check(!engine.editor_preview_active(monitor),"Camera mute");
     check(engine.enqueue({mrs::audio::ControlKind::stop}),"Queue stop after editor audition");
     engine.process(nullptr,output.data(),128);
     engine.play_library_preview(wave,.5);

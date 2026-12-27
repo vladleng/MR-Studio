@@ -112,7 +112,7 @@ void AudioEngine::play_library_preview(const std::filesystem::path& path,double 
     preview_stream().play(path,config_.sample_rate,fraction);
 }
 std::uint64_t AudioEngine::play_editor_preview(PreviewRange range) {
-    if(state().playback==PlaybackState::playing)return 0;
+    if(!range.camera_audio&&state().playback==PlaybackState::playing)return 0;
     return preview_stream().play(std::move(range),config_.sample_rate);
 }
 void AudioEngine::release_editor_preview(std::uint64_t gen) noexcept {

@@ -1908,7 +1908,44 @@ void chords() {
     CHECK(app.services().projects->state().project->chords.empty());
     app.stop();app.engine()->process(nullptr,out.data(),128);app.poll();
 }
+void video_regions() {
+    Directory dir;
+    Application app;
+    app.new_project();
+    const auto source=dir.path/"external.mov";
+    std::ofstream(source)<<"untouched";
+    const VideoRegion full{source.string(),48000,0,144000,144000,25};
+    app.set_video({full});
+    auto left=full,right=full;
+    left.length=48000;
+    right.start+=48000;
+    right.offset=48000;
+    right.length=72000;
+    app.set_video({right,left});
+    CHECK(app.undo() && app.snapshot().project.video==std::vector<VideoRegion>{full});
+    CHECK(app.redo());
+    const auto expected=app.snapshot().project.video;
+    CHECK(expected.size()==2 && expected[0]==left && expected[1]==right);
+    rejects([&]{app.set_video({full,right});});
+    const auto file=dir.path/"edit.mrsproject";
+    app.save_project(file);
+    const auto moved=dir.path/"moved.mov";
+    std::filesystem::rename(source,moved);
+    app.open_project(file);
+    CHECK(app.snapshot().project.video==expected);
+    auto linked=expected;
+    for(auto& c:linked)c.source=moved.string();
+    app.set_video(linked);
+    app.save_project(dir.path/"copy.mrsproject");
+    app.open_project(dir.path/"copy.mrsproject");
+    CHECK(app.snapshot().project.video==linked);
+    int copies=0;
+    for(auto& item:std::filesystem::recursive_directory_iterator(dir.path))
+        if(item.path().extension()==".mov")++copies;
+    CHECK(copies==1 && std::filesystem::file_size(moved)==9);
+}
 void markers() {
+    video_regions();
     Directory dir;Application app;app.new_project();const auto track=app.add_audio_track("Marker fixture");
     const auto before=*app.services().projects->state().project;
     std::vector<Id> ids;for(int kind=0;kind<6;++kind)ids.push_back(app.add_marker("Marker "+std::to_string(kind),ppq,static_cast<MarkerKind>(kind)));
