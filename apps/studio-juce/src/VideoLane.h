@@ -167,6 +167,7 @@ public:
     void closeButtonPressed() override{setVisible(false);}
 };
 
+juce::MouseCursor noteTrimCursor(bool right);
 class VideoLane final : public juce::Component, private juce::Timer {
     using Sample=mrs::Sample;
     using Region=mrs::VideoRegion;
@@ -177,7 +178,7 @@ class VideoLane final : public juce::Component, private juce::Timer {
         juce::ChildProcess child;
         bool started{};
         ~CameraPipe(){if(started && child.isRunning())child.kill();}
-        void pull(const juce::StringArray& args,std::span<float> output,std::stop_token stop){
+        size_t pull(const juce::StringArray& args,std::span<float> output,std::stop_token stop){
             if(!started){
                 started=child.start(args,juce::ChildProcess::wantStdOut);
                 if(!started)throw std::runtime_error("Cannot start camera audio");
@@ -189,11 +190,92 @@ class VideoLane final : public juce::Component, private juce::Timer {
                 remaining=remaining.subspan(size_t(got));
             }
             std::fill(remaining.begin(),remaining.end(),std::byte{});
+            return output.size()-remaining.size()/sizeof(float);
         }
     };
+    // One peak per millisecond of source time. Edits only change the viewport.
+    using Peaks=std::vector<float>;
+    std::map<std::string,std::shared_ptr<Peaks>> waves;
+    juce::ThreadPool analysis{1};
+    std::stop_source waveStop;
+    const void* projectStore{};
+    int sourceRate{};
+    static juce::String ffmpeg(){
+        return juce::File::getSpecialLocation(juce::File::currentExecutableFile).getSiblingFile("ffmpeg.exe").getFullPathName();
+    }
+    void requestWave(const Region& c){
+        if(c.camera_detached || waves.contains(c.source))return;
+        waves.emplace(c.source,nullptr);
+        analysis.addJob([safe=juce::Component::SafePointer<VideoLane>(this),file=c.source,stop=waveStop.get_token()]{
+            if(stop.stop_requested())return;
+            auto peaks=std::make_shared<Peaks>();
+            try{
+                CameraPipe pipe;
+                juce::StringArray args{ffmpeg(),"-v","quiet","-nostdin","-f","mov","-i",
+                    juce::String::fromUTF8(file.c_str()),"-map","0:a:0","-ac","2","-ar","48000","-f","f32le","pipe:1"};
+                std::array<float,96*64> block;
+                while(!stop.stop_requested()){
+                    const auto n=pipe.pull(args,block,stop);
+                    for(size_t j=0;j<n;j+=96){
+                        float peak=0;
+                        for(size_t k=j;k<j+96;++k)peak=std::max(peak,std::abs(block[k]));
+                        peaks->push_back(std::min(1.f,peak));
+                    }
+                    if(n<block.size())break;
+                }
+            }catch(...){}
+            if(!stop.stop_requested())juce::MessageManager::callAsync([safe,file,peaks,stop]{
+                if(safe && !stop.stop_requested() && safe->waves.contains(file)){
+                    safe->waves[file]=peaks;safe->repaint();
+                }
+            });
+        });
+    }
+    void paintWave(juce::Graphics& g,const Region& c,juce::Rectangle<int> box){
+        const auto it=waves.find(c.source);
+        if(it==waves.end() || !it->second || it->second->empty())return;
+        const auto& peaks=*it->second;
+        const int right=std::min(getWidth(),box.getRight());
+        const float mid=62.f+waveHeight*.5f;
+        g.setColour(juce::Colour(0xff203948));g.fillRect(box.getX(),62,box.getWidth(),waveHeight-3);
+        g.setColour(juce::Colour(0xff8ad9ef));
+        auto bin=[&](int x){
+            return size_t(std::clamp<Sample>(c.offset+at(x)-c.start,c.offset,c.offset+c.length-1)*1000/rate());
+        };
+        for(int x=std::max(a.left,box.getX());x<right;++x){
+            const auto first=bin(x);
+            if(first>=peaks.size())break;
+            const auto last=std::min(peaks.size(),std::max(first+1,bin(x+1)));
+            const float h=std::max(.5f,(waveHeight*.5f-4)* *std::max_element(peaks.begin()+first,peaks.begin()+last));
+            g.drawVerticalLine(x,mid-h,mid+h);
+        }
+    }
     std::weak_ptr<mrs::audio::AudioEngine> monitorEngine;
     uint64_t monitorToken{};
-    int monitorIndex{-1};
+    int monitorIndex{-1},monitorLast{-1};
+    struct Segment {juce::StringArray args;Sample frames;};
+    // Called only by the preview producer. Keep the next pipe primed while
+    // the current one is draining, including boundaries inside a single block.
+    struct CameraSequence {
+        std::vector<Segment> parts;
+        size_t current{};
+        std::unique_ptr<CameraPipe> pipe,next;
+        void pull(std::span<float> out,std::stop_token stop){
+            while(!out.empty() && current<parts.size() && !stop.stop_requested()){
+                auto& part=parts[current];
+                if(!pipe)pipe=std::make_unique<CameraPipe>();
+                const auto n=std::min<Sample>(part.frames,Sample(out.size()/2));
+                pipe->pull(part.args,out.first(size_t(2*n)),stop);
+                out=out.subspan(size_t(2*n));part.frames-=n;
+                if(!next && current+1<parts.size() && part.frames<48000 && !stop.stop_requested()){
+                    next=std::make_unique<CameraPipe>();
+                    next->pull(parts[current+1].args,{},stop);
+                }
+                if(!part.frames){++current;pipe=std::move(next);}
+            }
+            std::fill(out.begin(),out.end(),0.f);
+        }
+    };
     Sample monitorTime{};
     double monitorClock{};
     void stopCamera(){
@@ -210,20 +292,32 @@ class VideoLane final : public juce::Component, private juce::Timer {
         const auto change=now-monitorTime;
         const bool seek=change<0 || std::abs(change-(clock-monitorClock)*rate()/1000.)>rate()*.06;
         monitorTime=now;monitorClock=clock;
-        if(!seek && monitorIndex==index && monitorEngine.lock()==d.app.engine())return;
+        if(!seek && monitorIndex>=0 && index>=monitorIndex && index<=monitorLast && monitorEngine.lock()==d.app.engine())return;
         stopCamera();
-        const auto& c=seen[index];
         auto engine=d.app.engine();
-        auto tool=juce::File::getSpecialLocation(juce::File::currentExecutableFile).getSiblingFile("ffmpeg.exe");
-        const auto path=juce::String::fromUTF8(c.source.c_str());
-        if(!juce::File::isAbsolutePath(path))return;
-        juce::StringArray args{tool.getFullPathName(),"-v","quiet","-nostdin","-ss",
-            juce::String(double(now-c.start+c.offset)/rate(),9),"-f","mov","-i",path,
-            "-map","0:a:0","-ac","2","-ar",juce::String(rate()),"-f","f32le","pipe:1"};
+        auto sequence=std::make_shared<CameraSequence>();
         mrs::audio::PreviewRange range;
-        range.end=c.start+c.length-now;
-        range.camera_audio=[pipe=std::make_shared<CameraPipe>(),args](std::span<float> output,std::stop_token stop){
-            pipe->pull(args,output,stop);
+        range.end=0;
+        for(int j=index;j<int(seen.size());++j){
+            const auto& c=seen[j];
+            if(c.camera_detached || (j!=index && c.start!=seen[j-1].start+seen[j-1].length))break;
+            const auto path=juce::String::fromUTF8(c.source.c_str());
+            if(!juce::File::isAbsolutePath(path))break;
+            const auto skip=j==index?now-c.start:0;
+            const auto frames=c.length-skip;
+            if(j>index && seen[j-1].source==c.source && seen[j-1].offset+seen[j-1].length==c.offset){
+                sequence->parts.back().frames+=frames;
+                range.end+=frames;monitorLast=j;continue;
+            }
+            sequence->parts.push_back({{ffmpeg(),"-v","quiet","-nostdin","-ss",
+                juce::String(double(skip+c.offset)/rate(),9),"-f","mov","-i",path,
+                "-map","0:a:0","-ac","2","-ar",juce::String(rate()),"-f","f32le","pipe:1"},frames});
+            range.end+=frames;
+            monitorLast=j;
+        }
+        if(!range.end)return;
+        range.camera_audio=[sequence](std::span<float> output,std::stop_token stop){
+            sequence->pull(output,stop);
         };
         try{
             monitorToken=engine->play_editor_preview(std::move(range));
@@ -258,11 +352,73 @@ class VideoLane final : public juce::Component, private juce::Timer {
         return result;
     }
     std::string opened;
+    struct Prepared {
+        int index{};
+        std::unique_ptr<VideoReader> decoder;
+        juce::Image first;
+        std::atomic<bool> ready{},cancelled{};
+    };
+    std::shared_ptr<Prepared> warm;
+    juce::ThreadPool prefetch{1};
+    Sample lastPosition{};
+    double lastClock{};
+    bool wasPlaying{};
+    void discardWarm(){
+        if(warm){
+            warm->cancelled.store(true);
+            prefetch.addJob([retired=std::move(warm)]{(void)retired;});
+        }
+    }
+    void anticipate(int i,Sample now,bool playing){
+        const auto clock=juce::Time::getMillisecondCounterHiRes();
+        if(playing!=wasPlaying || now<lastPosition ||
+            std::abs(double(now-lastPosition)-(playing?(clock-lastClock)*rate()/1000.:0.))>rate()*.06){
+            discardWarm();++generation;previous.clear();
+        }
+        wasPlaying=playing;lastPosition=now;lastClock=clock;
+        if(!playing || !window || !window->isVisible() || i<0){discardWarm();return;}
+        if(warm && warm->index==i)return;
+        if(warm && warm->index!=i+1)discardWarm();
+        if(warm || i+1>=int(seen.size()) || seen[i+1].start-now>2*rate())return;
+        if(seen[i+1].source==seen[i].source && seen[i].offset+seen[i].length==seen[i+1].offset)return;
+        const auto& c=seen[i+1];
+        warm=std::make_shared<Prepared>();warm->index=i+1;
+        prefetch.addJob([slot=warm,file=c.source,t=double(c.offset)/rate()]{
+            if(slot->cancelled.load())return;
+            try{
+                slot->decoder=std::make_unique<VideoReader>();
+                slot->decoder->open(file);
+                slot->first=slot->decoder->read(t,1280);
+                slot->ready.store(true);
+            }catch(...){}
+        });
+    }
     juce::ThreadPool pool{1};
     std::map<std::string,juce::Image> thumbs;
     std::vector<Region> seen;
     std::optional<Region> drag;
-    int edge{}, selected{-1};
+    int edge{}, selected{-1}, waveHeight{48}, resizeStart{};
+    std::optional<Sample> guide;
+    int edgeAt(const Region& c,int x)const{
+        const int l=std::abs(x-px(c.start)),r=std::abs(x-px(c.start+c.length));
+        return std::min(l,r)<6?(l<r?-1:1):0;
+    }
+    Sample snapped(Sample raw,Sample width=0)const{
+        raw=std::max<Sample>(0,raw);
+        auto result=a.snapSample(raw);
+        Sample best=std::numeric_limits<Sample>::max();
+        const auto p=d.project();
+        for(int i=0;i<int(p->video.size());++i)if(i!=selected){
+            const auto& c=p->video[i];
+            for(auto target:{c.start+c.length,c.start-width}){
+                const auto dist=std::abs(raw-target);
+                if(target>=0 && dist<=best && dist*a.pixelsPerSecond<=6*rate()){
+                    result=target;best=dist;
+                }
+            }
+        }
+        return result;
+    }
     bool busy{}, pending{};
     std::string previous;
     double zoom{}, scroll{};
@@ -283,17 +439,30 @@ class VideoLane final : public juce::Component, private juce::Timer {
     }
     void timerCallback() override{
         const auto p=d.project();
-        if(seen!=p->video){
-            stopCamera();++generation;thumbs.clear();drag.reset();selected=-1;
+        const auto store=d.app.services().projects.get();
+        const bool changed=store!=projectStore || sourceRate!=rate();
+        if(changed){
+            projectStore=store;sourceRate=rate();
+            waveStop.request_stop();waveStop=std::stop_source{};waves.clear();
+        }
+        if(changed || seen!=p->video){
+            stopCamera();discardWarm();++generation;thumbs.clear();drag.reset();selected=-1;
             pool.addJob([this]{reader.reset();thumbnailReader.reset();});
-            seen=p->video;zoom=a.pixelsPerSecond;scroll=a.horizontal;
+            seen=p->video;
+            std::erase_if(waves,[&](const auto& entry){
+                return std::none_of(seen.begin(),seen.end(),[&](const auto& c){return c.source==entry.first;});
+            });
+            if(seen.empty()){waveStop.request_stop();waveStop=std::stop_source{};}
+            for(const auto& clip:seen)requestWave(clip);
+            zoom=a.pixelsPerSecond;scroll=a.horizontal;
             previous.clear();a.resized();repaint();
         }
         if(zoom!=a.pixelsPerSecond || scroll!=a.horizontal){if(thumbs.size()>128 || zoom!=a.pixelsPerSecond)thumbs.clear();zoom=a.pixelsPerSecond;scroll=a.horizontal;repaint();}
         if(seen.empty() && window){window->setVisible(false);window->screen.setImage({});}
-        if((!isShowing() && (!window || !window->isVisible())) || seen.empty()){stopCamera();return;}
+        if((!isShowing() && (!window || !window->isVisible())) || seen.empty()){discardWarm();stopCamera();return;}
         const auto now=Sample(d.visualSample());
         int i=find(seen,now);
+        anticipate(i,now,d.displayState().playback==mrs::PlaybackState::playing);
         monitor(i,now);
         if(busy || pending)return;
         bool preview=window && window->isVisible() && i>=0;
@@ -321,11 +490,22 @@ class VideoLane final : public juce::Component, private juce::Timer {
         }
         busy=true;
         const juce::Component::SafePointer<VideoLane> safe(this);
-        pool.addJob([this,safe,file,t,id,preview,epoch=generation]{
+        std::shared_ptr<Prepared> prepared;
+        if(preview && warm && warm->index==i){
+            if(warm->ready.load()){
+                prepared=warm;
+                if(now-seen[i].start<rate()/seen[i].fps){
+                    window->screen.setImage(warm->first);previous=id;
+                }
+            }
+            discardWarm();
+        }
+        pool.addJob([this,safe,file,t,id,preview,prepared,epoch=generation]{
             juce::Image image;
             auto& stream=preview?reader:thumbnailReader;
             auto& source=preview?opened:thumbnailSource;
             try{
+                if(prepared){stream=std::move(prepared->decoder);source=file;}
                 if(!stream || source!=file){
                     stream=std::make_unique<VideoReader>();stream->open(file);source=file;
                 }
@@ -392,12 +572,13 @@ public:
         forward.setTooltip("Next frame");forward.onClick=[this]{step(1);};
         startTimerHz(60);
     }
+    int laneHeight()const{return 62+waveHeight;}
     void resized() override{
         player.setBounds(78,5,72,23);
         sound.setBounds(154,5,82,23);
         back.setBounds(78,33,34,23);forward.setBounds(116,33,34,23);add.setBounds(208,33,28,23);
     }
-    ~VideoLane() override{stopTimer();stopCamera();pool.removeAllJobs(true,-1);}
+    ~VideoLane() override{stopTimer();waveStop.request_stop();stopCamera();pool.removeAllJobs(true,-1);}
     void load(juce::File file,Sample start,int replace=-1){
         if(pending)return;
         pending=true;
@@ -435,15 +616,16 @@ public:
         int i=0;
         for(auto c:d.project()->video){
             if(i++==selected && drag)c=*drag;
-            auto box=juce::Rectangle<int>(px(c.start),2,std::max(2,px(c.start+c.length)-px(c.start)),getHeight()-4);
+            auto box=juce::Rectangle<int>(px(c.start),2,std::max(2,px(c.start+c.length)-px(c.start)),58);
             g.setColour(juce::Colour(0xff31536b));g.fillRoundedRectangle(box.toFloat(),4);
             bool missing=false;
             for(const auto& tile:tiles(c)){
                 auto img=thumbs.find(tile.id);
                 if(img==thumbs.end())continue;
                 if(!img->second.isValid()){missing=true;break;}
-                if(tile.width>3)g.drawImageWithin(img->second,tile.x+1,3,tile.width-2,getHeight()-6,juce::RectanglePlacement::centred);
+                if(tile.width>3)g.drawImageWithin(img->second,tile.x+1,3,tile.width-2,56,juce::RectanglePlacement::centred);
             }
+            if(!c.camera_detached)paintWave(g,c,box);
             auto label=box.withLeft(std::max(a.left,box.getX())).removeFromBottom(19);
             if(label.getWidth()<=0)continue;
             g.setColour(juce::Colours::black.withAlpha(.7f));g.fillRect(label);
@@ -451,16 +633,32 @@ public:
             g.drawText(missing?"Missing video - Relink":juce::File(juce::String::fromUTF8(c.source.c_str())).getFileName(),
                        label.reduced(3,0),juce::Justification::centredLeft);
         }
+        g.setColour(juce::Colours::white.withAlpha(.35f));
+        g.drawHorizontalLine(getHeight()-2,float(a.left),float(getWidth()));
+        if(guide){g.setColour(juce::Colours::orange);g.drawVerticalLine(px(*guide),0,float(getHeight()));}
+    }
+    void mouseMove(const juce::MouseEvent& e) override{
+        const auto p=d.project();
+        int i=e.x>=a.left?find(p->video,at(e.x)):-1;
+        if(i<0 && e.x>a.left)i=find(p->video,at(e.x-1));
+        int side=i>=0?edgeAt(p->video[i],e.x):0;
+        if(e.y>=getHeight()-5)setMouseCursor(juce::MouseCursor::UpDownResizeCursor);
+        else if(d.knifeMode)setMouseCursor(juce::MouseCursor::CrosshairCursor);
+        else if(side)setMouseCursor(noteTrimCursor(side>0));
+        else setMouseCursor(juce::MouseCursor::NormalCursor);
     }
     void mouseDoubleClick(const juce::MouseEvent& e) override{
-        if(e.x>=a.left){d.run([&]{d.app.seek(at(e.x));});show();}
+        if(!d.knifeMode && e.x>=a.left && e.y<getHeight()-5){d.run([&]{d.app.seek(at(e.x));});show();}
     }
     void mouseDown(const juce::MouseEvent& e) override{
         auto clips=d.project()->video;
         if(e.x<a.left && !e.mods.isPopupMenu()){
             return;
         }
+        if(!e.mods.isPopupMenu() && e.y>=getHeight()-5){resizeStart=waveHeight;return;}
         selected=find(clips,at(e.x));
+        if(!d.knifeMode && selected<0 && !e.mods.isPopupMenu())
+            selected=find(clips,at(e.x-1));
         if(e.mods.isPopupMenu()){
             juce::PopupMenu menu;
             menu.addItem(1,"Import video...");
@@ -490,24 +688,57 @@ public:
                 safe->commit(std::move(clips));
             });
         }else if(selected>=0){
+            if(d.knifeMode){
+                auto& c=clips[selected];
+                const auto t=a.sampleAt(e.position.x,!e.mods.isShiftDown());
+                if(t<=c.start || t>=c.start+c.length)return;
+                auto right=c;right.offset+=t-c.start;right.length-=t-c.start;right.start=t;c.length=t-c.start;
+                clips.push_back(right);commit(std::move(clips));return;
+            }
             drag=clips[selected];
-            edge=e.x-px(drag->start)<6?-1:px(drag->start+drag->length)-e.x<6?1:0;
+            edge=edgeAt(*drag,e.x);
         }
     }
     void mouseDrag(const juce::MouseEvent& e) override{
-        if(!drag || selected>=int(d.project()->video.size()))return;
+        if(resizeStart){
+            waveHeight=std::clamp(resizeStart+e.getDistanceFromDragStartY(),18,std::max(18,std::min(400,a.getHeight()-160)));
+            a.resized();a.repaint();return;
+        }
+        if(!drag || selected<0 || selected>=int(d.project()->video.size()))return;
         auto c=d.project()->video[selected];
         auto delta=Sample(std::llround(double(e.getDistanceFromDragStartX())*rate()/a.pixelsPerSecond));
+        guide.reset();
+        const auto anchor=c.start+(edge>0?c.length:0);
+        const bool snap=d.snap && !e.mods.isShiftDown() && delta;
+        if(snap)delta=snapped(anchor+delta,edge?0:c.length)-anchor;
+        const auto& clips=d.project()->video;
+        const Sample low=selected?clips[selected-1].start+clips[selected-1].length:0;
+        const Sample high=selected+1<int(clips.size())?clips[selected+1].start:mrs::max_sample;
         if(edge<0){
-            delta=std::clamp(delta,-std::min(c.offset,c.start),c.length-1);
+            delta=std::clamp(delta,-std::min(c.offset,c.start-low),c.length-1);
             c.start+=delta;c.offset+=delta;c.length-=delta;
-        }else if(edge>0)c.length=std::clamp<Sample>(c.length+delta,1,c.source_length-c.offset);
-        else c.start=std::max<Sample>(0,c.start+delta);
+        }else if(edge>0)c.length=std::clamp<Sample>(c.length+delta,1,std::min(c.source_length-c.offset,high-c.start));
+        else {
+            auto target=std::max<Sample>(0,c.start+delta);
+            for(int j=0;j<int(clips.size());++j)if(j!=selected){
+                const auto& other=clips[j];
+                if(target<other.start+other.length && target+c.length>other.start){
+                    target=std::clamp<Sample>(target,low,high-c.length);break;
+                }
+            }
+            c.start=target;
+        }
+        if(snap){
+            guide=edge>0?c.start+c.length:c.start;
+            if(!edge)for(int j=0;j<int(clips.size());++j)
+                if(j!=selected && c.start+c.length==clips[j].start)guide=clips[j].start;
+        }
         drag=c;repaint();
     }
     void mouseUp(const juce::MouseEvent&) override{
         auto clips=d.project()->video;
-        if(drag && selected<int(clips.size())){clips[selected]=*drag;drag.reset();commit(std::move(clips));}
+        resizeStart=0;guide.reset();repaint();
+        if(drag && selected>=0 && selected<int(clips.size()) && clips[selected]!=*drag){clips[selected]=*drag;drag.reset();commit(std::move(clips));}
         drag.reset();
     }
 };

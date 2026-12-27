@@ -12,6 +12,7 @@ def main():
     parser.add_argument('studio', type=Path)
     parser.add_argument('tools', type=Path)
     parser.add_argument('--asio', action='store_true')
+    parser.add_argument('--switch', action='store_true')
     args = parser.parse_args()
     root = Path(tempfile.mkdtemp(prefix='mrs-video-'))
     print(root, flush=True)
@@ -32,14 +33,20 @@ def main():
     ff('-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=25:d=6',
        '-f', 'lavfi', '-i', 'sine=d=6:r=48000:f=500',
        '-c:v', 'libopenh264', '-g', '25', '-c:a', 'pcm_s16le', 'test.mov')
+    ff('-f', 'lavfi', '-i', 'testsrc2=s=640x360:r=30:d=6',
+       '-f', 'lavfi', '-i', 'sine=d=6:r=44100:f=750',
+       '-c:v', 'libopenh264', '-g', '30', '-c:a', 'pcm_s16le', 'next.mov')
     ff('-display_rotation', '180', '-i', 'test.mov', '-map', '0', '-c', 'copy', 'rot180.mov')
     ff('-display_rotation', '90', '-i', 'test.mov', '-map', '0', '-c', 'copy', 'rot90.mov')
     ff('-f', 'lavfi', '-i', 'sine=d=6:r=48000:f=1000', '-ac', '2', 'mix.wav')
     source = root / 'test.mov'
     original = hashlib.sha256(source.read_bytes()).digest()
-    run = subprocess.run([args.studio.resolve(), '--video-smoke'] + (['--video-asio'] if args.asio else []), cwd=root, timeout=90)
+    run = subprocess.run([args.studio.resolve(), '--video-smoke'] + (['--video-switch'] if args.switch else []) + (['--video-asio'] if args.asio else []), cwd=root, timeout=90)
     print((root / 'video-result.txt').read_text(encoding='utf-8-sig'))
+    print((root / 'switch.txt').read_text(encoding='utf-8-sig'))
     run.check_returncode()
+    if args.switch:
+        return
     assert original == hashlib.sha256(source.read_bytes()).digest()
     # At 120 BPM the requested 1.25s start snaps to 1s, End remains 4s.
     expected = [p['data_hash'] for p in packets('test.mov') if 1 <= float(p['pts_time']) < 4]

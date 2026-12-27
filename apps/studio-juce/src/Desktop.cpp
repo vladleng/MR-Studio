@@ -2990,7 +2990,7 @@ private:Desktop& owner;int kind;
 bool Arrangement::laneVisible(int index)const{return index>=0&&index<6&&(index!=5||!owner.standaloneLive)&&(owner.view.musicalLanes&(1<<index));}
 int Arrangement::headerHeight()const{constexpr std::array<int,6> heights{24,33,24,32,32,32};int y=20;
 #ifdef MRS_VIDEO
-    if(video && !owner.project()->video.empty())y+=62;
+    if(video && !owner.project()->video.empty())y+=video->laneHeight();
 #endif
     for(int i=0;i<6;++i)if(laneVisible(i))y+=heights[i];return y;}
 void Arrangement::setLaneVisible(int index,bool visible){
@@ -3205,7 +3205,7 @@ void Arrangement::resized(){if(layoutTrackHeight!=trackHeight)rebuildFolderLayou
     const std::array<juce::Component*,6> lanes{markers.get(),sections.get(),chords.get(),tempos.get(),meters.get(),keys.get()};
     constexpr std::array<int,6> heights{24,33,24,32,32,32};int laneY=20;
 #ifdef MRS_VIDEO
-    if(video){const bool active=!owner.project()->video.empty();video->setVisible(active);video->setBounds(0,20,getWidth(),62);if(active)laneY+=62;}
+    if(video){const bool active=!owner.project()->video.empty();video->setVisible(active);video->setBounds(0,20,getWidth(),video->laneHeight());if(active)laneY+=video->laneHeight();}
 #endif
     for(int i=0;i<6;++i){const bool visible=laneVisible(i);lanes[i]->setVisible(visible);lanes[i]->setBounds(0,laneY,getWidth(),visible?heights[i]:0);if(visible)laneY+=heights[i];laneButtons[i]->setVisible(i!=5||!owner.standaloneLive);laneButtons[i]->setBounds((owner.standaloneLive?112:96)+i*26,0,24,20);laneButtons[i]->setToggleState(visible,juce::dontSendNotification);}
     rowsBody.setBounds(0,headerHeight(),left-6,juce::jmax(0,getHeight()-headerHeight()));
@@ -5517,6 +5517,128 @@ void videoSmoke(std::function<void(juce::String)> done){
                 if(!lane.window->screen.getImage().isValid())throw std::runtime_error("Player has no decoded frame");
                 if(lane.thumbs.empty() || !lane.thumbs.begin()->second.isValid())throw std::runtime_error("Thumbnail missing");
                 if(!lane.sound.getToggleState()||!lane.window->isAlwaysOnTop())throw std::runtime_error("Camera or floating player default");
+                const auto shot=view.createComponentSnapshot(view.getLocalBounds());
+                juce::FileOutputStream stream(root.getChildFile("video-ui.png"));
+                juce::PNGImageFormat{}.writeImageToStream(shot,stream);
+                const auto beforeCut=view.project()->video;
+                auto adjacent=beforeCut;
+                adjacent[0].length=48000;
+                auto second=adjacent[0];
+                second.start=48000;second.fps=30;
+                second.source=root.getChildFile("next.mov").getFullPathName().toStdString();
+                adjacent.push_back(second);
+                view.app.set_video(adjacent);
+                lane.timerCallback();
+                const auto begin=juce::Time::getMillisecondCounterHiRes();
+                VideoReader cold;
+                cold.open(second.source);
+                if(!cold.read(0,1280).isValid())throw std::runtime_error("Second decoder");
+                root.getChildFile("switch.txt").replaceWithText("cold open + frame ms="+
+                    juce::String(juce::Time::getMillisecondCounterHiRes()-begin,3));
+                if(juce::JUCEApplication::getInstance()->getCommandLineParameters().contains("--video-switch")){
+                    view.app.connect(mrs::audio::make_offline_device(),{0,48000,128,{}, {0,1}});
+                    view.app.services().transport->set_loop(mrs::LoopRange{0,96000});
+                    view.app.play();
+                    struct Probe final : juce::Timer {
+                        std::function<void()> tick;
+                        void timerCallback() override{tick();}
+                    };
+                    auto probe=std::make_shared<Probe>();
+                    struct Data {
+                        uint64_t token{};
+                        double boundary{},frame{},maxGap{},lastAdvance{};
+                        float progress{};
+                        bool restarted{},prepared{};
+                    };
+                    auto data=std::make_shared<Data>();
+                    probe->tick=[desktop,data]{
+                        auto& v=*desktop->arrangement->video;
+                        const auto t=juce::Time::getMillisecondCounterHiRes();
+                        const auto pos=desktop->visualSample();
+                        if(pos<24000 || pos>72000)return;
+                        if(v.warm && v.warm->ready.load())data->prepared=true;
+                        if(!data->token)data->token=v.monitorToken;
+                        if(data->token && v.monitorToken!=data->token)data->restarted=true;
+                        if(pos>=48000 && !data->boundary)data->boundary=t;
+                        if(!data->frame && v.previous.find("next.mov@")!=std::string::npos)data->frame=t;
+                        const auto p=desktop->app.engine()->library_preview_state().progress;
+                        if(p!=data->progress){
+                            if(data->lastAdvance)data->maxGap=juce::jmax(data->maxGap,t-data->lastAdvance);
+                            data->progress=p;data->lastAdvance=t;
+                        }
+                    };
+                    probe->startTimer(2);
+                    juce::Timer::callAfterDelay(1650,[desktop,probe,data,root,done]{
+                        probe->stopTimer();
+                        const auto m=desktop->app.engine()->metrics();
+                        const auto info=juce::String(" display update ms=")+juce::String(data->frame-data->boundary,2)
+                            +" prepared="+juce::String(int(data->prepared))+" camera restart="+juce::String(int(data->restarted))+" max observed progress interval ms="+juce::String(data->maxGap,2)
+                            +" callbacks="+juce::String((juce::int64)m.callbacks)+" deadline misses="+juce::String((juce::int64)m.deadline_misses);
+                        root.getChildFile("switch.txt").appendText(info);
+                        desktop->app.seek(84000);
+                        juce::Timer::callAfterDelay(600,[desktop,data,done,info]{
+                            const auto state=desktop->app.engine()->state();
+                            desktop->app.stop();desktop->app.disconnect();
+                            done(data->token && data->prepared && !data->restarted && data->frame && data->boundary && data->progress>0 &&
+                                state.loop && state.sample<48000?juce::String{}:info);
+                        });
+                    });
+                    return;
+                }
+                view.app.set_video(beforeCut);
+                lane.timerCallback();
+                const auto event=[&](int x,int origin,int y=30){
+                    return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),
+                        {float(lane.a.left+x),float(y)},juce::ModifierKeys::leftButtonModifier,
+                        1,0,0,0,0,&lane,&lane,juce::Time::getCurrentTime(),
+                        {float(lane.a.left+origin),float(y)},juce::Time::getCurrentTime(),1,true);
+                };
+                view.knifeMode=true;view.snap=false;
+                lane.mouseDown(event(200,200));lane.mouseUp(event(200,200));
+                view.knifeMode=false;
+                auto split=view.project()->video;
+                if(split.size()!=2 || split[1].offset!=2*lane.rate() || split[0].length!=split[1].start)
+                    throw std::runtime_error("Video Cut/offset failed");
+                view.action(10);
+                if(view.project()->video!=beforeCut)throw std::runtime_error("Video undo failed");
+                view.action(11);
+                if(view.project()->video!=split)throw std::runtime_error("Video redo failed");
+                const auto wave=lane.waves.find(beforeCut.front().source);
+                if(wave==lane.waves.end() || !wave->second || wave->second->size()!=6000 ||
+                    wave->second->at(500)<.05f)throw std::runtime_error("Camera waveform unavailable");
+                const auto slide=[&](int from,int to){
+                    lane.mouseDown(event(from,from));lane.mouseDrag(event(to,from));lane.mouseUp(event(to,from));
+                };
+                const auto oldHeight=lane.laneHeight();
+                auto bottom=event(120,120,oldHeight-2);
+                lane.mouseDown(bottom);
+                auto taller=bottom.withNewPosition(bottom.position.translated(0,30));
+                lane.mouseDrag(taller);lane.mouseUp(taller);
+                if(lane.laneHeight()!=oldHeight+30)throw std::runtime_error("Wave height drag");
+                slide(201,221);
+                auto edit=view.project()->video;
+                if(edit[1].start!=105600 || edit[1].offset!=105600 || edit[1].length!=182400)
+                    throw std::runtime_error("Left video trim");
+                slide(221,201);
+                if(view.project()->video!=split)throw std::runtime_error("Restore left trim");
+                slide(599,559);
+                if(view.project()->video[1].length!=172800)throw std::runtime_error("Right video trim");
+                slide(559,599);
+                if(view.project()->video!=split)throw std::runtime_error("Restore right trim");
+                slide(310,327);
+                if(view.project()->video[1].start!=104160 || view.project()->video[1].offset!=96000)
+                    throw std::runtime_error("Free video move");
+                view.snap=true;
+                slide(327,312);
+                if(view.project()->video!=split)throw std::runtime_error("Edge snap");
+                slide(310,363);
+                if(view.project()->video[1].start!=lane.a.snapSample(121440))throw std::runtime_error("Grid snap");
+                const auto saved=view.project()->video;
+                view.app.save_project(std::filesystem::path(root.getChildFile("Video/Video.mrsproject").getFullPathName().toWideCharPointer()));
+                view.app.open_project(view.app.path());view.refresh(true);
+                if(view.project()->video!=saved)throw std::runtime_error("Video save/open");
+                view.app.set_video(beforeCut);
+                lane.timerCallback();
                 VideoReader reader,rot180,rot90;
                 reader.open(root.getChildFile("test.mov").getFullPathName().toStdString());
                 rot180.open(root.getChildFile("rot180.mov").getFullPathName().toStdString());
@@ -5529,9 +5651,6 @@ void videoSmoke(std::function<void(juce::String)> done){
                    portrait.getWidth()!=normal.getHeight()||portrait.getHeight()!=normal.getWidth()||
                    portrait.getPixelAt(7,11)!=normal.getPixelAt(normal.getWidth()-12,7))
                     throw std::runtime_error("Display matrix rotation failed");
-                const auto shot=view.createComponentSnapshot(view.getLocalBounds());
-                juce::FileOutputStream stream(root.getChildFile("video-ui.png"));
-                juce::PNGImageFormat{}.writeImageToStream(shot,stream);
                 for(const auto* name:{"render.mov","render.mp4"}){
                     auto file=root.getChildFile(name);
                     lane.exportVideo(file,true);
