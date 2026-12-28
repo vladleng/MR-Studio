@@ -4,7 +4,7 @@
 #include <span>
 
 namespace mrs::audio {
-struct AutomationSamplePoint { Sample sample{}; float value{}; float bend{}; };
+struct AutomationSamplePoint { Sample sample{}; float value{}; float bend{}; float control_x{}; };
 struct PreparedTrackAutomation { std::vector<AutomationSamplePoint> volume, pan; };
 inline std::vector<PreparedTrackAutomation> compile_track_automation(const Project& p,std::span<const Id> tracks){
     const Timeline time(p.time,p.sample_rate);
@@ -16,8 +16,8 @@ inline std::vector<PreparedTrackAutomation> compile_track_automation(const Proje
             auto& out=lane.target==TrackAutomationTarget::volume?result[i].volume:result[i].pan;
             for(const auto& point:lane.points){
                 const auto sample=time.to_samples(point.tick);
-                if(!out.empty()&&out.back().sample==sample)out.back()={sample,point.value,point.bend};
-                else out.push_back({sample,point.value,point.bend});
+                if(!out.empty()&&out.back().sample==sample)out.back()={sample,point.value,point.bend,point.control_x};
+                else out.push_back({sample,point.value,point.bend,point.control_x});
             }
         }
     }
@@ -41,7 +41,7 @@ public:
         const auto& a=points_[next_-1];if(next_==points_.size())return a.value;
         const auto& b=points_[next_];
         const auto t=double(s-a.sample)/double(b.sample-a.sample);
-        return a.bend==0?a.value+(b.value-a.value)*static_cast<float>(t):static_cast<float>(track_automation_curve(target_,a.value,b.value,a.bend,t));
+        return a.bend==0&&!a.control_x?a.value+(b.value-a.value)*static_cast<float>(t):static_cast<float>(track_automation_curve(target_,a.value,b.value,a.bend,t,a.control_x));
     }
 };
 }

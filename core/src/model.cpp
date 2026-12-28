@@ -269,7 +269,7 @@ void Project::validate() const {
             require(!seen[target]&&lane.color<=0xffffff&&lane.points.size()<=8192&&lane.height>=TrackAutomationLane::minimum_height&&lane.height<=TrackAutomationLane::maximum_height,"invalid automation lane");seen[target]=true;
             Tick previous=-1;
             for(const auto& point:lane.points){
-                require(point.tick>previous&&point.tick<=max_tick&&std::isfinite(point.value)&&std::isfinite(point.bend)&&point.bend>=-1.f&&point.bend<=1.f&&point.value>=(target==0?0.f:-1.f)&&point.value<=(target==0?16.f:1.f),"invalid automation point");previous=point.tick;
+                require(point.control_x>=0&&point.control_x<1&&point.tick>previous&&point.tick<=max_tick&&std::isfinite(point.value)&&std::isfinite(point.bend)&&point.bend>=-1.f&&point.bend<=1.f&&point.value>=(target==0?0.f:-1.f)&&point.value<=(target==0?16.f:1.f),"invalid automation point");previous=point.tick;
             }
         }
         require(!track.fx_channel||track.kind==TrackKind::bus,"FX role requires bus");
@@ -460,7 +460,9 @@ void Project::validate() const {
                 }
             }
             midi_events+=m.events.size();require(m.events.size()<=8192&&midi_events<=65536,"too many MIDI channel events");
-            for(const auto& e:m.events){add_id(e.id);require(e.start>=0&&e.start<=max_tick&&e.kind>=2&&e.kind<=6&&e.channel>=0&&e.channel<16&&e.data1>=0&&e.data1<128&&e.data2>=0&&e.data2<128&&e.bend>=-127&&e.bend<=127&&(!e.bend||(e.kind==2&&continuous_cc(e.data1))),"invalid MIDI channel event");}
+            for(const auto& e:m.events){add_id(e.id);require(e.start>=0&&e.start<=max_tick&&e.kind>=2&&e.kind<=6&&e.channel>=0&&e.channel<16&&e.data1>=0&&e.data1<128&&e.data2>=0&&e.data2<128&&e.control_x>=0&&e.control_x<1&&
+                (e.control_x>0?((e.kind>=4||(e.kind==2&&continuous_cc(e.data1)))&&e.bend>=-(e.kind==5?16383:127)&&e.bend<=(e.kind==5?16383:127)):
+                (e.bend>=-127&&e.bend<=127&&(!e.bend||(e.kind==2&&continuous_cc(e.data1))))),"invalid MIDI channel event");}
             return;
         }
         require(clip.start >= 0 && clip.start <= max_sample, "invalid clip start");

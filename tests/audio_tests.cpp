@@ -1196,6 +1196,33 @@ void mixer() {
     const auto curveAllocations=allocation_check::count.load();allocation_check::enabled=true;engine.process(nullptr,out.data(),512);allocation_check::enabled=false;
     CHECK(allocation_check::count.load()==curveAllocations);CHECK(std::abs(out[512]-.234375f)<1e-6f&&std::abs(out[513]-.3125f)<1e-6f);
     engine.prepare({48000,0,2,512},automated);CHECK(engine.enqueue({ControlKind::play}));CHECK(engine.render_master_block(scratch,master));CHECK(std::abs(master[512]-.234375f)<1e-6f&&std::abs(master[513]-.3125f)<1e-6f);
+    const auto volumeTarget=TrackAutomationTarget::volume;
+    const auto slopeBelow=(automation_fraction(volumeTarget,1.)-automation_fraction(volumeTarget,.99999))*1e5;
+    const auto slopeAbove=(automation_fraction(volumeTarget,1.00001)-automation_fraction(volumeTarget,1.))*1e5;
+    CHECK(std::abs(slopeBelow-slopeAbove)<1e-5);
+    for(float x:{.15f,.5f,.85f}){
+        // Independent parametric reference, including a saturated control.
+        for(int j=0;j<=100;++j){
+            const auto u=j/100.,w=2*u*(1-u),t=w*x+u*u;
+            const auto v=track_automation_curve(volumeTarget,0,1,1,t,x);
+            CHECK(std::abs(automation_fraction(volumeTarget,v)-(w+.5*u*u))<1e-10);
+        }
+        automated.track_automation[0].volume[0]={0,.5f,.42f,x};
+        automated.track_automation[0].pan[0]={0,-1.f,.12f,x};
+        engine.prepare({48000,0,2,512},automated);CHECK(engine.enqueue({ControlKind::play}));
+        const auto count=allocation_check::count.load();allocation_check::enabled=true;
+        engine.process(nullptr,out.data(),512);allocation_check::enabled=false;
+        CHECK(allocation_check::count.load()==count);
+        engine.prepare({48000,0,2,512},automated);CHECK(engine.enqueue({ControlKind::play}));
+        CHECK(engine.render_master_block(scratch,master));
+        for(int i=0;i<512;++i){
+            const auto v=track_automation_curve(TrackAutomationTarget::volume,.5,1,.42f,i/512.,x);
+            const auto pan=track_automation_curve(TrackAutomationTarget::pan,-1,1,.12f,i/512.,x);
+            CHECK(std::abs(out[2*i]-.25*v*(1-std::max(0.,pan)))<1e-6);
+            CHECK(std::abs(out[2*i+1]-.25*v*(1+std::min(0.,pan)))<1e-6);
+            CHECK(out[2*i]==master[2*i]&&out[2*i+1]==master[2*i+1]);
+        }
+    }
     automated.track_automation.clear();engine.prepare({48000,0,2,512},automated);CHECK(engine.enqueue({ControlKind::play}));engine.process(nullptr,out.data(),512);CHECK(out[0]==.25f&&out[1]==.25f);
 }
 

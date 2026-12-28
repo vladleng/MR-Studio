@@ -2450,6 +2450,23 @@ void offline_wav_file() {
     const auto cancelled=dir.path/"cancelled.wav";
     CHECK(!app.export_wav(cancelled,0,1000,{[](const audio::OfflineRenderProgress& p){return p.written<512;}}).completed);
     CHECK(!std::filesystem::exists(cancelled)&&app.audio_running());
+    TrackAutomationLane lane;lane.points={{0,.5f,.39f,.21f},{32,1.f}};
+    app.set_track_automation(before.project->clips.front().track,lane);
+    app.connect(std::make_unique<ManualDevice>(),{0,48000,128,{}, {0,1}});
+    std::array<float,1792> live{};
+    app.seek(0);app.play();
+    for(int block=0;block<7;++block)app.engine()->process(nullptr,live.data()+256*block,128);
+    app.stop();std::array<float,256> tail{};app.engine()->process(nullptr,tail.data(),128);app.poll();
+    const auto automated=dir.path/"bezier.wav";
+    CHECK(app.export_wav(automated,0,800).completed);
+    const auto pcm=audio::load_wav(automated);
+    const auto length=Timeline(before.project->time,48000).to_samples(32);
+    CHECK(pcm.samples.size()==1600);
+    for(int i=0;i<800;++i){
+        const auto expected=(4000./65536)*track_automation_curve(TrackAutomationTarget::volume,.5,1,.39f,std::min(1.,double(i)/length),.21f);
+        CHECK(std::abs(live[2*i]-expected)<2e-7&&std::abs(live[2*i+1]-expected)<2e-7);
+        CHECK(std::abs(pcm.samples[2*i]-expected)<2e-7&&std::abs(pcm.samples[2*i+1]-expected)<2e-7);
+    }
     const auto source=[](const audio::OfflineRenderCallbacks& cb){
         const std::array<float,8> block{1.5f,-1.5f,1.f,-1.f,.25f,-.25f,0.f,0.f};
         cb.write_stereo(block);return audio::OfflineRenderResult{true,4,1.5f};
@@ -2684,6 +2701,9 @@ void mixer() {
     {const std::array<Id,1> tracks{track};const auto projected=audio::compile_track_automation(*app.services().projects->state().project,tracks);CHECK(projected.front().volume.size()==2&&projected.front().volume.front().bend==.04f);}
     app.save_project(dir.path/"mix.mrsproject");app.open_project(dir.path/"mix.mrsproject");CHECK(app.services().projects->state().project->tracks.front().automation.front()==lane);
     app.set_track_automation_view(track,TrackAutomationTarget::volume,true,112);lane.visible=true;CHECK(app.services().projects->state().project->tracks.front().automation.front()==lane);
+    lane.points.front().control_x=.23f;app.set_track_automation(track,lane);
+    app.save_project(dir.path/"mix.mrsproject");app.open_project(dir.path/"mix.mrsproject");
+    CHECK(app.services().projects->state().project->tracks.front().automation.front()==lane);
     auto disabled=lane;disabled.read=false;app.set_track_automation(track,disabled);CHECK(app.services().projects->state().project->tracks.front().automation.front()==disabled);
     const auto initialMap=app.services().projects->state().project->time;
     app.edit_project_tempos(initialMap,{{0,115}},false);const auto fasterMap=app.services().projects->state().project->time;

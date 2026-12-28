@@ -557,9 +557,29 @@ void clipAutomationSmoke(){
     d.app.set_track_automation(track,volume);mrs::TrackAutomationLane pan;pan.target=mrs::TrackAutomationTarget::pan;pan.color=0xe6b37a;pan.points={{0,-.7f},{2*mrs::ppq,.8f}};d.app.set_track_automation(track,pan);d.refresh();
     const auto volumeRow=a.automationRows.front();const auto curvePoint=a.automationCurvePosition(volumeRow,volume,0,.5f);const auto dragged=curvePoint.translated(0,-12);
     a.mouseMove(mouse(curvePoint,0));check(a.automationHover.has_value(),"track curve exposes handle");
-    a.mouseDown(mouse(curvePoint,juce::ModifierKeys::leftButtonModifier));a.mouseDrag(mouse(dragged,juce::ModifierKeys::leftButtonModifier));a.mouseUp(mouse(dragged,0));
+    a.mouseDown(mouse(curvePoint,juce::ModifierKeys::leftButtonModifier|juce::ModifierKeys::ctrlModifier));a.mouseDrag(mouse(dragged,juce::ModifierKeys::leftButtonModifier));a.mouseUp(mouse(dragged,0));
     auto curvedVolume=d.project()->tracks.front().automation.front();check(curvedVolume.points.size()==3&&curvedVolume.points.front().bend>0,"track curve committed without adding points");
     check(d.app.undo()&&d.project()->tracks.front().automation.front()==volume,"track curve Undo");check(d.app.redo()&&d.project()->tracks.front().automation.front()==curvedVolume,"track curve Redo");d.refresh();
+    const auto handle=a.automationCurvePosition(volumeRow,curvedVolume,0,.5f);
+    constexpr auto button=juce::ModifierKeys::leftButtonModifier;
+    for(float dx:{-6.f,6.f}){
+        const auto moved=handle.translated(dx,0);
+        a.mouseDown(mouse(handle,button|juce::ModifierKeys::ctrlModifier));a.mouseDrag(mouse(moved,button));a.mouseUp(mouse(moved,0));
+        const auto shifted=d.project()->tracks.front().automation.front();
+        check(shifted.points.size()==3&&(shifted.points.front().control_x-.5f)*dx>0&&
+            shifted.points[1]==volume.points[1]&&shifted.points.front().value==volume.points.front().value,"horizontal track bend");
+        check(d.app.undo(),"undo shift");d.refresh();
+    }
+    a.mouseDown(mouse(handle,button|juce::ModifierKeys::altModifier));a.mouseUp(mouse(handle,0));
+    const auto flat=d.project()->tracks.front().automation.front();
+    check(flat.points.front().bend==0&&std::abs(a.automationCurvePosition(volumeRow,flat,0,.5f).y-
+        .5f*(a.automationPoint(volumeRow,flat.points[0]).y+a.automationPoint(volumeRow,flat.points[1]).y))<.01f,"straight in fader space");
+    check(d.app.undo(),"undo straightening");d.refresh();
+    const auto held=a.automationPoint(volumeRow,curvedVolume.points[1]);
+    a.mouseDown(mouse(held,button));referencePreview(a,"volume-held");a.mouseUp(mouse(held,0));
+    check(!a.automationDrag&&!a.automationHover,"release hides value and stale handle");
+    const auto panHeld=a.automationPoint(a.automationRows.back(),pan.points.back());
+    a.mouseDown(mouse(panHeld,button));referencePreview(a,"pan-held");a.mouseUp(mouse(panHeld,0));
     const auto deletePoint=a.automationPoint(a.automationRows.front(),curvedVolume.points.back());a.mouseDoubleClick(mouse(deletePoint,juce::ModifierKeys::leftButtonModifier));
     check(d.project()->tracks.front().automation.front().points.size()==2,"double click removes a track point");check(d.app.undo(),"double-click deletion is undoable");d.refresh();
     const auto resizeRow=a.automationRows.front();const auto resizeY=float(a.headerHeight()+resizeRow.y-a.vertical+resizeRow.height-2);const juce::Point<float> resizePoint(50.f,resizeY);
@@ -1304,24 +1324,43 @@ void controllerCurveSmoke(){
     check(straight.size()==2&&straight.front().start==mrs::ppq&&straight.back().start==3*mrs::ppq,"one straight segment");
     const auto mid=r.getCentre(),bent=mid.translated(0,-40);
     graph.mouseMove(mouse(mid,0));check(lane.handle.has_value(),"hollow point on hover");
-    graph.mouseDown(mouse(mid,left));graph.mouseDrag(mouse(bent,left));
+    graph.mouseDown(mouse(mid,left|juce::ModifierKeys::ctrlModifier));graph.mouseDrag(mouse(bent,left));
     check(lane.events[0].bend>0&&lane.current(*d.project()).events==straight,"curve preview");
     graph.keyPressed(juce::KeyPress(juce::KeyPress::escapeKey));
     check(lane.events==straight,"escape restores line");
-    graph.mouseDown(mouse(mid,left));graph.mouseDrag(mouse(bent,left));graph.mouseUp(mouse(bent,0));
+    graph.mouseDown(mouse(mid,left|juce::ModifierKeys::ctrlModifier));graph.mouseDrag(mouse(bent,left));graph.mouseUp(mouse(bent,0));
     const auto curved=lane.current(*d.project()).events;
     check(curved.size()==2&&curved.front().bend>0,"bend leaves two nodes");
-    graph.mouseMove(mouse(bent,0));check(lane.handle.has_value(),"hover follows curved segment");
+    const auto onArc=lane.onCurve({0,1,.5f});graph.mouseMove(mouse(onArc,0));check(lane.handle.has_value(),"hover follows curved segment");
     referencePreview(graph,"expression-curve");
     check(d.app.undo()&&lane.current(*d.project()).events==straight,"undo bend");
     check(d.app.redo()&&lane.current(*d.project()).events==curved,"redo bend");
     lane.reload();
-    graph.mouseDown(mouse(bent,left|juce::ModifierKeys::altModifier));
+    for(float dx:{-35.f,35.f}){
+        const auto moved=onArc.translated(dx,0);
+        graph.mouseDown(mouse(onArc,left|juce::ModifierKeys::ctrlModifier));graph.mouseDrag(mouse(moved,left));graph.mouseUp(mouse(moved,0));
+        const auto shifted=lane.current(*d.project()).events;
+        check(shifted.size()==2&&(shifted[0].control_x-.5f)*dx>0&&shifted[1]==straight[1]&&
+            shifted[0].start==straight[0].start&&shifted[0].data2==straight[0].data2,"horizontal CC bend");
+        check(d.app.undo(),"undo CC shift");lane.reload();
+    }
+    graph.mouseDown(mouse(onArc,left|juce::ModifierKeys::altModifier));
     check(lane.current(*d.project()).events==straight,"Alt resets bend");
-    const auto deletePoint=lane.point(lane.current(*d.project()).events.front());graph.mouseDoubleClick(mouse(deletePoint,left));check(lane.current(*d.project()).events.size()==1,"Piano Roll double-click deletes point");
+    const auto deletePoint=lane.point(lane.current(*d.project()).events.front());
+    graph.mouseDown(mouse(deletePoint,left));referencePreview(graph,"cc-held");
+    graph.mouseDrag(mouse(deletePoint.translated(0,-18),left));referencePreview(graph,"cc-drag");
+    lane.cancel();check(!lane.dragging&&lane.events==straight,"cancel point drag");
+    graph.mouseDoubleClick(mouse(deletePoint,left));check(lane.current(*d.project()).events.size()==1,"Piano Roll double-click deletes point");
     check(d.app.undo()&&lane.current(*d.project()).events==straight,"MIDI point deletion is undoable");lane.reload();
     const auto emptyPoint=lane.plot().getRelativePoint(.5f,.9f);graph.mouseDoubleClick(mouse(emptyPoint,left));check(lane.current(*d.project()).events.size()==3,"Piano Roll double-click empty space still adds");check(d.app.undo()&&lane.current(*d.project()).events==straight,"added point is undoable");lane.reload();
     lane.selectCC(64);check(!lane.curves(),"pedal has no bend tool");
+    d.app.set_midi_events(clipId,{{mrs::new_id(),mrs::ppq,5,0,0,32},{mrs::new_id(),3*mrs::ppq,5,0,0,96}});
+    lane.reload();lane.selectLane({5,0,0});
+    const auto pitchHeld=lane.point(lane.events.front());
+    graph.mouseDown(mouse(pitchHeld,left));referencePreview(graph,"pitch-held");graph.mouseUp(mouse(pitchHeld,0));
+    check(!lane.dragging&&mrs::midi_event_value(lane.events.front())==-4096,"14-bit pitch hold");
+    graph.mouseDown(mouse(mid,left|juce::ModifierKeys::ctrlModifier));graph.mouseDrag(mouse(bent,left));graph.mouseUp(mouse(bent,0));
+    check(lane.events.size()==2&&lane.events[0].bend>127,"14-bit pitch curve");
 }
 void pianoAuditionSmoke(const juce::File& fixture){
     controllerCurveSmoke();

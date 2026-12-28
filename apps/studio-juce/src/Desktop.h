@@ -26,6 +26,26 @@
 
 namespace mr::separation {class ProjectJob;}
 namespace ui {
+// Both editors drag an on-curve handle. Store the outgoing control relative
+// to the chord so that moving either endpoint keeps the gesture editable.
+struct AutomationBend {
+    float x,depth;
+};
+inline AutomationBend dragAutomationBend(double a,double b,double oldValue,float oldX,
+        float start,float dx,float dy){
+    const auto x=std::clamp((oldX?oldX:start)+dx,.04f,.96f);
+    const auto t=std::clamp(start+dx,.01f,.99f);
+    const auto chord=a+(b-a)*x;
+    const auto depth=(oldValue-a-(b-a)*start)/mrs::bezier_weight(oldX?oldX:start,start)
+                    +dy/mrs::bezier_weight(x,t);
+    return {x,static_cast<float>(std::clamp(depth,-chord,1-chord))};
+}
+inline void drawAutomationValue(juce::Graphics& g,juce::Rectangle<int> area,juce::Point<float> cursor,const juce::String& value){
+    auto box=juce::Rectangle<int>(76,17).withCentre(cursor.roundToInt().translated(0,18)).constrainedWithin(area);
+    g.setColour(juce::Colour(panel));g.fillRoundedRectangle(box.toFloat(),3.f);
+    g.setColour(juce::Colours::white);g.setFont(Theme::detailFont());
+    g.drawText(value,box,juce::Justification::centred);
+}
 class TranscriptionSetup;
 struct LivePreflightJob;
 namespace kit { class MRNativeParameterHost; }
@@ -901,7 +921,7 @@ public:
     std::vector<int> trackPositions, trackDepths;
     struct AutomationRow {mrs::Id track; mrs::TrackAutomationTarget target;int y{},height{mrs::TrackAutomationLane::default_height};};
     std::vector<AutomationRow> automationRows;
-    struct AutomationDrag { AutomationRow row; mrs::TrackAutomationLane lane,original; std::size_t point{}; float fraction{}; juce::Point<float> origin; bool curve{},created{}; };
+    struct AutomationDrag { AutomationRow row; mrs::TrackAutomationLane lane,original; std::size_t point{}; float fraction{}; juce::Point<float> origin; bool curve{},created{}; juce::Point<float> cursor{}; };
     struct AutomationResize {AutomationRow row;int originY{},height{};};
     struct AutomationCurveHit {AutomationRow row;std::size_t point{};float fraction{};};
     std::optional<AutomationDrag> automationDrag;

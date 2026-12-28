@@ -18,6 +18,8 @@ struct PlaybackMidiEvent {
     Sample end{};
     double from{},to{},bend{};
     bool smart_arranger_enabled{true}; // Routing metadata, not emitted MIDI.
+    float control_x{};
+    double curve_begin{},curve_width{}; // original tick interval after clipping/tempo split
     bool operator==(const PlaybackMidiEvent&) const = default;
 };
 std::vector<std::vector<PlaybackMidiEvent>> compile_midi_events(const Project&,std::span<const Id>);

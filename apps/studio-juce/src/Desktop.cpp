@@ -3365,13 +3365,10 @@ void Arrangement::automationMenu(const mrs::Id& id,juce::Point<int> point){
 }
 namespace {
 float automationFraction(mrs::TrackAutomationTarget target,float v){
-    if(target==mrs::TrackAutomationTarget::pan)return (v+1.f)*.5f;
-    return v<=1.f?v*.5f:.5f+.5f*std::log(v)/std::log(16.f);
+    return static_cast<float>(mrs::automation_fraction(target,v));
 }
 float automationValue(mrs::TrackAutomationTarget target,float fraction){
-    fraction=juce::jlimit(0.f,1.f,fraction);
-    if(target==mrs::TrackAutomationTarget::pan)return fraction*2.f-1.f;
-    return fraction<=.5f?2.f*fraction:std::pow(16.f,2.f*fraction-1.f);
+    return static_cast<float>(mrs::automation_value(target,juce::jlimit(0.f,1.f,fraction)));
 }
 }
 std::optional<Arrangement::AutomationRow> Arrangement::automationRowAt(juce::Point<float> pt)const{
@@ -3395,7 +3392,7 @@ std::optional<std::size_t> Arrangement::automationPointHit(const AutomationRow& 
 }
 juce::Point<float> Arrangement::automationCurvePosition(const AutomationRow& row,const mrs::TrackAutomationLane& lane,std::size_t point,float fraction)const{
     const auto& a=lane.points[point];const auto& b=lane.points[point+1];const auto x1=automationPoint(row,a).x,x2=automationPoint(row,b).x;
-    const auto value=static_cast<float>(mrs::track_automation_curve(row.target,a.value,b.value,a.bend,fraction));const float y=headerHeight()+row.y-vertical;
+    const auto value=static_cast<float>(mrs::track_automation_curve(row.target,a.value,b.value,a.bend,fraction,a.control_x));const float y=headerHeight()+row.y-vertical;
     return {x1+(x2-x1)*fraction,y+row.height-7.f-automationFraction(row.target,value)*(row.height-14.f)};
 }
 std::optional<Arrangement::AutomationCurveHit> Arrangement::automationCurveHit(const AutomationRow& row,const mrs::TrackAutomationLane& lane,juce::Point<float> pos)const{
@@ -3431,8 +3428,8 @@ void Arrangement::paintTrackAutomation(juce::Graphics& g){
         else{
             const auto first=lane.points.front(),last=lane.points.back();g.drawLine(float(left),py(first.value),x(first.tick),py(first.value),1.4f);
             for(std::size_t i=0;i+1<lane.points.size();++i){const auto& a=lane.points[i];const auto& b=lane.points[i+1];const auto ax=x(a.tick),bx=x(b.tick);if(bx<=ax||bx<left||ax>getWidth())continue;
-                const auto from=std::max(float(left),ax),to=std::min(float(getWidth()),bx);const auto drawY=[&](float px){return py(static_cast<float>(mrs::track_automation_curve(row.target,a.value,b.value,a.bend,(px-ax)/(bx-ax))));};
-                juce::Path path;path.startNewSubPath(from,drawY(from));for(float px=from+3;px<to;px+=3)path.lineTo(px,drawY(px));path.lineTo(to,drawY(to));g.strokePath(path,juce::PathStrokeType(1.4f));}
+                const auto from=std::max(float(left),ax),to=std::min(float(getWidth()),bx);const auto drawY=[&](float px){return py(static_cast<float>(mrs::track_automation_curve(row.target,a.value,b.value,a.bend,(px-ax)/(bx-ax),a.control_x)));};
+                juce::Path path;path.startNewSubPath(from,drawY(from));for(float px=from+1;px<to;px+=1)path.lineTo(px,drawY(px));path.lineTo(to,drawY(to));g.strokePath(path,juce::PathStrokeType(1.4f));}
             g.drawLine(x(last.tick),py(last.value),float(getWidth()),py(last.value),1.4f);
             for(const auto& pt:lane.points){const auto px=x(pt.tick);if(px>=left-4&&px<getWidth()+4)g.fillEllipse(px-3.5f,py(pt.value)-3.5f,7,7);}
             auto hover=automationHover;if(automationDrag&&automationDrag->curve)hover=AutomationCurveHit{automationDrag->row,automationDrag->point,automationDrag->fraction};
@@ -3441,10 +3438,19 @@ void Arrangement::paintTrackAutomation(juce::Graphics& g){
         }
         g.restoreState();
     }
+    if(automationDrag&&!automationDrag->curve){
+        const auto& dragState=*automationDrag;
+        const auto v=dragState.lane.points[dragState.point].value;
+        const auto label=dragState.row.target==mrs::TrackAutomationTarget::volume?
+            (v>0?juce::String(20.*std::log10(v),2)+" dB":juce::String("-inf dB")):
+            juce::String(juce::roundToInt(std::abs(v)*100))+(v<0?"% L":v>0?"% R":"%");
+        drawAutomationValue(g,getLocalBounds().withTrimmedTop(headerHeight()),dragState.cursor,label);
+    }
     g.restoreState();
 }
 bool Arrangement::automationMouseDown(const juce::MouseEvent& e){
     const auto row=automationRowAt(e.position);if(!row)return false;
+    automationHover.reset();
     const auto p=owner.project();mrs::Timeline time(p->time,p->sample_rate);auto lane=automationLane(*row);const auto original=lane;
     const float y=headerHeight()+row->y-vertical;
     if(e.x<left&&e.mods.isLeftButtonDown()){
@@ -3456,23 +3462,33 @@ bool Arrangement::automationMouseDown(const juce::MouseEvent& e){
     if(!e.mods.isLeftButtonDown()||owner.app.recording())return true;
     if(e.getNumberOfClicks()>1)return true; // double-click handler owns deletion
     if(!hit&&!e.mods.isShiftDown())if(const auto curve=automationCurveHit(*row,lane,e.position)){
-        if(e.mods.isAltDown()){lane.points[curve->point].bend=0;owner.run([&]{owner.app.set_track_automation(row->track,std::move(lane));});return true;}
-        automationDrag=AutomationDrag{*row,lane,original,curve->point,curve->fraction,e.position,true,false};return true;
+        if(e.mods.isAltDown()){lane.points[curve->point].bend=0;lane.points[curve->point].control_x=row->target==mrs::TrackAutomationTarget::volume?.5f:0.f;owner.run([&]{owner.app.set_track_automation(row->track,std::move(lane));});return true;}
+        if(!e.mods.isCtrlDown())return true;
+        automationDrag=AutomationDrag{*row,lane,original,curve->point,curve->fraction,e.position,true,false,e.position};repaint();return true;
     }
     auto index=hit;bool created=false;const auto tick=time.to_ticks(sampleAt(e.position.x,!e.mods.isShiftDown()));
     if(!index){if(lane.points.size()>=8192)return true;auto at=std::lower_bound(lane.points.begin(),lane.points.end(),tick,[](const auto& pt,mrs::Tick t){return pt.tick<t;});index=static_cast<std::size_t>(at-lane.points.begin());if(at==lane.points.end()||at->tick!=tick){lane.points.insert(at,{tick,automationValue(row->target,(y+row->height-7.f-e.position.y)/(row->height-14.f))});created=true;}}
-    automationDrag=AutomationDrag{*row,std::move(lane),original,*index,0.f,e.position,false,created};repaint();return true;
+    automationDrag=AutomationDrag{*row,std::move(lane),original,*index,0.f,e.position,false,created,e.position};repaint();return true;
 }
 void Arrangement::updateAutomationDrag(const juce::MouseEvent& e){
-    if(!automationDrag)return;auto& gesture=*automationDrag;const auto p=owner.project();mrs::Timeline time(p->time,p->sample_rate);auto& points=gesture.lane.points;
+    if(!automationDrag)return;auto& gesture=*automationDrag;gesture.cursor=e.position;const auto p=owner.project();mrs::Timeline time(p->time,p->sample_rate);auto& points=gesture.lane.points;
     const auto y=headerHeight()+gesture.row.y-vertical;
     if(gesture.curve){
-        if(e.position.getDistanceFrom(gesture.origin)<2.f)return;
-        const auto& a=gesture.original.points[gesture.point];const auto& b=gesture.original.points[gesture.point+1];const double fraction=gesture.fraction;
-        const auto base=static_cast<float>(mrs::track_automation_curve(gesture.row.target,a.value,b.value,a.bend,fraction));
-        const auto desired=automationValue(gesture.row.target,automationFraction(gesture.row.target,base)+(gesture.origin.y-e.position.y)/(gesture.row.height-14.f));
-        const auto range=gesture.row.target==mrs::TrackAutomationTarget::volume?16.0:2.0;
-        points[gesture.point].bend=static_cast<float>(std::clamp(a.bend+(desired-base)/(4.0*fraction*(1.0-fraction)*range),-1.0,1.0));repaint();return;
+        if(e.position.getDistanceFrom(gesture.origin)<2.f){
+            points[gesture.point]=gesture.original.points[gesture.point];repaint();return;
+        }
+        const auto& a=gesture.original.points[gesture.point];const auto& b=gesture.original.points[gesture.point+1];
+        const float width=automationPoint(gesture.row,b).x-automationPoint(gesture.row,a).x;
+        if(width<=0)return;
+        const auto target=gesture.row.target;
+        const auto start=(gesture.origin.x-automationPoint(gesture.row,a).x)/width;
+        if(start<=0||start>=1)return;
+        const auto dx=(e.position.x-gesture.origin.x)/width;
+        const auto base=mrs::track_automation_curve(target,a.value,b.value,a.bend,start,a.control_x);
+        const auto bend=dragAutomationBend(automationFraction(target,a.value),automationFraction(target,b.value),
+            mrs::automation_fraction(target,base),a.control_x,start,dx,(gesture.origin.y-e.position.y)/(gesture.row.height-14.f));
+        gesture.fraction=std::clamp(start+dx,.01f,.99f);
+        points[gesture.point].bend=bend.depth;points[gesture.point].control_x=bend.x;repaint();return;
     }
     if(!gesture.created&&e.position.getDistanceFrom(gesture.origin)<2.f)return;
     auto tick=time.to_ticks(sampleAt(juce::jmax(float(left),e.position.x),!e.mods.isShiftDown()));
@@ -3553,7 +3569,7 @@ void Arrangement::mouseMove(const juce::MouseEvent& e){
     const bool hadAutomationHover=automationHover.has_value();automationHover.reset();if(const auto row=automationRowAt(e.position)){const float y=headerHeight()+row->y-vertical;
         if(e.x<left&&e.position.y>=y+row->height-5){setTooltip("Drag to resize automation lane");setMouseCursor(juce::MouseCursor::UpDownResizeCursor);}
         else if(e.x>=left-30&&e.x<left-5&&e.position.y<y+25){setTooltip("Hide automation lane; restore from track automation menu");setMouseCursor(juce::MouseCursor::PointingHandCursor);}
-        else if(e.x>=left&&(automationHover=automationCurveHit(*row,automationLane(*row),e.position))){setTooltip("Drag to bend; Alt-click to straighten");setMouseCursor(juce::MouseCursor::UpDownResizeCursor);}
+        else if(e.x>=left&&(automationHover=automationCurveHit(*row,automationLane(*row),e.position))){setTooltip("Ctrl-drag to bend; Alt-click to straighten");setMouseCursor(juce::MouseCursor::UpDownResizeCursor);}
         else{setTooltip(e.x<left?"Right-click for automation settings":"Click to add; double-click a point to delete");setMouseCursor(juce::MouseCursor::NormalCursor);}repaint();return;}
     if(hadAutomationHover)repaint();
     if(!owner.standaloneLive&&e.x>=left&&e.y>=0&&e.y<20){

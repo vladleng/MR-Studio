@@ -1,5 +1,6 @@
 #include "legacy_midi_snapshot.hpp"
 #include <mrs/desktop.hpp>
+#include <mrs/midi_automation.hpp>
 #include <mrs/vst3.hpp>
 #include <mrs/ahead_renderer.hpp>
 #include <cstdlib>
@@ -104,6 +105,33 @@ void controllers(){auto p=project();const auto id=p.clips.front().id;std::vector
     const auto revision=store.state().revision;auto invalid=events;invalid[0].data2=128;rejects([&]{store.execute(SetMidiEvents{id,invalid});});CHECK(store.state().revision==revision);for(int v:{-8192,0,8191}){auto bend=events[3];set_midi_event_value(bend,v);CHECK(midi_event_value(bend)==v&&bend.data1>=0&&bend.data1<=127&&bend.data2>=0&&bend.data2<=127);}rejects([&]{set_midi_event_value(events[3],8192);});
     auto a=p.clips.front();a.midi->length=ppq;a.midi->events={{new_id(),0,2,0,64,127},{new_id(),0,5,0,1,70},{new_id(),ppq,5,0,2,75}};auto b=a;b.id=new_id();b.midi->start=ppq;for(auto& n:b.midi->notes)n.id=new_id();b.midi->events={{new_id(),0,2,0,64,127},{new_id(),0,5,0,5,80},{new_id(),0,3,0,12,0},{new_id(),0,4,0,44,0},{new_id(),0,6,0,60,99}};p.clips={b,a};p.validate();const auto compiled=compile_midi_events(p,std::array{p.tracks.front().id});MidiPlayback playback;playback.prepare({},compiled[0]);MidiBuffer buffer;allocations=0;probe=true;CHECK(playback.render(24000,128,true,buffer));probe=false;CHECK(allocations==0);int sustain=-1,bend=-1,program=-1,pressure=-1,poly=-1;for(const auto& e:buffer.view()){if(e.kind==MidiKind::cc&&e.data1==64)sustain=e.data2;if(e.kind==MidiKind::pitch_bend)bend=e.data1+128*e.data2;if(e.kind==MidiKind::program)program=e.data1;if(e.kind==MidiKind::pressure)pressure=e.data1;if(e.kind==MidiKind::poly_pressure)poly=e.data2;}CHECK(sustain==127&&bend==5+128*80&&program==12&&pressure==44&&poly==99);
     buffer.clear();CHECK(playback.render(48000,128,true,buffer));sustain=-1;bend=-1;for(const auto& e:buffer.view()){if(e.kind==MidiKind::cc&&e.data1==64)sustain=e.data2;if(e.kind==MidiKind::pitch_bend)bend=e.data1+128*e.data2;}CHECK(sustain==0&&bend==8192);buffer.clear();CHECK(playback.render(30000,128,true,buffer));bend=-1;for(const auto& e:buffer.view())if(e.kind==MidiKind::pitch_bend)bend=e.data1+128*e.data2;CHECK(bend==5+128*80);buffer.clear();CHECK(playback.render(30000,128,false,buffer));for(const auto& e:buffer.view()){if(e.kind==MidiKind::pitch_bend)CHECK(e.data1==0&&e.data2==64);if(e.kind==MidiKind::cc&&e.data1==64)CHECK(e.data2==0);}buffer.clear();CHECK(playback.render(0,128,true,buffer));
+}
+void automation_bezier_playback(){
+    for(int kind:{2,4,5,6})for(float x:{.16f,.5f,.84f}){
+        auto p=project();auto& clip=*p.clips.front().midi;
+        clip.start=0;clip.source_offset=x<.3f?ppq/8:0;clip.length=ppq-clip.source_offset;
+        if(x>.7f)p.time.tempos={{0,120},{ppq/2,80}};
+        clip.events={{new_id(),0,kind,0,11,0,kind==5?4800:40,x},{new_id(),ppq,kind,0,11,0}};
+        set_midi_event_value(clip.events[0],kind==5?-4000:20);
+        set_midi_event_value(clip.events[1],kind==5?2000:75);
+        CHECK(deserialize(serialize(p))==p);
+        const auto compiled=compile_midi_events(p,std::array{p.tracks.front().id});
+        MidiPlayback playback;playback.prepare({},compiled.front());
+        const Timeline time(p.time,p.sample_rate);
+        for(auto tick:{ppq/4,ppq/2,3*ppq/4}){
+            const auto pos=time.to_samples(tick-clip.source_offset);
+            MidiBuffer buffer;allocations=0;probe=true;
+            const auto ok=playback.render(pos,128,true,buffer);probe=false;
+            CHECK(ok&&allocations==0);
+            bool found=false;
+            for(const auto& e:buffer.view())if(int(e.kind)==kind&&e.offset==0){
+                const auto expected=midi_automation_normalized_value(clip.events[0],clip.events[1],double(tick)/ppq);
+                CHECK((kind==5?e.data1+128*e.data2:kind==4?e.data1:e.data2)==std::lround(expected*(kind==5?16383:127)));
+                found=true;
+            }
+            CHECK(found);
+        }
+    }
 }
 void controller_budget(){MidiRecorder recorder(0);for(int i=0;i<8144;++i){const bool sustain=i%32<16;recorder.capture(i,{0,sustain?MidiKind::cc:MidiKind::pitch_bend,static_cast<std::uint8_t>(i%16),static_cast<std::uint8_t>(sustain?64:1),static_cast<std::uint8_t>(sustain?127:70)});}recorder.advance(48000);CHECK(!recorder.fault());auto p=project();p.clips.front().midi=recorder.finish(Timeline(TimeMap{},48000));CHECK(p.clips.front().midi->events.size()==8160);p.validate();const auto compiled=compile_midi_events(p,std::array{p.tracks.front().id});CHECK(compiled[0].size()==8192);}
 void schedule(){MidiPlayback p;p.prepare({{63,64,60,127,0},{64,128,60,100,0}});MidiBuffer b;CHECK(p.render(0,64,true,b));CHECK(b.size==1&&b.events[0].offset==63&&b.events[0].kind==MidiKind::note_on);b.clear();CHECK(p.render(64,64,true,b));CHECK(b.size==2&&b.events[0].kind==MidiKind::note_off&&b.events[1].kind==MidiKind::note_on);b.clear();CHECK(p.render(128,17,true,b)&&b.size==1&&b.events[0].kind==MidiKind::note_off);
@@ -504,4 +532,4 @@ void application(const std::filesystem::path& fixture,bool velocityOnly=false){D
 }
 }
 void* operator new(std::size_t n){if(probe)++allocations;if(auto p=std::malloc(n?n:1))return p;throw std::bad_alloc{};}void operator delete(void* p)noexcept{std::free(p);}void operator delete(void* p,std::size_t)noexcept{std::free(p);}
-int main(int argc,char** argv){try{if(argc==3&&std::string_view(argv[2])=="--velocity-only"){application(argv[1],true);std::cout<<"PASS MIDI velocity\n";return 0;}CHECK(argc==2);model();merges();musical();controllers();controller_budget();schedule();drum_grid_retrigger();engine();audition();audition_tail();audition_not_recorded();tempo_context(argv[1]);meter_context(argv[1]);render_loaded_instrument(argv[1]);application(argv[1]);std::cout<<"PASS MIDI clips\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(int argc,char** argv){try{if(argc==3&&std::string_view(argv[2])=="--velocity-only"){application(argv[1],true);std::cout<<"PASS MIDI velocity\n";return 0;}CHECK(argc==2);model();merges();musical();controllers();automation_bezier_playback();controller_budget();schedule();drum_grid_retrigger();engine();audition();audition_tail();audition_not_recorded();tempo_context(argv[1]);meter_context(argv[1]);render_loaded_instrument(argv[1]);application(argv[1]);std::cout<<"PASS MIDI clips\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

@@ -2,6 +2,8 @@
 #include <mrs/stretch.hpp>
 #include <mrs/shared_bytes.hpp>
 #include <array>
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -22,7 +24,7 @@ inline constexpr Tick ppq = 960;
 inline constexpr std::size_t max_project_midi_notes = 32768;
 inline constexpr Tick max_tick = 1'000'000'000'000;
 inline constexpr Sample max_sample = 4'503'599'627'370'496;
-inline constexpr std::uint32_t schema_version = 75;
+inline constexpr std::uint32_t schema_version = 76;
 struct Id {
     std::string value;
     bool operator==(const Id&) const = default;
@@ -253,14 +255,35 @@ inline double automation_curve(double a,double b,double midpoint,double t,double
     const auto value=a+(b-a)*t+4.0*midpoint*t*(1.0-t);
     return value<minimum?minimum:value>maximum?maximum:value;
 }
-inline double track_automation_curve(TrackAutomationTarget target,double a,double b,double bend,double t)noexcept{
+// Smooth fader scale, with unity at half height and exact endpoints.
+inline double automation_fraction(TrackAutomationTarget target,double v) noexcept {
+    return target==TrackAutomationTarget::pan?(v+1)*.5:15*v/(16+14*v);
+}
+inline double automation_value(TrackAutomationTarget target,double y) noexcept {
+    return target==TrackAutomationTarget::pan?2*y-1:16*y/(15-14*y);
+}
+// Invert x(u) of a quadratic Bezier using the rationalized quadratic root.
+// Keep the control inside the lane instead of clipping the evaluated arc.
+inline double bezier_weight(double x,double t) noexcept {
+    if(t<=0||t>=1)return 0;
+    const auto u=t/(x+std::sqrt(x*x*(1-t)+(1-x)*(1-x)*t));
+    return 2*u*(1-u);
+}
+inline double automation_bezier(double a,double b,double depth,double x,double t) noexcept {
+    const auto chord=a+(b-a)*x;
+    return a+(b-a)*t+bezier_weight(x,t)*std::clamp(depth,-chord,1-chord);
+}
+inline double track_automation_curve(TrackAutomationTarget target,double a,double b,double bend,double t,double control_x=0)noexcept{
+    if(control_x>0)return automation_value(target,automation_bezier(automation_fraction(target,a),
+        automation_fraction(target,b),bend,control_x,t));
     const double low=target==TrackAutomationTarget::volume?0.0:-1.0,high=target==TrackAutomationTarget::volume?16.0:1.0;
     return automation_curve(a,b,bend*(high-low),t,low,high);
 }
 struct TrackAutomationPoint {
     Tick tick{};
     float value{};
-    float bend{}; // outgoing segment, midpoint deviation as fraction of the parameter range
+    float bend{}; // legacy midpoint deviation, or control offset from normalized chord
+    float control_x{}; // zero selects legacy interpolation
     bool operator==(const TrackAutomationPoint&) const = default;
 };
 struct TrackAutomationLane {
@@ -371,7 +394,8 @@ struct MidiNote {
 };
 struct MidiChannelEvent {
     Id id; Tick start{}; int kind{2},channel{},data1{},data2{}; // MidiKind ordinals 2..6
-    int bend{}; // outgoing segment, signed deviation at its midpoint in MIDI units
+    int bend{}; // legacy midpoint deviation, or control offset in MIDI units
+    float control_x{}; // zero selects legacy interpolation
     bool operator==(const MidiChannelEvent&) const = default;
 };
 // Switches, bank selection, data entry and channel mode are discrete.

@@ -30,6 +30,8 @@ inline double midi_automation_normalized_value(const MidiChannelEvent& e){
 inline double midi_automation_normalized_value(const MidiChannelEvent& a,const MidiChannelEvent& b,double t){
     t=std::clamp(t,0.0,1.0);
     if(midi_automation_steps(midi_automation_key(a)))return midi_automation_normalized_value(t>=1.0?b:a);
+    if(a.control_x)return automation_bezier(midi_automation_normalized_value(a),midi_automation_normalized_value(b),
+        a.bend/(a.kind==5?16383.:127.),a.control_x,t);
     if(a.kind==2&&a.bend)return cc_curve(a.data2,b.data2,a.bend,t)/127.0;
     const auto x=midi_automation_normalized_value(a),y=midi_automation_normalized_value(b);
     return x+(y-x)*t;
