@@ -531,7 +531,14 @@ void tempo83Smoke(){
         throw std::runtime_error("Missing Follow Tempo checkbox");
     };
     const auto track=d.project()->tracks.front().id;
-    d.app.create_midi_clip(track,0,2*mrs::ppq);
+    const auto sourceId=d.app.create_midi_clip(track,0,2*mrs::ppq);
+    d.selectTrack(track,{});d.activateClip(sourceId);if(!d.inspectorPanelVisible())d.toggleInspector();d.refresh(true);
+    auto* inspector=d.findChildWithID("channel-inspector");check(inspector!=nullptr,"MIDI source tempo inspector");
+    auto* source=dynamic_cast<juce::TextButton*>(inspector->findChildWithID("inspector-midi-source-tempo"));
+    check(source&&source->isVisible(),"selected MIDI clip exposes source tempo");
+    d.app.set_midi_source_tempo(sourceId,120);d.refresh(true);
+    check(source->getButtonText().contains("120"),"inspector displays chosen source BPM");
+    d.action(10);
     check(!checked()&&!d.view.followTempo,"Preserve Timing is the default");
     d.tempoReadout.open();field("BPM")->setText("115");save();
     check(d.project()->clips.front().midi->length==1840,"footer preserves elapsed time");

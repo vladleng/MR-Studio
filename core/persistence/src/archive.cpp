@@ -294,7 +294,20 @@ void ShowDocument::validate() const {
     require(!selected || contains(entries,*selected), "selected show entry missing");
 }
 std::string encode(const ProjectDocument& d) {
-    d.validate(); std::vector<Extension> chunks{{"PROJ",serialize(d.project)}};
+    d.validate();
+    auto legacy=d.project;
+    Writer source;std::vector<std::pair<Id,std::pair<double,bool>>> tempos;
+    const auto strip=[&](auto& c){if(c.midi&&c.midi->source_bpm>0){
+        tempos.push_back({c.id,{c.midi->source_bpm,c.midi->source_timing_preserved}});
+        c.midi->source_bpm=0;c.midi->source_timing_preserved=false;
+    }};
+    for(auto& c:legacy.clips)strip(c);for(auto& f:legacy.instrument_freezes)for(auto& c:f.originals)strip(c);
+    std::vector<Extension> chunks{{"PROJ",serialize(legacy)}};
+    if(!tempos.empty()){
+        source.u32(1);source.size(tempos.size());
+        for(const auto& [id,data]:tempos){source.id(id);source.u64(std::bit_cast<std::uint64_t>(data.first));source.boolean(data.second);}
+        chunks.push_back({"SMTP",std::move(source.bytes)});
+    }
     Writer g; graph(g,d.graph); chunks.push_back({"GRPH",std::move(g.bytes)});
     Writer mix; mix.size(d.mixer.size());
     for (const auto& m : d.mixer) { mix.id(m.track); mix.number(m.gain); mix.number(m.pan); mix.boolean(m.mute); mix.boolean(m.solo); }
@@ -307,7 +320,7 @@ std::string encode(const ProjectDocument& d) {
     live.size(d.section_patches.size()); for (const auto& p : d.section_patches) { live.id(p.section); live.id(p.patch); }
     live.size(d.actions.size()); for (const auto& a : d.actions) { live.id(a.id); live.id(a.marker); live.id(a.port); event(live,a.event); }
     chunks.push_back({"LIVE",std::move(live.bytes)});
-    chunks.insert(chunks.end(),d.extensions.begin(),d.extensions.end());
+    for(const auto& extension:d.extensions)if(extension.tag!="SMTP")chunks.push_back(extension);
     return envelope(1,d.generation,chunks);
 }
 ProjectDocument decode_project(std::string_view bytes) {
@@ -341,7 +354,21 @@ ProjectDocument decode_project(std::string_view bytes) {
         }
         r.end();
     }
-    require(seen.size() == 5, "required project chunks missing"); d.validate(); return d;
+    require(seen.size() == 5, "required project chunks missing");
+    // Older versions ignore the optional chunk and still play the transformed MIDI.
+    const auto found=std::find_if(d.extensions.begin(),d.extensions.end(),[](const auto& e){return e.tag=="SMTP";});
+    if(found!=d.extensions.end()){
+        Reader r{found->bytes};require(r.u32()==1,"unsupported MIDI source tempo version");
+        std::map<std::string,std::pair<double,bool>> values;const auto n=r.size();
+        for(std::size_t i=0;i<n;++i){const auto id=r.id();const auto bpm=std::bit_cast<double>(r.u64());const auto preserve=r.boolean();
+            require(std::isfinite(bpm)&&bpm>0&&bpm<=60000000.0&&values.emplace(id.value,std::pair{bpm,preserve}).second,"invalid MIDI source tempo");}
+        r.end();const auto restore=[&](auto& c){const auto at=values.find(c.id.value);if(c.midi&&at!=values.end()){
+            c.midi->source_bpm=at->second.first;c.midi->source_timing_preserved=at->second.second;
+        }};
+        for(auto& c:d.project.clips)restore(c);for(auto& f:d.project.instrument_freezes)for(auto& c:f.originals)restore(c);
+        std::erase_if(d.extensions,[](const auto& e){return e.tag=="SMTP";});
+    }
+    d.validate(); return d;
 }
 std::string encode(const ShowDocument& d) {
     d.validate(); Writer w; w.id(d.id); w.str(d.title); w.optional(d.selected); w.size(d.entries.size());

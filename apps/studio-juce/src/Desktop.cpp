@@ -231,6 +231,26 @@ public:
         stretchMode.setComponentID("inspector-stretch-mode");stretchMode.setTitle("Time stretch model");
         stretchMode.setTooltip("Model for Time / Pitch and Alt-drag on an audio clip edge");
         stretchMode.addItem("Signalsmith",1);stretchMode.addItem("MR Timestretch Drums",2);addAndMakeVisible(stretchMode);
+        sourceTempo.setComponentID("inspector-midi-source-tempo");
+        sourceTempo.setTooltip("Set original MIDI BPM and preserve the source timing. Does not change project tempo.");
+        sourceTempo.getProperties().set("stripFont",true);addAndMakeVisible(sourceTempo);
+        sourceTempo.onClick=[this]{
+            const auto p=owner.project();if(!owner.selectedClip)return;
+            const auto c=std::ranges::find(p->clips,*owner.selectedClip,&mrs::Clip::id);
+            if(c==p->clips.end()||!c->midi)return;
+            const auto id=c->id;const auto store=owner.app.services().projects;
+            const auto revision=store->state().revision;
+            const auto bpm=c->midi->source_bpm>0?c->midi->source_bpm:120.0;
+            juce::Component::SafePointer<ChannelInspector> safe(this);
+            owner.textDialog("MIDI Source Tempo (BPM)",juce::String(bpm,3),[safe,id,store,revision](juce::String value){
+                if(!safe||safe->owner.app.services().projects!=store||store->state().revision!=revision)
+                    throw std::runtime_error("MIDI clip changed; reopen Source Tempo");
+                const auto text=value.trim().toStdString();std::size_t used{};
+                const auto bpm=std::stod(text,&used);
+                if(used!=text.size())throw std::invalid_argument("Enter a valid source tempo");
+                safe->owner.app.set_midi_source_tempo(id,bpm);safe->sync();
+            });
+        };
         stretchMode.onChange=[this]{
             if(!targetTrack||!stretchMode.isVisible()||!stretchMode.getSelectedId())return;
             const auto id=*targetTrack;const auto model=stretchMode.getSelectedId()==2?mrs::stretch::Backend::drums:mrs::stretch::Backend::signalsmith;
@@ -254,14 +274,15 @@ public:
         sync();
     }
     void setTargets(std::optional<mrs::Id> track,std::optional<mrs::Id> folderId,bool projectChanged){
-        if(track==targetTrack&&folderId==targetFolder){if(projectChanged)sync();return;}
+        const bool clipChanged=owner.selectedClip!=tempoSelection;tempoSelection=owner.selectedClip;
+        if(track==targetTrack&&folderId==targetFolder){if(projectChanged||clipChanged)sync();return;}
         stretchMode.hidePopup();
         arrangerRole.hidePopup();arrangerMode.hidePopup();bassLayout.hidePopup();
         targetTrack=track;targetFolder=folderId;sync();
     }
     void syncStretchAvailability(){
         const bool stopped=!owner.app.recording()&&owner.displayState().playback!=mrs::PlaybackState::playing;
-        stretchMode.setEnabled(stopped);
+        stretchMode.setEnabled(stopped);sourceTempo.setEnabled(stopped);
         artMap.setEnabled(stopped);artEdit.setEnabled(stopped);
         arranger.setEnabled(stopped);arrangerRouting.setEnabled(stopped);
         arrangerRole.setEnabled(stopped);arrangerMode.setEnabled(stopped);
@@ -344,6 +365,7 @@ public:
             choices.setBounds(area.removeFromTop(juce::jlimit(106,244,area.getHeight()-174)));
             area.removeFromTop(4);arrangerRouting.setBounds(area.removeFromTop(24));
         }
+        if(sourceTempo.isVisible()){area.removeFromTop(4);sourceTempo.setBounds(area.removeFromTop(24));}
         if(stretchMode.isVisible()){
             area.removeFromTop(4);auto row=area.removeFromTop(24);
             stretchLabel.setBounds(row.removeFromLeft(78));stretchMode.setBounds(row);
@@ -396,6 +418,10 @@ public:
         syncArranger(*p,channel);
 
         const bool audio=hasChannel&&channel->kind==mrs::TrackKind::audio;
+        const auto selected=owner.selectedClip?std::ranges::find(p->clips,*owner.selectedClip,&mrs::Clip::id):p->clips.end();
+        const bool sourceVisible=!owner.standaloneLive&&selected!=p->clips.end()&&selected->midi&&channel&&selected->track==channel->id;
+        sourceTempo.setVisible(sourceVisible);
+        if(sourceVisible)sourceTempo.setButtonText("Source Tempo: "+(selected->midi->source_bpm>0?juce::String(selected->midi->source_bpm,2)+" BPM":juce::String("Set BPM…")));
         stretchLabel.setVisible(audio);stretchMode.setVisible(audio);syncStretchAvailability();
         stretchMode.setSelectedId(!audio?0:channel->stretch_backend==mrs::stretch::Backend::drums?2:1,juce::dontSendNotification);
         if(!hasChannel){insertButtons.clear();sendButtons.clear();insertViewport.setVisible(false);sendViewport.setVisible(false);resized();repaint();return;}
@@ -916,9 +942,10 @@ private:
     }
     Desktop& owner;
     std::shared_ptr<NativeEditorSpace> spaceBridge;
-    std::optional<mrs::Id> targetTrack,targetFolder;
+    std::optional<mrs::Id> targetTrack,targetFolder,tempoSelection;
     juce::Label heading,detail,insertsLabel,sendsLabel,stretchLabel;
     juce::ComboBox stretchMode;
+    juce::TextButton sourceTempo;
     std::optional<mrs::Id> arrangerOwner;
     std::vector<std::optional<mrs::ArrangerPartSource>> arrangerSources;
     juce::Label modeHeading,midiHeading,partHeading;
@@ -4589,10 +4616,12 @@ void Desktop::importMidiFiles(const juce::StringArray& files,std::optional<mrs::
     std::vector<std::filesystem::path> paths;
     for(const auto& file:files)paths.push_back(path(juce::File(file)));
     const auto trackCount=project()->tracks.size();
-    const auto clips=app.import_midi(paths,target,tick);
+    const auto clips=app.import_midi(paths,target,tick,standaloneLive||view.followTempo);
     // MIDI import retains existing insert chains, including the drag source.
     // Reconcile appended rows before clip activation triggers a normal refresh.
     if(project()->tracks.size()!=trackCount)refresh(true,true);
+    const auto p=project();const auto imported=std::ranges::find(p->clips,clips.front(),&mrs::Clip::id);
+    if(imported!=p->clips.end())selectTrack(imported->track,{});
     activateClip(clips.front());
 }
 void Desktop::addInstrument(std::size_t i){run([&]{

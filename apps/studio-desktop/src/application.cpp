@@ -3826,17 +3826,81 @@ void Application::remove_marker(const Marker& expected) {
         "Marker is linked to a LiveAction; remove the binding before deleting the marker");
     edit_metadata(RemoveMarker{expected});
 }
-std::vector<Id> Application::import_midi(const std::vector<std::filesystem::path>& paths,std::optional<Id> target,Tick start){
+namespace {
+template<class Mapping> void remap_midi_source(MidiClip& m,Mapping map){
+    const auto offset=map(m.source_offset),end=map(m.source_offset+m.length);
+    const auto notes=[&](auto& lane){for(auto& event:lane){
+        const auto stop=map(event.start+event.length);event.start=map(event.start);
+        event.length=std::max<Tick>(1,stop-event.start);
+    }};
+    notes(m.notes);if(m.bass_degree_source)notes(*m.bass_degree_source);notes(m.articulations);
+    for(auto& event:m.events)event.start=map(event.start);
+    for(auto& chord:m.source_chords){chord.start=map(chord.start);chord.end=map(chord.end);}
+    m.source_offset=offset;m.length=std::max<Tick>(1,end-offset);
+}
+}
+std::vector<Id> Application::import_midi(const std::vector<std::filesystem::path>& paths,std::optional<Id> target,Tick start,bool follow_tempo){
     require_not_playing();require_not_recording();require(!paths.empty()&&paths.size()<=128,"Select 1..128 MIDI files");require(start>=0&&start<=max_tick,"Invalid MIDI drop position");
     const auto current=services_.projects->state().project;
     if(target){const auto t=std::find_if(current->tracks.begin(),current->tracks.end(),[&](const auto& t){return t.id==*target;});require(t!=current->tracks.end()&&t->kind==TrackKind::instrument,"Drop MIDI on an instrument track or empty area");}
     auto candidate=*current;std::vector<Id> clips;bool usedTarget=false;
+    const Timeline destination(candidate.time,candidate.sample_rate);
+    const auto anchor=destination.to_samples(start);
     for(const auto& file:paths){auto parts=load_midi_file(file);for(auto& part:parts){
+        auto& m=part.midi;m.source_bpm=part.source_time.tempos.front().bpm;
+        if(!follow_tempo){
+            const Timeline source(part.source_time,candidate.sample_rate);
+            remap_midi_source(m,[&](Tick t){
+                const auto elapsed=source.to_samples(t);require(elapsed<=max_sample-anchor,"MIDI import exceeds timeline range");
+                return destination.to_ticks(anchor+elapsed)-start;
+            });
+            for(const auto& n:m.notes)m.length=std::max(m.length,n.start+n.length);
+            for(const auto& e:m.events)m.length=std::max(m.length,e.start+1);
+            m.source_timing_preserved=true;
+        }
         const auto id=target&&!usedTarget?*target:new_id();if(!target||usedTarget)candidate.tracks.push_back({id,utf8(file.stem())+" — "+part.name,TrackKind::instrument,{}});usedTarget=true;
         require(part.midi.length<=max_tick-start,"MIDI drop exceeds timeline range");part.midi.start=start;
         Clip c;c.id=new_id();c.track=id;c.name=utf8(file.stem())+" — "+part.name;c.smart_arranger_enabled=use_clip_arranger(candidate,id);c.midi=std::move(part.midi);AddMidiClip{c}.apply(candidate);clips.push_back(c.id);
     }}
     commit_midi_project(std::move(candidate),"Import MIDI");return clips;
+}
+void Application::set_midi_source_tempo(const Id& id,double bpm){
+    require_not_playing();require_not_recording();
+    require(std::isfinite(bpm)&&bpm>=1&&bpm<=1000,"Source Tempo must be 1–1000 BPM");
+    auto candidate=*services_.projects->state().project;
+    const auto c=std::ranges::find(candidate.clips,id,&Clip::id);
+    require(c!=candidate.clips.end()&&c->midi,"Select a MIDI clip");
+    auto& m=*c->midi;
+    if(m.source_timing_preserved&&m.source_bpm==bpm)return;
+    const Timeline projectTime(candidate.time,candidate.sample_rate);
+    const auto anchor=projectTime.to_samples(m.start);
+    const auto origin=m.start-m.source_offset;
+    TimeMap constant;constant.tempos={{0,bpm}};
+    const Timeline source(constant,candidate.sample_rate);
+    const double ratio=m.source_timing_preserved?m.source_bpm/bpm:1.0;
+    const auto elapsed=[&](Tick t)->double{
+        if(!m.source_timing_preserved)return static_cast<double>(source.to_samples(t));
+        const auto global=origin+t;
+        require(global<=max_tick,"MIDI source exceeds timeline");
+        return global<0?double(global)*60.0*candidate.sample_rate/(candidate.time.tempos.front().bpm*ppq):double(projectTime.to_samples(global));
+    };
+    const auto base=elapsed(m.source_offset);
+    const auto mapped=[&](Tick t)->Tick{
+        const auto sample=double(anchor)+(elapsed(t)-base)*ratio;
+        require(std::isfinite(sample)&&sample<=max_sample,"MIDI source exceeds timeline");
+        if(sample<0)return static_cast<Tick>(std::llround(sample*candidate.time.tempos.front().bpm*ppq/(60.0*candidate.sample_rate)));
+        return projectTime.to_ticks(static_cast<Sample>(std::llround(sample)));
+    };
+    const auto zero=mapped(0);
+    remap_midi_source(m,[&](Tick t){return mapped(t)-zero;});
+    m.source_bpm=bpm;m.source_timing_preserved=true;
+    struct SourceTempoCommand final:ICommand{
+        Id id;MidiClip value;
+        std::string_view name()const override{return "Set MIDI Source Tempo";}
+        void apply(Project& p)const override{auto c=std::ranges::find(p.clips,id,&Clip::id);
+            require(c!=p.clips.end()&&c->midi,"MIDI clip changed");c->midi=value;}
+    } command;
+    command.id=id;command.value=std::move(m);edit_clip_command(command);
 }
 void Application::commit_midi_project(Project candidate,std::string operation){
     require_not_playing();require_not_recording();candidate.validate();

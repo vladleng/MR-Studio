@@ -3,6 +3,7 @@
 #include <deque>
 #include <stdexcept>
 #include <fstream>
+#include <map>
 namespace mrs {
 namespace {
 void need(bool ok){if(!ok)throw std::invalid_argument("Invalid or unsupported MIDI file");}
@@ -19,6 +20,7 @@ static std::vector<MidiPart> parse_midi(std::span<const std::byte> bytes,bool al
     const auto format=header.be(2),tracks=header.be(2),division=header.be(2);
     need(format<=1&&tracks>0&&tracks<=128&&(format!=0||tracks==1)&&division>0&&!(division&0x8000));
     std::vector<MidiPart> result;std::size_t eventCount{},noteCount{};
+    std::map<Tick,double> tempos{{0,120.0}};bool explicit_tempo=false;
     for(unsigned track=0;track<tracks;++track){
         need(file.be(4)==0x4d54726b);const auto length=file.be(4);Reader r{file.take(length)};
         std::array<MidiPart,16> parts;std::array<std::array<std::deque<std::size_t>,128>,16> active;
@@ -31,6 +33,8 @@ static std::vector<MidiPart> parse_midi(std::span<const std::byte> bytes,bool al
             need(++eventCount<=200000);
             if(status==0xff){const auto type=r.byte();const auto n=r.vlq();const auto data=r.take(n);
                 if(type==3){need(n<=4096);name.assign(reinterpret_cast<const char*>(data.data()),data.size());std::erase(name,'\0');}
+                if(type==0x51){need(n==3);unsigned us{};for(auto b:data)us=(us<<8)|std::to_integer<unsigned>(b);
+                    need(us>0);tempos[now]=60000000.0/us;explicit_tempo=true;}
                 if(type==0x2f){need(n==0&&r.pos==r.bytes.size());ended=true;break;}continue;
             }
             if(status==0xf0||status==0xf7){const auto n=r.vlq();r.take(n);continue;}
@@ -49,7 +53,10 @@ static std::vector<MidiPart> parse_midi(std::span<const std::byte> bytes,bool al
             need(result.size()<128);result.push_back(std::move(part));
         }
     }
-    need(file.pos==file.bytes.size());need(allow_empty||!result.empty());return result;
+    need(file.pos==file.bytes.size());need(allow_empty||!result.empty());
+    TimeMap source;source.tempos.clear();for(const auto& [tick,bpm]:tempos)source.tempos.push_back({tick,bpm});
+    for(auto& part:result){part.source_time=source;part.explicit_tempo=explicit_tempo;}
+    return result;
 }
 std::vector<MidiPart> parse_midi_file(std::span<const std::byte> bytes){return parse_midi(bytes,false);}
 std::vector<MidiPart> validate_transcription_midi(std::span<const std::byte> bytes){return parse_midi(bytes,true);}

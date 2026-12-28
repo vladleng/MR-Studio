@@ -399,6 +399,8 @@ void Project::validate() const {
             require(!clip.pitch&&!clip.stretch&&clip.fade_in==0&&clip.fade_out==0&&clip.fade_curves==FadeCurves{}&&clip.start==0 && clip.length==1 && clip.source_offset==0 && clip.source.empty(),"MIDI clip sample fields must be defaults");
             require(m.start>=0 && m.start<=max_tick && m.length>0 && m.length<=max_tick-m.start,"invalid MIDI clip range");
             require(m.source_offset>=0 && m.source_offset<=max_tick-m.length,"invalid MIDI source offset");
+            require(std::isfinite(m.source_bpm)&&(m.source_bpm==0? !m.source_timing_preserved:
+                m.source_bpm>0&&m.source_bpm<=60000000.0),"invalid MIDI source tempo");
             require(m.articulations.size()<=8192,"too many articulation events");
             require(m.articulation_lanes>=1&&m.articulation_lanes<=max_articulation_lanes,"invalid articulation lanes");
             Tick previous_switch=-1;int previous_lane=-1;

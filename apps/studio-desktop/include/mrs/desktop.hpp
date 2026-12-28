@@ -302,7 +302,8 @@ public:
     void set_playback_regions(const std::vector<PlaybackStem>&);
     void validate_playback_regions(const std::vector<PlaybackStem>&);
 
-    std::vector<Id> import_midi(const std::vector<std::filesystem::path>&,std::optional<Id> target={},Tick start=0);
+    std::vector<Id> import_midi(const std::vector<std::filesystem::path>&,std::optional<Id> target={},Tick start=0,bool follow_tempo=false);
+    void set_midi_source_tempo(const Id&,double bpm);
     // Control thread only; background processing does not publish a Project edit.
     void queue_transcription(Id clip,transcription::ModelStore,transcription::Request engine_settings);
     void cancel_transcription();

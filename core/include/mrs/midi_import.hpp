@@ -3,7 +3,7 @@
 #include <span>
 #include <filesystem>
 namespace mrs {
-struct MidiPart { std::string name; int channel{}; MidiClip midi; };
+struct MidiPart { std::string name; int channel{}; MidiClip midi; TimeMap source_time; bool explicit_tempo{}; };
 // Non-RT, bounded SMF 0/1 parser. Tempo/meter metadata does not alter the project.
 std::vector<MidiPart> parse_midi_file(std::span<const std::byte> bytes);
 // Worker validation accepts a structurally valid, empty transcription file.

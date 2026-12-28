@@ -41,6 +41,42 @@ int main(int argc,char** argv){try{
     auto running=std::vector<std::byte>(bytes.begin(),bytes.begin()+22);running[21]=static_cast<std::byte>(sizeof(events));for(const auto b:events)running.push_back(static_cast<std::byte>(b));const auto eventParts=parse_midi_file(running);check(eventParts.size()==1&&eventParts[0].midi.notes.size()==2&&eventParts[0].midi.events.size()==4&&eventParts[0].midi.notes[0].length==2&&eventParts[0].midi.notes[1].length==4);check(eventParts[0].midi.events[0].kind==3&&eventParts[0].midi.events[3].kind==5);
     const auto root=std::filesystem::temp_directory_path()/std::filesystem::path("mrs-midi-import-"+new_id().value);std::filesystem::create_directories(root);
     struct Clean{std::filesystem::path p;~Clean(){std::error_code e;std::filesystem::remove_all(p,e);}}clean{root};const auto file=root/"test.mid";{std::ofstream out(file,std::ios::binary);out.write(reinterpret_cast<const char*>(bytes.data()),static_cast<std::streamsize>(bytes.size()));}
+    // DAW Streamer-style MIDI without a tempo event uses 120 BPM. Preserve
+    // real seconds on import into another project tempo instead of following beats.
+    desktop::Application timed;timed.new_project(48000);auto time=timed.services().projects->state().project->time;time.tempos={{0,115}};timed.set_time_map(time);
+    timed.import_midi({file});const auto timedProject=*timed.services().projects->state().project;
+    check(timedProject.clips.front().midi->notes.front().length==920);
+    check(timedProject.time==time);
+    const auto midiId=timedProject.clips.front().id;
+    check(timedProject.clips.front().midi->source_bpm==120&&timedProject.clips.front().midi->source_timing_preserved);
+    timed.set_midi_source_tempo(midiId,100);
+    const auto corrected=*timed.services().projects->state().project;
+    check(corrected.clips.front().midi->notes.front().length==1104&&corrected.clips.front().midi->source_bpm==100);
+    check(timed.undo()&&*timed.services().projects->state().project==timedProject);
+    check(timed.redo()&&*timed.services().projects->state().project==corrected);
+    const auto timingFile=root/"source-tempo.mrsproject";timed.save_project(timingFile);const auto timingSaved=*timed.services().projects->state().project;
+    timed.open_project(timingFile);check(*timed.services().projects->state().project==timingSaved);
+    timed.set_midi_source_tempo(midiId,120);check(timed.services().projects->state().project->clips.front().midi->notes.front().length==920);
+    const auto follows=timed.import_midi({file},{},0,true);
+    const auto followProject=timed.services().projects->state().project;
+    const auto follow=std::ranges::find(followProject->clips,follows.front(),&Clip::id);
+    check(follow->midi->notes.front().length==ppq&&!follow->midi->source_timing_preserved);
+    timed.set_midi_source_tempo(follows.front(),120);
+    const auto adjustedProject=timed.services().projects->state().project;
+    check(std::ranges::find(adjustedProject->clips,follows.front(),&Clip::id)->midi->notes.front().length==920);
+    // Format-1 conductor track, 60 BPM for the first half-beat, 120 after.
+    // Tick event positions from all tracks share the same source tempo map.
+    auto variable=bytes;variable[9]=std::byte{1};variable[11]=std::byte{2};
+    const unsigned char conductor2[]={0x4d,0x54,0x72,0x6b,0,0,0,19,
+        0,0xff,0x51,3,0x0f,0x42,0x40,0x81,0x70,0xff,0x51,3,0x07,0xa1,0x20,0,0xff,0x2f,0};
+    for(const auto b:conductor2)variable.push_back(static_cast<std::byte>(b));
+    const auto parsedVariable=parse_midi_file(variable);
+    check(parsedVariable[0].source_time.tempos.size()==2&&parsedVariable[0].source_time.tempos[0].bpm==60&&parsedVariable[0].source_time.tempos[1].tick==480);
+    const auto variableFile=root/"variable.mid";{std::ofstream out(variableFile,std::ios::binary);out.write(reinterpret_cast<const char*>(variable.data()),static_cast<std::streamsize>(variable.size()));}
+    const auto variableIds=timed.import_midi({variableFile},{},2*ppq,false);const auto v=timed.services().projects->state().project;
+    const auto variableClip=std::ranges::find(v->clips,variableIds.front(),&Clip::id);
+    check(variableClip->midi->start==2*ppq&&variableClip->midi->notes.front().length==1380&&variableClip->midi->source_bpm==60);
+
     const auto makeLong=[&](std::size_t count){auto data=std::vector<std::byte>(bytes.begin(),bytes.begin()+22);const unsigned char pair[]={0,0x90,60,100,1,0x80,60,0};for(std::size_t i=0;i<count;++i)for(const auto b:pair)data.push_back(static_cast<std::byte>(b));for(const auto b:{0,255,47,0})data.push_back(static_cast<std::byte>(b));const auto length=data.size()-22;for(int i=0;i<4;++i)data[18+static_cast<std::size_t>(i)]=static_cast<std::byte>((length>>(24-8*i))&255);return data;};
     const auto longData=makeLong(7605);const auto longFile=root/"long.mid";{std::ofstream out(longFile,std::ios::binary);out.write(reinterpret_cast<const char*>(longData.data()),static_cast<std::streamsize>(longData.size()));}
     desktop::Application longApp;longApp.new_project();longApp.import_midi({longFile});const auto longProject=*longApp.services().projects->state().project;check(longProject.clips.size()==1&&longProject.clips[0].midi->notes.size()==7605);check(deserialize(serialize(longProject))==longProject);check(longApp.undo()&&longApp.services().projects->state().project->clips.empty());check(longApp.redo());

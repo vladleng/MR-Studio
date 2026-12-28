@@ -22,7 +22,7 @@ inline constexpr Tick ppq = 960;
 inline constexpr std::size_t max_project_midi_notes = 32768;
 inline constexpr Tick max_tick = 1'000'000'000'000;
 inline constexpr Sample max_sample = 4'503'599'627'370'496;
-inline constexpr std::uint32_t schema_version = 72;
+inline constexpr std::uint32_t schema_version = 73;
 struct Id {
     std::string value;
     bool operator==(const Id&) const = default;
@@ -366,6 +366,9 @@ struct MidiClip {
     int articulation_lanes{1};
     std::vector<SourceChordMarker> source_chords{};
     bool riff_adapt_enabled{};
+    // Nominal source BPM; zero means not established (legacy or authored clip).
+    double source_bpm{};
+    bool source_timing_preserved{};
     bool operator==(const MidiClip&) const = default;
 };
 // A view into a non-destructive processed source span. Shared source-domain
