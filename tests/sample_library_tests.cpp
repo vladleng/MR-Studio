@@ -500,6 +500,8 @@ void audition_mixes_single_device(){
         if(std::this_thread::get_id()==caller)throw std::runtime_error("Camera decoding on callback thread");
         std::fill(samples.begin(),samples.end(),.125f);
     };
+    auto solo=camera;
+    solo.camera_solo=true;
     const auto monitor=engine.play_editor_preview(std::move(camera));
     bool heard=false;
     for(int attempt=0;attempt<200&&!heard;++attempt){
@@ -510,6 +512,15 @@ void audition_mixes_single_device(){
     check(heard&&engine.editor_preview_active(monitor),"Camera monitoring during playback");
     engine.stop_editor_preview(monitor);
     check(!engine.editor_preview_active(monitor),"Camera mute");
+    mrs::audio::LibraryPreviewStream isolated;
+    isolated.play(std::move(solo),48000);
+    std::fill(output.begin(),output.end(),.5f);
+    isolated.mix(output.data(),128,2,true);
+    check(std::all_of(output.begin(),output.end(),[](float v){return v<.1f;}),"Camera solo replaces monitor mix");
+    isolated.stop();
+    std::fill(output.begin(),output.end(),.5f);
+    isolated.mix(output.data(),128,2,true);
+    check(output.front()==.5f,"Camera solo release restores mix");
     check(engine.enqueue({mrs::audio::ControlKind::stop}),"Queue stop after editor audition");
     engine.process(nullptr,output.data(),128);
     engine.play_library_preview(wave,.5);

@@ -45,6 +45,7 @@ std::uint64_t LibraryPreviewStream::submit(Request request){
         std::lock_guard lock(mutex_);
         request.generation=gen;
         editor_.store(request.range.prepare?gen:0,std::memory_order_release);
+        solo_generation_.store(request.range.camera_audio && request.range.camera_solo?gen:0,std::memory_order_release);
         request_=std::move(request);
         active_.store(gen,std::memory_order_release);
     }
@@ -75,6 +76,10 @@ void LibraryPreviewStream::mix(float* output,std::uint32_t frames,std::uint32_t 
     if(!allowed){active_.store(0,std::memory_order_release);return;}
     const auto gen=active_.load(std::memory_order_acquire);
     if(!gen||!output||!channels)return;
+    // Only the active camera preview can replace the monitor mix. No change
+    // to the project graph, recorded data, or offline master render.
+    if(solo_generation_.load(std::memory_order_acquire)==gen)
+        std::fill_n(output,static_cast<std::size_t>(frames)*channels,0.f);
     std::uint64_t consumed=read_.load(std::memory_order_relaxed);
     const auto produced=write_.load(std::memory_order_acquire);
     // The single producer publishes generations in order. Skip a full stale

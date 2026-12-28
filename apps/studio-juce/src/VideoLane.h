@@ -232,6 +232,12 @@ class VideoLane final : public juce::Component, private juce::Timer {
     Desktop& d;
     Arrangement& a;
     juce::TextButton sound{"Cam"};
+    kit::MRButton mute{"M"},solo{"S"};
+    std::set<int> selection;
+    int pivot{-1};
+    bool singleOnClick{};
+    std::vector<Region> moved;
+    std::set<Sample> restoreSelection;
     struct CameraPipe {
         juce::ChildProcess child;
         bool started{};
@@ -329,7 +335,7 @@ class VideoLane final : public juce::Component, private juce::Timer {
         monitorToken=0;monitorIndex=-1;
     }
     void monitor(int index,Sample now){
-        if(index<0 || seen[index].camera_detached || !sound.getToggleState() || d.displayState().playback!=mrs::PlaybackState::playing ||
+        if(index<0 || seen[index].camera_detached || !sound.getToggleState() || mute.getToggleState() || d.displayState().playback!=mrs::PlaybackState::playing ||
            d.app.recording() || d.app.export_active()){
             if(monitorToken)stopCamera();
             return;
@@ -362,6 +368,7 @@ class VideoLane final : public juce::Component, private juce::Timer {
             monitorLast=j;
         }
         if(!range.end)return;
+        range.camera_solo=solo.getToggleState();
         range.camera_audio=[sequence](std::span<float> output,std::stop_token stop){
             sequence->pull(output,stop);
         };
@@ -495,6 +502,10 @@ class VideoLane final : public juce::Component, private juce::Timer {
             stopCamera();discardWarm();++generation;thumbs.clear();drag.reset();selected=-1;
             pool.addJob([this]{reader.reset();thumbnailReader.reset();});
             seen=p->video;
+            selection.clear();moved.clear();pivot=-1;
+            if(!changed)for(int j=0;j<int(seen.size());++j)
+                if(restoreSelection.contains(seen[j].start))selection.insert(j);
+            restoreSelection.clear();
             std::erase_if(waves,[&](const auto& entry){
                 return std::none_of(seen.begin(),seen.end(),[&](const auto& c){return c.source==entry.first;});
             });
@@ -612,6 +623,25 @@ public:
         sound.setClickingTogglesState(true);sound.setToggleState(true,juce::dontSendNotification);
         sound.setTooltip("Monitor source camera audio (excluded from master mix). Extract audio to edit and mix it.");
         for(auto* b:{&sound,&add,&player,&back,&forward})addAndMakeVisible(*b);
+        for(auto* b:{&mute,&solo}){addAndMakeVisible(*b);b->setClickingTogglesState(true);}
+        mute.setTitle("Mute camera");mute.setTooltip("Mute camera audio");
+        solo.setTitle("Solo camera");solo.setTooltip("Monitor only camera audio");
+        mute.onClick=[this]{
+            if(mute.getToggleState())solo.setToggleState(false,juce::dontSendNotification);
+            stopCamera();
+        };
+        solo.onClick=[this]{
+            if(solo.getToggleState()){
+                mute.setToggleState(false,juce::dontSendNotification);
+                sound.setToggleState(true,juce::dontSendNotification);
+            }
+            stopCamera();
+        };
+        sound.onClick=[this]{
+            mute.setToggleState(false,juce::dontSendNotification);
+            if(!sound.getToggleState())solo.setToggleState(false,juce::dontSendNotification);
+            stopCamera();
+        };
         add.setTooltip("Import MP4 or MOV");add.onClick=[this]{choose(-1);};
         player.onClick=[this]{show();};
         back.setTooltip("Previous frame");back.onClick=[this]{step(-1);};
@@ -620,6 +650,7 @@ public:
     }
     int laneHeight()const{return 62+waveHeight;}
     void resized() override{
+        mute.setBounds(10,33,28,23);solo.setBounds(42,33,28,23);
         player.setBounds(78,5,72,23);
         sound.setBounds(154,5,82,23);
         back.setBounds(78,33,34,23);forward.setBounds(116,33,34,23);add.setBounds(208,33,28,23);
@@ -657,11 +688,14 @@ public:
     void paint(juce::Graphics& g) override{
         g.fillAll(juce::Colour(0xff171e27));
         g.setColour(juce::Colours::white);
-        g.drawText("Video",12,0,62,getHeight(),juce::Justification::centredLeft);
+        g.drawText("Video",12,5,62,23,juce::Justification::centredLeft);
         g.reduceClipRegion(a.left,0,getWidth(),getHeight());
         int i=0;
         for(auto c:d.project()->video){
-            if(i++==selected && drag)c=*drag;
+            const bool marked=selection.contains(i);
+            if(!moved.empty() && i<int(moved.size()))c=moved[i];
+            else if(i==selected && drag)c=*drag;
+            ++i;
             auto box=juce::Rectangle<int>(px(c.start),2,std::max(2,px(c.start+c.length)-px(c.start)),58);
             g.setColour(juce::Colour(0xff31536b));g.fillRoundedRectangle(box.toFloat(),4);
             bool missing=false;
@@ -672,6 +706,10 @@ public:
                 if(tile.width>3)g.drawImageWithin(img->second,tile.x+1,3,tile.width-2,56,juce::RectanglePlacement::centred);
             }
             if(!c.camera_detached)paintWave(g,c,box);
+            if(marked){
+                g.setColour(juce::Colour(0xff8ad9ef));
+                g.drawRect(box.withBottom(getHeight()-3),2);
+            }
             auto label=box.withLeft(std::max(a.left,box.getX())).removeFromBottom(19);
             if(label.getWidth()<=0)continue;
             g.setColour(juce::Colours::black.withAlpha(.7f));g.fillRect(label);
@@ -702,6 +740,7 @@ public:
             return;
         }
         if(!e.mods.isPopupMenu() && e.y>=getHeight()-5){resizeStart=waveHeight;return;}
+        if(clips!=seen)timerCallback();
         selected=find(clips,at(e.x));
         if(!d.knifeMode && selected<0 && !e.mods.isPopupMenu())
             selected=find(clips,at(e.x-1));
@@ -741,9 +780,20 @@ public:
                 auto right=c;right.offset+=t-c.start;right.length-=t-c.start;right.start=t;c.length=t-c.start;
                 clips.push_back(right);commit(std::move(clips));return;
             }
+            singleOnClick=!e.mods.isCtrlDown() && !e.mods.isShiftDown();
+            if(e.mods.isCtrlDown()){
+                if(selection.erase(selected)){pivot=-1;repaint();return;}
+                selection.insert(selected);pivot=selected;
+            }else if(e.mods.isShiftDown() && pivot>=0){
+                for(int j=std::min(pivot,selected);j<=std::max(pivot,selected);++j)selection.insert(j);
+            }else{
+                if(!selection.contains(selected))selection={selected};
+                pivot=selected;
+            }
+            repaint();
             drag=clips[selected];
             edge=edgeAt(*drag,e.x);
-        }
+        }else{selection.clear();pivot=-1;repaint();}
     }
     void mouseDrag(const juce::MouseEvent& e) override{
         if(resizeStart){
@@ -756,7 +806,7 @@ public:
         guide.reset();
         const auto anchor=c.start+(edge>0?c.length:0);
         const bool snap=d.snap && !e.mods.isShiftDown() && delta;
-        if(snap)delta=snapped(anchor+delta,edge?0:c.length)-anchor;
+        if(snap && edge)delta=snapped(anchor+delta)-anchor;
         const auto& clips=d.project()->video;
         const Sample low=selected?clips[selected-1].start+clips[selected-1].length:0;
         const Sample high=selected+1<int(clips.size())?clips[selected+1].start:mrs::max_sample;
@@ -765,25 +815,47 @@ public:
             c.start+=delta;c.offset+=delta;c.length-=delta;
         }else if(edge>0)c.length=std::clamp<Sample>(c.length+delta,1,std::min(c.source_length-c.offset,high-c.start));
         else {
-            auto target=std::max<Sample>(0,c.start+delta);
-            for(int j=0;j<int(clips.size());++j)if(j!=selected){
-                const auto& other=clips[j];
-                if(target<other.start+other.length && target+c.length>other.start){
-                    target=std::clamp<Sample>(target,low,high-c.length);break;
-                }
+            Sample line{};
+            if(snap)delta=a.snapMotion(c.start,delta,&selection,&line);
+            Sample lower=-clips[*selection.begin()].start;
+            Sample upper=mrs::max_sample-clips[*selection.rbegin()].start-clips[*selection.rbegin()].length;
+            for(int j:selection){
+                if(j && !selection.contains(j-1))
+                    lower=std::max(lower,clips[j-1].start+clips[j-1].length-clips[j].start);
+                if(j+1<int(clips.size()) && !selection.contains(j+1))
+                    upper=std::min(upper,clips[j+1].start-clips[j].start-clips[j].length);
             }
-            c.start=target;
+            // Allow jumps over intervening clips when the whole selection fits.
+            auto limited=std::clamp(delta,-clips[*selection.begin()].start,
+                                    mrs::max_sample-clips[*selection.rbegin()].start-clips[*selection.rbegin()].length);
+            const auto requested=limited;
+            for(int j:selection){
+                const auto begin=clips[j].start+limited;
+                auto it=std::lower_bound(clips.begin(),clips.end(),begin,
+                    [](const Region& item,Sample t){return item.start+item.length<=t;});
+                for(;it!=clips.end() && it->start<begin+clips[j].length;++it)
+                    if(!selection.contains(int(it-clips.begin()))){limited=std::clamp(delta,lower,upper);break;}
+                if(limited!=requested)break;
+            }
+            moved=clips;
+            for(int j:selection)moved[j].start+=limited;
+            if(snap && limited==delta)guide=line;
+            repaint();return;
         }
-        if(snap){
-            guide=edge>0?c.start+c.length:c.start;
-            if(!edge)for(int j=0;j<int(clips.size());++j)
-                if(j!=selected && c.start+c.length==clips[j].start)guide=clips[j].start;
-        }
+        if(snap)guide=edge>0?c.start+c.length:c.start;
         drag=c;repaint();
     }
     void mouseUp(const juce::MouseEvent&) override{
         auto clips=d.project()->video;
         resizeStart=0;guide.reset();repaint();
+        if(drag && singleOnClick && moved.empty())selection={selected};
+        if(!moved.empty()){
+            if(clips==seen && moved!=clips){
+                for(int j:selection)restoreSelection.insert(moved[j].start);
+                commit(std::move(moved));
+            }
+            moved.clear();drag.reset();return;
+        }
         if(drag && selected>=0 && selected<int(clips.size()) && clips[selected]!=*drag){clips[selected]=*drag;drag.reset();commit(std::move(clips));}
         drag.reset();
     }

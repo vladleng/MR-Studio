@@ -20,6 +20,7 @@ struct PreviewRange {
     double semitones{}; // Relative to the prepared PCM, editor preview only.
     // Optional sequential stereo source, pulled only by the preview worker.
     std::function<void(std::span<float>,std::stop_token)> camera_audio{};
+    bool camera_solo{};
 };
 
 // Optional, user-triggered sample audition through the existing audio callback.
@@ -66,6 +67,7 @@ private:
         std::stop_token stop{};
     };
     std::uint64_t submit(Request);
+    std::atomic<std::uint64_t> solo_generation_{0};
     std::atomic<std::uint64_t> editor_{0};
     std::stop_source cancellation_;
     std::mutex mutex_;

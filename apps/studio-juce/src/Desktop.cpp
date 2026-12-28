@@ -1022,6 +1022,13 @@ Desktop::Desktop(bool test,bool startAtHome,bool liveApplication):standaloneLive
     int focus=1;for(auto* b:{&undo,&redo,&addTrack,&addBus,&split,&duplicate,&remove,&zoomIn,&zoomOut,&fit,&snapButton,&play,&pause,&stop,&record,&previous,&next,&loop,&editButton,&mixButton,&brows,&inspectorButton}){b->setTitle(b->getButtonText());b->setTooltip(b->getButtonText());b->setExplicitFocusOrder(focus++);}
     loop.setTitle("Toggle loop");loop.setTooltip("Toggle loop. Shift-drag on the ruler to select a range.");
     inspectorButton.setTitle("Channel inspector");inspectorButton.setTooltip("Show or hide the channel inspector, left of the Arrange channels");
+    snapControl.menu=[this]{
+        juce::PopupMenu menu;
+        menu.addItem(1,"Snap to Events",true,snapEvents);
+        menu.showMenuAsync(studioPopupOptions(&snapButton),[safe=juce::Component::SafePointer<Desktop>(this)](int id){
+            if(safe && id==1)safe->snapEvents=!safe->snapEvents;
+        });
+    };
     snapButton.setTitle("Smart snap");snapButton.setTooltip(snap?"Snap enabled":"Snap disabled");snapButton.onClick=[this]{snap=!snap;snapButton.setButtonText(snap ? "Snap smart" : "Snap off");snapButton.setToggleState(snap,juce::dontSendNotification);snapButton.setTooltip(snap?"Snap enabled":"Snap disabled");};
     setSize(1400,850);refresh(true);setWorkspace(standaloneLive?mrs::desktop::Workspace::live:testing?mrs::desktop::Workspace::mix:prefs.workspace==mrs::desktop::Workspace::live?mrs::desktop::Workspace::arrange:prefs.workspace);
     liveWorkspace=std::make_unique<LiveWorkspace>(*this);addChildComponent(*liveWorkspace);
@@ -3415,6 +3422,49 @@ mrs::Sample Arrangement::snapSample(mrs::Sample sample) const {
     const auto p=owner.project();const mrs::Timeline time(p->time,p->sample_rate);const auto [a,b]=displayGridNeighbours(p->time,time.to_ticks(sample),displaySpacing());
     const auto leftSample=time.to_samples(a),rightSample=time.to_samples(b);return sample-leftSample<=rightSample-sample?leftSample:rightSample;
 }
+mrs::Sample Arrangement::snapMotion(mrs::Sample anchor,mrs::Sample delta,
+                                    const std::set<int>* videoSelection,mrs::Sample* guide) const{
+    using Sample=mrs::Sample;
+    Sample target=snapSample(std::max<Sample>(0,anchor+delta));
+    Sample result=target-anchor;
+    if(owner.snapEvents || videoSelection){
+        const auto p=owner.project();
+        const mrs::Timeline time(p->time,p->sample_rate);
+        std::vector<Sample> moving;
+        std::set<decltype(mrs::Id{}.value)> ids;
+        if(videoSelection){
+            for(int index:*videoSelection){
+                const auto& c=p->video[index];
+                moving.push_back(c.start+delta);moving.push_back(c.start+c.length+delta);
+            }
+        }else for(const auto& clip:dragGroup){
+            ids.insert(clip.id.value);
+            moving.push_back(mrs::clip_start(clip,time)+delta);
+            moving.push_back(mrs::clip_end(clip,time)+delta);
+        }
+        std::sort(moving.begin(),moving.end());
+        Sample best=static_cast<Sample>(6*p->sample_rate/pixelsPerSecond);
+        auto consider=[&](Sample edge){
+            auto match=[&](Sample point){
+                const auto diff=edge-point;
+                if(std::abs(diff)<=best && delta+diff>=-anchor){
+                    best=std::abs(diff);target=edge;result=delta+diff;
+                }
+            };
+            auto it=std::lower_bound(moving.begin(),moving.end(),edge);
+            if(it!=moving.end())match(*it);
+            if(it!=moving.begin())match(*std::prev(it));
+        };
+        if(owner.snapEvents)for(const auto& clip:p->clips)if(!ids.contains(clip.id.value)){
+            consider(mrs::clip_start(clip,time));consider(mrs::clip_end(clip,time));
+        }
+        for(int i=0;i<int(p->video.size());++i)if(!videoSelection || !videoSelection->contains(i)){
+            const auto& clip=p->video[i];consider(clip.start);consider(clip.start+clip.length);
+        }
+    }
+    if(guide)*guide=target;
+    return result;
+}
 mrs::Sample Arrangement::sampleAt(float x,bool useSnap) const{auto sample=static_cast<mrs::Sample>(juce::jmax(0.,(x-left+horizontal)/pixelsPerSecond)*owner.project()->sample_rate);
     if(owner.snap&&useSnap)sample=snapSample(sample);return sample;}
 mrs::Sample Arrangement::seekSampleAt(float x) const{
@@ -3910,7 +3960,7 @@ void Arrangement::mouseDown(const juce::MouseEvent& e){
         }
         drag=*c;const mrs::Timeline time(p->time,p->sample_rate);drag->start=mrs::clip_start(*c,time);drag->length=mrs::clip_end(*c,time)-drag->start;
         if(rangeSource){drag->start+=selectedAudioRange->offset;drag->length=selectedAudioRange->length;}
-        dragX=e.position.x;dragStart=trimStart=drag->start;trimEnd=drag->start+drag->length;
+        dragX=e.position.x;dragY=e.position.y;dragStart=trimStart=drag->start;trimEnd=drag->start+drag->length;
         trimPreviews.clear();trimFrames.clear();if(trim){bool ready=false;owner.run([&]{for(const auto& item:dragGroup)if(!item.midi)trimFrames[item.id.value]=owner.app.source_frames(item.id);dragSourceFrames=c->midi?0:trimFrames.at(c->id.value);ready=true;});if(!ready){drag.reset();dragGroup.clear();return;}trimPreviews=dragGroup;}
         setMouseCursor(trim?bracketCursor(trim>0):juce::MouseCursor(juce::MouseCursor::NormalCursor));repaint();return;
     }
@@ -3946,7 +3996,10 @@ void Arrangement::mouseDrag(const juce::MouseEvent& e){
         repaint();return;
     }
     if(rulerSeeking){if(e.x>=left&&e.y>=0&&e.y<20)owner.run([&]{owner.app.seek(seekSampleAt(e.position.x));});return;}if(selecting){selectionBox=juce::Rectangle<float>(selectionOrigin,e.position).getIntersection(juce::Rectangle<float>(static_cast<float>(left),static_cast<float>(headerHeight()),static_cast<float>(getWidth()-left),static_cast<float>(getHeight()-headerHeight())));owner.selectedClips=selectionBase;owner.selectedClip=selectionBase.empty()?std::nullopt:std::optional<mrs::Id>{mrs::Id{*selectionBase.begin()}};for(const auto& c:owner.project()->clips)if(clipRect(c).intersects(selectionBox)){owner.selectedClips.insert(c.id.value);if(!owner.selectedClip)owner.selectedClip=c.id;}repaint();return;}if(!drag)return;
-    const auto p=owner.project();const mrs::Timeline time(p->time,p->sample_rate);auto delta=static_cast<mrs::Sample>((e.x-dragX)/pixelsPerSecond*p->sample_rate);if(trim){updateTrim(delta,owner.snap&&!e.mods.isShiftDown());repaint();return;}if(!trim){mrs::Sample low=-mrs::max_sample,high=mrs::max_sample;for(const auto& c:dragGroup){const auto start=mrs::clip_start(c,time);low=std::max(low,-start);high=std::min(high,mrs::max_sample-mrs::clip_end(c,time));}delta=std::clamp(delta,low,high);if(owner.snap&&!e.mods.isShiftDown()){const auto snapped=sampleAt(static_cast<float>(left+static_cast<double>(drag->start+delta)/p->sample_rate*pixelsPerSecond-horizontal));delta=std::clamp(snapped-drag->start,low,high);}}dragStart=juce::jmax<mrs::Sample>(0,drag->start+delta);
+    const auto p=owner.project();const mrs::Timeline time(p->time,p->sample_rate);auto delta=static_cast<mrs::Sample>((e.x-dragX)/pixelsPerSecond*p->sample_rate);if(trim){updateTrim(delta,owner.snap&&!e.mods.isShiftDown());repaint();return;}if(!trim){mrs::Sample low=-mrs::max_sample,high=mrs::max_sample;for(const auto& c:dragGroup){const auto start=mrs::clip_start(c,time);low=std::max(low,-start);high=std::min(high,mrs::max_sample-mrs::clip_end(c,time));}delta=std::clamp(delta,low,high);// Vertical audio moves retain even an off-grid start until deliberate horizontal motion.
+        if(!drag->midi && std::abs(e.position.x-dragX)<5.f && (std::abs(e.position.y-dragY)>=5 || delta==0))delta=0;
+        else if(owner.snap&&!e.mods.isShiftDown())delta=std::clamp(snapMotion(drag->start,delta),low,high);
+    }dragStart=juce::jmax<mrs::Sample>(0,drag->start+delta);
     dragMoved=dragMoved||std::abs(e.x-dragX)>=2;
     if(clipInCollapsedFolder(*drag)){repaint();return;}
 
@@ -5587,9 +5640,9 @@ void videoSmoke(std::function<void(juce::String)> done){
                 }
                 view.app.set_video(beforeCut);
                 lane.timerCallback();
-                const auto event=[&](int x,int origin,int y=30){
+                const auto event=[&](int x,int origin,int y=30,int mods=0){
                     return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),
-                        {float(lane.a.left+x),float(y)},juce::ModifierKeys::leftButtonModifier,
+                        {float(lane.a.left+x),float(y)},juce::ModifierKeys::leftButtonModifier|mods,
                         1,0,0,0,0,&lane,&lane,juce::Time::getCurrentTime(),
                         {float(lane.a.left+origin),float(y)},juce::Time::getCurrentTime(),1,true);
                 };
@@ -5615,6 +5668,52 @@ void videoSmoke(std::function<void(juce::String)> done){
                 auto taller=bottom.withNewPosition(bottom.position.translated(0,30));
                 lane.mouseDrag(taller);lane.mouseUp(taller);
                 if(lane.laneHeight()!=oldHeight+30)throw std::runtime_error("Wave height drag");
+                lane.mute.setToggleState(true,juce::dontSendNotification);lane.mute.onClick();
+                lane.solo.setToggleState(true,juce::dontSendNotification);lane.solo.onClick();
+                if(lane.mute.getToggleState() || !lane.solo.getToggleState())throw std::runtime_error("Camera Solo");
+                lane.solo.setToggleState(false,juce::dontSendNotification);lane.solo.onClick();
+                lane.mouseDown(event(100,100));lane.mouseUp(event(100,100));
+                lane.mouseDown(event(300,300,30,juce::ModifierKeys::ctrlModifier));lane.mouseUp(event(300,300));
+                slide(300,317);
+                auto grouped=split;
+                for(auto& region:grouped)region.start+=8160;
+                if(view.project()->video!=grouped)throw std::runtime_error("Video group move");
+                view.action(10);
+                if(view.project()->video!=split)throw std::runtime_error("Video group undo");
+                view.action(11);
+                if(view.project()->video!=grouped)throw std::runtime_error("Video group redo");
+                auto& timeline=lane.a;
+                const auto audioBefore=view.project()->clips.front();
+                const auto originalPoint=timeline.clipRect(audioBefore).getCentre();
+                auto horizontal=[&](juce::Point<float> base,int dx){
+                    return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),
+                        base.translated(float(dx),0),juce::ModifierKeys::leftButtonModifier,
+                        1,0,0,0,0,&timeline,&timeline,juce::Time::getCurrentTime(),base,juce::Time::getCurrentTime(),1,true);
+                };
+                view.snap=view.snapEvents=true;
+                timeline.mouseDown(horizontal(originalPoint,0));timeline.mouseDrag(horizontal(originalPoint,14));timeline.mouseUp(horizontal(originalPoint,14));
+                if(view.project()->clips.front().start!=8160)throw std::runtime_error("Audio to off-grid video snap");
+                view.action(10);
+                const auto keys=view.app.add_instrument_track("Event snap");
+                const auto midi=view.app.create_midi_clip(keys,4*mrs::ppq,mrs::ppq);
+                view.refresh(true);
+                auto midiClip=[&]{
+                    const auto p=view.project();
+                    for(const auto& clip:p->clips)if(clip.id==midi)return clip;
+                    throw std::runtime_error("MIDI clip missing");
+                };
+                const auto midiPoint=timeline.clipRect(midiClip()).getCentre();
+                timeline.mouseDown(horizontal(midiPoint,0));timeline.mouseDrag(horizontal(midiPoint,14));timeline.mouseUp(horizontal(midiPoint,14));
+                const mrs::Timeline time(view.project()->time,view.project()->sample_rate);
+                if(midiClip().midi->start!=time.to_ticks(grouped[1].start))throw std::runtime_error("MIDI to video event snap");
+                view.action(10);view.action(10);view.action(10);
+                lane.mouseDown(event(100,100));lane.mouseUp(event(100,100));
+                lane.mouseDown(event(300,300,30,juce::ModifierKeys::ctrlModifier));lane.mouseUp(event(300,300));
+                if(lane.selection.size()!=2)throw std::runtime_error("Video range selection");
+                slide(300,287);
+                if(view.project()->video!=split)throw std::runtime_error("Video to audio event snap");
+                view.snap=view.snapEvents=false;
+                lane.timerCallback();
                 slide(201,221);
                 auto edit=view.project()->video;
                 if(edit[1].start!=105600 || edit[1].offset!=105600 || edit[1].length!=182400)
@@ -5634,6 +5733,22 @@ void videoSmoke(std::function<void(juce::String)> done){
                 slide(310,363);
                 if(view.project()->video[1].start!=lane.a.snapSample(121440))throw std::runtime_error("Grid snap");
                 const auto saved=view.project()->video;
+                const auto destination=view.app.add_audio_track("Drop");
+                view.refresh(true);
+                auto& arrange=lane.a;
+                const auto originalAudio=view.project()->clips.front();
+                const auto origin=arrange.clipRect(originalAudio).getCentre();
+                auto mouse=[&](juce::Point<float> pt){
+                    return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),pt,
+                        juce::ModifierKeys::leftButtonModifier,1,0,0,0,0,&arrange,&arrange,
+                        juce::Time::getCurrentTime(),origin,juce::Time::getCurrentTime(),1,true);
+                };
+                view.snap=false;
+                const auto dropPoint=origin.translated(3,128);
+                arrange.mouseDown(mouse(origin));arrange.mouseDrag(mouse(dropPoint));arrange.mouseUp(mouse(dropPoint));
+                if(view.project()->clips.front().track!=destination || view.project()->clips.front().start!=originalAudio.start)
+                    throw std::runtime_error("Vertical audio placement "+std::to_string(view.project()->clips.front().start)+" "+view.message.toStdString());
+                view.action(10);view.action(10);
                 view.app.save_project(std::filesystem::path(root.getChildFile("Video/Video.mrsproject").getFullPathName().toWideCharPointer()));
                 view.app.open_project(view.app.path());view.refresh(true);
                 if(view.project()->video!=saved)throw std::runtime_error("Video save/open");

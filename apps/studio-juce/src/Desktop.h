@@ -665,7 +665,7 @@ public:
     std::vector<std::unique_ptr<EditorWindow>> windows;
     mrs::desktop::Preferences prefs;
     std::filesystem::path prefsFile,cacheFile,viewFile;
-    bool sidebar{true},testing{},snap{};
+    bool sidebar{true},testing{},snap{},snapEvents{};
     int browserWidth{260};
     juce::String message;
 private:
@@ -718,7 +718,16 @@ private:
         previous{"< Section"},next{"Section >"},loop{"Loop section"},
         editButton{"Edit"},mixButton{"Mix"},brows{"BROWS"},inspectorButton{"i"},
         addTrack{"+ Track"},addBus{"+ Bus"},undo{"Undo"},redo{"Redo"},split{"Split (S)"},
-        duplicate{"Duplicate"},remove{"Del clip"},zoomIn{"Zoom +"},zoomOut{"Zoom -"},fit{"Fit"},snapButton{"Snap off"},clickButton{"Click"},countButton{"Count off"},pointerTool{"Pointer (1)"},knifeTool{"Knife (3)"};
+        duplicate{"Duplicate"},remove{"Del clip"},zoomIn{"Zoom +"},zoomOut{"Zoom -"},fit{"Fit"},clickButton{"Click"},countButton{"Count off"},pointerTool{"Pointer (1)"},knifeTool{"Knife (3)"};
+    struct SnapControl final : kit::MRButton {
+        SnapControl():kit::MRButton("Snap off"){}
+        std::function<void()> menu;
+        void mouseDown(const juce::MouseEvent& e) override{
+            if(e.mods.isPopupMenu()){if(menu)menu();return;}
+            kit::MRButton::mouseDown(e);
+        }
+    } snapControl;
+    kit::MRButton& snapButton{snapControl};
     int lastCountBars{1}; // Toolbar off/on restores the last enabled count in this session.
     unsigned diagnosticTick{};
     std::uint64_t reportedProcessingFault{},reportedProcessingRecovery{};
@@ -855,6 +864,8 @@ public:
     mrs::Tick displaySpacing() const;
     mrs::Tick snapTick(mrs::Tick) const;
     mrs::Sample snapSample(mrs::Sample) const;
+    mrs::Sample snapMotion(mrs::Sample anchor,mrs::Sample delta,
+                           const std::set<int>* videoSelection=nullptr,mrs::Sample* guide=nullptr) const;
     mrs::Sample sampleAt(float,bool useSnap=true) const;
     mrs::Sample seekSampleAt(float) const;
     std::optional<mrs::LoopRange> rememberedLoop() const;
@@ -959,7 +970,7 @@ private:
     std::weak_ptr<mrs::IProjectStore> loopProject;
     std::optional<mrs::LoopRange> customLoop;
     void updateRulerLoop(float x);
-    float dragX{};
+    float dragX{},dragY{};
     int trim{};std::vector<mrs::Clip> dragGroup;int dragTrackDelta{};
     std::vector<mrs::Clip> trimPreviews;
     std::map<std::string,mrs::Sample> trimFrames;
