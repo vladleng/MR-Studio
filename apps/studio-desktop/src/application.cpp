@@ -376,6 +376,14 @@ void Application::replace(persistence::ProjectDocument next) {
     ara_.reset();ara_cycle_.reset();
 #endif
     tempo_origin_.reset();tempo_result_.reset();
+    for(const auto& item:next.extensions)if(item.tag=="TMOR"){
+        try{
+            tempo_origin_=tempo_edit::restore_origin(next.project,item.bytes,tempo_follow_);
+            tempo_result_=projects->state().project;
+        }catch(const std::exception&){ /* Invalid optional timing cannot prevent opening the document. */ }
+        break;
+    }
+    std::erase_if(next.extensions,[](const auto& item){return item.tag=="TMOR";});
     document_ = std::move(next);
     mixer_tracks_.clear(); applied_mix_revision_ = 0;
     services_ = {projects,transport}; graphs_ = std::move(graphs);
@@ -721,6 +729,10 @@ void Application::save_project_impl(const std::filesystem::path& requested,bool 
     if(ara_){if(ara_->poll())unsaved_=true;(void)ara_->save_bindings();}
 #endif
     auto document = snapshot();
+    const auto timingState=services_.projects->state().project;
+    if(tempo_result_&&tempo_origin_->time!=timingState->time&&
+       tempo_edit::matches(*tempo_result_,*timingState,tempo_follow_))
+        document.extensions.push_back({"TMOR",tempo_edit::encode_origin(*tempo_origin_,tempo_follow_)});
     capture_insert_state(document.project);
     if(new_version){document.project.id=new_id();document.project.title=utf8(path.stem());}
     // Validate identity BEFORE adding content to an existing project directory.
@@ -3607,19 +3619,8 @@ void Application::edit_project_tempos(const TimeMap& expected,std::vector<TempoP
     if(candidate.time==current->time)return;
     // Consecutive edits always project from the same unrounded source snapshot.
     const auto origin=tempo_result_&&tempo_follow_==follow&&
-        (tempo_result_==current||*tempo_result_==*current)?tempo_origin_:current;
-    const Timeline old(origin->time,origin->sample_rate),next(candidate.time,candidate.sample_rate);
-    candidate.clips=origin->clips;
-    if(follow){
-        tempo_edit::follow(candidate,tempo_edit::segments(origin->time,candidate.time,old,next));
-    }else{
-        candidate.instrument_freezes=origin->instrument_freezes;
-        candidate.chords=origin->chords;
-        candidate.sections=origin->sections;
-        candidate.markers=origin->markers;
-        if(origin->time!=candidate.time)
-            tempo_edit::preserve(candidate,old,next,origin->time);
-    }
+        tempo_edit::matches(*tempo_result_,*current,follow)?tempo_origin_:current;
+    tempo_edit::project_from(candidate,*origin,follow);
     const tempo_edit::Command command(candidate);
     edit_timing(candidate,&command);
     tempo_origin_=origin;

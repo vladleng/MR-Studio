@@ -3,6 +3,9 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <iomanip>
+#include <sstream>
+#include <mrs/persistence.hpp>
 #include <stdexcept>
 
 namespace mrs::desktop::tempo_edit {
@@ -144,11 +147,144 @@ inline void follow(Project& p,const std::vector<Segment>& map){
             c.fade_out=stop==end?std::min(length,sample(end)-sample(end-source.fade_out)):0;
             if(!c.fade_in)c.fade_curves.in=0;
             if(!c.fade_out)c.fade_curves.out=0;
+            if(result.size()>=65536)throw std::invalid_argument("Tempo exceeds project clip capacity");
             result.push_back(std::move(c));
             begin=stop;
         }
     }
     p.clips=std::move(result);
+}
+
+// Mixer changes, plugin parameter edits and renaming a project do not
+// invalidate the source. Never replay a snapshot over edited clips or lanes.
+inline bool matches(const Project& last,const Project& current,bool follows){
+    return &last==&current||(last.id==current.id&&last.sample_rate==current.sample_rate&&
+        last.time==current.time&&last.clips==current.clips&&
+        (follows||(last.chords==current.chords&&last.sections==current.sections&&
+                   last.markers==current.markers&&last.instrument_freezes==current.instrument_freezes)));
+}
+inline void project_from(Project& candidate,const Project& origin,bool follows){
+    const Timeline old(origin.time,origin.sample_rate),next(candidate.time,candidate.sample_rate);
+    candidate.clips=origin.clips;
+    if(follows){
+        follow(candidate,segments(origin.time,candidate.time,old,next));
+    }else{
+        candidate.instrument_freezes=origin.instrument_freezes;
+        candidate.chords=origin.chords;
+        candidate.sections=origin.sections;
+        candidate.markers=origin.markers;
+        if(origin.time!=candidate.time)preserve(candidate,old,next,origin.time);
+    }
+}
+
+// TMOR is optional. Only timing fields are stored. Media references, processors
+// and musical content always come from the normal project, including Save As.
+template<class P,class Fields,class Events>
+void musical_fields(P& p,Fields fields,Events events){
+    for(auto& marker:p.markers)fields(marker.tick);
+    for(auto& chord:p.chords)fields(chord.start,chord.end);
+    for(auto& section:p.sections)fields(section.start,section.end);
+    const auto visit=[&](auto& clip){
+        if(!clip.midi)return;
+        auto& m=*clip.midi;
+        fields(m.start,m.length,m.source_offset);
+        for(auto& n:m.notes)fields(n.start,n.length);
+        if(m.bass_degree_source)for(auto& n:*m.bass_degree_source)fields(n.start,n.length);
+        for(auto& e:m.articulations)fields(e.start,e.length);
+        for(auto& chord:m.source_chords)fields(chord.start,chord.end);
+        events(m.events);
+        for(auto& e:m.events)fields(e.start,e.bend);
+    };
+    for(auto& c:p.clips)visit(c);
+    for(auto& f:p.instrument_freezes)for(auto& c:f.originals)visit(c);
+}
+inline std::string encode_origin(const Project& origin,bool follows){
+    std::ostringstream out;
+    out.imbue(std::locale::classic());
+    out<<std::setprecision(17);
+    const auto put=[&](const auto&... values){((out<<values<<' '),...);};
+    put(1,follows,origin.time.tempos.size());
+    for(const auto& t:origin.time.tempos)put(t.tick,t.bpm);
+    if(!follows)musical_fields(origin,put,[&](const auto& events){put(events.size());});
+    else{
+        put(origin.clips.size());
+        for(const auto& c:origin.clips){
+            put(std::quoted(c.id.value));
+            if(c.midi)continue;
+            put(c.start,c.length,c.source_offset,c.fade_in,c.fade_out,c.fade_curves.in,c.fade_curves.out,c.stretch.has_value());
+            if(c.stretch){
+                const auto& s=*c.stretch;
+                put(s.source_frames,s.window_begin,s.window_end,std::quoted(stretch::serialize(s.parameters)));
+            }
+        }
+    }
+    return out.str();
+}
+inline std::shared_ptr<const Project> restore_origin(const Project& current,const std::string& bytes,bool& follows){
+    std::istringstream in(bytes);
+    in.imbue(std::locale::classic());
+    const auto check=[](bool ok){if(!ok)throw std::invalid_argument("Invalid tempo origin");};
+    const auto get=[&](auto&&... values){check(static_cast<bool>((in>>...>>values)));};
+    int version{};
+    std::size_t count{};
+    get(version,follows,count);
+    check(version==1&&count&&count<=65536);
+    auto origin=std::make_shared<Project>(current);
+    origin->time.tempos.resize(count);
+    for(auto& t:origin->time.tempos)get(t.tick,t.bpm);
+    std::vector<std::size_t> originalIndices;
+    if(!follows){
+        musical_fields(*origin,get,[&](auto& events){
+            std::size_t size{};get(size);check(size<=events.size());events.resize(size);
+        });
+    }else{
+        get(count);
+        check(count<=current.clips.size());
+        origin->clips.clear();
+        std::size_t index=0;
+        for(std::size_t i=0;i<count;++i){
+            std::string id;get(std::quoted(id));
+            while(index<current.clips.size()&&current.clips[index].id.value!=id)++index;
+            check(index<current.clips.size());
+            originalIndices.push_back(index);
+            auto& c=origin->clips.emplace_back(current.clips[index++]);
+            if(c.midi)continue;
+            bool stretched{};
+            get(c.start,c.length,c.source_offset,c.fade_in,c.fade_out,c.fade_curves.in,c.fade_curves.out,stretched);
+            c.stretch.reset();
+            if(stretched){
+                auto& s=c.stretch.emplace();
+                std::string params;
+                get(s.source_frames,s.window_begin,s.window_end,std::quoted(params));
+                s.parameters=stretch::deserialize(params);
+            }
+        }
+    }
+    in>>std::ws;check(in.eof());
+    origin->validate();
+    // Reject stale data retained by an older editor. Only IDs generated for
+    // extra split pieces and interpolation points can differ on replay.
+    auto replay=current;
+    project_from(replay,*origin,follows);
+    check(replay.clips.size()==current.clips.size());
+    if(follows){
+        for(std::size_t i=0;i<replay.clips.size();++i)
+            if(!std::binary_search(originalIndices.begin(),originalIndices.end(),i))
+                replay.clips[i].id=current.clips[i].id;
+    }else{
+        const auto match=[](auto& clips,const auto& base,const auto& saved){
+            for(std::size_t i=0;i<clips.size();++i)if(clips[i].midi){
+                auto& lane=clips[i].midi->events;
+                const auto& now=saved[i].midi->events;
+                for(auto n=base[i].midi->events.size();n<lane.size()&&n<now.size();++n)lane[n].id=now[n].id;
+            }
+        };
+        match(replay.clips,origin->clips,current.clips);
+        for(std::size_t i=0;i<replay.instrument_freezes.size();++i)
+            match(replay.instrument_freezes[i].originals,origin->instrument_freezes[i].originals,current.instrument_freezes[i].originals);
+    }
+    check(replay==current);
+    return origin;
 }
 
 class Command final:public ICommand {

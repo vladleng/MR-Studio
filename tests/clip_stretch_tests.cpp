@@ -196,6 +196,28 @@ void tempo_test(const fs::path& wav,const fs::path& root){
         const auto out=root/(follow?"follow.wav":"preserve.wav");
         const auto render=app.export_wav(out,0,a.length);
         CHECK(render.completed&&render.frames==a.length&&render.peak>0);
+        const auto saved=root/(follow?"follow.mrsproject":"preserve.mrsproject");
+        app.save_project(saved);
+        auto legacy=persistence::load_project(saved);
+        CHECK(std::any_of(legacy.extensions.begin(),legacy.extensions.end(),[](const auto& entry){return entry.tag=="TMOR";}));
+        desktop::Application reopened;
+        reopened.open_project(saved);
+        const auto loaded=reopened.services().projects->state().project;
+        CHECK(loaded->time==now->time&&loaded->clips.back().midi==now->clips.back().midi);
+        reopened.edit_project_tempos(loaded->time,{{0,120}},follow);
+        const auto restored=reopened.services().projects->state().project;
+        CHECK(restored->clips.back().midi==start->clips.back().midi);
+        CHECK(restored->clips.front().length==48000&&!restored->clips.front().stretch);
+        CHECK(restored->markers==start->markers&&restored->chords==start->chords);
+        // An older editor may retain an unknown extension after a timing edit.
+        if(!follow){
+            legacy.project.markers.front().tick=460;
+            const auto stale=root/"stale.mrsproject";
+            persistence::save_project(stale,legacy);
+            reopened.open_project(stale);
+            reopened.edit_project_tempos(loaded->time,{{0,120}});
+            CHECK(reopened.services().projects->state().project->markers.front().tick==480);
+        }
         CHECK(app.undo()&&*project()==*start);
         CHECK(app.redo()&&*project()==*now);
         app.edit_project_tempos(now->time,{{0,120}},follow);
@@ -220,6 +242,9 @@ void tempo_test(const fs::path& wav,const fs::path& root){
     CHECK(project()->clips[0].stretch==variable->clips[0].stretch);
     CHECK(project()->clips[1].source_offset==24013);
     CHECK(project()->clips.back().midi==variable->clips.back().midi);
+    app.edit_project_tempos(project()->time,{{0,120}},true);
+    CHECK(project()->clips.size()==2&&project()->clips.front().length==48000);
+    CHECK(!project()->clips.front().stretch&&project()->clips.front().source_offset==13);
 
     app.import_wav(wav);
     const auto id=project()->clips.front().id;
