@@ -2885,6 +2885,16 @@ void Application::set_track_automation(const Id& id,TrackAutomationLane lane){
 void Application::set_track_automation_expanded(const Id& id,bool expanded){
     services_.projects->execute(EditTrackAutomation{id,expanded});
 }
+void Application::set_track_automation_view(const Id& id,TrackAutomationTarget target,bool visible,int height){
+    const auto p=services_.projects->state().project;const auto t=std::ranges::find(p->tracks,id,&Track::id);
+    require(t!=p->tracks.end()&&t->kind!=TrackKind::midi,"Missing mixer track");
+    const auto existing=std::ranges::find(t->automation,target,&TrackAutomationLane::target);
+    TrackAutomationLane lane;lane.target=target;lane.color=target==TrackAutomationTarget::volume?0x91bbee:0xe4b879;
+    if(existing!=t->automation.end())lane=*existing;
+    if(lane.visible==visible&&lane.height==height)return;
+    lane.visible=visible;lane.height=height;
+    services_.projects->execute(EditTrackAutomation{id,std::move(lane)});
+}
 void Application::set_track_mix(const Id& id, Track::Mix mix) {
     services_.projects->execute(SetTrackMix{id,mix}); cancel_mix_preview();
 }

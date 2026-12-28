@@ -167,7 +167,7 @@ void AudioEngine::process_channel(std::size_t t) noexcept {
     channel_peaks_[t]=owned?std::array<float,2>{}:std::array<float,2>{domain_meters_[t].left,domain_meters_[t].right};
     AutomationCursor volume,pan;
     if(owned&&job_playing_&&t<graph_.track_automation.size()){
-        const auto& lane=graph_.track_automation[t];volume=AutomationCursor(lane.volume,job_position_);pan=AutomationCursor(lane.pan,job_position_);
+        const auto& lane=graph_.track_automation[t];volume=AutomationCursor(lane.volume,job_position_);pan=AutomationCursor(lane.pan,job_position_,TrackAutomationTarget::pan);
     }
     for(std::uint32_t local=0;local<job_frames_;++local) {
         const auto at=static_cast<std::size_t>(local)*config_.output_channels;

@@ -4,7 +4,7 @@
 #include <span>
 
 namespace mrs::audio {
-struct AutomationSamplePoint { Sample sample{}; float value{}; };
+struct AutomationSamplePoint { Sample sample{}; float value{}; float bend{}; };
 struct PreparedTrackAutomation { std::vector<AutomationSamplePoint> volume, pan; };
 inline std::vector<PreparedTrackAutomation> compile_track_automation(const Project& p,std::span<const Id> tracks){
     const Timeline time(p.time,p.sample_rate);
@@ -16,8 +16,8 @@ inline std::vector<PreparedTrackAutomation> compile_track_automation(const Proje
             auto& out=lane.target==TrackAutomationTarget::volume?result[i].volume:result[i].pan;
             for(const auto& point:lane.points){
                 const auto sample=time.to_samples(point.tick);
-                if(!out.empty()&&out.back().sample==sample)out.back().value=point.value;
-                else out.push_back({sample,point.value});
+                if(!out.empty()&&out.back().sample==sample)out.back()={sample,point.value,point.bend};
+                else out.push_back({sample,point.value,point.bend});
             }
         }
     }
@@ -27,9 +27,10 @@ inline std::vector<PreparedTrackAutomation> compile_track_automation(const Proje
 class AutomationCursor {
     std::span<const AutomationSamplePoint> points_;
     std::size_t next_{};
+    TrackAutomationTarget target_{TrackAutomationTarget::volume};
 public:
     AutomationCursor()=default;
-    AutomationCursor(std::span<const AutomationSamplePoint> points,Sample start) noexcept:points_(points){
+    AutomationCursor(std::span<const AutomationSamplePoint> points,Sample start,TrackAutomationTarget target=TrackAutomationTarget::volume) noexcept:points_(points),target_(target){
         if(points.empty())return;
         next_=static_cast<std::size_t>(std::upper_bound(points.begin(),points.end(),start,[](Sample s,const auto& p){return s<p.sample;})-points.begin());
     }
@@ -39,7 +40,8 @@ public:
         if(!next_)return points_.front().value;
         const auto& a=points_[next_-1];if(next_==points_.size())return a.value;
         const auto& b=points_[next_];
-        return a.value+(b.value-a.value)*static_cast<float>(double(s-a.sample)/double(b.sample-a.sample));
+        const auto t=double(s-a.sample)/double(b.sample-a.sample);
+        return a.bend==0?a.value+(b.value-a.value)*static_cast<float>(t):static_cast<float>(track_automation_curve(target_,a.value,b.value,a.bend,t));
     }
 };
 }

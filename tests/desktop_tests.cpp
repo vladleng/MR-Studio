@@ -2678,10 +2678,17 @@ void mixer() {
     CHECK(app.undo());CHECK(app.services().projects->state().project->tracks.front().automation.empty());CHECK(app.redo());
     app.save_project(dir.path/"mix.mrsproject");app.open_project(dir.path/"mix.mrsproject");
     CHECK(app.services().projects->state().project->tracks.front().automation==std::vector<TrackAutomationLane>{lane});CHECK(app.services().projects->state().project->tracks.front().automation_expanded);
+    lane.points.front().bend=.04f;app.set_track_automation(track,lane);
+    app.set_track_automation_view(track,TrackAutomationTarget::volume,false,112);lane.visible=false;lane.height=112;
+    CHECK(app.services().projects->state().project->tracks.front().automation.front()==lane);
+    {const std::array<Id,1> tracks{track};const auto projected=audio::compile_track_automation(*app.services().projects->state().project,tracks);CHECK(projected.front().volume.size()==2&&projected.front().volume.front().bend==.04f);}
+    app.save_project(dir.path/"mix.mrsproject");app.open_project(dir.path/"mix.mrsproject");CHECK(app.services().projects->state().project->tracks.front().automation.front()==lane);
+    app.set_track_automation_view(track,TrackAutomationTarget::volume,true,112);lane.visible=true;CHECK(app.services().projects->state().project->tracks.front().automation.front()==lane);
     auto disabled=lane;disabled.read=false;app.set_track_automation(track,disabled);CHECK(app.services().projects->state().project->tracks.front().automation.front()==disabled);
     const auto initialMap=app.services().projects->state().project->time;
     app.edit_project_tempos(initialMap,{{0,115}},false);const auto fasterMap=app.services().projects->state().project->time;
     CHECK(app.services().projects->state().project->tracks.front().automation.front().points.back().tick==ppq*115/120);
+    app.set_track_automation_view(track,TrackAutomationTarget::volume,false,130);disabled.visible=false;disabled.height=130;
     app.save_project(dir.path/"mix.mrsproject");app.open_project(dir.path/"mix.mrsproject");
     app.edit_project_tempos(fasterMap,initialMap.tempos,false);
     CHECK(app.services().projects->state().project->tracks.front().automation.front()==disabled);

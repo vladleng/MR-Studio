@@ -796,7 +796,12 @@ private:
     juce::TextEditor nameEditor;
     void finishNameEdit(bool);
     juce::TextButton mute{"M"},solo{"S"},arm{"R"},monitor{"I"},input{"Input"},
-        output{"Out: Master"},sends{"+ Send"},add{"+"},instrument{"Instrument"},piano{""},automationToggle{""};
+        output{"Out: Master"},sends{"+ Send"},add{"+"},instrument{"Instrument"},piano{""};
+    struct AutomationToggleButton final:juce::TextButton {
+        std::function<void(juce::Point<int>)> popup;
+        void mouseDown(const juce::MouseEvent& e) override{if(e.mods.isPopupMenu()){if(popup)popup(e.getScreenPosition());}else juce::TextButton::mouseDown(e);}
+        void mouseUp(const juce::MouseEvent& e) override{if(!e.mods.isPopupMenu())juce::TextButton::mouseUp(e);}
+    } automationToggle;
     FreezeButton freeze;
     class ColorField final:public juce::TextButton,private juce::Timer{
     public:
@@ -894,11 +899,19 @@ public:
     std::vector<std::vector<std::size_t>> folderMembers;
     std::vector<std::unique_ptr<TrackFolderHeader>> folderHeaders;
     std::vector<int> trackPositions, trackDepths;
-    struct AutomationRow {mrs::Id track; mrs::TrackAutomationTarget target;int y{};};
-    static constexpr int automationHeight=58;
+    struct AutomationRow {mrs::Id track; mrs::TrackAutomationTarget target;int y{},height{mrs::TrackAutomationLane::default_height};};
     std::vector<AutomationRow> automationRows;
-    struct AutomationDrag { AutomationRow row; mrs::TrackAutomationLane lane; std::size_t point{}; };
+    struct AutomationDrag { AutomationRow row; mrs::TrackAutomationLane lane,original; std::size_t point{}; float fraction{}; juce::Point<float> origin; bool curve{},created{}; };
+    struct AutomationResize {AutomationRow row;int originY{},height{};};
+    struct AutomationCurveHit {AutomationRow row;std::size_t point{};float fraction{};};
     std::optional<AutomationDrag> automationDrag;
+    std::optional<AutomationResize> automationResize;
+    std::optional<AutomationCurveHit> automationHover;
+    juce::Point<float> automationPoint(const AutomationRow&,const mrs::TrackAutomationPoint&)const;
+    std::optional<std::size_t> automationPointHit(const AutomationRow&,const mrs::TrackAutomationLane&,juce::Point<float>)const;
+    std::optional<AutomationCurveHit> automationCurveHit(const AutomationRow&,const mrs::TrackAutomationLane&,juce::Point<float>)const;
+    juce::Point<float> automationCurvePosition(const AutomationRow&,const mrs::TrackAutomationLane&,std::size_t,float)const;
+    void automationDoubleClick(const juce::MouseEvent&);
     std::optional<AutomationRow> automationRowAt(juce::Point<float>)const;
     mrs::TrackAutomationLane automationLane(const AutomationRow&)const;
     void paintTrackAutomation(juce::Graphics&);

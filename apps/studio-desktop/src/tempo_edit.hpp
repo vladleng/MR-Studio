@@ -158,7 +158,8 @@ inline void follow(Project& p,const std::vector<Segment>& map){
 
 inline bool same_automation(const Project& a,const Project& b){
     if(a.tracks.size()!=b.tracks.size())return false;
-    for(const auto& track:a.tracks){const auto other=std::ranges::find(b.tracks,track.id,&Track::id);if(other==b.tracks.end()||track.automation!=other->automation)return false;}
+    for(const auto& track:a.tracks){const auto other=std::ranges::find(b.tracks,track.id,&Track::id);if(other==b.tracks.end()||track.automation.size()!=other->automation.size())return false;
+        for(const auto& lane:track.automation){const auto match=std::ranges::find(other->automation,lane.target,&TrackAutomationLane::target);if(match==other->automation.end()||lane.read!=match->read||lane.color!=match->color||lane.points!=match->points)return false;}}
     return true;
 }
 // Mixer changes, plugin parameter edits and renaming a project do not
@@ -179,7 +180,8 @@ inline void project_from(Project& candidate,const Project& origin,bool follows){
         candidate.chords=origin.chords;
         candidate.sections=origin.sections;
         candidate.markers=origin.markers;
-        for(auto& track:candidate.tracks){const auto source=std::ranges::find(origin.tracks,track.id,&Track::id);if(source!=origin.tracks.end())track.automation=source->automation;}
+        for(auto& track:candidate.tracks){const auto source=std::ranges::find(origin.tracks,track.id,&Track::id);if(source!=origin.tracks.end()){
+            auto original=source->automation;for(auto& lane:original){const auto view=std::ranges::find(track.automation,lane.target,&TrackAutomationLane::target);if(view!=track.automation.end()){lane.visible=view->visible;lane.height=view->height;}}track.automation=std::move(original);}}
         if(origin.time!=candidate.time)preserve(candidate,old,next,origin.time);
     }
 }

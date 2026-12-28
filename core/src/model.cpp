@@ -266,10 +266,10 @@ void Project::validate() const {
         for(const auto& lane:track.automation){
             const auto target=static_cast<int>(lane.target);
             require(target>=0&&target<2,"invalid automation target");
-            require(!seen[target]&&lane.color<=0xffffff&&lane.points.size()<=8192,"invalid automation lane");seen[target]=true;
+            require(!seen[target]&&lane.color<=0xffffff&&lane.points.size()<=8192&&lane.height>=TrackAutomationLane::minimum_height&&lane.height<=TrackAutomationLane::maximum_height,"invalid automation lane");seen[target]=true;
             Tick previous=-1;
             for(const auto& point:lane.points){
-                require(point.tick>previous&&point.tick<=max_tick&&std::isfinite(point.value)&&point.value>=(target==0?0.f:-1.f)&&point.value<=(target==0?16.f:1.f),"invalid automation point");previous=point.tick;
+                require(point.tick>previous&&point.tick<=max_tick&&std::isfinite(point.value)&&std::isfinite(point.bend)&&point.bend>=-1.f&&point.bend<=1.f&&point.value>=(target==0?0.f:-1.f)&&point.value<=(target==0?16.f:1.f),"invalid automation point");previous=point.tick;
             }
         }
         require(!track.fx_channel||track.kind==TrackKind::bus,"FX role requires bus");

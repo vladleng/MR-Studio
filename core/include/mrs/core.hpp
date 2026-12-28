@@ -22,7 +22,7 @@ inline constexpr Tick ppq = 960;
 inline constexpr std::size_t max_project_midi_notes = 32768;
 inline constexpr Tick max_tick = 1'000'000'000'000;
 inline constexpr Sample max_sample = 4'503'599'627'370'496;
-inline constexpr std::uint32_t schema_version = 74;
+inline constexpr std::uint32_t schema_version = 75;
 struct Id {
     std::string value;
     bool operator==(const Id&) const = default;
@@ -249,9 +249,18 @@ struct ArticulationEvent {
     bool operator==(const ArticulationEvent&) const = default;
 };
 enum class TrackAutomationTarget { volume, pan };
+inline double automation_curve(double a,double b,double midpoint,double t,double minimum,double maximum)noexcept{
+    const auto value=a+(b-a)*t+4.0*midpoint*t*(1.0-t);
+    return value<minimum?minimum:value>maximum?maximum:value;
+}
+inline double track_automation_curve(TrackAutomationTarget target,double a,double b,double bend,double t)noexcept{
+    const double low=target==TrackAutomationTarget::volume?0.0:-1.0,high=target==TrackAutomationTarget::volume?16.0:1.0;
+    return automation_curve(a,b,bend*(high-low),t,low,high);
+}
 struct TrackAutomationPoint {
     Tick tick{};
     float value{};
+    float bend{}; // outgoing segment, midpoint deviation as fraction of the parameter range
     bool operator==(const TrackAutomationPoint&) const = default;
 };
 struct TrackAutomationLane {
@@ -259,6 +268,9 @@ struct TrackAutomationLane {
     bool read{true};
     std::uint32_t color{0x91bbee};
     std::vector<TrackAutomationPoint> points;
+    bool visible{true};
+    static constexpr int default_height=58,minimum_height=42,maximum_height=320;
+    int height{default_height};
     bool operator==(const TrackAutomationLane&) const = default;
 };
 struct Track {
@@ -367,8 +379,7 @@ inline bool continuous_cc(int n) noexcept {
     return n>0 && n<120 && n!=6 && n!=32 && n!=38 && (n<64||n>69) && (n<96||n>101);
 }
 inline double cc_curve(double a,double b,double bend,double t) noexcept {
-    const auto value=a+(b-a)*t+4.0*bend*t*(1.0-t);
-    return value<0?0:value>127?127:value;
+    return automation_curve(a,b,bend,t,0,127);
 }
 struct MidiClip {
     Tick start{}, length{4*ppq}, source_offset{};

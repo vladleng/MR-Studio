@@ -525,6 +525,7 @@ public:
     void set_track_mix(const Id&, Track::Mix);
     void set_track_automation(const Id&, TrackAutomationLane);
     void set_track_automation_expanded(const Id&,bool);
+    void set_track_automation_view(const Id&,TrackAutomationTarget,bool visible,int height);
     void set_master_gain(float);
     void set_inserts(std::optional<Id>, std::vector<NativeInsert>);
     std::shared_ptr<audio::CabCollection> cab_library() const {return cab_library_;}
