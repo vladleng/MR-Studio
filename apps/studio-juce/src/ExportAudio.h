@@ -10,10 +10,55 @@
 #include <filesystem>
 
 namespace ui {
+struct VideoCopy {
+    mrs::LoopRange interval;
+    juce::String actual;
+    bool camera{};
+    std::function<bool(juce::File,juce::File,bool,std::stop_token)> publish;
+};
+#ifdef MRS_VIDEO
+inline VideoCopy prepareVideoCopy(const mrs::Project&,mrs::LoopRange);
+#endif
 // Dedicated Studio modal window. No model writes from the worker. Vendor
 // processor/ARA creation and destruction stay with the control owner.
 class ExportAudioPanel final : public juce::Component,private juce::Timer {
     friend void exportAudioSmoke();
+    friend void videoSmoke(std::function<void(juce::String)>);
+    kit::MRButton audioTab{"Export Audio"},videoTab{"Export Video"};
+    juce::ComboBox container,streams;
+    juce::Label streamsLabel;
+    int audioRange{1};
+    bool videoMode{};
+    std::optional<VideoCopy> video;
+    std::future<VideoCopy> probe;
+    std::shared_ptr<const mrs::Project> videoSource;
+    void selectVideo(bool on){
+#ifdef MRS_VIDEO
+        if(busy || liveExport || videoMode==on)return;
+        if(on)audioRange=range.getSelectedId();
+        videoMode=on;
+        audioTab.setToggleState(!on,juce::dontSendNotification);
+        videoTab.setToggleState(on,juce::dontSendNotification);
+        wav.setVisible(!on);mp3.setVisible(!on);
+        container.setVisible(on);streams.setVisible(on);
+        range.setSelectedId(on?2:audioRange,juce::dontSendNotification);
+        range.setEnabled(!on);
+        subheading.setText(on?"Start snaps to a keyframe. Video is copied without re-encoding.":"Render the Master signal directly to disk.",juce::dontSendNotification);
+        formatLabel.setText(on?"VIDEO FORMAT":"OUTPUT FORMAT",juce::dontSendNotification);
+        streamsLabel.setVisible(on);
+        finished=false;reveal.setVisible(false);barValue=0.;bar.repaint();
+        metrics.setText({},juce::dontSendNotification);detail.setText({},juce::dontSendNotification);
+        operation.setText("Ready to export",juce::dontSendNotification);
+        video.reset();
+        if(on && ranges[1]){
+            videoSource=owner.project();
+            operation.setText("Checking video...",juce::dontSendNotification);
+            probe=std::async(std::launch::async,[p=videoSource,r=*ranges[1]]{return prepareVideoCopy(*p,r);});
+            audioTab.setEnabled(false);startTimerHz(20);
+        }else if(on)detail.setText("Set unique Start and End markers over the video.",juce::dontSendNotification);
+        updateRange();
+#endif
+    }
     using Plan=mrs::desktop::Application::PreparedMasterExport;
     using Result=mrs::audio::WavExportResult;
     using Clock=std::chrono::steady_clock;
@@ -177,7 +222,7 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
     struct Progress {
         std::atomic<mrs::Sample> processed{},total{},written{};
         std::atomic<float> conversion{-1.f};
-        std::atomic<bool> publishing{false};
+        std::atomic<bool> publishing{false},copyingVideo{false};
         std::stop_source stop;
     };
     std::shared_ptr<Progress> progress;
@@ -201,6 +246,7 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
         l.setJustificationType(juce::Justification::centredLeft);addAndMakeVisible(l);
     }
     std::optional<mrs::LoopRange> selectedRange()const{
+        if(videoMode)return video?std::optional{video->interval}:std::nullopt;
         const auto id=range.getSelectedId();return id>=1&&id<=3?ranges[static_cast<std::size_t>(id-1)]:std::nullopt;
     }
     std::vector<mrs::Id> selectedTracks()const{
@@ -222,6 +268,7 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
         const auto selected=liveExport?selectedTracks().size():0;
         const auto mode=stereoMixMode()?juce::String("Stereo Mix / Master FX"):liveExport?juce::String(static_cast<int>(selected))+" stems / before Master FX":juce::String("Master Out");
         durationLabel.setText(r?"Duration  "+timeText(seconds)+"    |    "+mode:"Selected range is unavailable",juce::dontSendNotification);
+        if(videoMode)durationLabel.setText(video?"Actual range  "+video->actual+"   |   "+timeText(seconds):"",juce::dontSendNotification);
         const bool validItem=updateMode()?selectedUpdateId().isNotEmpty()&&!updateDigest.empty():name.getText().trim().isNotEmpty();
         bool validAssignment=true;
         for(auto& row:stemRows) {
@@ -255,6 +302,9 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
     }
     void enableSettings(bool enabled){
         for(auto* c:std::array<juce::Component*,7>{&wav,&mp3,&browse,&name,&folder,&range,&renderSpeed})c->setEnabled(enabled);
+        audioTab.setEnabled(enabled);videoTab.setEnabled(enabled&&!owner.project()->video.empty());
+        container.setEnabled(enabled);streams.setEnabled(enabled);
+        if(videoMode)range.setEnabled(false);
         if(liveExport){
             selectAll.setEnabled(enabled&&!stereoMixMode());selectNone.setEnabled(enabled&&!stereoMixMode());
             liveDestination.setEnabled(enabled);updateItem.setEnabled(enabled);liveRenderMode.setEnabled(enabled);
@@ -304,7 +354,9 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
                 throw std::invalid_argument("Enter a valid filename without a directory");
             if(!juce::File::isAbsolutePath(folder.getText()))throw std::invalid_argument("Choose an absolute output directory");
             const juce::File directory(folder.getText());
-            output=direct?directory:directory.getChildFile(liveExport?filename:filename+(format==1?".wav":".mp3"));
+            if(videoMode && owner.project()!=videoSource)throw std::runtime_error("Project changed. Reopen export.");
+            const auto extension=videoMode?(container.getSelectedId()==1?".mov":".mp4"):(format==1?".wav":".mp3");
+            output=direct?directory:directory.getChildFile(liveExport?filename:filename+extension);
             if(direct) {
                 if(!output.existsAsFile()||!output.hasFileExtension("mrlive"))
                     throw std::runtime_error("Choose an existing .mrlive Show");
@@ -321,7 +373,7 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
             busy=true;finished=false;enableSettings(false);reveal.setVisible(false);cancel.setButtonText("Cancel Export");
             barValue=0.;operation.setText("Preparing project and plugins...",juce::dontSendNotification);
             detail.setText({},juce::dontSendNotification);metrics.setText({},juce::dontSendNotification);
-            if(!liveExport){owner.view.exportFormat=format;owner.view.exportRange=range.getSelectedId();owner.saveSettings();}
+            if(!liveExport&&!videoMode){owner.view.exportFormat=format;owner.view.exportRange=range.getSelectedId();owner.saveSettings();}
             // This phase intentionally stays on the control thread (ARA/VST3).
             // No general message-loop pumping while preparing the graph.
             started=Clock::now();
@@ -333,7 +385,7 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
             const auto destination=std::filesystem::path(output.getFullPathName().toWideCharPointer());
             const bool isMp3=format==2;
             const bool stems=liveExport;
-            work=std::async(std::launch::async,[job,state,destination,isMp3,stems,direct,updating,mix,targetItemId,previewDigest,sourceProject,ids,r,filename,sections,chords,timing,assignment=std::move(assignment),livePackage=std::move(livePackage)]()->Result{
+            work=std::async(std::launch::async,[copy=video,out=output,camera=streams.getSelectedId()==2,job,state,destination,isMp3,stems,direct,updating,mix,targetItemId,previewDigest,sourceProject,ids,r,filename,sections,chords,timing,assignment=std::move(assignment),livePackage=std::move(livePackage)]()->Result{
                 mrs::audio::WavExportCallbacks callbacks;
                 callbacks.stop=state->stop.get_token();
                 callbacks.continue_render=[state](const auto& p){
@@ -421,6 +473,16 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
                     return aggregate;
                 }
                 const mrs::audio::MasterRenderSource source=[job](const auto& cb){return job->render(cb);};
+                if(copy){
+                    juce::TemporaryFile mixFile(".wav");
+                    auto result=mrs::audio::export_wav24(std::filesystem::path(mixFile.getFile().getFullPathName().toWideCharPointer()),
+                        job->rate(),job->end()-job->begin(),source,callbacks);
+                    if(result.completed){
+                        state->copyingVideo.store(true);
+                        result.completed=copy->publish(out,mixFile.getFile(),camera,callbacks.stop);
+                    }
+                    return result;
+                }
                 return isMp3?mrs::audio::export_mp3(destination,job->rate(),job->end()-job->begin(),source,callbacks):
                              mrs::audio::export_wav24(destination,job->rate(),job->end()-job->begin(),source,callbacks);
             });
@@ -438,6 +500,20 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
         cancel.setEnabled(true);cancel.setButtonText("Close");enableSettings(true);
     }
     void timerCallback()override{
+        if(probe.valid()){
+            if(probe.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
+            stopTimer();audioTab.setEnabled(true);
+            try{
+                video=probe.get();
+                streams.setItemEnabled(2,video->camera);
+                if(!video->camera)streams.setSelectedId(1,juce::dontSendNotification);
+                operation.setText("Ready to export",juce::dontSendNotification);
+            }catch(const std::exception& ex){
+                operation.setText("Export failed",juce::dontSendNotification);
+                detail.setText(juce::String::fromUTF8(ex.what()),juce::dontSendNotification);
+            }
+            updateRange();return;
+        }
         if(waitingForPitch){
             try{
                 const auto snapshot=owner.app.services().projects->state();
@@ -467,7 +543,7 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
         // Rendering/conversion is not publication. Never display a finished
         // progress bar before the worker confirms that the output was saved.
         barValue=std::clamp(barValue,0.,.95);
-        operation.setText(progress->stop.stop_requested()?"Cancelling...":progress->publishing.load()?"Publishing Item to Show...":converting>=0?"Encoding / converting audio...":liveExport&&!stereoMixMode()?"Rendering selected stems...":"Rendering Master Out...",juce::dontSendNotification);
+        operation.setText(progress->stop.stop_requested()?"Cancelling...":progress->copyingVideo.load()?"Copying video and writing audio tracks...":progress->publishing.load()?"Publishing Item to Show...":converting>=0?"Encoding / converting audio...":liveExport&&!stereoMixMode()?"Rendering selected stems...":"Rendering Master Out...",juce::dontSendNotification);
         const auto remaining=barValue>.001?elapsed*(1./barValue-1.): -1.;
         const auto speed=elapsed>0?static_cast<double>(processed)/plan->rate()/elapsed:0.;
         metrics.setText("Elapsed  "+timeText(elapsed)+"     Remaining  ~"+timeText(remaining)+"     Speed  "+juce::String(speed,1)+"x",juce::dontSendNotification);
@@ -508,6 +584,21 @@ public:
         labelText(folderLabel,"DESTINATION");labelText(rangeLabel,"EXPORT RANGE");
         labelText(durationLabel,"");labelText(operation,"Ready to export",false);labelText(metrics,"");labelText(detail,"");
         for(auto* c:std::array<juce::Component*,10>{&wav,&mp3,&browse,&name,&folder,&range,&start,&cancel,&reveal,&bar})addAndMakeVisible(*c);
+#ifdef MRS_VIDEO
+        if(!liveExport){
+            addAndMakeVisible(audioTab);addAndMakeVisible(videoTab);
+            audioTab.setToggleState(true,juce::dontSendNotification);
+            videoTab.setEnabled(!owner.project()->video.empty());
+            audioTab.onClick=[this]{selectVideo(false);};videoTab.onClick=[this]{selectVideo(true);};
+            labelText(streamsLabel,"AUDIO TRACKS");streamsLabel.setVisible(false);
+            addChildComponent(container);addChildComponent(streams);
+            container.setTitle("Video format");streams.setTitle("Audio tracks");
+            container.addItem("MOV  /  PCM 24-bit",1);container.addItem("MP4  /  AAC",2);
+            streams.addItem("Master mix",1);streams.addItem("Master mix + separate camera",2);
+            container.setSelectedId(1,juce::dontSendNotification);streams.setSelectedId(1,juce::dontSendNotification);
+            reveal.setButtonText("Show file");
+        }
+#endif
         addAndMakeVisible(renderSpeed);
         renderSpeed.setComponentID("export-render-speed");
         renderSpeed.setTitle("Render speed");
@@ -728,11 +819,17 @@ public:
             return;
         }
         auto area=getLocalBounds().reduced(16);
-        heading.setBounds(area.removeFromTop(28));subheading.setBounds(area.removeFromTop(22));area.removeFromTop(10);
+        auto tabs=area.removeFromTop(28);
+        if(audioTab.isVisible()){
+            audioTab.setBounds(tabs.removeFromLeft(tabs.getWidth()/2-4));tabs.removeFromLeft(8);videoTab.setBounds(tabs);
+        }else heading.setBounds(tabs);
+        subheading.setBounds(area.removeFromTop(22));area.removeFromTop(10);
         formatLabel.setBounds(area.removeFromTop(18));
         if(!liveExport){
             auto formats=area.removeFromTop(36);
             wav.setBounds(formats.removeFromLeft(formats.getWidth()/2-4));formats.removeFromLeft(8);mp3.setBounds(formats);
+            streamsLabel.setBounds(formatLabel.getBounds().withLeft(mp3.getX()));
+            container.setBounds(wav.getBounds());streams.setBounds(mp3.getBounds());
         }
         if(liveExport){liveDestination.setBounds(area.removeFromTop(28));}
         area.removeFromTop(8);

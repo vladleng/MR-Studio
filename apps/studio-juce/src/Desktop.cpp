@@ -1715,10 +1715,7 @@ juce::PopupMenu Desktop::getMenuForIndex(int n,const juce::String&){juce::PopupM
 #ifdef MRS_VIDEO
     if(!standaloneLive&&!homeVisible)m.addItem(54801,"Import video...");
 #endif
-    if(!standaloneLive){const bool canExport=!homeVisible&&!liveDocument&&!app.recording()&&!app.export_active()&&app.engine()->state().playback!=mrs::PlaybackState::playing;m.addItem(exportAudioAction,"Export Audio... (Ctrl+E)",canExport);
-#ifdef MRS_VIDEO
-        m.addItem(exportVideoAction,"Export Video...",canExport&&!project()->video.empty());
-#endif
+    if(!standaloneLive){const bool canExport=!homeVisible&&!liveDocument&&!app.recording()&&!app.export_active()&&app.engine()->state().playback!=mrs::PlaybackState::playing;m.addItem(exportAudioAction,"Export... (Ctrl+E)",canExport);
         m.addItem(exportToLiveAction,"Export to MR Live...",canExport);}
 #if defined(MRS_PROJECT_IMPORT_UI)
         if(!standaloneLive)m.addSubMenu("Import Project...",projectImportMenu());
@@ -1870,7 +1867,6 @@ void Desktop::action(int n){
     if(app.export_active())return;
 #ifdef MRS_VIDEO
     if(n==54801 && arrangement->video){arrangement->video->importVideo();return;}
-    if(n==exportVideoAction && arrangement->video&&!standaloneLive&&!homeVisible&&!liveDocument){arrangement->video->showExport();return;}
 #endif
     if(n==exportAudioAction||n==exportToLiveAction){run([&]{showExportAudio(n==exportToLiveAction);});return;}
 #if defined(MRS_DRUM_MAP_UI)
@@ -5538,7 +5534,7 @@ void ui::Desktop::showExportAudio(bool forLive){
     if(exportWindow&&exportWindow->isVisible()){exportWindow->toFront(true);return;}
     exportWindow.reset();
     auto* content=new ExportAudioPanel(*this,forLive);
-    exportWindow=std::make_unique<EditorWindow>(forLive?"Export to MR Live":"Export Audio",content,false);
+    exportWindow=std::make_unique<EditorWindow>(forLive?"Export to MR Live":"Export",content,false);
     exportWindow->setLookAndFeel(&theme);exportWindow->setResizable(true,false);exportWindow->setResizeLimits(forLive?700:520,forLive?700:530,1000,900);
     exportWindow->setOwner(*this);exportWindow->getProperties().set("mrs-hide-on-close",false);
     exportWindow->onClose=[content]{content->requestClose();};
@@ -5766,17 +5762,48 @@ void videoSmoke(std::function<void(juce::String)> done){
                    portrait.getWidth()!=normal.getHeight()||portrait.getHeight()!=normal.getWidth()||
                    portrait.getPixelAt(7,11)!=normal.getPixelAt(normal.getWidth()-12,7))
                     throw std::runtime_error("Display matrix rotation failed");
+                auto exportFile=[&](juce::File file,bool camera=false,bool abort=false){
+                    view.action(Desktop::exportAudioAction);
+                    auto* exportPanel=view.exportWindow?dynamic_cast<ExportAudioPanel*>(view.exportWindow->getContentComponent()):nullptr;
+                    if(!exportPanel || !exportPanel->videoTab.isEnabled())throw std::runtime_error("Missing video export tab");
+                    exportPanel->videoTab.onClick();
+                    const auto wait=[&]{
+                        for(int i=0;i<2000 && (exportPanel->busy||exportPanel->probe.valid());++i){
+                            juce::Thread::sleep(5);exportPanel->timerCallback();
+                        }
+                    };
+                    wait();
+                    exportPanel->container.setSelectedId(file.hasFileExtension("mp4")?2:1,juce::dontSendNotification);
+                    exportPanel->streams.setSelectedId(camera?2:1,juce::dontSendNotification);
+                    exportPanel->folder.setText(root.getFullPathName(),false);
+                    exportPanel->name.setText(file.getFileNameWithoutExtension(),false);exportPanel->updateRange();
+                    if(!exportPanel->start.isEnabled() || exportPanel->range.getSelectedId()!=2 || !exportPanel->video ||
+                       exportPanel->video->interval.start!=48000 || exportPanel->video->interval.end!=192000)
+                        throw std::runtime_error(("Video range: "+exportPanel->detail.getText()).toStdString());
+                    if(abort){
+                        juce::FileOutputStream stream(root.getChildFile("export-ui.png"));
+                        juce::PNGImageFormat{}.writeImageToStream(exportPanel->createComponentSnapshot(exportPanel->getLocalBounds()),stream);
+                    }
+                    exportPanel->start.onClick();
+                    if(abort)exportPanel->cancel.onClick();
+                    wait();
+                    if(exportPanel->busy || (abort?(file.exists()||exportPanel->operation.getText()!="Export cancelled"):
+                       (!exportPanel->finished||!exportPanel->reveal.isVisible()||exportPanel->output!=file)))
+                        throw std::runtime_error(("Video export: "+exportPanel->operation.getText()+" "+exportPanel->detail.getText()).toStdString());
+                    exportPanel->requestClose();
+                };
+                exportFile(root.getChildFile("cancel.mov"),true,true);
                 for(const auto* name:{"render.mov","render.mp4"}){
                     auto file=root.getChildFile(name);
-                    lane.exportVideo(file,true);
+                    exportFile(file,true);
                     if(file.getSize()==0)throw std::runtime_error(("Export: "+view.message).toStdString());
                 }
-                lane.exportVideo(root.getChildFile("render-mix.mov"));
+                exportFile(root.getChildFile("render-mix.mov"));
                 if(root.getChildFile("render-mix.mov").getSize()==0)throw std::runtime_error("Mix-only export failed");
                 const auto original=view.project()->video;
                 auto rotated=original;rotated.front().source=root.getChildFile("rot180.mov").getFullPathName().toStdString();
                 view.app.set_video(rotated);
-                lane.exportVideo(root.getChildFile("render-rot.mov"),true);
+                exportFile(root.getChildFile("render-rot.mov"),true);
                 if(root.getChildFile("render-rot.mov").getSize()==0)throw std::runtime_error(("Rotated export: "+view.message).toStdString());
                 view.app.set_video(original);
 #ifdef MRS_HAS_ASIO

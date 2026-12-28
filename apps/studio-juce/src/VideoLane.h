@@ -585,7 +585,6 @@ class VideoLane final : public juce::Component, private juce::Timer {
             });
     }
     friend void videoSmoke(std::function<void(juce::String)>);
-    void exportVideo(juce::File destination={},bool includeCamera=false);
     void extractAudio(int index){
         const auto project=d.project();
         if(index<0||index>=int(project->video.size())||project->video[index].camera_detached)return;
@@ -618,7 +617,6 @@ class VideoLane final : public juce::Component, private juce::Timer {
         });
     }
 public:
-    void showExport(){exportVideo();}
     VideoLane(Desktop& desktop,Arrangement& arrangement):d(desktop),a(arrangement){
         sound.setClickingTogglesState(true);sound.setToggleState(true,juce::dontSendNotification);
         sound.setTooltip("Monitor source camera audio (excluded from master mix). Extract audio to edit and mix it.");
