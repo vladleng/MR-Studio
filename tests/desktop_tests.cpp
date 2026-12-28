@@ -2759,6 +2759,42 @@ void automation_write(){
     TrackAutomationLane curved;curved.target=volume;curved.points={{0,.2f,.19f,.32f},{1000,1.2f}};
     AutomationWriteEntry punch;punch.lane=curved;punch.target=volume;punch.write_at(400,.8f);punch.write_at(600,.8f);punch.close_segment();
     for(Tick t:{100,200,300,700,800,900})CHECK(std::abs(envelope_value(punch.lane,t,0)-envelope_value(curved,t,0))<1e-5f);
+    // Clip moves and duplicates include the relevant track envelope in one Undo.
+    app.new_project(48000);
+    const auto sourceTrack=app.add_instrument_track("Automation source");
+    const auto targetTrack=app.add_instrument_track("Automation target");
+    const auto moving=app.create_midi_clip(sourceTrack,ppq,ppq);
+    TrackAutomationLane authored;authored.target=pan;authored.points={{0,-.8f},{ppq+40,-.4f,.1f,.3f},{ppq+600,.6f},{3*ppq,.9f}};
+    app.set_track_automation(sourceTrack,authored);
+    const auto original=*app.services().projects->state().project;
+    const Timeline timeline(original.time,original.sample_rate);
+    app.move_clips({moving},timeline.to_samples(3*ppq)-timeline.to_samples(ppq),1);
+    const auto moved=*app.services().projects->state().project;
+    CHECK(moved.clips.front().track==targetTrack&&moved.clips.front().midi->start==3*ppq);
+    const auto& sourceLane=moved.tracks[0].automation.front();const auto& targetLane=moved.tracks[1].automation.front();
+    CHECK(std::ranges::find(sourceLane.points,ppq+40,&TrackAutomationPoint::tick)==sourceLane.points.end());
+    const auto targetFirst=std::ranges::find(targetLane.points,3*ppq+40,&TrackAutomationPoint::tick);CHECK(targetFirst!=targetLane.points.end()&&targetFirst->value==-.4f);
+    const auto targetSecond=std::ranges::find(targetLane.points,3*ppq+600,&TrackAutomationPoint::tick);CHECK(targetSecond!=targetLane.points.end()&&targetSecond->value==.6f);
+    CHECK(std::abs(envelope_value(sourceLane,ppq-10,0)-envelope_value(authored,ppq-10,0))<1e-5f);
+    CHECK(app.undo()&&*app.services().projects->state().project==original);CHECK(app.redo()&&*app.services().projects->state().project==moved);
+    const auto copies=app.duplicate_clips_at_ticks({moving},2*ppq);
+    CHECK(copies.size()==1&&app.services().projects->state().project->clips.size()==2);
+    const auto& copiedLane=app.services().projects->state().project->tracks[1].automation.front();
+    const auto copiedFirst=std::ranges::find(copiedLane.points,5*ppq+40,&TrackAutomationPoint::tick);CHECK(copiedFirst!=copiedLane.points.end()&&copiedFirst->value==-.4f);
+    CHECK(app.undo()&&*app.services().projects->state().project==moved);
+    const std::vector<MidiChannelEvent> controllers{{new_id(),100,2,0,11,45},{new_id(),700,2,0,11,99},{new_id(),320,2,0,1,80}};
+    app.set_midi_events(moving,controllers);
+    const auto midiBefore=*app.services().projects->state().project;
+    const auto split=app.split_clip(moving,timeline.to_samples(3*ppq+ppq/2));
+    CHECK(app.services().projects->state().project->clips.size()==2);
+    const auto& right=app.services().projects->state().project->clips.back();
+    CHECK(right.id==split&&right.midi->events.size()==controllers.size()&&right.midi->source_offset==ppq/2);
+    for(std::size_t n=0;n<controllers.size();++n){auto event=right.midi->events[n];event.id=controllers[n].id;CHECK(event==controllers[n]);}
+    const auto merged=app.merge_midi_clips({moving,split});
+    const auto& result=app.services().projects->state().project->clips.front();CHECK(result.id==merged&&result.midi->start==3*ppq);
+    CHECK(std::ranges::any_of(result.midi->events,[](const auto& event){return event.kind==2&&event.data1==11&&event.start==700&&event.data2==99;}));
+    CHECK(app.undo()&&app.undo()&&*app.services().projects->state().project==midiBefore);
+
 }
 void mixer() {
     Directory dir; const auto file = dir.path / "mix.wav"; wav(file,1);

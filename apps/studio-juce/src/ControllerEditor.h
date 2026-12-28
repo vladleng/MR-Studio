@@ -3,6 +3,7 @@
 #include "NoteGrid.h"
 #include "MidiAutomationNames.h"
 #include "AutomationSweep.h"
+#include "MusicalDuplicate.h"
 #include <sstream>
 #include <set>
 #include <tuple>
@@ -67,7 +68,27 @@ public:
     void mouseWheelMove(const juce::MouseEvent& e,const juce::MouseWheelDetails& w) override{if(wheel){cancel();wheel(e,w);}else juce::Component::mouseWheelMove(e,w);}
     void resized() override{if(embedded){graph.setBounds(getLocalBounds());return;}const int width=(getWidth()-32)/5;std::array<juce::Component*,5> fields{&kind,&channel,&number,&position,&value};for(std::size_t i=0;i<fields.size();++i){const int x=16+static_cast<int>(i)*width;labels[i].setBounds(x,8,width-8,20);fields[i]->setBounds(x,30,width-8,28);}selector.setBounds(16,68,getWidth()-32,28);snap.setBounds(16,104,120,26);add.setBounds(146,104,110,26);apply.setBounds(266,104,110,26);remove.setBounds(386,104,110,26);graph.setBounds(16,140,getWidth()-32,getHeight()-216);hint.setBounds(16,getHeight()-68,getWidth()-32,60);}
     void paint(juce::Graphics& g) override{g.fillAll(juce::Colour(background));}
-    bool keyPressed(const juce::KeyPress& key) override{if(key==juce::KeyPress::escapeKey){cancel();return true;}if(key.getModifiers().isCtrlDown()&&(key.getKeyCode()=='Z'||key.getKeyCode()=='Y')){cancel();owner.run([&]{if(key.getKeyCode()=='Y'||key.getModifiers().isShiftDown())owner.app.redo();else owner.app.undo();owner.refresh();});reload();return true;}if(key.getKeyCode()==juce::KeyPress::deleteKey||key.getKeyCode()==juce::KeyPress::backspaceKey){if(!selection.empty()||selected)edit(2);return true;}return false;}
+    bool clipboardAction(int action){
+        if(owner.standaloneLive)return false;cancel();if(owner.app.recording())return true;try{
+            const auto p=owner.project();clip=current(*p);events=clip.events;
+            std::vector<mrs::MidiChannelEvent> group;for(const auto& e:events)if(matches(e)&&selection.contains(e.id.value))group.push_back(e);
+            auto* arrangement=owner.arrangement.get();if(!arrangement)return true;
+            if(action==0){if(group.empty())return true;arrangement->midiAutomationClipboard=group;arrangement->midiAutomationClipboardKind=currentLane().type;arrangement->trackAutomationClipboard.clear();return true;}
+            if(action==2){if(arrangement->midiAutomationClipboardKind!=currentLane().type)return true;group=arrangement->midiAutomationClipboard;}
+            if(group.empty())return true;
+            const auto first=std::ranges::min(group,{},&mrs::MidiChannelEvent::start).start;
+            const auto last=std::ranges::max(group,{},&mrs::MidiChannelEvent::start).start;
+            const mrs::Timeline time(p->time,p->sample_rate);const auto start=clip.start+first-clip.source_offset;
+            const auto grid=sharedGrid.value_or(NoteGridSpec{snap.getSelectedId()==2?4:snap.getSelectedId()==3?8:snap.getSelectedId()==5?32:16,0,NoteGridSpec::Shape::straight});
+            mrs::Tick delta{};
+            if(action==1)delta=musicalDuplicateDelta(time,start,std::min(mrs::max_tick,start+last-first+1),group.size(),nextNoteGridDelta(grid,start));
+            else {const auto head=time.to_ticks(owner.app.engine()->state().sample);delta=grid.snap(head)-start;}
+            if(action==2){for(auto& event:group)event.id=mrs::new_id();} // paste is independent of source selection
+            auto next=events;auto chosen=placeMidiAutomationGroup(next,group,currentLane(),clip.source_offset,clip.source_offset+clip.length,delta,0,true,action==2);
+            if(!chosen.empty()&&next!=events){owner.app.set_midi_events(id,std::move(next));selection=std::move(chosen);selected.reset();owner.refresh();reload();}
+        }catch(const std::exception& e){hint.setText(juce::String::fromUTF8(e.what()),juce::dontSendNotification);}return true;
+    }
+    bool keyPressed(const juce::KeyPress& key) override{if(!owner.standaloneLive){const auto c=key.getKeyCode();if(key.getModifiers().isCtrlDown()&&(c=='C'||c=='c'))return clipboardAction(0);if(key.getModifiers().isCtrlDown()&&(c=='V'||c=='v'))return clipboardAction(2);if(!key.getModifiers().isAnyModifierKeyDown()&&(c=='D'||c=='d'))return clipboardAction(1);}if(key==juce::KeyPress::escapeKey){cancel();return true;}if(key.getModifiers().isCtrlDown()&&(key.getKeyCode()=='Z'||key.getKeyCode()=='Y')){cancel();owner.run([&]{if(key.getKeyCode()=='Y'||key.getModifiers().isShiftDown())owner.app.redo();else owner.app.undo();owner.refresh();});reload();return true;}if(key.getKeyCode()==juce::KeyPress::deleteKey||key.getKeyCode()==juce::KeyPress::backspaceKey){if(!selection.empty()||selected)edit(2);return true;}return false;}
     static constexpr int timeViewRightInset=16;
     void setSharedGrid(NoteGridSpec spec,bool enabled){
         const bool firstShared=!sharedGrid;sharedGrid=spec;sharedSnap=enabled;
@@ -286,7 +307,7 @@ private:
             item.bend=static_cast<int>(std::round(std::clamp(item.bend+delta/(4.*t*(1.-t)),-127.,127.)));
             graph.repaint();return;
         }
-        const auto anchor=std::find_if(events.begin(),events.end(),[&](const auto& event){return event.id==dragAnchor;});if(anchor==events.end())return;const auto destination=point(*anchor)+(e.position-origin);auto dt=tickAt(destination.x)-anchor->start;int dv=valueAt(destination.y)-mrs::midi_event_value(*anchor);mrs::Tick low=-mrs::max_tick,high=mrs::max_tick;int vlow=-16383,vhigh=16383;for(const auto& event:events)if(selection.contains(event.id.value)){low=std::max(low,clip.source_offset-event.start);high=std::min(high,clip.source_offset+clip.length-event.start);const int v=mrs::midi_event_value(event);vlow=std::max(vlow,(event.kind==5?-8192:0)-v);vhigh=std::min(vhigh,(event.kind==5?8191:127)-v);}dt=std::clamp(dt,low,std::max(low,high));dv=std::clamp(dv,vlow,std::max(vlow,vhigh));if(!owner.standaloneLive&&selection.size()==1){const auto original=*anchor;auto moved=original;moved.start+=dt;mrs::set_midi_event_value(moved,mrs::midi_event_value(moved)+dv);sweepMidiAutomation(events,original,moved,sweepOrigin);}else for(auto& event:events)if(selection.contains(event.id.value)){event.start+=dt;mrs::set_midi_event_value(event,mrs::midi_event_value(event)+dv);}graph.repaint();}
+        const auto anchor=std::find_if(events.begin(),events.end(),[&](const auto& event){return event.id==dragAnchor;});if(anchor==events.end())return;const auto destination=point(*anchor)+(e.position-origin);auto dt=tickAt(destination.x)-anchor->start;int dv=valueAt(destination.y)-mrs::midi_event_value(*anchor);mrs::Tick low=-mrs::max_tick,high=mrs::max_tick;int vlow=-16383,vhigh=16383;for(const auto& event:events)if(selection.contains(event.id.value)){low=std::max(low,clip.source_offset-event.start);high=std::min(high,clip.source_offset+clip.length-event.start);const int v=mrs::midi_event_value(event);vlow=std::max(vlow,(event.kind==5?-8192:0)-v);vhigh=std::min(vhigh,(event.kind==5?8191:127)-v);}dt=std::clamp(dt,low,std::max(low,high));dv=std::clamp(dv,vlow,std::max(vlow,vhigh));if(!owner.standaloneLive&&selection.size()==1){const auto original=*anchor;auto moved=original;moved.start+=dt;mrs::set_midi_event_value(moved,mrs::midi_event_value(moved)+dv);sweepMidiAutomation(events,original,moved,sweepOrigin);}else if(!owner.standaloneLive){std::vector<mrs::MidiChannelEvent> group;for(const auto& item:events)if(selection.contains(item.id.value)&&matches(item))group.push_back(item);placeMidiAutomationGroup(events,group,currentLane(),clip.source_offset,clip.source_offset+clip.length,dt,dv,false);}else for(auto& event:events)if(selection.contains(event.id.value)){event.start+=dt;mrs::set_midi_event_value(event,mrs::midi_event_value(event)+dv);}graph.repaint();}
     void laneUp(){if(selecting){selecting=false;graph.repaint();return;}if(!dragging)return;dragging=false;drawingLine=false;handle.reset();insertedPoint.reset();graph.setMouseCursor(juce::MouseCursor::NormalCursor);try{const auto p=owner.project();if(current(*p)!=baseline)throw std::runtime_error("Clip changed during gesture; cancelled");if(events!=baseline.events){owner.app.set_midi_events(id,events);owner.refresh();}reload();}catch(const std::exception& e){reload();hint.setText(juce::String::fromUTF8(e.what()),juce::dontSendNotification);}}
     void cancel(){if(insertedPoint){insertedPoint.reset();selection.clear();selected.reset();}handle.reset();drawingLine=false;graph.setMouseCursor(juce::MouseCursor::NormalCursor);if(selecting){selecting=false;selection=initialSelection;}if(dragging){dragging=false;events=baseline.events;}graph.repaint();}
     void timerCallback() override{graph.repaint();mrs::audio::RealtimeState state;if((dragging||selecting)&&(owner.app.recording()||!owner.app.engine()->try_state(state)||(owner.standaloneLive&&state.playback==mrs::PlaybackState::playing)))cancel();if(dragging||selecting)return;try{const auto p=owner.project();if(auto live=owner.app.midi_controller_preview(id)){events=std::move(live->events);liveControllerPreview=true;if(laneChanged)laneChanged();}else if(liveControllerPreview||current(*p)!=clip){liveControllerPreview=false;reload();}}catch(...){cancel();setEnabled(false);}}

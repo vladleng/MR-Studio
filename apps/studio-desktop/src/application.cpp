@@ -1,4 +1,5 @@
 #include <mrs/desktop.hpp>
+#include <mrs/automation_clip_ops.hpp>
 #include "tempo_edit.hpp"
 #include <mrs/playback_preflight.hpp>
 #include <mrs/midi_import.hpp>
@@ -2800,6 +2801,10 @@ bool Application::history(bool redo) {
         return redo?services_.projects->redo():services_.projects->undo();
     }
     auto before = *services_.projects->state().project, after = *target;
+    if(clip_automation::clips_and_envelopes_only(before,after)){
+        require_not_playing();auto transaction=services_.projects->prepare_transaction(nullptr,redo);if(!transaction)return false;
+        try{transaction->commit();rebuild_audio(true);transaction->finish();return true;}catch(...){transaction->rollback();try{rebuild_audio(true);}catch(...){disconnect();}throw;}
+    }
     if(automation_only(before,after)){
         require_not_playing();const bool changed=redo?services_.projects->redo():services_.projects->undo();if(changed)rebuild_audio(true);return changed;
     }
@@ -3361,6 +3366,7 @@ void Application::edit_clip_command(const ICommand& command){
     command.apply(candidate);
     candidate.validate();
     if(candidate==*before)return;
+    if(clip_automation::changed(*before,candidate)){require_not_playing();require(!automation_take_pending(),"Finish the automation take first");edit(command,{},true,true);return;}
     if(edit_clip_state(candidate,&command))return;
     require(engine_->state().playback!=PlaybackState::playing,
             "Pause or stop before editing clips with the current audio configuration");
@@ -3373,8 +3379,9 @@ void Application::move_clip(const Id& id, const Id& track, Sample start) {
     const auto p=services_.projects->state().project;
     const auto c=std::find_if(p->clips.begin(),p->clips.end(),[&](const auto& clip){return clip.id==id;});
     require(c!=p->clips.end(),"unknown clip");
-    if(c->midi)edit_clip_command(MoveMidiClip{id,track,Timeline(p->time,p->sample_rate).to_ticks(start)});
-    else edit_clip_command(MoveAudioClip{id,track,start});
+    const auto src=std::ranges::find(p->tracks,c->track,&Track::id),dst=std::ranges::find(p->tracks,track,&Track::id);
+    require(src!=p->tracks.end()&&dst!=p->tracks.end(),"unknown clip track");
+    move_clips({id},start-clip_start(*c,Timeline(p->time,p->sample_rate)),static_cast<int>(dst-src));
 }
 void Application::trim_clip(const Id& id, Sample start, Sample end) {
     const auto p=services_.projects->state().project;
@@ -3466,7 +3473,7 @@ void Application::toggle_clip_mute(std::vector<Id> ids) {
 }
 void Application::remove_clip(const Id& id) {edit_clip_command(RemoveClip{id});}
 void Application::move_clips(std::vector<Id> ids,Sample delta,int track_delta){
-    struct MoveClips final:ICommand{std::vector<Id> ids;Sample delta;int track_delta;std::string_view name()const override{return "Move selected clips";}void apply(Project& p)const override{const Timeline time(p.time,p.sample_rate);for(const auto& id:ids){const auto c=std::find_if(p.clips.begin(),p.clips.end(),[&](const auto& clip){return clip.id==id;});require(c!=p.clips.end(),"unknown selected clip");const auto t=std::find_if(p.tracks.begin(),p.tracks.end(),[&](const auto& track){return track.id==c->track;});const auto index=static_cast<int>(t-p.tracks.begin())+track_delta;require(index>=0&&index<static_cast<int>(p.tracks.size()),"group exceeds track range");const auto start=clip_start(*c,time);require(delta>=-start&&delta<=max_sample-start,"group exceeds timeline range");if(c->midi)MoveMidiClip{id,p.tracks[static_cast<std::size_t>(index)].id,time.to_ticks(start+delta)}.apply(p);else MoveAudioClip{id,p.tracks[static_cast<std::size_t>(index)].id,start+delta}.apply(p);}}} command;require(!ids.empty(),"Select clips to move");command.ids=std::move(ids);command.delta=delta;command.track_delta=track_delta;if(!delta&&!track_delta)return;
+    struct MoveClips final:ICommand{std::vector<Id> ids;Sample delta;int track_delta;bool follow{};std::string_view name()const override{return "Move selected clips";}void apply(Project& p)const override{const auto before=p;const Timeline time(p.time,p.sample_rate);for(const auto& id:ids){const auto c=std::find_if(p.clips.begin(),p.clips.end(),[&](const auto& clip){return clip.id==id;});require(c!=p.clips.end(),"unknown selected clip");const auto t=std::find_if(p.tracks.begin(),p.tracks.end(),[&](const auto& track){return track.id==c->track;});const auto index=static_cast<int>(t-p.tracks.begin())+track_delta;require(index>=0&&index<static_cast<int>(p.tracks.size()),"group exceeds track range");const auto start=clip_start(*c,time);require(delta>=-start&&delta<=max_sample-start,"group exceeds timeline range");if(c->midi)MoveMidiClip{id,p.tracks[static_cast<std::size_t>(index)].id,time.to_ticks(start+delta)}.apply(p);else MoveAudioClip{id,p.tracks[static_cast<std::size_t>(index)].id,start+delta}.apply(p);}if(follow)clip_automation::fromClips(p,before,ids,ids,true);}} command;command.follow=workspace_!=Workspace::live&&!performance_plan_;require(!ids.empty(),"Select clips to move");command.ids=std::move(ids);command.delta=delta;command.track_delta=track_delta;if(!delta&&!track_delta)return;
     edit_clip_command(command);
 }
 void Application::remove_clips(std::vector<Id> ids){
@@ -3943,16 +3950,17 @@ std::optional<MidiClip> Application::midi_controller_preview(const Id& id)const{
     apply_midi_controller_punches(midi,at->recorder->controller_write()->key,punches);return midi;
 }
 Id Application::duplicate_clip(const Id& id){
-    const auto duplicate=new_id();
-    edit_clip_command(DuplicateClip{id,duplicate});
-    return duplicate;
+    struct CopyOne final:ICommand{
+        Id source,result;bool follow{};std::string_view name()const override{return "Duplicate clip";}
+        void apply(Project& p)const override{const auto before=p;DuplicateClip{source,result}.apply(p);if(follow)clip_automation::fromClips(p,before,std::array{source},std::array{result},false);}
+    } command;command.source=id;command.result=new_id();command.follow=workspace_!=Workspace::live&&!performance_plan_;edit_clip_command(command);return command.result;
 }
 std::vector<Id> Application::duplicate_clips_at_ticks(std::vector<Id> ids,Tick delta){
     struct DuplicateGroup final:ICommand {
-        std::vector<Id> ids,created;Tick shift{};
+        std::vector<Id> ids,created;Tick shift{};bool follow{};
         std::string_view name()const override{return "Duplicate selected clips";}
         void apply(Project& p)const override{
-            const Timeline time(p.time,p.sample_rate);
+            const auto before=p;const Timeline time(p.time,p.sample_rate);
             struct Destination {Id source,copy,track;Sample start;Tick tick;};
             std::vector<Destination> destinations;
             for(std::size_t index=0;index<ids.size();++index){
@@ -3987,12 +3995,13 @@ std::vector<Id> Application::duplicate_clips_at_ticks(std::vector<Id> ids,Tick d
                 // D is explicitly tick-based; avoid any round-trip at tempo boundaries.
                 if(auto& clip=p.clips.back();clip.midi)clip.midi->start=item.tick;
             }
+            if(follow)clip_automation::fromClips(p,before,ids,created,false);
         }
     } command;
     require(!ids.empty(),"Select clips to duplicate");
     std::set<std::string> unique;
     for(const auto& id:ids)require(unique.insert(id.value).second,"Duplicate source clip");
-    command.ids=std::move(ids);command.shift=delta;
+    command.ids=std::move(ids);command.shift=delta;command.follow=workspace_!=Workspace::live&&!performance_plan_;
     for(std::size_t i=0;i<command.ids.size();++i)command.created.push_back(new_id());
     edit_clip_command(command);
     return command.created;
@@ -4043,11 +4052,11 @@ Id Application::copy_clip_range(const Clip& expected,Sample offset,Sample length
     struct CopyRange final:ICommand {
         Clip source;
         Id result{new_id()},target;
-        Sample begin{},end{},frames{},position{};
+        Sample begin{},end{},frames{},position{};bool follow{};
         std::string_view name()const override{return "Copy clip range";}
         void apply(Project& p)const override{
             require(std::ranges::find(p.clips,source)!=p.clips.end(),"Source clip changed; retry copy drag");
-            const Timeline time(p.time,p.sample_rate);
+            const auto before=p;const Timeline time(p.time,p.sample_rate);
             DuplicateClip{source.id,result,target,clip_start(source,time)}.apply(p);
             auto& copy=p.clips.back();
             if(copy.midi){
@@ -4057,6 +4066,7 @@ Id Application::copy_clip_range(const Clip& expected,Sample offset,Sample length
                 trim_audio_source(copy,begin,end,frames);
                 copy.start=position;
             }
+            if(follow){auto window=source;if(window.midi)trim_midi_source(*window.midi,time.to_ticks(begin),time.to_ticks(end));else trim_audio_source(window,begin,end,frames);clip_automation::apply(p,before,{clip_automation::span(window,copy,time)});}
         }
     } command;
     const auto p=services_.projects->state().project;
@@ -4070,15 +4080,15 @@ Id Application::copy_clip_range(const Clip& expected,Sample offset,Sample length
     command.target=p->tracks[static_cast<std::size_t>(index)].id;
     command.begin=start+offset;
     command.end=command.begin+length;
-    command.position=destination;
+    command.position=destination;command.follow=workspace_!=Workspace::live&&!performance_plan_;
     if(!expected.midi)command.frames=source_frames(expected.id);
     edit_clip_command(command);
     return command.result;
 }
 std::vector<Id> Application::copy_clips(std::vector<Id> ids,Sample delta,int track_delta){
-    struct Copies final:ICommand{std::vector<Id> source,created;Sample delta{};int track_delta{};std::string_view name()const override{return "Copy selected clips";}void apply(Project& p)const override{const Timeline time(p.time,p.sample_rate);for(std::size_t i=0;i<source.size();++i){const auto c=std::find_if(p.clips.begin(),p.clips.end(),[&](const auto& item){return item.id==source[i];});require(c!=p.clips.end(),"unknown source clip");const auto t=std::find_if(p.tracks.begin(),p.tracks.end(),[&](const auto& item){return item.id==c->track;});const auto index=static_cast<int>(t-p.tracks.begin())+track_delta;require(index>=0&&index<static_cast<int>(p.tracks.size()),"copy exceeds track range");const auto start=clip_start(*c,time);require(delta>=-start&&delta<=max_sample-start,"copy exceeds timeline range");DuplicateClip{source[i],created[i],p.tracks[static_cast<std::size_t>(index)].id,start+delta}.apply(p);}}} command;
+    struct Copies final:ICommand{std::vector<Id> source,created;Sample delta{};int track_delta{};bool follow{};std::string_view name()const override{return "Copy selected clips";}void apply(Project& p)const override{const auto before=p;const Timeline time(p.time,p.sample_rate);for(std::size_t i=0;i<source.size();++i){const auto c=std::find_if(p.clips.begin(),p.clips.end(),[&](const auto& item){return item.id==source[i];});require(c!=p.clips.end(),"unknown source clip");const auto t=std::find_if(p.tracks.begin(),p.tracks.end(),[&](const auto& item){return item.id==c->track;});const auto index=static_cast<int>(t-p.tracks.begin())+track_delta;require(index>=0&&index<static_cast<int>(p.tracks.size()),"copy exceeds track range");const auto start=clip_start(*c,time);require(delta>=-start&&delta<=max_sample-start,"copy exceeds timeline range");DuplicateClip{source[i],created[i],p.tracks[static_cast<std::size_t>(index)].id,start+delta}.apply(p);}if(follow)clip_automation::fromClips(p,before,source,created,false);}} command;
     require(!ids.empty(),"Select clips to copy");std::set<std::string> unique;for(const auto& id:ids)require(unique.insert(id.value).second,"duplicate source clip");
-    command.source=std::move(ids);for(std::size_t i=0;i<command.source.size();++i)command.created.push_back(new_id());command.delta=delta;command.track_delta=track_delta;edit_clip_command(command);return command.created;
+    command.source=std::move(ids);for(std::size_t i=0;i<command.source.size();++i)command.created.push_back(new_id());command.delta=delta;command.track_delta=track_delta;command.follow=workspace_!=Workspace::live&&!performance_plan_;edit_clip_command(command);return command.created;
 }
 void Application::set_musical_data(TimeMap time,std::vector<Chord> chords,std::vector<ArrangerSection> sections,std::vector<Marker> markers){
     require_not_playing();require_not_recording();require(!engine_->state().loop,"Turn off section loop before replacing musical data");

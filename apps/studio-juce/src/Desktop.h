@@ -927,19 +927,27 @@ public:
     };
     struct ClipEnvelopeDrag {
         mrs::Id id; mrs::MidiClip original,preview;juce::Rectangle<float> bounds,area;
-        juce::Point<float> origin,cursor;std::size_t index{},right{};bool curve{},created{};std::optional<mrs::MidiChannelEvent> anchor; mrs::Id sweepOrigin;
+        juce::Point<float> origin,cursor;std::size_t index{},right{};bool curve{},created{};std::optional<mrs::MidiChannelEvent> anchor; mrs::Id sweepOrigin;std::vector<mrs::MidiChannelEvent> group{};
     };
     std::optional<ClipEnvelopeDrag> clipEnvelope;
     std::optional<mrs::Id> selectedEnvelopeClip;std::set<std::string> selectedEnvelopePoints;
+    std::vector<mrs::MidiChannelEvent> midiAutomationClipboard;
+    std::vector<mrs::TrackAutomationPoint> trackAutomationClipboard;
+    std::optional<mrs::TrackAutomationTarget> trackAutomationClipboardKind;
+    std::optional<int> midiAutomationClipboardKind;
     std::optional<AutomationRow> selectedAutomationRow;std::set<mrs::Tick> selectedAutomationTicks;
-    bool deleteSelectedAutomation();void clearAutomationSelection(){selectedEnvelopeClip.reset();selectedEnvelopePoints.clear();selectedAutomationRow.reset();selectedAutomationTicks.clear();}
+    bool deleteSelectedAutomation();bool automationClipboardAction(int action);void clearAutomationSelection(){selectedEnvelopeClip.reset();selectedEnvelopePoints.clear();selectedAutomationRow.reset();selectedAutomationTicks.clear();}
     bool clipEnvelopeDown(const juce::MouseEvent&,bool remove=false);
     void updateClipEnvelope(const juce::MouseEvent&);
     std::vector<AutomationRow> automationRows;
-    struct AutomationDrag { AutomationRow row; mrs::TrackAutomationLane lane,original; std::size_t point{}; float fraction{}; juce::Point<float> origin; bool curve{},created{}; juce::Point<float> cursor{};std::optional<mrs::TrackAutomationPoint> anchor; };
+    struct AutomationDrag { AutomationRow row; mrs::TrackAutomationLane lane,original; std::size_t point{}; float fraction{}; juce::Point<float> origin; bool curve{},created{}; juce::Point<float> cursor{};std::optional<mrs::TrackAutomationPoint> anchor;std::vector<mrs::TrackAutomationPoint> group{};bool marqueeCandidate{}; };
     struct AutomationResize {AutomationRow row;int originY{},height{};};
     struct AutomationCurveHit {AutomationRow row;std::size_t point{};float fraction{};};
     std::optional<AutomationDrag> automationDrag;
+    struct AutomationMarquee {std::optional<AutomationRow> row;std::optional<mrs::Id> clip;std::optional<mrs::MidiAutomationKey> key;juce::Point<float> origin;juce::Rectangle<float> box;std::set<mrs::Tick> ticks{};std::set<std::string> ids{};};
+    std::optional<AutomationMarquee> automationMarquee;
+    void updateAutomationMarquee(juce::Point<float>);
+
     std::optional<AutomationResize> automationResize;
     std::optional<AutomationCurveHit> automationHover;
     juce::Point<float> automationPoint(const AutomationRow&,const mrs::TrackAutomationPoint&)const;

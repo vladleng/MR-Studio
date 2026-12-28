@@ -557,6 +557,18 @@ void clipAutomationSmoke(){
         auto anchor=trackPoints[3],newPoint=anchor;newPoint.tick=60;newPoint.value=.4f;
         const auto at=sweepTrackAutomation(trackPoints,anchor,newPoint,true);
         check(trackPoints.size()==4&&trackPoints[at].tick==60&&trackPoints[at].control_x==.5f&&trackPoints.back().tick==480,"reverse sweep keeps outside and straight dB segment");
+        std::vector<mrs::TrackAutomationPoint> groupTrack{{0,.2f},{120,.3f},{240,.4f},{360,.7f},{480,.9f}};
+        const std::vector<mrs::TrackAutomationPoint> selectedTrack{groupTrack[0],groupTrack[2]};
+        const auto groupTicks=placeTrackAutomationGroup(groupTrack,selectedTrack,mrs::TrackAutomationTarget::pan,0,60,.05,false);
+        check(groupTicks==std::set<mrs::Tick>{60,300}&&groupTrack.size()==5&&std::ranges::find(groupTrack,120,&mrs::TrackAutomationPoint::tick)!=groupTrack.end(),"track group movement does not sweep intervening points");
+        std::vector<mrs::MidiChannelEvent> groupMidi{{mrs::new_id(),100,2,0,1,20},{mrs::new_id(),150,2,0,1,40},{mrs::new_id(),200,2,0,1,60},{mrs::new_id(),200,2,0,11,91}};
+        const auto unrelated=groupMidi.back();const std::vector<mrs::MidiChannelEvent> selectedMidi{groupMidi[0],groupMidi[2]};
+        const auto movedIds=placeMidiAutomationGroup(groupMidi,selectedMidi,{2,0,1},0,1000,25,10,false);
+        check(movedIds.size()==2&&groupMidi.size()==4&&std::ranges::find(groupMidi,unrelated)!=groupMidi.end(),"MIDI group preserves unrelated lanes");
+        std::vector<mrs::MidiChannelEvent> copiedMidi;for(const auto& item:groupMidi)if(movedIds.contains(item.id.value))copiedMidi.push_back(item);
+        const auto copiedIds=placeMidiAutomationGroup(groupMidi,copiedMidi,{2,0,1},0,1000,400,0,true);
+        check(copiedIds.size()==2&&groupMidi.size()==6,"group duplicate retains originals");
+
     }
     {
         const auto area=rect.withTrimmedTop(23.f).withTrimmedBottom(3.f).reduced(2.f,3.f);
@@ -621,6 +633,16 @@ void clipAutomationSmoke(){
         constexpr auto ctrl=juce::ModifierKeys::leftButtonModifier|juce::ModifierKeys::ctrlModifier;
         for(const auto& selectedPoint:{volume.points.front(),volume.points[1]}){const auto position=a.automationPoint(volumeRow,selectedPoint);a.mouseDown(mouse(position,ctrl));a.mouseUp(mouse(position,0));}
         check(a.selectedAutomationTicks.size()==2,"select track automation points");
+        const auto initialSnap=d.snap;d.snap=false;
+        const auto anchorPoint=a.automationPoint(volumeRow,volume.points[1]);const auto movedGroupPoint=anchorPoint.translated(17,0);
+        a.mouseDown(mouse(anchorPoint,juce::ModifierKeys::leftButtonModifier));a.mouseDrag(mouse(movedGroupPoint,juce::ModifierKeys::leftButtonModifier));a.mouseUp(mouse(movedGroupPoint,0));
+        const auto groupMoved=d.project()->tracks.front().automation.front().points;
+        check(groupMoved.size()==3&&groupMoved[0].tick>0&&groupMoved[1].tick-groupMoved[0].tick==mrs::ppq&&groupMoved[2]==volume.points[2],"group track drag retains interval and outside point");
+        check(a.keyPressed(juce::KeyPress('D')),"D routes to selected automation points");
+        check(d.project()->tracks.front().automation.front().points.size()==5,"D duplicates selected track group");
+        check(d.app.undo()&&d.project()->tracks.front().automation.front().points==groupMoved,"one Undo reverses group duplicate");
+        check(d.app.undo()&&d.project()->tracks.front().automation.front()==volume,"one Undo reverses group move");d.snap=initialSnap;d.refresh();a.clearAutomationSelection();
+        for(const auto& selectedPoint:{volume.points.front(),volume.points[1]}){const auto position=a.automationPoint(volumeRow,selectedPoint);a.mouseDown(mouse(position,ctrl));a.mouseUp(mouse(position,0));}
         check(a.keyPressed(juce::KeyPress(juce::KeyPress::backspaceKey)),"Backspace track automation points");
         check(d.project()->tracks.front().automation.front().points.size()==1,"delete selected track points only");check(d.app.undo(),"undo selected track deletion");d.refresh();
     }
