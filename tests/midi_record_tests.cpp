@@ -35,6 +35,14 @@ void capture(){
  const auto roles=source.finish(time);CHECK(roles.notes.size()==3&&roles.notes[0].riff_source==captured&&!roles.notes[0].riff_literal&&roles.notes[1].riff_literal&&roles.notes[2].service&&!roles.notes[2].riff_literal);
  MidiRecorder dense(0);for(std::size_t i=0;i<MidiRecorder::capacity+1;++i)dense.capture(static_cast<Sample>(i),{0,MidiKind::cc,0,1,1});CHECK(dense.fault());
 }
+void temporary_cc_learn(){
+ TemporaryCcMapping map{2,MidiAutomationKey{2,3,11}};
+ CHECK(!map.accept("portA",{0,MidiKind::note_on,0,60,100}));CHECK(!map.learned());
+ CHECK(map.accept("portA",{0,MidiKind::cc,0,1,71})&&map.learned());
+ CHECK(!map.accept("portB",{0,MidiKind::cc,0,1,71}));CHECK(!map.accept("portA",{0,MidiKind::cc,1,1,71}));CHECK(!map.accept("portA",{0,MidiKind::cc,0,11,71}));
+ const auto remapped=map.remap({0,MidiKind::cc,0,1,71});CHECK(remapped.kind==MidiKind::cc&&remapped.channel==3&&remapped.data1==11&&remapped.data2==71);
+ map.output=MidiAutomationKey{5,0,0};const auto bend=map.remap({0,MidiKind::cc,0,1,127});CHECK(bend.kind==MidiKind::pitch_bend&&bend.data1==127&&bend.data2==127);
+}
 void controller_punch(){
  const Timeline time(TimeMap{},48000);
  const MidiAutomationKey key{2,0,1};
@@ -441,4 +449,4 @@ void application(const std::filesystem::path& fixture){
 }
 }
 void* operator new(std::size_t n){if(probe)++allocations;if(auto p=std::malloc(n?n:1))return p;throw std::bad_alloc{};}void operator delete(void* p)noexcept{std::free(p);}void operator delete(void* p,std::size_t)noexcept{std::free(p);}
-int main(int argc,char** argv){try{CHECK(argc==2);capture();controller_punch();preview();ordering();transitions();precount_poll();prerecord();application(argv[1]);std::cout<<"PASS MIDI recording\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(int argc,char** argv){try{CHECK(argc==2);capture();temporary_cc_learn();controller_punch();preview();ordering();transitions();precount_poll();prerecord();application(argv[1]);std::cout<<"PASS MIDI recording\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

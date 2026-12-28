@@ -391,7 +391,7 @@ void Application::replace(persistence::ProjectDocument next) {
     std::erase_if(next.extensions,[](const auto& item){return item.tag=="TMOR";});
     document_ = std::move(next);
     mixer_tracks_.clear(); applied_mix_revision_ = 0;
-    services_ = {projects,transport}; graphs_ = std::move(graphs);parameter_touches_.clear();automation_writes_.clear();automation_stop_pending_=false;automation_seek_from_.reset();midi_write_arms_.clear();controller_pass_requested_=false;
+    services_ = {projects,transport}; graphs_ = std::move(graphs);parameter_touches_.clear();if(midi_inputs_)midi_inputs_->clear_cc_learn();automation_learn_.reset();automation_writes_.clear();automation_stop_pending_=false;automation_seek_from_.reset();midi_write_arms_.clear();controller_pass_requested_=false;
     // Hydrate before the initial audio preparation, live routes or preview
     // so the first rendered/pre-listened note uses the restored settings.
     prelisten_store_=services_.projects;
@@ -2315,7 +2315,7 @@ void Application::set_track_midi_note_color_mode(const Id& id, MidiNoteColorMode
     // Display metadata only: no audio graph or MIDI-route publication.
     services_.projects->execute(SetTrackMidiNoteColorMode{id, mode});
 }
-void Application::reconnect_midi(){require_not_recording();require_not_playing();midi_inputs_.reset();midi_route_revision_=~std::uint64_t{};rebuild_audio(true);if(midi_outputs_)midi_outputs_->reconnect();publish_midi_routes();}
+void Application::reconnect_midi(){require_not_recording();require_not_playing();clear_temporary_cc();midi_inputs_.reset();midi_route_revision_=~std::uint64_t{};rebuild_audio(true);if(midi_outputs_)midi_outputs_->reconnect();publish_midi_routes();}
 std::string Application::midi_output_status(const Id& id)const{
     const auto p=services_.projects->state().project;const auto t=std::find_if(p->tracks.begin(),p->tracks.end(),[&](const auto& track){return track.id==id;});
     if(t==p->tracks.end()||t->midi_output.empty())return "MIDI out: off";
@@ -2419,6 +2419,11 @@ void Application::publish_midi_routes(){
         live_arranger_harmony_source_=snapshot.project;
     }else{
         live_arranger_harmony_.reset();live_arranger_harmony_source_.reset();
+    }
+    if(automation_learn_&&midi_inputs_){
+        const auto learnedTrack=std::ranges::find(mixer_tracks_,automation_learn_->track);
+        if(learnedTrack==mixer_tracks_.end()||workspace_==Workspace::live||performance_plan_)clear_temporary_cc();
+        else midi_inputs_->update_cc_learn_track(static_cast<std::size_t>(learnedTrack-mixer_tracks_.begin()));
     }
     if(midi_inputs_)midi_inputs_->routes(std::move(routes),generation,std::move(arrangers),arranged_tracks,live_arranger_harmony_);
     if(!outputs.empty()&&!midi_outputs_)midi_outputs_=std::make_unique<MidiOutputs>(external_midi_);
@@ -2960,6 +2965,75 @@ float Application::automation_manual_value(const Id& id,const AutomationKey& key
     const auto graph=processing::insert_graph(t->inserts);const auto node=std::ranges::find(graph.nodes,key.instance,&processing::NodeState::id);
     if(node!=graph.nodes.end()){const auto param=std::ranges::find(node->parameters,key.parameter,&processing::ParameterValue::id);if(param!=node->parameters.end())value=param->value;}
     return std::clamp((value-info->minimum)/(info->maximum-info->minimum),0.f,1.f);
+}
+float Application::automation_control_value(const Id& id,const AutomationKey& key)const{
+    if(const auto active=automation_write_value(id,key))return *active;
+    const auto base=automation_manual_value(id,key);const auto p=services_.projects->state().project;
+    const auto t=std::ranges::find(p->tracks,id,&Track::id);if(t==p->tracks.end())return base;
+    const auto lane=std::ranges::find(t->automation,key,&TrackAutomationLane::target);
+    if(lane==t->automation.end()||!lane->read||engine_->state().playback!=PlaybackState::playing)return base;
+    const Timeline time(p->time,p->sample_rate);return envelope_value(*lane,time.to_ticks(engine_->state().sample),base);
+}
+void Application::set_automation_control(const Id& id,const AutomationKey& key,float value,bool commit){
+    if(write_automation_value(id,key,value,commit))return;
+    if(engine_->state().playback==PlaybackState::playing&&automation_mode(id,key)==AutomationMode::read)return;
+    const auto p=services_.projects->state().project;const auto t=std::ranges::find(p->tracks,id,&Track::id);require(t!=p->tracks.end(),"Missing automation track");
+    if(key.kind==TrackAutomationTarget::volume||key.kind==TrackAutomationTarget::pan){
+        auto mix=t->mix;if(key.kind==TrackAutomationTarget::volume)mix.gain=value;else mix.pan=value;
+        if(commit)set_track_mix(id,mix);else preview_mix(id,mix,p->master_gain);return;
+    }
+    if(key.kind==TrackAutomationTarget::send){const auto send=std::ranges::find(t->sends,key.instance,&Track::Send::bus);require(send!=t->sends.end(),"Missing automated Send");
+        if(commit)set_send_gain(id,static_cast<std::size_t>(send-t->sends.begin()),value);else preview_send_gain(id,key.instance,value);return;}
+    // For stopped plugin controls commit only once; during a running write
+    // all previews use the existing bounded automation override above.
+    if(commit){const auto infos=plugin_parameters(id,key.instance);const auto info=std::ranges::find(infos,key.parameter,&processing::ParameterInfo::id);
+        require(info!=infos.end()&&info->automatable,"Unavailable plugin parameter");
+        set_plugin_parameter(id,key.instance,key.parameter,info->minimum+(info->maximum-info->minimum)*value);}
+}
+void Application::clear_temporary_cc(){
+    if(midi_inputs_)midi_inputs_->clear_cc_learn();
+    const auto previous=std::exchange(automation_learn_,{});
+    if(previous&&previous->target&&previous->touched)release_automation_touch(previous->track,*previous->target);
+}
+void Application::learn_track_automation(const Id& id,const AutomationKey& key){
+    require(workspace_!=Workspace::live&&!performance_plan_,"MIDI Learn is Studio-only");
+    require(midi_inputs_!=nullptr,"Connect a MIDI input on an instrument track first");
+    (void)automation_manual_value(id,key);const auto track=std::ranges::find(mixer_tracks_,id);require(track!=mixer_tracks_.end(),"Missing automation track");
+    clear_temporary_cc();automation_learn_=AutomationLearn{id,{},key,{}, {},false};midi_inputs_->begin_cc_learn(static_cast<std::size_t>(track-mixer_tracks_.begin()));
+}
+void Application::learn_midi_automation(const Id& id,MidiAutomationKey key){
+    require(workspace_!=Workspace::live&&!performance_plan_&&key.valid(),"Select a valid MIDI automation");
+    require(midi_inputs_!=nullptr,"Connect a MIDI input on an instrument track first");
+    const auto p=services_.projects->state().project;const auto clip=std::ranges::find(p->clips,id,&Clip::id);require(clip!=p->clips.end()&&clip->midi,"Missing MIDI clip");
+    const auto track=std::ranges::find(mixer_tracks_,clip->track);require(track!=mixer_tracks_.end(),"Missing automation track");
+    clear_temporary_cc();automation_learn_=AutomationLearn{clip->track,id,{},key,{},false};midi_inputs_->begin_cc_learn(static_cast<std::size_t>(track-mixer_tracks_.begin()),key);
+}
+namespace {
+std::string cc_mapping_label(const MidiInputs* inputs){
+    if(!inputs)return {};const auto state=inputs->cc_learn();if(!state)return {};
+    if(!state->learned())return "Move MIDI controller...";
+    return "CC"+std::to_string(state->cc)+" / ch "+std::to_string(state->channel+1);
+}
+}
+std::string Application::temporary_cc_label(const Id& id,const AutomationKey& target)const{
+    return automation_learn_&&automation_learn_->track==id&&automation_learn_->target==target?cc_mapping_label(midi_inputs_.get()):std::string{};
+}
+std::string Application::temporary_cc_label(const Id& id,MidiAutomationKey key)const{
+    return automation_learn_&&automation_learn_->clip==id&&automation_learn_->midi==key?cc_mapping_label(midi_inputs_.get()):std::string{};
+}
+void Application::poll_temporary_cc(){
+    if(!automation_learn_||!midi_inputs_)return;
+    const auto p=services_.projects->state().project;auto& state=*automation_learn_;
+    const auto track=std::ranges::find(p->tracks,state.track,&Track::id);
+    const auto clip=state.clip?std::ranges::find(p->clips,*state.clip,&Clip::id):p->clips.end();
+    if(track==p->tracks.end()||(state.clip&&(clip==p->clips.end()||clip->track!=state.track||!clip->midi))){clear_temporary_cc();return;}
+    if(!state.target)return;
+    const auto now=std::chrono::steady_clock::now();const auto values=midi_inputs_->take_cc_learn_values();
+    if(!values.empty()){
+        const auto value=static_cast<float>(automation_value(state.target->kind,double(values.back())/127));
+        if(write_automation_value(state.track,*state.target,value,false)){state.last=now;state.touched=true;}
+    }
+    if(state.touched&&now-state.last>=std::chrono::milliseconds(150)){release_automation_touch(state.track,*state.target);state.touched=false;}
 }
 void Application::set_automation_mode(const Id& id,const AutomationKey& key,AutomationMode mode){
     require_not_playing();require(!automation_take_pending(),"Finish the automation take first");
@@ -5588,7 +5662,7 @@ void Application::connect(std::unique_ptr<audio::IAudioDevice> device, audio::De
 void Application::disconnect() {
     require_not_recording();
     ++audio_device_generation_;
-    midi_inputs_.reset();midi_route_revision_=~std::uint64_t{};instrument_errors_.clear();
+    clear_temporary_cc();midi_inputs_.reset();midi_route_revision_=~std::uint64_t{};instrument_errors_.clear();
     if (device_) { device_->close(); device_.reset(); }
     external_midi_->panic();if(midi_outputs_)midi_outputs_->routes({});
     stop_reverb_loaders();++insert_generation_;insert_runtime_.clear(); prepared_.reset(); device_config_.reset(); device_info_.reset(); audio_name_ = "Disconnected";
@@ -5639,6 +5713,7 @@ void Application::poll() {
             else services_.projects->execute(SetSmartArranger{std::move(next)});
         }
     }
+    poll_temporary_cc();
     poll_automation_write();
     publish_midi_routes();
     publish_inserts();
@@ -5909,7 +5984,7 @@ void Application::start_recording(const std::filesystem::path& destination) {
         const auto t=std::ranges::find(p->tracks,arm.track,&Track::id);
         const auto clip=std::ranges::find(p->clips,arm.clip,&Clip::id);
         require(t!=p->tracks.end()&&t->kind==TrackKind::instrument&&!p->freeze_for(t->id)&&t->midi_monitor&&!t->midi_input.empty()&&clip!=p->clips.end()&&clip->midi&&!clip->muted,"Controller Write needs an active MIDI input and monitored instrument clip");
-        require(t->midi_channel<0||t->midi_channel==arm.key.channel,"MIDI controller lane channel does not match the track input");
+        require(t->midi_channel<0||t->midi_channel==arm.key.channel||(automation_learn_&&automation_learn_->clip==arm.clip&&automation_learn_->midi==arm.key),"MIDI controller lane channel does not match the track input");
         midi_pending.push_back(arm.track);
     }
     for (std::size_t i=0; !controller_pass&&i<armed_tracks_.size(); ++i) {

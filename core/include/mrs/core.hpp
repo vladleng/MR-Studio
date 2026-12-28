@@ -356,7 +356,7 @@ struct Track {
     std::optional<ArrangerPartSource> arranger_part{};
     std::optional<ArticulationMap> articulations{};
     std::vector<std::string> articulation_lane_names{};
-    std::vector<TrackAutomationLane> automation;
+    std::vector<TrackAutomationLane> automation{};
     bool automation_expanded{};
     std::uint32_t default_clip_color() const noexcept { return color.value_or(default_channel_color); }
     bool operator==(const Track&) const = default;

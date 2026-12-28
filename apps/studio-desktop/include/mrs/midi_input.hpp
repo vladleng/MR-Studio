@@ -2,6 +2,7 @@
 #include <mrs/audio.hpp>
 #include <mrs/direct_midi_router.hpp>
 #include <mrs/smart_voicing.hpp>
+#include <mrs/midi_automation.hpp>
 #include <bitset>
 #include <memory>
 #include <string>
@@ -61,6 +62,28 @@ private:
     std::uint64_t generation_{}, epoch_{};
     bool playing_{};
 };
+// One temporary mapping per session. Device identity/channel and input CC
+// are independent from the destination lane. The bridge owns this state under
+// its existing non-RT request mutex; no device/audio callback consults it.
+struct TemporaryCcMapping {
+    std::size_t track{};std::optional<MidiAutomationKey> output;
+    std::string port{};int channel{-1},cc{-1};
+    bool learned()const noexcept{return cc>=0;}
+    bool accept(std::string_view source,processing::MidiEvent event){
+        if(event.kind!=processing::MidiKind::cc||event.data1>=120)return false;
+        if(!learned()){port=source;channel=event.channel;cc=event.data1;}
+        return source==port&&channel==event.channel&&cc==event.data1;
+    }
+    processing::MidiEvent remap(processing::MidiEvent event)const noexcept{
+        if(!output)return event;
+        const auto key=*output;const auto value=event.data2;
+        event.kind=static_cast<processing::MidiKind>(key.type);event.channel=static_cast<std::uint8_t>(key.channel);
+        if(key.type==5){const auto bend=static_cast<int>(value)*129;event.data1=static_cast<std::uint8_t>(bend&127);event.data2=static_cast<std::uint8_t>(bend>>7);}
+        else if(key.type==3||key.type==4){event.data1=value;event.data2=0;}
+        else{event.data1=static_cast<std::uint8_t>(key.number);event.data2=value;}
+        return event;
+    }
+};
 // Windows driver callbacks -> bounded port queues -> one non-RT bridge producer
 // -> engine SPSC -> device-owned instrument processor. No graph pointers cross here.
 class MidiInputs {
@@ -75,6 +98,10 @@ public:
     std::string status(const std::string&) const;
     std::bitset<128> held_notes(const std::string& port, int channel) const;
     std::vector<Keyswitch> take_keyswitches();
+    void begin_cc_learn(std::size_t track,std::optional<MidiAutomationKey> output={});
+    void clear_cc_learn();void update_cc_learn_track(std::size_t);
+    std::optional<TemporaryCcMapping> cc_learn()const;
+    std::vector<std::uint8_t> take_cc_learn_values();
 private:
     struct Impl;std::unique_ptr<Impl> impl_;
 };

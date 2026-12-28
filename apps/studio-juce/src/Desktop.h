@@ -927,13 +927,16 @@ public:
     };
     struct ClipEnvelopeDrag {
         mrs::Id id; mrs::MidiClip original,preview;juce::Rectangle<float> bounds,area;
-        juce::Point<float> origin,cursor;std::size_t index{},right{};bool curve{},created{};
+        juce::Point<float> origin,cursor;std::size_t index{},right{};bool curve{},created{};std::optional<mrs::MidiChannelEvent> anchor; mrs::Id sweepOrigin;
     };
     std::optional<ClipEnvelopeDrag> clipEnvelope;
+    std::optional<mrs::Id> selectedEnvelopeClip;std::set<std::string> selectedEnvelopePoints;
+    std::optional<AutomationRow> selectedAutomationRow;std::set<mrs::Tick> selectedAutomationTicks;
+    bool deleteSelectedAutomation();void clearAutomationSelection(){selectedEnvelopeClip.reset();selectedEnvelopePoints.clear();selectedAutomationRow.reset();selectedAutomationTicks.clear();}
     bool clipEnvelopeDown(const juce::MouseEvent&,bool remove=false);
     void updateClipEnvelope(const juce::MouseEvent&);
     std::vector<AutomationRow> automationRows;
-    struct AutomationDrag { AutomationRow row; mrs::TrackAutomationLane lane,original; std::size_t point{}; float fraction{}; juce::Point<float> origin; bool curve{},created{}; juce::Point<float> cursor{}; };
+    struct AutomationDrag { AutomationRow row; mrs::TrackAutomationLane lane,original; std::size_t point{}; float fraction{}; juce::Point<float> origin; bool curve{},created{}; juce::Point<float> cursor{};std::optional<mrs::TrackAutomationPoint> anchor; };
     struct AutomationResize {AutomationRow row;int originY{},height{};};
     struct AutomationCurveHit {AutomationRow row;std::size_t point{};float fraction{};};
     std::optional<AutomationDrag> automationDrag;
@@ -950,6 +953,13 @@ public:
     bool automationMouseDown(const juce::MouseEvent&);
     void updateAutomationDrag(const juce::MouseEvent&);
     void trackAutomationMenu(AutomationRow,juce::Point<int>,std::optional<std::size_t>);
+    struct AutomationKnob {AutomationRow row;float fraction{};juce::Point<float> screen;bool captured{},moved{},wasPlaying{};std::shared_ptr<mrs::IProjectStore> project;};
+    std::optional<AutomationKnob> automationKnob;
+    juce::Rectangle<float> automationKnobRect(const AutomationRow&)const;
+    void beginAutomationKnob(AutomationRow,bool capture,juce::Point<float> screen);
+    void moveAutomationKnob(juce::Point<float> screen);
+    void finishAutomationKnob(bool commit=true);
+    void pollAutomationKnob();
     std::vector<juce::Range<int>> collapsedClipBands;
     void syncFolderChannels();
     int contentHeight{},layoutTrackHeight{};

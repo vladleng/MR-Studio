@@ -7,6 +7,7 @@
 #include "MeterTrack.h"
 #include "KeyTrack.h"
 #include "Desktop.h"
+#include "AutomationSweep.h"
 #include "ArticulationEditor.h"
 #include "ExportAudio.h"
 #include "MidiAutomationNames.h"
@@ -2141,7 +2142,7 @@ void Desktop::action(int n){
     else if(n==25 && arrangement->markers->hasSelection()){arrangement->markers->removeSelected();}
     else if(n==25 && arrangement->chords->hasSelection()){arrangement->chords->removeSelected();}
     else if(n==25 && selectedClip){std::vector<mrs::Id> clips;for(const auto& c:project()->clips)if(selectedClips.contains(c.id.value)||c.id==selectedClip)clips.push_back(c.id);app.remove_clips(std::move(clips));selectedClip.reset();selectedClips.clear();}
-    else if(n==30){if(app.workspace()==mrs::desktop::Workspace::live&&liveDocument&&!liveDocument->currentLinked()&&!liveTransportReady())throw std::runtime_error("Playback is not available for this item");app.stop_library_preview();app.play();}else if(n==31)app.pause();else if(n==32){if(app.recording())app.stop_recording();app.stop();}
+    else if(n==30){if(app.workspace()==mrs::desktop::Workspace::live&&liveDocument&&!liveDocument->currentLinked()&&!liveTransportReady())throw std::runtime_error("Playback is not available for this item");app.stop_library_preview();app.play();}else if(n==31){if(arrangement)arrangement->finishAutomationKnob();app.pause();}else if(n==32){if(arrangement)arrangement->finishAutomationKnob();if(app.recording())app.stop_recording();app.stop();}
     else if(n==33){if(app.workspace()==mrs::desktop::Workspace::live&&liveDocument&&!liveDocument->currentLinked())throw std::runtime_error("Recording is not available for this item");if(app.recording()){app.stop_recording();app.stop();refresh(true);}else app.start_project_recording(path(juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("MR Studio").getChildFile("Projects")));}
     else if(n==48)app.musical().previous_marker();else if(n==49)app.musical().next_marker();else if(n==50||n==51)navigationMenu(n==50);
     else if(n==34)app.musical().previous_section();else if(n==35)app.musical().next_section();
@@ -2449,7 +2450,7 @@ bool Desktop::keyPressed(const juce::KeyPress& k){if(workspaceShortcut(k))return
         run([&]{app.toggle_clip_mute(std::move(clips));});
         return true;
     }
-    if(c=='1'){setKnifeMode(false);return true;}if(c=='3'){setKnifeMode(true);return true;}if(c=='D'){action(45);return true;}if(c=='G'){action(52);return true;}if(c=='S'){action(24);return true;}if(c=='R'){action(33);return true;}if(c==juce::KeyPress::backspaceKey||c==juce::KeyPress::deleteKey){action(25);return true;}return c==juce::KeyPress::spaceKey;
+    if(c=='1'){setKnifeMode(false);return true;}if(c=='3'){setKnifeMode(true);return true;}if(c=='D'){action(45);return true;}if(c=='G'){action(52);return true;}if(c=='S'){action(24);return true;}if(c=='R'){action(33);return true;}if(c==juce::KeyPress::backspaceKey||c==juce::KeyPress::deleteKey){if(juce::Component::getCurrentlyFocusedComponent()==arrangement.get()&&arrangement->deleteSelectedAutomation())return true;action(25);return true;}return c==juce::KeyPress::spaceKey;
 }
 bool Desktop::keyStateChanged(bool){
     const bool down=juce::KeyPress::isKeyCurrentlyDown(juce::KeyPress::spaceKey);
@@ -2473,7 +2474,7 @@ void Desktop::focusLost(FocusChangeType){if(!juce::KeyPress::isKeyCurrentlyDown(
 void Desktop::timerCallback(){
     // Recover a missed key-up (e.g. focus moved out of the editor/window).
     if(spaceHeld&&!juce::KeyPress::isKeyCurrentlyDown(juce::KeyPress::spaceKey))spaceKey(false);
-    if(app.export_active())return;try{const bool wasRecording=app.recording();app.poll();
+    if(app.export_active())return;try{const bool wasRecording=app.recording();app.poll();if(arrangement)arrangement->pollAutomationKnob();
     if(wasRecording&&!app.recording()&&!app.recording_stop_report().empty())
         mrs::diagnostics::event(app.recording_stop_report());
     const auto fault=app.processing_fault_report();
@@ -3434,7 +3435,7 @@ Arrangement::Arrangement(Desktop& d):owner(d),playhead([this]{const float x=stat
     const std::array<juce::String,6> names{"Markers","Sections","Chord Track","Tempo","Meter","Key Track"};
     for(int i=0;i<6;++i){laneButtons[i]=std::make_unique<LaneButton>(owner,names[i],i);addAndMakeVisible(*laneButtons[i]);laneButtons[i]->onClick=[this,i]{setLaneVisible(i,!laneVisible(i));};}
 }
-Arrangement::~Arrangement(){dropWorker.request_stop();dropWake.notify_all();if(dropWorker.joinable())dropWorker.join();}
+Arrangement::~Arrangement(){finishAutomationKnob(false);dropWorker.request_stop();dropWake.notify_all();if(dropWorker.joinable())dropWorker.join();}
 void Arrangement::rebuild(){fileDragExit({});std::vector<std::unique_ptr<Strip>> next;for(const auto& t:owner.project()->tracks){auto at=std::find_if(rows.begin(),rows.end(),[&](const auto& row){return row&&row->target==t.id;});if(at!=rows.end())next.push_back(std::move(*at));else{auto row=std::make_unique<Strip>(owner,t.id,true);rowsBody.addAndMakeVisible(*row);next.push_back(std::move(row));}}rows=std::move(next);rebuildFolderLayout();syncFolderChannels();resized();}
 void Arrangement::resized(){if(layoutTrackHeight!=trackHeight)rebuildFolderLayout();vertical=juce::jlimit(0.f,static_cast<float>(juce::jmax(0,contentHeight-1)),vertical);
     const std::array<juce::Component*,6> lanes{markers.get(),sections.get(),chords.get(),tempos.get(),meters.get(),keys.get()};
@@ -3527,7 +3528,8 @@ void Arrangement::automationMenu(const mrs::Id& id,juce::Point<int> point){
     for(std::size_t i=0;i<existing;++i)menu.addItem(static_cast<int>(i)+1,midi_automation::laneLabel(lanes[i]),true,active==lanes[i]);
     juce::PopupMenu extra;for(std::size_t i=existing;i<lanes.size();++i)extra.addItem(static_cast<int>(i)+1,midi_automation::laneLabel(lanes[i]));menu.addSubMenu("Add controller",extra);
     constexpr int modeBase=51000;constexpr const char* modeNames[]{"Off","Read","Touch","Latch","Write"};
-    if(active){menu.addSeparator();const auto mode=owner.app.midi_automation_mode(id,*active);for(int i=0;i<5;++i)menu.addItem(modeBase+i,modeNames[i],true,static_cast<int>(mode)==i);}
+    if(active){menu.addSeparator();const auto mode=owner.app.midi_automation_mode(id,*active);for(int i=0;i<5;++i)menu.addItem(modeBase+i,modeNames[i],true,static_cast<int>(mode)==i);
+        const auto mapping=owner.app.temporary_cc_label(id,*active);menu.addItem(52000,mapping.empty()?juce::String("Temporary MIDI Learn"):("MIDI Learn: "+label(mapping)));menu.addItem(52001,"Remove temporary MIDI assignment",!mapping.empty());}
     auto color=std::make_shared<std::uint32_t>(active?prefs.color(*active):0x91bbee);
     menu.addSeparator();auto palette=std::make_unique<MenuColourPalette>(owner.theme,*color,color,true,owner.assetSkin()!=nullptr);
     constexpr int paletteId=50000;
@@ -3538,6 +3540,8 @@ void Arrangement::automationMenu(const mrs::Id& id,juce::Point<int> point){
         safe->owner.run([&]{
             if(store!=safe->owner.app.services().projects)throw std::runtime_error("Project changed; reopen automation menu");
             auto prefs=automationPrefs(safe->owner.app.clip_automation_preferences(),id);
+            if(result==52000&&active){safe->owner.app.learn_midi_automation(id,*active);safe->owner.message="Move MIDI controller...";safe->repaint();return;}
+            if(result==52001){safe->owner.app.clear_temporary_cc();safe->repaint();return;}
             if(result>=modeBase&&result<modeBase+5&&active){safe->owner.app.set_midi_automation_mode(id,*active,static_cast<mrs::desktop::AutomationMode>(result-modeBase));prefs=automationPrefs(safe->owner.app.clip_automation_preferences(),id);}
             else if(result==paletteId&&active){prefs.selected=active;prefs.colors[*active]=*color;}
             else if(result>=1&&static_cast<std::size_t>(result)<=lanes.size())prefs.selected=lanes[static_cast<std::size_t>(result-1)];
@@ -3587,6 +3591,55 @@ std::optional<Arrangement::AutomationCurveHit> Arrangement::automationCurveHit(c
     const auto fraction=(pos.x-ax)/(bx-ax);if(automationCurvePosition(row,lane,i,fraction).getDistanceFrom(pos)<7.f)return AutomationCurveHit{row,i,fraction};
     return {};
 }
+juce::Rectangle<float> Arrangement::automationKnobRect(const AutomationRow& row)const{
+    const float y=headerHeight()+row.y-vertical,side=std::min(32.f,float(row.height)-12.f);
+    return {float(left-62),y+(row.height-side)*.5f,side,side};
+}
+void Arrangement::beginAutomationKnob(AutomationRow row,bool capture,juce::Point<float> screen){
+    finishAutomationKnob();if(row.missing||owner.app.recording())return;
+    float value{};try{value=owner.app.automation_control_value(row.track,row.target);}catch(const std::exception& e){owner.message=label(e.what());repaint();return;}
+    automationKnob=AutomationKnob{row,automationFraction(row.target,value),screen,capture,false,owner.displayState().playback==mrs::PlaybackState::playing,owner.app.services().projects};
+    if(capture){
+        grabKeyboardFocus();setMouseCursor(juce::MouseCursor::NoCursor);
+        automationKnob->screen=localPointToGlobal(automationKnobRect(row).getCentre());
+        juce::Desktop::getInstance().getMainMouseSource().setScreenPosition(automationKnob->screen);
+    }
+    repaint();
+}
+void Arrangement::moveAutomationKnob(juce::Point<float> screen){
+    if(!automationKnob)return;auto& state=*automationKnob;
+    if(state.project!=owner.app.services().projects){finishAutomationKnob(false);return;}
+    const auto delta=screen-state.screen;if(std::abs(delta.x)+std::abs(delta.y)<.5f)return;
+    const auto next=std::clamp(state.fraction+(delta.x-delta.y)/240.f,0.f,1.f);
+    if(next!=state.fraction){
+        state.fraction=next;state.moved=true;
+        const auto lane=automationLane(state.row);
+        try{owner.app.set_automation_control(state.row.track,state.row.target,automationValue(lane,next),false);}
+        catch(const std::exception& e){owner.message=label(e.what());finishAutomationKnob(false);return;}
+    }
+    if(state.captured)juce::Desktop::getInstance().getMainMouseSource().setScreenPosition(state.screen);
+    else state.screen=screen;
+    repaint();
+}
+void Arrangement::finishAutomationKnob(bool commit){
+    if(!automationKnob)return;auto state=std::move(*automationKnob);automationKnob.reset();
+    setMouseCursor(juce::MouseCursor::NormalCursor);
+    if(state.project==owner.app.services().projects)try{
+        if(state.moved&&commit){
+            if(state.wasPlaying&&owner.displayState().playback!=mrs::PlaybackState::playing){owner.app.release_automation_touch(state.row.track,state.row.target);}
+            else owner.app.set_automation_control(state.row.track,state.row.target,automationValue(automationLane(state.row),state.fraction),true);
+        }else {owner.app.release_automation_touch(state.row.track,state.row.target);if(!state.wasPlaying)owner.app.cancel_mix_preview();}
+    }catch(const std::exception& e){owner.message=label(e.what());}
+    repaint();
+}
+void Arrangement::pollAutomationKnob(){
+    if(!automationKnob)return;
+    if(automationKnob->project!=owner.app.services().projects||!isShowing()){finishAutomationKnob(false);return;}
+    const bool playing=owner.displayState().playback==mrs::PlaybackState::playing;
+    if(automationKnob->wasPlaying&&!playing){finishAutomationKnob();return;}
+    if(playing)automationKnob->wasPlaying=true;
+    if(automationKnob->captured)moveAutomationKnob(juce::Desktop::getInstance().getMainMouseSource().getScreenPosition());
+}
 void Arrangement::paintTrackAutomation(juce::Graphics& g){
     const auto p=owner.project();mrs::Timeline time(p->time,p->sample_rate);
     g.saveState();g.reduceClipRegion(0,headerHeight(),getWidth(),getHeight()-headerHeight());
@@ -3606,6 +3659,14 @@ void Arrangement::paintTrackAutomation(juce::Graphics& g){
         owner.theme.drawAutomationModeGlyph(g,{8.f,y+26.f,12.f,12.f},static_cast<int>(mode));
         g.setColour(taking?juce::Colours::red:juce::Colour(secondaryText));
         g.drawText(row.missing?"Unavailable":modeNames[static_cast<std::size_t>(mode)],23,int(y+25),100,16,juce::Justification::centredLeft);
+        const bool captured=automationKnob&&automationKnob->row.track==row.track&&automationKnob->row.target==row.target;
+        float fraction=automationFraction(row.target,base);
+        if(captured)fraction=automationKnob->fraction;
+        else if(!row.missing){const auto active=owner.app.automation_write_value(row.track,row.target);if(active)fraction=automationFraction(row.target,*active);else if(lane.read&&owner.displayState().playback==mrs::PlaybackState::playing)fraction=automationFraction(row.target,mrs::desktop::envelope_value(lane,time.to_ticks(owner.displayState().sample),base));}
+        ConceptSkin::pan(g,automationKnobRect(row).reduced(2),fraction,!row.missing,captured);
+        const auto learned=owner.app.temporary_cc_label(row.track,row.target);
+        if(captured&&automationKnob->captured){g.setColour(juce::Colour(ConceptSkin::selection));g.drawText("Captured · Esc / Stop",75,int(y+25),left-149,16,juce::Justification::centredLeft);}
+        else if(!learned.empty()){g.setColour(juce::Colour(ConceptSkin::selection));g.drawText(label(learned),75,int(y+25),left-149,16,juce::Justification::centredLeft);}
         // Small close glyph: hides the view only. Restore from the track's automation menu.
         g.setColour(juce::Colour(secondaryText));const auto closeX=float(left-18);g.drawLine(closeX-4,y+9,closeX+4,y+17,1.3f);g.drawLine(closeX+4,y+9,closeX-4,y+17,1.3f);
         g.setColour(juce::Colour(panel).withAlpha(.35f));g.fillRect(float(left),y,float(getWidth()-left),float(row.height-1));
@@ -3620,7 +3681,7 @@ void Arrangement::paintTrackAutomation(juce::Graphics& g){
                 const auto from=std::max(float(left),ax),to=std::min(float(getWidth()),bx);const auto drawY=[&](float px){return py(static_cast<float>(mrs::track_automation_curve(row.target.kind,a.value,b.value,a.bend,(px-ax)/(bx-ax),a.control_x)));};
                 juce::Path path;path.startNewSubPath(from,drawY(from));for(float px=from+1;px<to;px+=1)path.lineTo(px,drawY(px));path.lineTo(to,drawY(to));g.strokePath(path,juce::PathStrokeType(1.4f));}
             g.drawLine(x(last.tick),py(last.value),float(getWidth()),py(last.value),1.4f);
-            for(const auto& pt:lane.points){const auto px=x(pt.tick);if(px>=left-4&&px<getWidth()+4)g.fillEllipse(px-3.5f,py(pt.value)-3.5f,7,7);}
+            for(const auto& pt:lane.points){const auto px=x(pt.tick);g.setColour(selectedAutomationRow&&selectedAutomationRow->track==row.track&&selectedAutomationRow->target==row.target&&selectedAutomationTicks.contains(pt.tick)?juce::Colours::white:color.withAlpha(lane.read?.9f:.35f));if(px>=left-4&&px<getWidth()+4)g.fillEllipse(px-3.5f,py(pt.value)-3.5f,7,7);}
         }
         g.restoreState();
     }
@@ -3645,6 +3706,7 @@ bool Arrangement::automationMouseDown(const juce::MouseEvent& e){
     const float y=headerHeight()+row->y-vertical;
     if(e.x<left&&e.mods.isLeftButtonDown()){
         if(e.position.y>=y+row->height-5.f){automationResize=AutomationResize{*row,e.getScreenY(),row->height};setMouseCursor(juce::MouseCursor::UpDownResizeCursor);return true;}
+        if(automationKnobRect(*row).contains(e.position)){beginAutomationKnob(*row,false,e.getScreenPosition().toFloat());return true;}
         if(e.x>=left-30&&e.x<left-5&&e.position.y<y+25){owner.run([&]{owner.app.set_track_automation_view(row->track,row->target,false,lane.height);});return true;}
     }
     const auto hit=automationPointHit(*row,lane,e.position);
@@ -3652,15 +3714,16 @@ bool Arrangement::automationMouseDown(const juce::MouseEvent& e){
     if(e.x<left)return true; // Left header clicks may only resize or hide the lane.
     if(!e.mods.isLeftButtonDown()||owner.app.recording())return true;
     if(e.getNumberOfClicks()>1)return true; // double-click handler owns deletion
-    if(lane.steps&&(e.mods.isCtrlDown()||e.mods.isAltDown()))return true;
+    if(!hit&&lane.steps&&(e.mods.isCtrlDown()||e.mods.isAltDown()))return true;
     if(!hit&&!e.mods.isShiftDown()&&(e.mods.isCtrlDown()||e.mods.isAltDown()))if(const auto curve=automationCurveHit(*row,lane,e.position)){
         if(e.mods.isAltDown()){lane.points[curve->point].bend=0;lane.points[curve->point].control_x=(row->target==mrs::TrackAutomationTarget::volume||row->target.kind==mrs::TrackAutomationTarget::send)?.5f:0.f;owner.run([&]{owner.app.set_track_automation(row->track,std::move(lane));});return true;}
         setMouseCursor(juce::MouseCursor::UpDownResizeCursor);
         automationDrag=AutomationDrag{*row,lane,original,curve->point,curve->fraction,e.position,true,false,e.position};repaint();return true;
     }
+    if(hit){selectedEnvelopeClip.reset();selectedEnvelopePoints.clear();if(!selectedAutomationRow||selectedAutomationRow->track!=row->track||selectedAutomationRow->target!=row->target){selectedAutomationRow=*row;selectedAutomationTicks.clear();}std::erase_if(selectedAutomationTicks,[&](mrs::Tick t){return std::ranges::find(lane.points,t,&mrs::TrackAutomationPoint::tick)==lane.points.end();});const auto tick=lane.points[*hit].tick;if(e.mods.isCtrlDown()){if(!selectedAutomationTicks.erase(tick))selectedAutomationTicks.insert(tick);repaint();return true;}if(!selectedAutomationTicks.contains(tick))selectedAutomationTicks={tick};}else clearAutomationSelection();
     auto index=hit;bool created=false;const auto tick=time.to_ticks(sampleAt(e.position.x,!e.mods.isShiftDown()));
     if(!index){if(lane.points.size()>=8192)return true;auto at=std::lower_bound(lane.points.begin(),lane.points.end(),tick,[](const auto& pt,mrs::Tick t){return pt.tick<t;});index=static_cast<std::size_t>(at-lane.points.begin());if(at==lane.points.end()||at->tick!=tick){lane.points.insert(at,{tick,automationValue(lane,(y+row->height-7.f-e.position.y)/(row->height-14.f))});created=true;}}
-    automationDrag=AutomationDrag{*row,std::move(lane),original,*index,0.f,e.position,false,created,e.position};repaint();return true;
+    automationDrag=AutomationDrag{*row,std::move(lane),original,*index,0.f,e.position,false,created,e.position};automationDrag->anchor=automationDrag->lane.points[*index];selectedAutomationRow=*row;selectedAutomationTicks={automationDrag->anchor->tick};repaint();return true;
 }
 void Arrangement::updateAutomationDrag(const juce::MouseEvent& e){
     if(!automationDrag)return;auto& gesture=*automationDrag;gesture.cursor=e.position;const auto p=owner.project();mrs::Timeline time(p->time,p->sample_rate);auto& points=gesture.lane.points;
@@ -3682,14 +3745,16 @@ void Arrangement::updateAutomationDrag(const juce::MouseEvent& e){
         gesture.fraction=std::clamp(start+dx,.01f,.99f);
         points[gesture.point].bend=bend.depth;points[gesture.point].control_x=bend.x;repaint();return;
     }
-    if(!gesture.created&&e.position.getDistanceFrom(gesture.origin)<2.f)return;
+    if(!gesture.created&&e.position.getDistanceFrom(gesture.origin)<2.f){points=gesture.original.points;if(gesture.anchor){gesture.point=std::ranges::find(points,gesture.anchor->tick,&mrs::TrackAutomationPoint::tick)-points.begin();selectedAutomationTicks={gesture.anchor->tick};}repaint();return;}
     auto tick=time.to_ticks(sampleAt(juce::jmax(float(left),e.position.x),!e.mods.isShiftDown()));
-    const auto minimum=gesture.point?points[gesture.point-1].tick+1:0;const auto maximum=gesture.point+1<points.size()?points[gesture.point+1].tick-1:mrs::max_tick;
-    points[gesture.point].tick=std::clamp(tick,minimum,maximum);points[gesture.point].value=automationValue(gesture.lane,(y+gesture.row.height-7.f-e.position.y)/(gesture.row.height-14.f));repaint();
+    if(!gesture.anchor)return;auto moved=*gesture.anchor;
+    moved.tick=std::clamp(tick,mrs::Tick{0},mrs::max_tick);moved.value=automationValue(gesture.lane,(y+gesture.row.height-7.f-e.position.y)/(gesture.row.height-14.f));
+    points=gesture.original.points;if(gesture.created)points.push_back(*gesture.anchor);
+    gesture.point=sweepTrackAutomation(points,*gesture.anchor,moved,gesture.row.target==mrs::TrackAutomationTarget::volume||gesture.row.target.kind==mrs::TrackAutomationTarget::send);selectedAutomationTicks={moved.tick};repaint();
 }
 void Arrangement::automationDoubleClick(const juce::MouseEvent& e){
     const auto row=automationRowAt(e.position);if(!row||e.x<left||!e.mods.isLeftButtonDown()||owner.app.recording())return;
-    automationDrag.reset();automationHover.reset();setMouseCursor(juce::MouseCursor::NormalCursor);auto lane=automationLane(*row);if(const auto hit=automationPointHit(*row,lane,e.position)){lane.points.erase(lane.points.begin()+*hit);owner.run([&]{owner.app.set_track_automation(row->track,std::move(lane));});}repaint();
+    automationDrag.reset();automationHover.reset();clearAutomationSelection();setMouseCursor(juce::MouseCursor::NormalCursor);auto lane=automationLane(*row);if(const auto hit=automationPointHit(*row,lane,e.position)){lane.points.erase(lane.points.begin()+*hit);owner.run([&]{owner.app.set_track_automation(row->track,std::move(lane));});}repaint();
 }
 void Arrangement::trackAutomationMenu(AutomationRow row,juce::Point<int> position,std::optional<std::size_t> point){
     const auto lane=automationLane(row);juce::PopupMenu menu;menu.setLookAndFeel(&owner.theme);
@@ -3697,10 +3762,12 @@ void Arrangement::trackAutomationMenu(AutomationRow row,juce::Point<int> positio
     constexpr std::array<const char*,5> modeNames{"Off","Read","Touch","Latch","Write"};
     const bool stopped=owner.displayState().playback!=mrs::PlaybackState::playing&&!owner.app.recording();
     for(std::size_t i=0;i<modeNames.size();++i)menu.addItem(10+static_cast<int>(i),modeNames[i],stopped&&(!row.missing||i<2),static_cast<std::size_t>(mode)==i);
+    const auto learned=owner.app.temporary_cc_label(row.track,row.target);
+    menu.addSeparator();menu.addItem(20,"Capture pointer",!row.missing&&!owner.app.recording());menu.addItem(21,learned.empty()?juce::String("Temporary MIDI Learn"):("MIDI Learn: "+label(learned)),!row.missing);menu.addItem(22,"Remove temporary MIDI assignment",!learned.empty());
     menu.addSeparator();menu.addItem(2,"Delete point",point.has_value()&&stopped);menu.addItem(3,"Clear envelope",!lane.points.empty()&&stopped);
     auto color=std::make_shared<std::uint32_t>(lane.color);menu.addSeparator();menu.addCustomItem(4,std::make_unique<MenuColourPalette>(owner.theme,*color,color,true,owner.assetSkin()!=nullptr),nullptr,"Automation color");
     const auto store=owner.app.services().projects;juce::Component::SafePointer<Arrangement> safe(this);
-    menu.showMenuAsync(studioPopupOptions(nullptr,position),[safe,store,row,lane,point,color](int result){if(!safe||!result)return;safe->owner.run([&]{if(store!=safe->owner.app.services().projects||safe->automationLane(row)!=lane)throw std::runtime_error("Automation changed; reopen menu");auto next=lane;if(result>=10&&result<=14){safe->owner.app.set_automation_mode(row.track,row.target,static_cast<mrs::desktop::AutomationMode>(result-10));safe->owner.refresh(true);return;}else if(result==2&&point&&*point<next.points.size())next.points.erase(next.points.begin()+*point);else if(result==3)next.points.clear();else if(result==4)next.color=*color;else return;safe->owner.app.set_track_automation(row.track,std::move(next));});});
+    menu.showMenuAsync(studioPopupOptions(nullptr,position),[safe,store,row,lane,point,color](int result){if(!safe||!result)return;safe->owner.run([&]{if(store!=safe->owner.app.services().projects||safe->automationLane(row)!=lane)throw std::runtime_error("Automation changed; reopen menu");auto next=lane;if(result==20){safe->beginAutomationKnob(row,true,safe->localPointToGlobal(safe->automationKnobRect(row).getCentre()));return;}else if(result==21){safe->owner.app.learn_track_automation(row.track,row.target);safe->owner.message="Move MIDI controller...";safe->repaint();return;}else if(result==22){safe->owner.app.clear_temporary_cc();safe->repaint();return;}else if(result>=10&&result<=14){safe->owner.app.set_automation_mode(row.track,row.target,static_cast<mrs::desktop::AutomationMode>(result-10));safe->owner.refresh(true);return;}else if(result==2&&point&&*point<next.points.size())next.points.erase(next.points.begin()+*point);else if(result==3)next.points.clear();else if(result==4)next.color=*color;else return;safe->owner.app.set_track_automation(row.track,std::move(next));});});
 }
 int Arrangement::edgeAt(const mrs::Clip& c,juce::Point<float> point) const{
     const auto r=clipRect(c);if(clipInCollapsedFolder(c)||!r.contains(point))return 0;
@@ -3766,8 +3833,10 @@ mrs::Sample Arrangement::rangePoint(const mrs::Clip& c,float x) const{
     return std::clamp(sampleAt(x)-start,mrs::Sample{0},mrs::clip_end(c,time)-start);
 }
 void Arrangement::mouseMove(const juce::MouseEvent& e){
+    if(automationKnob&&automationKnob->captured){moveAutomationKnob(e.getScreenPosition().toFloat());return;}
     const bool hadAutomationHover=automationHover.has_value();automationHover.reset();if(const auto row=automationRowAt(e.position)){const float y=headerHeight()+row->y-vertical;
         if(e.x<left&&e.position.y>=y+row->height-5){setTooltip("Drag to resize automation lane");setMouseCursor(juce::MouseCursor::UpDownResizeCursor);}
+        else if(automationKnobRect(*row).contains(e.position)){setTooltip("Automation value; right-click to capture pointer or MIDI Learn");setMouseCursor(juce::MouseCursor::UpDownResizeCursor);}
         else if(e.x>=left-30&&e.x<left-5&&e.position.y<y+25){setTooltip("Hide automation lane; restore from track automation menu");setMouseCursor(juce::MouseCursor::PointingHandCursor);}
         else if(e.x>=left&&(automationHover=automationCurveHit(*row,automationLane(*row),e.position))){setTooltip("Click to add; Ctrl-drag to bend; Alt-click to straighten");setMouseCursor(juce::MouseCursor::NormalCursor);}
         else{setTooltip(e.x<left?"Right-click for automation settings":"Click to add; double-click a point to delete");setMouseCursor(juce::MouseCursor::NormalCursor);}repaint();return;}
@@ -3809,7 +3878,7 @@ void Arrangement::mouseMove(const juce::MouseEvent& e){
         setMouseCursor(edge?bracketCursor(edge>0,stretch):juce::MouseCursor(juce::MouseCursor::NormalCursor));
     }else setMouseCursor(juce::MouseCursor::NormalCursor);
 }
-void Arrangement::mouseExit(const juce::MouseEvent&){automationHover.reset();repaint();setTooltip({});if(!drag&&!stretchDrag)setMouseCursor(juce::MouseCursor::NormalCursor);}
+void Arrangement::mouseExit(const juce::MouseEvent&){if(automationKnob&&automationKnob->captured)return;automationHover.reset();repaint();setTooltip({});if(!drag&&!stretchDrag)setMouseCursor(juce::MouseCursor::NormalCursor);}
 void Arrangement::updateStretchDrag(float x,bool useSnap){
     auto& gesture=*stretchDrag;
     const auto& clip=gesture.original;
@@ -4181,7 +4250,7 @@ void Arrangement::paint(juce::Graphics& g){g.fillAll(juce::Colour(arrangementCan
                         g.setColour(ink);
                         for(std::size_t i=0;i<lane.size();++i){
                             const auto& a=*lane[i];
-                            if(a.start>=begin&&a.start<=end)g.fillEllipse(xAt(a.start)-3.f,yAt(mrs::midi_automation_normalized_value(a))-3.f,6,6);
+                            if(a.start>=begin&&a.start<=end){g.setColour(selectedEnvelopeClip==c.id&&selectedEnvelopePoints.contains(a.id.value)?juce::Colours::white:ink);g.fillEllipse(xAt(a.start)-3.f,yAt(mrs::midi_automation_normalized_value(a))-3.f,6,6);g.setColour(ink);}
                             if(a.start>end)break;
                             if(i+1==lane.size()){
                                 const auto l=std::max(begin,a.start);if(l<end)g.drawLine(xAt(l),yAt(mrs::midi_automation_normalized_value(a)),xAt(end),yAt(mrs::midi_automation_normalized_value(a)),1.4f);
@@ -4205,6 +4274,7 @@ void Arrangement::paint(juce::Graphics& g){g.fillAll(juce::Colour(arrangementCan
                     g.setColour(juce::Colour(surface).withAlpha(.94f));g.fillRoundedRectangle(badge,2.f);
                     if(const auto key=resolvedAutomation(*midi,prefs))owner.theme.drawAutomationModeGlyph(g,badge.reduced(1.f),static_cast<int>(owner.app.midi_automation_mode(c.id,*key,prefs.disabled.contains(*key))));
                     if(prefs.visible){g.setColour(juce::Colour(ConceptSkin::selection));g.drawRoundedRectangle(badge,2.f,1.f);}
+                    if(const auto key=resolvedAutomation(*midi,prefs);key&&!owner.app.temporary_cc_label(c.id,*key).empty()){g.setColour(juce::Colour(ConceptSkin::selection));g.fillEllipse(badge.getRight()-4.f,badge.getY(),4.f,4.f);}
                 }
             }
             if(const auto badge=riffAdaptBadge(*p,c,r);!badge.isEmpty()){
@@ -4406,7 +4476,7 @@ bool Arrangement::clipEnvelopeDown(const juce::MouseEvent& e,bool remove){
     }
     if(remove){
         if(!hit)return false;
-        clipEnvelope.reset();auto events=m.events;events.erase(events.begin()+*hit);
+        clipEnvelope.reset();clearAutomationSelection();auto events=m.events;events.erase(events.begin()+*hit);
         owner.run([&]{owner.app.set_midi_events(*id,std::move(events));});repaint();return true;
     }
     if(!hit){
@@ -4417,6 +4487,7 @@ bool Arrangement::clipEnvelopeDown(const juce::MouseEvent& e,bool remove){
         if(std::abs(e.position.y-y(value))>5)return false;
     }
     if(e.getNumberOfClicks()>1)return true;
+    if(hit){selectedAutomationRow.reset();selectedAutomationTicks.clear();if(selectedEnvelopeClip!=*id){selectedEnvelopeClip=*id;selectedEnvelopePoints.clear();}std::erase_if(selectedEnvelopePoints,[&](const auto& value){return std::ranges::none_of(m.events,[&](const auto& item){return item.id.value==value;});});const auto& event=m.events[*hit];if(e.mods.isCtrlDown()){if(!selectedEnvelopePoints.erase(event.id.value))selectedEnvelopePoints.insert(event.id.value);repaint();return true;}if(!selectedEnvelopePoints.contains(event.id.value))selectedEnvelopePoints={event.id.value};}else clearAutomationSelection();
     const bool bend=!hit&&(e.mods.isCtrlDown()||e.mods.isAltDown());
     if(bend&&(!b||mrs::midi_automation_steps(*key)))return true;
     ClipEnvelopeDrag gesture{*id,m,m,r,area,e.position,e.position,hit?*hit:*a,b.value_or(0),bend,!hit&&!bend};
@@ -4430,18 +4501,18 @@ bool Arrangement::clipEnvelopeDown(const juce::MouseEvent& e,bool remove){
         auto item=m.events[*a];item.id=mrs::new_id();item.start=snapped;item.control_x=0;item.bend=0;
         gesture.index=m.events.size();gesture.preview.events.push_back(item);
     }
+    if(!bend){gesture.anchor=gesture.preview.events[gesture.index];gesture.sweepOrigin=mrs::new_id();selectedEnvelopeClip=*id;selectedEnvelopePoints={gesture.anchor->id.value};}
     drag.reset();dragTrack.reset();dragGroup.clear();clipEnvelope=std::move(gesture);
     setMouseCursor(bend?juce::MouseCursor::UpDownResizeCursor:juce::MouseCursor::NormalCursor);
     updateClipEnvelope(e);return true;
 }
 void Arrangement::updateClipEnvelope(const juce::MouseEvent& e){
     auto& gesture=*clipEnvelope;gesture.cursor=e.position;
-    const auto& m=gesture.original;auto& item=gesture.preview.events[gesture.index];
+    const auto& m=gesture.original;
     const auto p=owner.project();const mrs::Timeline time(p->time,p->sample_rate);
     const auto tick=[&](float x,bool snap){return m.source_offset+time.to_ticks(sampleAt(x,snap))-m.start;};
-    if(!gesture.created)item=m.events[gesture.index];
-    if(!gesture.created&&gesture.origin.getDistanceFrom(e.position)<2.f){repaint();return;}
-    if(gesture.curve){
+    if(!gesture.created&&gesture.origin.getDistanceFrom(e.position)<2.f){gesture.preview.events=m.events;if(gesture.anchor){gesture.index=std::ranges::find(gesture.preview.events,gesture.anchor->id,&mrs::MidiChannelEvent::id)-gesture.preview.events.begin();}repaint();return;}
+    if(gesture.curve){auto& item=gesture.preview.events[gesture.index];item=m.events[gesture.index];
         const auto& last=m.events[gesture.right];
         const auto width=double(last.start-item.start);
         const auto start=float((tick(gesture.origin.x,false)-item.start)/width);
@@ -4451,21 +4522,21 @@ void Arrangement::updateClipEnvelope(const juce::MouseEvent& e){
             float((tick(e.position.x,false)-tick(gesture.origin.x,false))/width),(gesture.origin.y-e.position.y)/gesture.area.getHeight());
         item.control_x=shape.x;item.bend=juce::roundToInt(shape.depth*(item.kind==5?16383:127));
     }else{
-        auto low=m.source_offset,high=low+m.length;
-        const auto anchor=gesture.created?tick(gesture.origin.x,!e.mods.isShiftDown()):item.start;
-        for(const auto& other:m.events)if(mrs::midi_automation_key(other)==mrs::midi_automation_key(item)){
-            if(other.start<anchor)low=std::max(low,other.start+1);
-            if(other.start>anchor)high=std::min(high,other.start-1);
-        }
-        item.start=std::clamp(tick(e.position.x,!e.mods.isShiftDown()),low,high);
+        if(!gesture.anchor)return;auto item=*gesture.anchor;
+        item.start=std::clamp(tick(e.position.x,!e.mods.isShiftDown()),m.source_offset,m.source_offset+m.length);
         const auto v=std::clamp((gesture.area.getBottom()-e.position.y)/gesture.area.getHeight(),0.f,1.f);
         mrs::set_midi_event_value(item,item.kind==5?juce::roundToInt(v*16383)-8192:juce::roundToInt(v*127));
+        gesture.preview.events=m.events;if(gesture.created)gesture.preview.events.push_back(*gesture.anchor);
+        sweepMidiAutomation(gesture.preview.events,*gesture.anchor,item,gesture.sweepOrigin);
+        gesture.index=std::ranges::find(gesture.preview.events,item.id,&mrs::MidiChannelEvent::id)-gesture.preview.events.begin();
     }
     repaint();
 }
 void Arrangement::mouseDown(const juce::MouseEvent& e){
+    if(automationKnob&&automationKnob->captured){finishAutomationKnob();return;}
     grabKeyboardFocus();rulerSeeking=false;fadeDrag.reset();shiftRemove=false;
     if(automationMouseDown(e)||clipEnvelopeDown(e))return;
+    clearAutomationSelection();
     if(!owner.knifeMode&&!owner.app.recording()&&(e.mods.isPopupMenu()||(!e.mods.isAnyModifierKeyDown()&&e.mods.isLeftButtonDown()))){
         if(const auto id=clipAt(e.position)){const auto p=owner.project();const auto c=std::ranges::find(p->clips,*id,&mrs::Clip::id);
             if(c!=p->clips.end()&&automationBadge(*p,*c,clipRect(*c)).contains(e.position)){
@@ -4569,6 +4640,7 @@ void Arrangement::mouseDown(const juce::MouseEvent& e){
     selectedAudioRange.reset();drag.reset();dragTrack.reset();selecting=true;selectionOrigin=e.position;selectionBox={e.position,e.position};selectionBase=e.mods.isShiftDown()?owner.selectedClips:std::set<std::string>{};if(e.mods.isShiftDown()&&owner.selectedClip)selectionBase.insert(owner.selectedClip->value);owner.selectedClips=selectionBase;if(selectionBase.empty())owner.selectedClip.reset();repaint();
 }
 void Arrangement::mouseDrag(const juce::MouseEvent& e){
+    if(automationKnob){moveAutomationKnob(e.getScreenPosition().toFloat());return;}
     if(clipEnvelope){updateClipEnvelope(e);return;}
     if(automationResize){automationResize->height=std::clamp(automationResize->row.height+e.getScreenY()-automationResize->originY,mrs::TrackAutomationLane::minimum_height,mrs::TrackAutomationLane::maximum_height);rebuildFolderLayout();resized();repaint();return;}
     if(automationDrag){updateAutomationDrag(e);return;}
@@ -4613,6 +4685,7 @@ void Arrangement::mouseDrag(const juce::MouseEvent& e){
     if(targetIndex<static_cast<int>(p->tracks.size())&&p->tracks[static_cast<std::size_t>(targetIndex)].kind==mrs::TrackKind::bus){repaint();return;}int wanted=targetIndex-static_cast<int>(anchor-p->tracks.begin()),low=0,high=static_cast<int>(p->tracks.size())-1;if(!dragGroup.empty()){low=-static_cast<int>(p->tracks.size());high=static_cast<int>(p->tracks.size());for(const auto& c:dragGroup){const auto t=std::find_if(p->tracks.begin(),p->tracks.end(),[&](const auto& item){return item.id==c.track;});const int at=static_cast<int>(t-p->tracks.begin());low=std::max(low,-at);high=std::min(high,static_cast<int>(p->tracks.size())-1-at);}}dragTrackDelta=std::clamp(wanted,low,high);dragTrack=p->tracks[static_cast<std::size_t>(static_cast<int>(anchor-p->tracks.begin())+dragTrackDelta)].id;dragMoved=dragMoved||std::abs(e.x-dragX)>=2||dragTrackDelta!=0;repaint();
 }
 void Arrangement::mouseUp(const juce::MouseEvent& e){
+    if(automationKnob){if(!automationKnob->captured)finishAutomationKnob();return;}
     if(clipEnvelope){
         updateClipEnvelope(e);auto change=std::move(*clipEnvelope);clipEnvelope.reset();
         setMouseCursor(juce::MouseCursor::NormalCursor);
@@ -4692,12 +4765,26 @@ void Arrangement::mouseUp(const juce::MouseEvent& e){
     else if(std::abs(e.x-dragX)>=2||trackDelta!=0)owner.run([&]{if(copy){const auto p=owner.project();for(const auto& original:baseline){const auto current=std::find_if(p->clips.begin(),p->clips.end(),[&](const auto& item){return item.id==original.id;});if(current==p->clips.end()||*current!=original)throw std::runtime_error("Source clip changed; retry copy drag");}const auto copied=owner.app.copy_clips(std::move(group),delta,trackDelta);owner.activateClip(copied.front());owner.selectedClips.clear();for(const auto& id:copied)owner.selectedClips.insert(id.value);}else owner.app.move_clips(std::move(group),delta,trackDelta);});
     repaint();
 }
-bool Arrangement::keyPressed(const juce::KeyPress& key){if(key.getKeyCode()!=juce::KeyPress::escapeKey)return false;if(rulerLoop||stretchDrag){cancelGesture();return true;}if(owner.app.wav_import_status().busy)owner.app.cancel_wav_import();if(owner.app.stretch_status().busy)owner.app.cancel_stretch();
+bool Arrangement::deleteSelectedAutomation(){
+    if(owner.app.recording())return false;
+    if(selectedAutomationRow&&!selectedAutomationTicks.empty()){
+        const auto row=*selectedAutomationRow;auto lane=automationLane(row);
+        std::erase_if(lane.points,[&](const auto& p){return selectedAutomationTicks.contains(p.tick);});
+        clearAutomationSelection();owner.run([&]{owner.app.set_track_automation(row.track,std::move(lane));});repaint();return true;
+    }
+    if(selectedEnvelopeClip&&!selectedEnvelopePoints.empty()){
+        const auto id=*selectedEnvelopeClip;const auto p=owner.project();const auto c=std::ranges::find(p->clips,id,&mrs::Clip::id);
+        if(c==p->clips.end()||!c->midi){clearAutomationSelection();return true;}
+        auto events=c->midi->events;std::erase_if(events,[&](const auto& e){return selectedEnvelopePoints.contains(e.id.value);});
+        clearAutomationSelection();owner.run([&]{owner.app.set_midi_events(id,std::move(events));});repaint();return true;
+    }return false;
+}
+bool Arrangement::keyPressed(const juce::KeyPress& key){if(key.getKeyCode()==juce::KeyPress::backspaceKey||key.getKeyCode()==juce::KeyPress::deleteKey)return deleteSelectedAutomation();if(key.getKeyCode()!=juce::KeyPress::escapeKey)return false;if(rulerLoop||stretchDrag){cancelGesture();return true;}if(owner.app.wav_import_status().busy)owner.app.cancel_wav_import();if(owner.app.stretch_status().busy)owner.app.cancel_stretch();
 #if defined(MRS_SEPARATION_UI)
 if(owner.separationJob)owner.separationJob->cancel();
 #endif
-cancelGesture();return true;}
-void Arrangement::cancelGesture(){clipEnvelope.reset();automationDrag.reset();automationHover.reset();if(automationResize){automationResize.reset();rebuildFolderLayout();resized();}rangeSource.reset();if(selectingAudioRange)selectedAudioRange.reset();rulerLoop.reset();stretchDrag.reset();transcriptionDrop=false;selectingAudioRange=false;rulerSeeking=false;fadeDrag.reset();shiftRemove=false;setMouseCursor(juce::MouseCursor::NormalCursor);drag.reset();dragTrack.reset();dragGroup.clear();copyDrag=false;dragMoved=false;selecting=false;selectionBox={};repaint();}
+cancelGesture();clearAutomationSelection();return true;}
+void Arrangement::cancelGesture(){finishAutomationKnob();clipEnvelope.reset();automationDrag.reset();automationHover.reset();if(automationResize){automationResize.reset();rebuildFolderLayout();resized();}rangeSource.reset();if(selectingAudioRange)selectedAudioRange.reset();rulerLoop.reset();stretchDrag.reset();transcriptionDrop=false;selectingAudioRange=false;rulerSeeking=false;fadeDrag.reset();shiftRemove=false;setMouseCursor(juce::MouseCursor::NormalCursor);drag.reset();dragTrack.reset();dragGroup.clear();copyDrag=false;dragMoved=false;selecting=false;selectionBox={};repaint();}
 void Arrangement::focusLost(FocusChangeType){cancelGesture();}
 void Arrangement::wheel(float delta,juce::ModifierKeys mods,float x,float y){
     if(rulerLoop||stretchDrag)return;

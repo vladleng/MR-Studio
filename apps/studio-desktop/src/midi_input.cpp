@@ -286,6 +286,7 @@ struct MidiInputs::Impl {
     std::bitset<audio::max_mixer_tracks> requested_arranged_tracks;
     std::shared_ptr<const audio::LiveVoicingTimeline> requested_harmony;
     std::vector<MidiInputs::Keyswitch> keyswitches;
+    std::optional<TemporaryCcMapping> cc_mapping;std::vector<std::uint8_t> cc_values;
     std::uint64_t generation{},request_serial{};
     std::map<std::string,std::string> statuses;
     std::map<std::string,std::array<std::bitset<128>,16>> held;
@@ -380,6 +381,23 @@ struct MidiInputs::Impl {
                         if (event.kind == Kind::cc) notes.reset();
                         else notes.set(event.data1,event.kind == Kind::note_on);
                     }
+                    // Learn only from decoded CC messages on the bridge worker.
+                    // Suppress the input CC on the destination track, not on
+                    // unrelated routes, and deliver converted MIDI to the same
+                    // existing live queue/recorder with its original timestamp.
+                    std::optional<std::size_t> intercepted;
+                    if(event.kind==Kind::cc){
+                        std::lock_guard lock(requests);
+                        if(cc_mapping&&cc_mapping->accept(port->info.id,event)){
+                            intercepted=cc_mapping->track;
+                            if(cc_mapping->output){
+                                engine->enqueue_live_midi({active_generation,*intercepted,cc_mapping->remap(event),message.timestamp});
+                            }else{
+                                if(cc_values.size()==128)cc_values.erase(cc_values.begin());
+                                cc_values.push_back(event.data2);
+                            }
+                        }
+                    }
                     const auto attack_sample=active_harmony?arranger_event_sample(position,poll_time,message.timestamp,active_harmony->sample_rate()):position.sample;
                     const auto attack_harmony=active_harmony?active_harmony->at(attack_sample):harmony;
                     const auto matches=[&](const MidiInputRoute& route){
@@ -392,7 +410,7 @@ struct MidiInputs::Impl {
                         for(const auto& part:arranger.destinations)
                             for(const auto track:part)suppressed.set(track);
                     }
-                    for(const auto& route:active)if(matches(route)){
+                    for(const auto& route:active)if(matches(route)&&(!intercepted||*intercepted!=route.track)){
                         bool keyswitch=false;
                         for(const auto& arranger:active_config)if(arranger.source==route.track&&!arranger_bypassed_at(arranger,attack_sample)&&arranger_control_note(arranger,event)){
                             keyswitch=true;
@@ -435,6 +453,13 @@ std::vector<MidiInputs::Keyswitch> MidiInputs::take_keyswitches(){
     std::lock_guard lock(impl_->requests);
     return std::exchange(impl_->keyswitches,{});
 }
+void MidiInputs::begin_cc_learn(std::size_t track,std::optional<MidiAutomationKey> output){
+    std::lock_guard lock(impl_->requests);impl_->cc_mapping=TemporaryCcMapping{track,output};impl_->cc_values.clear();
+}
+void MidiInputs::clear_cc_learn(){std::lock_guard lock(impl_->requests);impl_->cc_mapping.reset();impl_->cc_values.clear();}
+void MidiInputs::update_cc_learn_track(std::size_t track){std::lock_guard lock(impl_->requests);if(impl_->cc_mapping)impl_->cc_mapping->track=track;}
+std::optional<TemporaryCcMapping> MidiInputs::cc_learn()const{std::lock_guard lock(impl_->requests);return impl_->cc_mapping;}
+std::vector<std::uint8_t> MidiInputs::take_cc_learn_values(){std::lock_guard lock(impl_->requests);return std::exchange(impl_->cc_values,{});}
 std::bitset<128> MidiInputs::held_notes(const std::string& port, int channel) const {
     std::lock_guard lock(impl_->requests);
     const auto found = impl_->held.find(port);

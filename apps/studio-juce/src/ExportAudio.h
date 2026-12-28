@@ -32,7 +32,7 @@ class ExportAudioPanel final : public juce::Component,private juce::Timer {
     std::optional<VideoCopy> video;
     std::future<VideoCopy> probe;
     std::shared_ptr<const mrs::Project> videoSource;
-    void selectVideo(bool on){
+    void selectVideo([[maybe_unused]] bool on){
 #ifdef MRS_VIDEO
         if(busy || liveExport || videoMode==on)return;
         if(on)audioRange=range.getSelectedId();

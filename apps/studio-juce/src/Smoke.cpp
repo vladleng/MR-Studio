@@ -540,6 +540,26 @@ void clipAutomationSmoke(){
     check(*d.project()==before,"display does not modify MIDI source");
     {
         const auto area=rect.withTrimmedTop(23.f).withTrimmedBottom(3.f).reduced(2.f,3.f);
+        const auto first=juce::Point<float>(rect.getX(),area.getBottom()-12.f/127*area.getHeight());
+        const auto last=juce::Point<float>(rect.getX()+rect.getWidth()*.75f,area.getBottom()-123.f/127*area.getHeight());
+        constexpr auto ctrl=juce::ModifierKeys::leftButtonModifier|juce::ModifierKeys::ctrlModifier;
+        a.mouseDown(mouse(first,ctrl));a.mouseUp(mouse(first,0));a.mouseDown(mouse(last,ctrl));a.mouseUp(mouse(last,0));
+        check(a.selectedEnvelopePoints.size()==2,"Ctrl click selects two clip automation points");
+        check(a.keyPressed(juce::KeyPress(juce::KeyPress::backspaceKey)),"Backspace routed to envelope selection");
+        check(d.project()->clips.front().midi->events.size()==2,"Backspace preserves other MIDI lane");
+        check(d.app.undo()&&*d.project()==before,"undo selected automation deletion");d.refresh();
+        std::vector<mrs::MidiChannelEvent> points{{mrs::new_id(),0,2,0,1,10},{mrs::new_id(),120,2,0,1,30},{mrs::new_id(),240,2,0,1,50},{mrs::new_id(),360,2,0,1,70},{mrs::new_id(),180,2,0,11,90}};
+        const auto start=points.front(),other=points.back(),end=points[3];auto moved=start;moved.start=300;moved.data2=80;
+        sweepMidiAutomation(points,start,moved,mrs::new_id());
+        check(points.size()==4&&std::ranges::find(points,other)!=points.end()&&std::ranges::find(points,end)!=points.end(),"MIDI sweep removes only intervening lane points");
+        check(std::ranges::any_of(points,[](const auto& e){return e.start==0&&e.data1==1&&e.bend==0;}),"MIDI sweep leaves straight origin");
+        std::vector<mrs::TrackAutomationPoint> trackPoints{{0,.2f},{120,.3f},{240,.4f},{360,.7f},{480,.9f}};
+        auto anchor=trackPoints[3],newPoint=anchor;newPoint.tick=60;newPoint.value=.4f;
+        const auto at=sweepTrackAutomation(trackPoints,anchor,newPoint,true);
+        check(trackPoints.size()==4&&trackPoints[at].tick==60&&trackPoints[at].control_x==.5f&&trackPoints.back().tick==480,"reverse sweep keeps outside and straight dB segment");
+    }
+    {
+        const auto area=rect.withTrimmedTop(23.f).withTrimmedBottom(3.f).reduced(2.f,3.f);
         const auto& events=c.midi->events;const auto level=mrs::midi_automation_normalized_value(events[0],events[1],.5);
         const juce::Point<float> onLine(rect.getX()+rect.getWidth()*.375f,area.getBottom()-float(level)*area.getHeight());
         constexpr auto leftClick=juce::ModifierKeys::leftButtonModifier;
@@ -596,7 +616,15 @@ void clipAutomationSmoke(){
     check(d.project()->tracks.front().automation.size()==1&&d.project()->tracks.front().automation.front().points.size()==1,"arrangement point creates real lane");
     mrs::TrackAutomationLane volume;volume.points={{0,.25f},{mrs::ppq,1.f},{3*mrs::ppq,.5f}};volume.color=0x65cc9a;
     d.app.set_track_automation(track,volume);mrs::TrackAutomationLane pan;pan.target=mrs::TrackAutomationTarget::pan;pan.color=0xe6b37a;pan.points={{0,-.7f},{2*mrs::ppq,.8f}};d.app.set_track_automation(track,pan);d.refresh();
-    const auto volumeRow=a.automationRows.front();const auto curvePoint=a.automationCurvePosition(volumeRow,volume,0,.5f);const auto dragged=curvePoint.translated(0,-12);
+    const auto volumeRow=a.automationRows.front();
+    {
+        constexpr auto ctrl=juce::ModifierKeys::leftButtonModifier|juce::ModifierKeys::ctrlModifier;
+        for(const auto& selectedPoint:{volume.points.front(),volume.points[1]}){const auto position=a.automationPoint(volumeRow,selectedPoint);a.mouseDown(mouse(position,ctrl));a.mouseUp(mouse(position,0));}
+        check(a.selectedAutomationTicks.size()==2,"select track automation points");
+        check(a.keyPressed(juce::KeyPress(juce::KeyPress::backspaceKey)),"Backspace track automation points");
+        check(d.project()->tracks.front().automation.front().points.size()==1,"delete selected track points only");check(d.app.undo(),"undo selected track deletion");d.refresh();
+    }
+    const auto curvePoint=a.automationCurvePosition(volumeRow,volume,0,.5f);const auto dragged=curvePoint.translated(0,-12);
     a.mouseMove(mouse(curvePoint,0));check(a.getMouseCursor()==juce::MouseCursor::NormalCursor,"normal track hover");
     a.mouseDown(mouse(curvePoint,juce::ModifierKeys::leftButtonModifier|juce::ModifierKeys::ctrlModifier));
     check(a.getMouseCursor()==juce::MouseCursor::UpDownResizeCursor,"track bend cursor");
@@ -643,6 +671,9 @@ void clipAutomationSmoke(){
         a.rows.front()->pan.commit(.25);flush();
         check(d.app.automation_write_value(track,mrs::TrackAutomationTarget::pan)==-.5f,"Latch holds after release");
         referencePreview(a,"automation-writing-latch");
+        a.beginAutomationKnob(a.automationRows.front(),false,{0,0});a.moveAutomationKnob({0,-24});flush();
+        check(d.app.automation_write_value(track,mrs::TrackAutomationTarget::volume).has_value(),"automation header knob uses Touch recorder");
+        a.finishAutomationKnob();flush();check(!a.automationKnob&&!d.app.automation_write_value(track,mrs::TrackAutomationTarget::volume),"header release restores Read");
         d.mixer.front()->gain.commit(gainPosition(.6f));flush();
         check(!d.app.automation_write_value(track,mrs::TrackAutomationTarget::volume),"Touch returns to Read");
         d.app.stop();flush();
@@ -1466,6 +1497,20 @@ void controllerCurveSmoke(){
     graph.mouseDoubleClick(mouse(deletePoint,left));check(lane.current(*d.project()).events.size()==1,"Piano Roll double-click deletes point");
     check(d.app.undo()&&lane.current(*d.project()).events==straight,"MIDI point deletion is undoable");lane.reload();
     const auto emptyPoint=lane.plot().getRelativePoint(.5f,.9f);graph.mouseDoubleClick(mouse(emptyPoint,left));check(lane.current(*d.project()).events.size()==3,"Piano Roll double-click empty space still adds");check(d.app.undo()&&lane.current(*d.project()).events==straight,"added point is undoable");lane.reload();
+    {
+        const std::vector<mrs::MidiChannelEvent> dense{{mrs::new_id(),mrs::ppq,2,0,11,30},{mrs::new_id(),mrs::ppq*3/2,2,0,11,70},{mrs::new_id(),2*mrs::ppq,2,0,11,20},{mrs::new_id(),3*mrs::ppq,2,0,11,90},{mrs::new_id(),2*mrs::ppq,2,0,1,55}};
+        d.app.set_midi_events(clipId,dense);lane.reload();lane.selectCC(11);
+        constexpr auto ctrl=left|juce::ModifierKeys::ctrlModifier;
+        for(const auto& item:{dense[0],dense[2]}){const auto point=lane.point(item);graph.mouseDown(mouse(point,ctrl));graph.mouseUp(mouse(point,0));}
+        check(lane.selection.size()==2,"Piano Roll Ctrl-select controller points");
+        graph.keyPressed(juce::KeyPress(juce::KeyPress::backspaceKey));check(lane.current(*d.project()).events.size()==3,"Piano Roll Backspace deletes selected points");
+        check(d.app.undo()&&lane.current(*d.project()).events==dense,"Piano Roll Backspace Undo");lane.reload();lane.selectCC(11);
+        const auto first=lane.point(dense.front());auto target=dense.front();target.start=5*mrs::ppq/2;target.data2=80;
+        const auto last=lane.point(target);graph.mouseDown(mouse(first,left));graph.mouseDrag(mouse(last,left));graph.mouseUp(mouse(last,0));
+        const auto swept=lane.current(*d.project()).events;
+        check(swept.size()==4&&std::ranges::find(swept,dense.back())!=swept.end()&&std::ranges::find(swept,dense[3])!=swept.end(),"Piano Roll sweep removes crossed points only");
+        check(d.app.undo()&&lane.current(*d.project()).events==dense,"Piano Roll sweep single Undo");d.app.set_midi_events(clipId,straight);lane.reload();
+    }
     lane.selectCC(64);check(!lane.curves(),"pedal has no bend tool");
     d.app.set_midi_events(clipId,{{mrs::new_id(),mrs::ppq,5,0,0,32},{mrs::new_id(),3*mrs::ppq,5,0,0,96}});
     lane.reload();lane.selectLane({5,0,0});

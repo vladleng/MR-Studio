@@ -534,6 +534,13 @@ public:
     void set_automation_mode(const Id&,const AutomationKey&,AutomationMode);
     bool write_automation_value(const Id&,const AutomationKey&,float,bool commit);
     void release_automation_touch(const Id&,const AutomationKey&);
+    float automation_control_value(const Id&,const AutomationKey&)const;
+    void set_automation_control(const Id&,const AutomationKey&,float value,bool commit);
+    void learn_track_automation(const Id&,const AutomationKey&);
+    void learn_midi_automation(const Id&,MidiAutomationKey);
+    void clear_temporary_cc();
+    std::string temporary_cc_label(const Id&,const AutomationKey&)const;
+    std::string temporary_cc_label(const Id&,MidiAutomationKey)const;
     std::optional<float> automation_write_value(const Id&,const AutomationKey&) const noexcept;
     std::optional<TrackAutomationLane> automation_write_lane(const Id&,const AutomationKey&) const;
     void set_track_automation_expanded(const Id&,bool);
@@ -696,6 +703,9 @@ private:
     std::map<std::string,InsertRuntime> insert_runtime_;
     std::map<std::string,std::pair<std::uint64_t,AutomationKey>> parameter_touches_;
     std::vector<AutomationWriteEntry> automation_writes_;
+    struct AutomationLearn {Id track;std::optional<Id> clip;std::optional<AutomationKey> target;std::optional<MidiAutomationKey> midi;std::chrono::steady_clock::time_point last{};bool touched{};};
+    std::optional<AutomationLearn> automation_learn_;
+    void poll_temporary_cc();
     bool automation_stop_pending_{};
     std::optional<Sample> automation_seek_from_;
     void update_automation_write(AutomationWriteEntry&,std::optional<float>);
