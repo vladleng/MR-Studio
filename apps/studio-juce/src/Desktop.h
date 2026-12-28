@@ -861,6 +861,9 @@ public:
     void wheel(float,juce::ModifierKeys,float,float);
     juce::Rectangle<float> clipRect(const mrs::Clip&) const;
     juce::Rectangle<float> riffAdaptBadge(const mrs::Project&,const mrs::Clip&,juce::Rectangle<float>) const;
+    juce::Rectangle<float> automationBadge(const mrs::Project&,const mrs::Clip&,juce::Rectangle<float>) const;
+    void automationMenu(const mrs::Id&,juce::Point<int>);
+    void toggleClipAutomation(const mrs::Id&);
     bool clipInCollapsedFolder(const mrs::Clip&) const;
     mrs::Tick displaySpacing() const;
     mrs::Tick snapTick(mrs::Tick) const;

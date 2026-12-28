@@ -3454,6 +3454,52 @@ void Application::set_midi_quantize_preferences(MidiQuantizePreferences p){
     document_.extensions.push_back({"MQTZ",bytes});
     unsaved_=true;
 }
+ClipAutomationPreferencesMap Application::clip_automation_preferences()const{
+    const auto found=std::ranges::find(document_.extensions,"CAVW",&persistence::Extension::tag);
+    if(found==document_.extensions.end())return {};
+    ClipAutomationPreferencesMap result;
+    std::istringstream in(found->bytes);int version{};std::size_t count{};
+    if(!(in>>version>>count)||version!=1||count>65536)return {};
+    for(std::size_t i=0;i<count;++i){
+        std::string id;ClipAutomationPreferences prefs;int visible{},hasKey{};MidiAutomationKey key;
+        std::size_t colors{};
+        if(!(in>>std::quoted(id)>>visible>>hasKey>>key.type>>key.channel>>key.number>>colors)||
+            id.empty()||id.size()>128||visible<0||visible>1||hasKey<0||hasKey>1||colors>4096||
+            (hasKey&&!key.valid()))return {};
+        prefs.visible=visible!=0;if(hasKey)prefs.selected=key;
+        for(std::size_t j=0;j<colors;++j){MidiAutomationKey lane;std::uint32_t rgb{};
+            if(!(in>>lane.type>>lane.channel>>lane.number>>rgb)||!lane.valid()||rgb>0xffffffu||
+                !prefs.colors.emplace(lane,rgb).second)return {};
+        }
+        if(!result.emplace(id,std::move(prefs)).second)return {};
+    }
+    in>>std::ws;if(!in.eof())return {};return result;
+}
+void Application::set_clip_automation_preferences(const Id& id,ClipAutomationPreferences prefs){
+    const auto p=services_.projects->state().project;
+    const auto clip=std::ranges::find(p->clips,id,&Clip::id);
+    require(clip!=p->clips.end()&&clip->midi,"Select a MIDI clip");
+    const auto lanes=midi_automation_lanes(clip->midi->events);
+    const auto exists=[&](MidiAutomationKey key){return std::ranges::find(lanes,key)!=lanes.end();};
+    require(!prefs.selected||exists(*prefs.selected),"MIDI automation lane changed");
+    require(prefs.colors.size()<=4096,"Too many MIDI automation colors");
+    std::erase_if(prefs.colors,[&](const auto& pair){return !exists(pair.first);});
+    for(const auto& [key,rgb]:prefs.colors)require(key.valid()&&rgb<=0xffffffu,"Invalid MIDI automation color");
+    auto all=clip_automation_preferences();
+    if(const auto old=all.find(id.value);old!=all.end()&&old->second==prefs)return;
+    std::erase_if(all,[&](const auto& pair){return std::none_of(p->clips.begin(),p->clips.end(),[&](const auto& c){return c.midi&&c.id.value==pair.first;});});
+    if(!prefs.visible&&!prefs.selected&&prefs.colors.empty())all.erase(id.value);else all.insert_or_assign(id.value,std::move(prefs));
+    require(all.size()<=65536,"Too many MIDI automation views");
+    std::ostringstream bytes;bytes<<"1 "<<all.size()<<'\n';
+    for(const auto& [key,value]:all){
+        const auto selected=value.selected.value_or(MidiAutomationKey{});
+        bytes<<std::quoted(key)<<' '<<value.visible<<' '<<value.selected.has_value()<<' '<<selected.type<<' '<<selected.channel<<' '<<selected.number<<' '<<value.colors.size()<<'\n';
+        for(const auto& [lane,rgb]:value.colors)bytes<<lane.type<<' '<<lane.channel<<' '<<lane.number<<' '<<rgb<<'\n';
+    }
+    std::erase_if(document_.extensions,[](const auto& e){return e.tag=="CAVW";});
+    if(!all.empty())document_.extensions.push_back({"CAVW",bytes.str()});
+    unsaved_=true;
+}
 Id Application::duplicate_clip(const Id& id){
     const auto duplicate=new_id();
     edit_clip_command(DuplicateClip{id,duplicate});

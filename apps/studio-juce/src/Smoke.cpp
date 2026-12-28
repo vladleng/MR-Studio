@@ -514,6 +514,38 @@ void arrangeAudioSmoke(){
     } preview;preview.setSize(1024,180);
     for(float scale:{1.f,1.5f}){auto picture=preview.createComponentSnapshot(preview.getLocalBounds(),true,scale,juce::SoftwareImageType{});auto stream=juce::File::getCurrentWorkingDirectory().getChildFile("juce-waveform-smooth-"+juce::String(static_cast<int>(scale*100))+"-preview.png").createOutputStream();check(stream!=nullptr,"smooth waveform preview stream");stream->setPosition(0);stream->truncate();check(juce::PNGImageFormat().writeImageToStream(picture,*stream),"smooth waveform snapshot");}
 }
+void clipAutomationSmoke(){
+    const auto check=[](bool ok,const char* text){if(!ok)throw std::runtime_error(text);};
+    Desktop d(true);d.app.new_project();const auto track=d.app.add_instrument_track("Automation MIDI");
+    const auto clip=d.app.create_midi_clip(track,0,4*mrs::ppq);
+    const auto empty=d.app.create_midi_clip(track,5*mrs::ppq,4*mrs::ppq);
+    d.app.set_midi_notes(clip,{{mrs::new_id(),0,mrs::ppq,60,90,0}});
+    d.app.set_midi_events(clip,{{mrs::new_id(),0,2,0,11,12,32},{mrs::new_id(),3*mrs::ppq,2,0,11,123},
+        {mrs::new_id(),0,2,0,64,127},{mrs::new_id(),2*mrs::ppq,2,0,64,0}});
+    d.setWorkspace(mrs::desktop::Workspace::arrange);d.setSize(1200,700);d.setVisible(true);d.refresh(true);
+    d.selectTrack(track,{});d.activateClip(clip);
+    auto& a=*d.arrangement;a.pixelsPerSecond=120.;a.repaint();
+    const auto before=*d.project();
+    const auto& c=before.clips.front();
+    const auto rect=a.clipRect(c);const auto badge=a.automationBadge(before,c,rect);
+    check(!badge.isEmpty(),"MIDI automation badge present");
+    check(a.automationBadge(before,before.clips.back(),a.clipRect(before.clips.back())).isEmpty(),"empty MIDI does not expose nonexistent lanes");
+    check(before.clips.back().id==empty,"fixture ordering");
+    const auto mouse=[&](juce::Point<float> pt,int mods){
+        return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),pt,juce::ModifierKeys(mods),1,0,0,0,0,&a,&a,juce::Time::getCurrentTime(),pt,juce::Time::getCurrentTime(),1,true);
+    };
+    a.mouseDown(mouse(badge.getCentre(),juce::ModifierKeys::leftButtonModifier));a.mouseUp(mouse(badge.getCentre(),0));
+    const auto shown=d.app.clip_automation_preferences().at(clip.value);
+    check(shown.visible&&shown.selected==mrs::MidiAutomationKey{2,0,11},"badge click shows real first controller");
+    check(*d.project()==before,"display does not modify MIDI source");
+    auto color=shown;color.selected=mrs::MidiAutomationKey{2,0,64};color.colors[*color.selected]=0xf04459;
+    d.app.set_clip_automation_preferences(clip,color);d.refresh();
+    referencePreview(a,"clip-automation");
+    a.mouseDown(mouse(badge.getCentre(),juce::ModifierKeys::leftButtonModifier));a.mouseUp(mouse(badge.getCentre(),0));
+    const auto hidden=d.app.clip_automation_preferences().at(clip.value);
+    check(!hidden.visible&&hidden.selected==color.selected&&hidden.color(*hidden.selected)==0xf04459,"hide retains lane and colors");
+    check(*d.project()==before,"toggle does not edit MIDI");
+}
 void tempo83Smoke(){
     const auto check=[](bool ok,const char* message){if(!ok)throw std::runtime_error(message);};
     struct Clock final:mrs::audio::IAudioDevice{std::vector<mrs::audio::DeviceInfo> enumerate()override{return {{0,"Tempo GUI fixture",{}, {"L","R"},16,8192,128,1}};}void control_panel(int)override{}void open(const mrs::audio::DeviceConfig&,std::shared_ptr<mrs::audio::AudioEngine>)override{}void start()override{}void stop()override{}void close()noexcept override{}mrs::audio::DeviceStatus status()override{return {mrs::audio::DevicePhase::running,48000};}};

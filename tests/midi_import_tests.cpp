@@ -77,6 +77,34 @@ int main(int argc,char** argv){try{
     const auto variableClip=std::ranges::find(v->clips,variableIds.front(),&Clip::id);
     check(variableClip->midi->start==2*ppq&&variableClip->midi->notes.front().length==1380&&variableClip->midi->source_bpm==60);
 
+    // Visual automation choices are independent of shared MIDI playback data
+    // and survive a .mrsproject round trip without adding an event.
+    desktop::Application automation;automation.new_project();
+    const auto automationTrack=automation.add_instrument_track("Automation");
+    const auto automationClip=automation.create_midi_clip(automationTrack,0,4*ppq);
+    const auto otherClip=automation.create_midi_clip(automationTrack,4*ppq,4*ppq);
+    const std::vector<MidiChannelEvent> automationEvents{{new_id(),0,2,0,11,0,32},{new_id(),ppq,2,0,11,127},
+        {new_id(),0,2,0,64,127},{new_id(),ppq,2,0,64,0},{new_id(),0,2,1,11,64}};
+    automation.set_midi_events(automationClip,automationEvents);
+    const auto lanes=midi_automation_lanes(automationEvents);
+    check((lanes==std::vector<MidiAutomationKey>{{2,0,11},{2,0,64},{2,1,11}}));
+    check(midi_automation_normalized_value(automationEvents[0],automationEvents[1],0.5)>0.5);
+    check(midi_automation_normalized_value(automationEvents[2],automationEvents[3],0.5)==1.0);
+    check(midi_automation_normalized_value(automationEvents[2],automationEvents[3],1.0)==0.0);
+    desktop::ClipAutomationPreferences appearance;appearance.visible=true;appearance.selected=lanes[0];
+    appearance.colors[lanes[0]]=0xf04459;appearance.colors[lanes[1]]=0x24d67c;
+    const auto originalAutomation=*automation.services().projects->state().project;
+    automation.set_clip_automation_preferences(automationClip,appearance);
+    check(*automation.services().projects->state().project==originalAutomation);
+    check(automation.clip_automation_preferences().at(automationClip.value)==appearance);
+    check(!automation.clip_automation_preferences().contains(otherClip.value));
+    const auto automationFile=root/"automation.mrsproject";automation.save_project(automationFile);
+    automation.open_project(automationFile);
+    check(automation.clip_automation_preferences().at(automationClip.value)==appearance);
+    check(*automation.services().projects->state().project==originalAutomation);
+    auto invalidAppearance=appearance;invalidAppearance.selected=MidiAutomationKey{2,0,99};
+    rejects([&]{automation.set_clip_automation_preferences(automationClip,invalidAppearance);});
+    check(automation.clip_automation_preferences().at(automationClip.value)==appearance);
     const auto makeLong=[&](std::size_t count){auto data=std::vector<std::byte>(bytes.begin(),bytes.begin()+22);const unsigned char pair[]={0,0x90,60,100,1,0x80,60,0};for(std::size_t i=0;i<count;++i)for(const auto b:pair)data.push_back(static_cast<std::byte>(b));for(const auto b:{0,255,47,0})data.push_back(static_cast<std::byte>(b));const auto length=data.size()-22;for(int i=0;i<4;++i)data[18+static_cast<std::size_t>(i)]=static_cast<std::byte>((length>>(24-8*i))&255);return data;};
     const auto longData=makeLong(7605);const auto longFile=root/"long.mid";{std::ofstream out(longFile,std::ios::binary);out.write(reinterpret_cast<const char*>(longData.data()),static_cast<std::streamsize>(longData.size()));}
     desktop::Application longApp;longApp.new_project();longApp.import_midi({longFile});const auto longProject=*longApp.services().projects->state().project;check(longProject.clips.size()==1&&longProject.clips[0].midi->notes.size()==7605);check(deserialize(serialize(longProject))==longProject);check(longApp.undo()&&longApp.services().projects->state().project->clips.empty());check(longApp.redo());

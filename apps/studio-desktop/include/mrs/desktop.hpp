@@ -15,6 +15,7 @@
 #include <mrs/arrangement.hpp>
 #include <mrs/clip_render_plan.hpp>
 #include <mrs/midi_clips.hpp>
+#include <mrs/midi_automation.hpp>
 #include <mrs/waveform.hpp>
 #include <mrs/stretch_cache.hpp>
 #include <future>
@@ -41,6 +42,16 @@ struct MidiQuantizePreferences {
     bool snap{true};
     bool operator==(const MidiQuantizePreferences&) const=default;
 };
+struct ClipAutomationPreferences {
+    bool visible{};
+    std::optional<MidiAutomationKey> selected;
+    std::map<MidiAutomationKey,std::uint32_t> colors;
+    std::uint32_t color(MidiAutomationKey key)const{
+        const auto at=colors.find(key);return at!=colors.end()?at->second:0x91bbee;
+    }
+    bool operator==(const ClipAutomationPreferences&)const=default;
+};
+using ClipAutomationPreferencesMap=std::map<std::string,ClipAutomationPreferences>;
 struct AudioRecordingPreview { Clip clip; std::optional<audio::RecordPreview> waveform; };
 std::string_view workspace_name(Workspace);
 struct DeviceProfile {
@@ -368,6 +379,8 @@ public:
     Id duplicate_arranger_tracks(const Id& track_or_folder);
     MidiQuantizePreferences midi_quantize_preferences() const;
     void set_midi_quantize_preferences(MidiQuantizePreferences);
+    ClipAutomationPreferencesMap clip_automation_preferences()const;
+    void set_clip_automation_preferences(const Id&,ClipAutomationPreferences);
     Id duplicate_clip(const Id&);
     std::vector<Id> duplicate_clips_at_ticks(std::vector<Id>,Tick delta);
 #ifdef MRS_HAS_ARA
