@@ -558,12 +558,16 @@ void clipAutomationSmoke(){
         check(d.project()->clips.front().midi->events.front().control_x>0&&d.project()->clips.front().midi->events.size()==4,"clip bend edits same events");
         referencePreview(a,"clip-envelope-edit");
         check(d.app.undo()&&*d.project()==before,"undo clip bend");d.refresh();
-        const auto away=onLine.translated(0,30);
+        // The entire unoccupied upper half must be a move surface, not range selection.
+        const juce::Point<float> away(rect.getCentreX(),rect.getY()+10.f);
+        a.mouseMove(mouse(away,0));check(a.getMouseCursor()==juce::MouseCursor::NormalCursor,"automation clip upper area uses normal cursor");
+        a.mouseMove(mouse(onLine,0));check(a.getMouseCursor()==juce::MouseCursor::NormalCursor,"automation clip curve hover uses normal cursor");
         const auto movedClip=away.translated(24,0);
         a.mouseDown(mouse(away,leftClick));a.mouseDrag(mouse(movedClip,leftClick));a.mouseUp(mouse(movedClip,0));
         check(!a.clipEnvelope&&d.project()->clips.front().midi->start>0&&d.project()->clips.front().midi->events==events,"off-curve drag moves clip");
         check(d.app.undo()&&*d.project()==before,"undo off-curve drag");d.refresh();d.activateClip(clip);
-        d.knifeMode=true;a.mouseDown(mouse(onLine,leftClick));a.mouseUp(mouse(onLine,0));d.knifeMode=false;
+        d.knifeMode=true;a.mouseMove(mouse(onLine,0));check(a.getMouseCursor()==juce::MouseCursor::CrosshairCursor,"knife cursor still works");
+        a.mouseDown(mouse(onLine,leftClick));a.mouseUp(mouse(onLine,0));d.knifeMode=false;
         check(!a.clipEnvelope&&d.project()->clips.size()==3,"knife takes priority over envelope");
         check(d.app.undo()&&*d.project()==before,"undo knife");d.snap=saved;d.refresh();d.activateClip(clip);
     }
@@ -574,12 +578,20 @@ void clipAutomationSmoke(){
     const auto hidden=d.app.clip_automation_preferences().at(clip.value);
     check(!hidden.visible&&hidden.selected==color.selected&&hidden.color(*hidden.selected)==0xf04459,"hide retains lane and colors");
     check(*d.project()==before,"toggle does not edit MIDI");
+    a.mouseMove(mouse({rect.getCentreX(),rect.getY()+10.f},0));check(a.getMouseCursor()==juce::MouseCursor::CrosshairCursor,"range cursor returns when automation is hidden");
     const auto* initial=d.project()->tracks.data();check(!initial->automation_expanded,"track starts collapsed");
     auto* toggle=dynamic_cast<juce::TextButton*>(a.rows.front()->findChildWithID("track-automation-toggle"));
     check(toggle&&toggle->isVisible(),"track header automation toggle");toggle->onClick();
     check(d.project()->tracks.front().automation_expanded&&a.automationRows.size()==2,"track expands Volume and Pan");
     const auto row=a.automationRows.front();const float y=float(a.headerHeight()+row.y-a.vertical);
     const juce::Point<float> pt(float(a.left+30),y+25);
+    const juce::Point<float> laneHeader(42.f,y+14.f);
+    juce::PopupMenu::dismissAllActiveMenus();
+    a.mouseDown(mouse(laneHeader,juce::ModifierKeys::leftButtonModifier));a.mouseUp(mouse(laneHeader,0));
+    check(!juce::PopupMenu::dismissAllActiveMenus(),"left click header does not open menu");
+    a.mouseDown(mouse(laneHeader,juce::ModifierKeys::rightButtonModifier));
+    check(juce::PopupMenu::dismissAllActiveMenus(),"right click header opens menu");
+    a.mouseUp(mouse(laneHeader,0));
     a.mouseDown(mouse(pt,juce::ModifierKeys::leftButtonModifier));a.mouseUp(mouse(pt,0));
     check(d.project()->tracks.front().automation.size()==1&&d.project()->tracks.front().automation.front().points.size()==1,"arrangement point creates real lane");
     mrs::TrackAutomationLane volume;volume.points={{0,.25f},{mrs::ppq,1.f},{3*mrs::ppq,.5f}};volume.color=0x65cc9a;
@@ -592,6 +604,36 @@ void clipAutomationSmoke(){
     auto curvedVolume=d.project()->tracks.front().automation.front();check(curvedVolume.points.size()==3&&curvedVolume.points.front().bend>0,"track curve committed without adding points");
     check(d.app.undo()&&d.project()->tracks.front().automation.front()==volume,"track curve Undo");check(d.app.redo()&&d.project()->tracks.front().automation.front()==curvedVolume,"track curve Redo");d.refresh();
     check(a.getMouseCursor()==juce::MouseCursor::NormalCursor,"track bend release");
+    {
+        // Drive the real transport without physical audio. Arrange and Mix must
+        // follow exactly the same live readout, but never execute a mix command.
+        d.app.connect(std::make_unique<ManualDevice>(),{0,48000,128,{}, {0,1},2});d.refresh();
+        const mrs::Timeline time(d.project()->time,d.project()->sample_rate);
+        const auto manual=d.project()->tracks.front().mix;
+        const auto gainPosition=[](float v){return juce::jlimit(0.,1.,(20*std::log10(juce::jmax(.001f,v))+60)/72.);};
+        std::array<float,256> audio{};const auto flush=[&]{d.app.engine()->process(nullptr,audio.data(),128);d.app.poll();d.refresh();};
+        const auto controls=[&](double gain,double pan){
+            for(const auto* strip:{a.rows.front().get(),d.mixer.front().get()})
+                check(std::abs(strip->gain.value-gain)<.0001&&std::abs(strip->pan.value-pan)<.0001,"arrangement and mixer reflect identical automation values");
+        };
+        const auto projectRevision=d.app.services().projects->state().revision;
+        const auto expected=[&](bool volumeRead){
+            const auto sample=d.app.engine()->state().sample;
+            const auto t=double(sample)/time.to_samples(mrs::ppq);
+            const auto& left=curvedVolume.points.front();const auto& right=curvedVolume.points[1];
+            const auto value=volumeRead?float(mrs::track_automation_curve(mrs::TrackAutomationTarget::volume,left.value,right.value,left.bend,t,left.control_x)):manual.gain;
+            controls(gainPosition(value),(pan.points[0].value+(pan.points[1].value-pan.points[0].value)*double(sample)/time.to_samples(2*mrs::ppq)+1.)*.5);
+        };
+        d.app.seek(time.to_samples(mrs::ppq/4));d.app.play();flush();expected(true);
+        d.app.seek(time.to_samples(mrs::ppq*3/4));flush();expected(true);
+        check(d.app.services().projects->state().revision==projectRevision&&d.project()->tracks.front().mix==manual,"visual reads never write stored mix or Undo");
+        referencePreview(a,"automation-faders-read");
+        d.app.stop();flush();controls(gainPosition(manual.gain),(manual.pan+1.)*.5);
+        auto off=curvedVolume;off.read=false;d.app.set_track_automation(track,off);d.refresh();
+        d.app.seek(time.to_samples(mrs::ppq/2));d.app.play();flush();expected(false);
+        d.app.stop();flush();check(d.app.undo(),"restore Volume Read after Off test");d.refresh();
+        controls(gainPosition(manual.gain),(manual.pan+1.)*.5);
+    }
     const auto handle=a.automationCurvePosition(volumeRow,curvedVolume,0,.5f);
     constexpr auto button=juce::ModifierKeys::leftButtonModifier;
     const bool savedSnap=d.snap;d.snap=false;

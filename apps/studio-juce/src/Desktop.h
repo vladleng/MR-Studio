@@ -787,6 +787,7 @@ public:
     void applyAssetDesign();
     void refreshArmState();
     void refreshMidiStatus();
+    void refreshMixAutomation(const mrs::Project&,const mrs::Timeline*,mrs::Sample);
     bool isInterestedInDragSource(const SourceDetails&) override;
     void itemDropped(const SourceDetails&) override;
     void itemDragMove(const SourceDetails&) override;
@@ -810,6 +811,7 @@ private:
     Desktop& owner;
     bool mini{};
     bool dragTitle{},dropBefore{},trackHover{};
+    bool volumeAutomationRead{},panAutomationRead{};
     std::optional<std::size_t> pluginHover;
     bool insertDropValid{true};juce::String insertDropMode;
     bool editingName{};
