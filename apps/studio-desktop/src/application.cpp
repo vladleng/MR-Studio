@@ -391,7 +391,7 @@ void Application::replace(persistence::ProjectDocument next) {
     std::erase_if(next.extensions,[](const auto& item){return item.tag=="TMOR";});
     document_ = std::move(next);
     mixer_tracks_.clear(); applied_mix_revision_ = 0;
-    services_ = {projects,transport}; graphs_ = std::move(graphs);parameter_touches_.clear();
+    services_ = {projects,transport}; graphs_ = std::move(graphs);parameter_touches_.clear();automation_writes_.clear();automation_stop_pending_=false;automation_seek_from_.reset();
     // Hydrate before the initial audio preparation, live routes or preview
     // so the first rendered/pre-listened note uses the restored settings.
     prelisten_store_=services_.projects;
@@ -727,7 +727,7 @@ std::filesystem::path Application::create_project_version(const std::filesystem:
 }
 void Application::save_project_impl(const std::filesystem::path& requested,bool new_version) {
     poll_reverbs();
-    require_not_recording();
+    require_not_recording();require(!automation_take_pending(),"Stop the automation take before saving the project");
     const auto path = std::filesystem::absolute(requested).lexically_normal();
     require(!path.filename().empty(),"choose a project filename");
 #ifdef MRS_HAS_ARA
@@ -1163,6 +1163,7 @@ std::optional<AutomationKey> Application::last_touched(const Id& track) const {
 }
 void Application::preview_inserts(std::optional<Id> track,const std::vector<NativeInsert>& inserts){
     const auto p=services_.projects->state().project;require(parameter_only(insert_chain(*p,track),inserts),"Pause/Stop to change insert structure");
+    if(track&&capture_insert_automation(*track,inserts,false))return;
     const auto found=insert_runtime_.find(track?track->value:std::string{});if(found!=insert_runtime_.end()){
         auto next=processing::insert_graph(inserts);
         if(track){
@@ -1179,12 +1180,13 @@ void Application::preview_inserts(std::optional<Id> track,const std::vector<Nati
         found->second.pending=std::move(next);publish_inserts();
     }
 }
-void Application::cancel_insert_preview(){const auto p=services_.projects->state().project;for(auto& [key,r]:insert_runtime_){r.pending=processing::insert_graph(insert_chain(*p,key.empty()?std::nullopt:std::optional<Id>{Id{key}}));}publish_inserts();}
+void Application::cancel_insert_preview(){for(auto& w:automation_writes_)if(w.native_gesture&&w.target.kind==TrackAutomationTarget::plugin)release_automation_touch(w.track,w.target);const auto p=services_.projects->state().project;for(auto& [key,r]:insert_runtime_){r.pending=processing::insert_graph(insert_chain(*p,key.empty()?std::nullopt:std::optional<Id>{Id{key}}));}publish_inserts();}
 void Application::set_inserts(std::optional<Id> track, std::vector<NativeInsert> inserts) {
     const auto p=services_.projects->state().project;
     if(track)if(const auto* freeze=p->freeze_for(*track))
         require(freeze->mode!=FreezeMode::with_inserts,"Unfreeze the track before changing baked inserts");
     const auto& old=insert_chain(*p,track);
+    if(track&&capture_insert_automation(*track,inserts,true))return;
     if(old==inserts){cancel_insert_preview();return;}
     const bool permutation=old.size()==inserts.size()&&std::all_of(old.begin(),old.end(),[&](const auto& fx){return std::find(inserts.begin(),inserts.end(),fx)!=inserts.end();});
     const auto runtime=insert_runtime_.find(track?track->value:std::string{});
@@ -1652,6 +1654,7 @@ void Application::set_send_gain(const Id& id, std::size_t index, float gain) {
     require(t != p->tracks.end() && index < t->sends.size(),"unknown send");
     auto sends = t->sends; sends[index].gain = gain;
     const auto bus=sends[index].bus;
+    if(write_automation_value(id,{TrackAutomationTarget::send,bus},gain,true))return;
     services_.projects->execute(SetTrackSends{id,std::move(sends)}); cancel_mix_preview();
     parameter_touches_[id.value]={processing::parameter_touch(0),{TrackAutomationTarget::send,bus}};
 }
@@ -2893,8 +2896,8 @@ bool Application::history(bool redo) {
     if (changed) { sync_arm(); if (mix_only) {publish_mix();cancel_insert_preview();publish_midi_routes();} else rebuild_audio(clips_only||input_only); }
     return changed;
 }
-bool Application::undo() { return history(false); }
-bool Application::redo() { return history(true); }
+bool Application::undo() { require(!automation_take_pending(),"Stop the automation take before Undo");return history(false); }
+bool Application::redo() { require(!automation_take_pending(),"Stop the automation take before Redo");return history(true); }
 namespace {
 class EditTrackAutomation final:public ICommand {
     Id id_;std::optional<TrackAutomationLane> lane_;bool expanded_{};
@@ -2912,7 +2915,7 @@ public:
 };
 }
 void Application::set_track_automation(const Id& id,TrackAutomationLane lane){
-    require_not_playing();require_not_recording();edit(EditTrackAutomation{id,std::move(lane)},{},true,true);
+    require_not_playing();require_not_recording();require(!automation_take_pending(),"Finish the automation take first");edit(EditTrackAutomation{id,std::move(lane)},{},true,true);
 }
 void Application::set_track_automation_expanded(const Id& id,bool expanded){
     services_.projects->execute(EditTrackAutomation{id,expanded});
@@ -2933,6 +2936,212 @@ void Application::set_track_automation_view(const Id& id,AutomationKey target,bo
     if(existing!=t->automation.end()&&lane.visible==visible&&lane.height==height)return;
     lane.visible=visible;lane.height=height;
     services_.projects->execute(EditTrackAutomation{id,std::move(lane)});
+}
+AutomationMode Application::automation_mode(const Id& id,const AutomationKey& key)const{
+    const auto armed=std::ranges::find_if(automation_writes_,[&](const auto& w){return w.matches(id,key);});
+    if(armed!=automation_writes_.end())return armed->mode;
+    const auto p=services_.projects->state().project;const auto t=std::ranges::find(p->tracks,id,&Track::id);
+    if(t==p->tracks.end())return AutomationMode::off;
+    const auto lane=std::ranges::find(t->automation,key,&TrackAutomationLane::target);
+    return lane!=t->automation.end()&&lane->read?AutomationMode::read:AutomationMode::off;
+}
+bool Application::automation_take_pending()const noexcept{
+    return std::ranges::any_of(automation_writes_,[](const auto& w){return w.active||w.changed||!w.segment.empty();});
+}
+float Application::automation_manual_value(const Id& id,const AutomationKey& key)const{
+    const auto p=services_.projects->state().project;const auto t=std::ranges::find(p->tracks,id,&Track::id);
+    require(t!=p->tracks.end(),"Missing automation track");
+    if(key.kind==TrackAutomationTarget::volume)return t->mix.gain;
+    if(key.kind==TrackAutomationTarget::pan)return t->mix.pan;
+    if(key.kind==TrackAutomationTarget::send){const auto s=std::ranges::find(t->sends,key.instance,&Track::Send::bus);require(s!=t->sends.end(),"Missing automated Send");return s->gain;}
+    const auto infos=plugin_parameters(id,key.instance);const auto info=std::ranges::find(infos,key.parameter,&processing::ParameterInfo::id);
+    require(info!=infos.end()&&info->automatable&&!info->hidden&&info->maximum>info->minimum,"Unavailable plugin parameter");
+    float value=info->initial;
+    const auto graph=processing::insert_graph(t->inserts);const auto node=std::ranges::find(graph.nodes,key.instance,&processing::NodeState::id);
+    if(node!=graph.nodes.end()){const auto param=std::ranges::find(node->parameters,key.parameter,&processing::ParameterValue::id);if(param!=node->parameters.end())value=param->value;}
+    return std::clamp((value-info->minimum)/(info->maximum-info->minimum),0.f,1.f);
+}
+void Application::set_automation_mode(const Id& id,const AutomationKey& key,AutomationMode mode){
+    require_not_playing();require(!automation_take_pending(),"Finish the automation take first");
+    require(workspace_!=Workspace::live&&!performance_plan_,"Automation writing is Studio-only");
+    const auto p=services_.projects->state().project;const auto t=std::ranges::find(p->tracks,id,&Track::id);
+    require(t!=p->tracks.end(),"Missing automation track");
+    const auto found=std::ranges::find(t->automation,key,&TrackAutomationLane::target);
+    TrackAutomationLane lane;
+    if(found!=t->automation.end())lane=*found;
+    else {
+        if(mode==AutomationMode::off)return;
+        std::uint32_t steps{};if(key.kind==TrackAutomationTarget::plugin){const auto infos=plugin_parameters(id,key.instance);const auto info=std::ranges::find(infos,key.parameter,&processing::ParameterInfo::id);require(info!=infos.end()&&info->automatable&&!info->hidden,"Unavailable plugin parameter");steps=info->steps;}
+        if(writing_mode(mode))(void)automation_manual_value(id,key); // verify target before creating its lane
+        set_track_automation_view(id,key,true,TrackAutomationLane::default_height,steps);
+        const auto created=services_.projects->state().project;const auto track=std::ranges::find(created->tracks,id,&Track::id);lane=*std::ranges::find(track->automation,key,&TrackAutomationLane::target);
+    }
+    if(writing_mode(mode)){
+        const auto base=automation_manual_value(id,key);
+        if(key.kind==TrackAutomationTarget::plugin){
+            const auto n=std::ranges::count_if(t->automation,[&](const auto& other){return other.target.kind==TrackAutomationTarget::plugin&&other.target.instance==key.instance&&other.target!=key&&
+                ((other.read&&!other.points.empty())||std::ranges::any_of(automation_writes_,[&](const auto& w){return w.matches(id,other.target);}));});
+            require(n<static_cast<std::ptrdiff_t>(max_automated_parameters),"Too many armed plugin parameters");
+        }
+        if(!lane.read){lane.read=true;set_track_automation(id,lane);}
+        std::erase_if(automation_writes_,[&](const auto& w){return w.matches(id,key);});
+        AutomationWriteEntry w;w.track=id;w.target=key;w.mode=mode;w.lane=std::move(lane);w.base=base;
+        if(const auto runtime=insert_runtime_.find(id.value);key.kind==TrackAutomationTarget::plugin&&runtime!=insert_runtime_.end()&&runtime->second.graph)w.plugin_touch=runtime->second.graph->editor_touch(key.instance,key.parameter);
+        automation_writes_.push_back(std::move(w));return;
+    }
+    std::erase_if(automation_writes_,[&](const auto& w){return w.matches(id,key);});
+    const bool read=mode==AutomationMode::read;if(lane.read!=read){lane.read=read;set_track_automation(id,std::move(lane));}
+}
+void Application::update_automation_write(AutomationWriteEntry& w,std::optional<float> value){
+    if(w.target.kind==TrackAutomationTarget::plugin){
+        const auto runtime=insert_runtime_.find(w.track.value);
+        if(runtime!=insert_runtime_.end()&&runtime->second.graph)
+            require(runtime->second.graph->set_automation_write(w.target.instance,w.target.parameter,value),"Plugin automation write override unavailable");
+        else require(!value,"Plugin automation write target unavailable");
+    }
+    w.active=value;applied_mix_revision_=~std::uint64_t{};publish_mix();
+}
+void Application::apply_automation_write(audio::MixerUpdate& update)const{
+    const auto p=services_.projects->state().project;
+    for(const auto& w:automation_writes_)if(w.active&&w.target.kind!=TrackAutomationTarget::plugin){
+        const auto it=std::ranges::find(mixer_tracks_,w.track);if(it==mixer_tracks_.end())continue;const auto i=static_cast<std::size_t>(it-mixer_tracks_.begin());if(i>=update.count)continue;
+        if(w.target.kind==TrackAutomationTarget::volume){update.automation_write[i]|=1;update.tracks[i].gain=*w.active;}
+        else if(w.target.kind==TrackAutomationTarget::pan){update.automation_write[i]|=2;update.tracks[i].pan=*w.active;}
+        else {const auto t=std::ranges::find(p->tracks,w.track,&Track::id);if(t==p->tracks.end())continue;const auto s=std::ranges::find(t->sends,w.target.instance,&Track::Send::bus);if(s==t->sends.end())continue;
+            const auto j=static_cast<std::size_t>(s-t->sends.begin());update.automation_write[i]|=static_cast<std::uint16_t>(4u<<j);if(!update.send_bypass[i][j])update.send_gains[i][j]=*w.active;}
+    }
+}
+std::optional<float> Application::automation_write_value(const Id& id,const AutomationKey& key)const noexcept{
+    const auto w=std::ranges::find_if(automation_writes_,[&](const auto& e){return e.matches(id,key);});return w==automation_writes_.end()?std::nullopt:w->active;
+}
+std::optional<TrackAutomationLane> Application::automation_write_lane(const Id& id,const AutomationKey& key)const{
+    const auto w=std::ranges::find_if(automation_writes_,[&](const auto& e){return e.matches(id,key);});if(w==automation_writes_.end()||(!w->changed&&w->segment.empty()))return {};return w->projected();
+}
+bool Application::write_automation_value(const Id& id,const AutomationKey& key,float value,bool commit){
+    const auto w=std::ranges::find_if(automation_writes_,[&](const auto& e){return e.matches(id,key);});
+    const auto head=engine_->state();if(w==automation_writes_.end()||head.playback!=PlaybackState::playing||head.count_remaining)return false;
+    if(automation_stop_pending_||automation_seek_from_)return true;
+    const auto low=key.kind==TrackAutomationTarget::pan?-1.f:0.f;
+    const auto high=key.kind==TrackAutomationTarget::volume||key.kind==TrackAutomationTarget::send?16.f:1.f;
+    require(std::isfinite(value)&&value>=low&&value<=high,"Invalid automation write value");
+    const auto p=services_.projects->state().project;const Timeline time(p->time,p->sample_rate);const auto tick=time.to_ticks(head.sample);
+    if(!w->started){const auto t=std::ranges::find(p->tracks,id,&Track::id);require(t!=p->tracks.end(),"Automation track deleted");const auto lane=std::ranges::find(t->automation,key,&TrackAutomationLane::target);require(lane!=t->automation.end(),"Automation lane deleted");w->lane=*lane;w->started=true;}
+    if(w->lane.steps)value=static_cast<float>(std::round(double(value)*w->lane.steps)/w->lane.steps);
+    w->write_at(tick,value);unsaved_=true;
+    if(commit&&w->mode==AutomationMode::touch){w->close_segment();update_automation_write(*w,{});}
+    else update_automation_write(*w,value);
+    return true;
+}
+void Application::release_automation_touch(const Id& id,const AutomationKey& key){
+    const auto w=std::ranges::find_if(automation_writes_,[&](const auto& e){return e.matches(id,key);});
+    if(w==automation_writes_.end())return;w->native_gesture=false;
+    if(w->mode!=AutomationMode::touch||!w->active)return;
+    const auto head=engine_->state();if(head.playback==PlaybackState::playing){
+        const auto p=services_.projects->state().project;const Timeline time(p->time,p->sample_rate);w->write_at(time.to_ticks(head.sample),*w->active);
+    }
+    w->close_segment();update_automation_write(*w,{});
+}
+bool Application::capture_insert_automation(const Id& track,const std::vector<NativeInsert>& inserts,bool commit){
+    if(automation_writes_.empty()||engine_->state().playback!=PlaybackState::playing)return false;
+    const auto p=services_.projects->state().project;const auto& old=insert_chain(*p,track);
+    if(!parameter_only(old,inserts))return false;
+    const auto before=processing::insert_graph(old),after=processing::insert_graph(inserts);
+    std::vector<std::pair<AutomationKey,float>> changes;bool other=false;
+    for(std::size_t i=0;i<after.nodes.size();++i){
+        const auto& node=after.nodes[i];const auto& previous=before.nodes[i];
+        if(node.bypass!=previous.bypass)other=true;
+        for(const auto& param:node.parameters){
+            const auto oldParam=std::ranges::find(previous.parameters,param.id,&processing::ParameterValue::id);
+            const AutomationKey key{TrackAutomationTarget::plugin,node.id,param.id};
+            const auto w=std::ranges::find_if(automation_writes_,[&](const auto& e){return e.matches(track,key);});
+            const bool diff=oldParam==previous.parameters.end()||param.value!=oldParam->value;
+            if(w==automation_writes_.end()){other|=diff;continue;}
+            if(!diff&&!w->native_gesture)continue;
+            const auto infos=plugin_parameters(track,node.id);const auto info=std::ranges::find(infos,param.id,&processing::ParameterInfo::id);
+            if(info==infos.end()||!info->automatable||info->maximum<=info->minimum){other|=diff;continue;}
+            changes.emplace_back(key,std::clamp((param.value-info->minimum)/(info->maximum-info->minimum),0.f,1.f));
+        }
+    }
+    // A native knob gesture changes a single target. Never silently swallow a
+    // compound preset edit containing unrelated controls while writing.
+    require(changes.empty()||!other,"Finish the automation gesture before changing other plugin parameters");
+    bool captured=false;
+    for(const auto& [key,value]:changes)if(write_automation_value(track,key,value,commit)){
+        const auto w=std::ranges::find_if(automation_writes_,[&](const auto& e){return e.matches(track,key);});
+        w->native_gesture=!commit;captured=true;
+    }
+    return captured;
+}
+void Application::finish_automation_write(bool seek){
+    if(automation_writes_.empty())return;
+    const auto head=engine_->state();const auto p=services_.projects->state().project;const Timeline time(p->time,p->sample_rate);
+    const auto tick=time.to_ticks(head.sample);std::exception_ptr failed;
+    for(auto& w:automation_writes_){
+        if(w.active){
+            try{
+                if(head.playback==PlaybackState::playing&&!head.count_remaining)w.write_at(tick,*w.active);
+                w.close_segment();
+            }catch(...){
+                // Even an over-limit punch must not prevent Stop or leave an
+                // override active. Preserve previously completed punches; report
+                // the rejected last segment rather than silently dropping it.
+                failed=std::current_exception();w.segment.clear();
+            }
+            update_automation_write(w,{});
+        }
+        w.native_gesture=false;
+    }
+    if(seek)automation_seek_from_=head.sample;else automation_stop_pending_=true;
+    if(failed)throw std::runtime_error("Automation point limit: last punch not saved; previously completed punches retained");
+}
+void Application::poll_automation_write(){
+    if(automation_writes_.empty())return;
+    const auto head=engine_->state();
+    if(head.playback!=PlaybackState::playing&&!head.count_remaining){
+        if(recording())return;
+        for(auto& w:automation_writes_)if(w.target.kind==TrackAutomationTarget::plugin){
+            const auto runtime=insert_runtime_.find(w.track.value);if(runtime!=insert_runtime_.end()&&runtime->second.graph)w.plugin_touch=runtime->second.graph->editor_touch(w.target.instance,w.target.parameter);
+        }
+        if(automation_stop_pending_||automation_take_pending()){
+            for(auto& w:automation_writes_)if(w.active){w.close_segment();update_automation_write(w,{});}
+            struct Batch final:ICommand{
+                std::vector<std::pair<Id,TrackAutomationLane>> lanes;
+                std::string_view name()const override{return "Record track automation";}
+                void apply(Project& p)const override{for(const auto& [id,lane]:lanes){
+                    const auto track=std::ranges::find(p.tracks,id,&Track::id);require(track!=p.tracks.end(),"Recorded automation track no longer exists");
+                    const auto at=std::ranges::find(track->automation,lane.target,&TrackAutomationLane::target);
+                    require(at!=track->automation.end(),"Recorded automation lane no longer exists");
+                    at->points=lane.points;at->read=true; // keep current color, height and visibility
+                }}
+            } command;
+            for(auto& w:automation_writes_)if(w.changed)command.lanes.emplace_back(w.track,w.lane);
+            if(!command.lanes.empty()){auto candidate=*services_.projects->state().project;command.apply(candidate);candidate.validate();}
+            // Clear state before rebuild_audio calls poll() recursively.
+            for(auto& w:automation_writes_){w.changed=false;w.started=false;w.native_gesture=false;w.segment.clear();}
+            std::erase_if(automation_writes_,[](const auto& w){return w.mode==AutomationMode::write;}); // Write disarms after each pass
+            automation_stop_pending_=false;automation_seek_from_.reset();
+            if(!command.lanes.empty())edit(command,{},true,true);
+        }
+        return;
+    }
+    if(head.count_remaining||automation_stop_pending_)return;
+    if(automation_seek_from_){if(head.sample==*automation_seek_from_)return;automation_seek_from_.reset();}
+    const auto p=services_.projects->state().project;const Timeline time(p->time,p->sample_rate);const auto tick=time.to_ticks(head.sample);
+    for(auto& w:automation_writes_){
+        if(w.target.kind==TrackAutomationTarget::plugin){
+            const auto at=insert_runtime_.find(w.track.value);
+            if(at!=insert_runtime_.end()&&at->second.graph){
+                const auto stamp=at->second.graph->editor_touch(w.target.instance,w.target.parameter);
+                const auto touch=at->second.graph->editor_touch_active(w.target.instance,w.target.parameter);
+                if(stamp!=w.plugin_touch&&stamp){w.plugin_touch=stamp;const auto infos=plugin_parameters(w.track,w.target.instance);const auto info=std::ranges::find(infos,w.target.parameter,&processing::ParameterInfo::id);
+                    if(info!=infos.end()&&info->maximum>info->minimum)write_automation_value(w.track,w.target,std::clamp((info->initial-info->minimum)/(info->maximum-info->minimum),0.f,1.f),!touch);}
+                else if(w.active&&w.mode==AutomationMode::touch&&w.plugin_touch&&!w.native_gesture&&!touch){w.write_at(tick,*w.active);w.close_segment();update_automation_write(w,{});}
+            }
+        }
+        if(w.active)w.write_at(tick,*w.active);
+        else if(w.mode==AutomationMode::write){const auto t=std::ranges::find(p->tracks,w.track,&Track::id);if(t==p->tracks.end())continue;const auto lane=std::ranges::find(t->automation,w.target,&TrackAutomationLane::target);if(lane!=t->automation.end()){
+            const auto base=automation_manual_value(w.track,w.target);write_automation_value(w.track,w.target,envelope_value(*lane,tick,base),false);}}
+    }
 }
 void Application::set_track_mix(const Id& id, Track::Mix mix) {
     const auto p=services_.projects->state().project;
@@ -2958,6 +3167,7 @@ void Application::publish_mix() {
     }
     if (update.count != mixer_tracks_.size()) return;
     // A full queue keeps this revision pending; the next UI poll retries without blocking RT.
+    apply_automation_write(update);
     if (engine_->enqueue_mix(update)) applied_mix_revision_ = state.revision;
 }
 bool Application::preview_mix(std::optional<Id> id, Track::Mix mix, float master) {
@@ -2969,7 +3179,7 @@ bool Application::preview_mix(std::optional<Id> id, Track::Mix mix, float master
         for (std::size_t j=0; j<t.sends.size(); ++j) {update.send_bypass[update.count][j]=t.sends[j].bypass;update.send_gains[update.count][j] = t.sends[j].bypass?0.f:t.sends[j].gain;}
         update.midi_monitor[update.count]=t.midi_monitor;update.input_monitoring[update.count]=t.input_monitor; update.tracks[update.count++] = id && t.id == *id ? mix : t.mix;
     }
-    return engine_->enqueue_mix(update);
+    apply_automation_write(update);return engine_->enqueue_mix(update);
 }
 bool Application::preview_mixes(const std::vector<std::pair<Id, Track::Mix>>& mixes, float master) {
     // UI-thread preparation; one bounded, coherent update uses the existing RT queue.
@@ -2988,10 +3198,11 @@ bool Application::preview_mixes(const std::vector<std::pair<Id, Track::Mix>>& mi
         for (const auto& entry : mixes) if (entry.first == t.id) { mix = entry.second; break; }
         update.tracks[update.count++] = mix;
     }
-    return update.count == mixer_tracks_.size() && engine_->enqueue_mix(update);
+    apply_automation_write(update);return update.count == mixer_tracks_.size() && engine_->enqueue_mix(update);
 }
 bool Application::preview_send_gain(const Id& source,const Id& bus,float gain) {
     require(std::isfinite(gain)&&gain>=0&&gain<=16,"invalid send gain");
+    if(write_automation_value(source,{TrackAutomationTarget::send,bus},gain,false))return true;
     audio::MixerUpdate update;const auto p=services_.projects->state().project;update.master_gain=p->master_gain;bool found=false;
     for(const auto& t:p->tracks)if(t.kind!=TrackKind::midi){
         if(update.count>=mixer_tracks_.size()||mixer_tracks_[update.count]!=t.id)return false;
@@ -2999,7 +3210,7 @@ bool Application::preview_send_gain(const Id& source,const Id& bus,float gain) {
         update.midi_monitor[update.count]=t.midi_monitor;update.input_monitoring[update.count]=t.input_monitor;update.tracks[update.count++]=t.mix;
     }
     if(!found||update.count!=mixer_tracks_.size())return false;
-    return engine_->enqueue_mix(update);
+    apply_automation_write(update);return engine_->enqueue_mix(update);
 }
 const std::vector<Clip>& Application::playback_sources() const {
     static const std::vector<Clip> empty;
@@ -5354,6 +5565,7 @@ void Application::poll() {
             else services_.projects->execute(SetSmartArranger{std::move(next)});
         }
     }
+    poll_automation_write();
     publish_midi_routes();
     publish_inserts();
     for(auto& [key,r]:insert_runtime_){(void)key;if(r.graph && r.graph->consume_edits()){unsaved_=true;++plugin_edit_revision_;}}
@@ -5441,7 +5653,21 @@ void Application::stop_library_preview() noexcept {engine_->stop_library_preview
 audio::AudioEngine::LibraryPreviewState Application::library_preview_state() const noexcept {
     return engine_->library_preview_state();
 }
-void Application::play(){prepare_transport_play(false);transport_->play();}
+void Application::play(){
+    prepare_transport_play(false);
+    if(engine_->state().playback!=PlaybackState::playing&&!automation_take_pending()){
+        const auto p=services_.projects->state().project;
+        for(auto& w:automation_writes_){
+            const auto t=std::ranges::find(p->tracks,w.track,&Track::id);
+            if(t==p->tracks.end()||std::ranges::find(t->automation,w.target,&TrackAutomationLane::target)==t->automation.end()){w.mode=AutomationMode::off;continue;}
+            try{w.base=automation_manual_value(w.track,w.target);}catch(const std::invalid_argument&){w.mode=AutomationMode::off;continue;}
+            if(const auto runtime=insert_runtime_.find(w.track.value);w.target.kind==TrackAutomationTarget::plugin&&runtime!=insert_runtime_.end()&&runtime->second.graph)
+                w.plugin_touch=runtime->second.graph->editor_touch(w.target.instance,w.target.parameter);
+        }
+        std::erase_if(automation_writes_,[](const auto& w){return w.mode==AutomationMode::off;});
+    }
+    transport_->play();
+}
 void Application::prepare_transport_play(bool joint_riff_start) { require(!export_active(),"Audio export in progress");require(audio_running(),"connect audio or choose Offline clock first");if(!joint_riff_start)stop_riff_preview();
     if(!stretch_ready(true)){
         if(stretch_publication_failed_)throw std::runtime_error(stretch_status_.message);
@@ -5456,9 +5682,9 @@ void Application::prepare_transport_play(bool joint_riff_start) { require(!expor
        }))engine_->reset_live_router(joint_riff_start);
 }
 void Application::set_click_settings(audio::ClickSettings settings){settings.validate();require_not_recording();if(settings==click_settings_)return;const auto mapped = mapped_click(settings, active_outputs());require(engine_->enqueue({audio::ControlKind::click,mapped.control_flags(),settings.level}),"transport control queue full");click_settings_=settings;}
-void Application::pause() { require(!export_active(),"Audio export in progress");stop_riff_preview();if (recording()) (void)stop_recording(); else transport_->pause(); }
-void Application::stop() { require(!export_active(),"Audio export in progress");stop_riff_preview();if (recording()) (void)stop_recording(); transport_->stop(); }
-void Application::seek(Sample sample) { require_not_recording();stop_riff_preview(); transport_->seek(sample); }
+void Application::pause() { require(!export_active(),"Audio export in progress");stop_riff_preview();std::exception_ptr failure;try{finish_automation_write();}catch(...){failure=std::current_exception();}if (recording()) (void)stop_recording(); else transport_->pause();if(failure)std::rethrow_exception(failure); }
+void Application::stop() { require(!export_active(),"Audio export in progress");stop_riff_preview();std::exception_ptr failure;try{finish_automation_write();}catch(...){failure=std::current_exception();}if (recording()) (void)stop_recording(); transport_->stop();if(failure)std::rethrow_exception(failure); }
+void Application::seek(Sample sample) { require_not_recording();stop_riff_preview();if(engine_->state().playback==PlaybackState::playing)finish_automation_write(true);transport_->seek(sample); }
 
 void Application::set_track_armed(const Id& id, bool enabled) {
     require_not_playing();

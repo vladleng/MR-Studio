@@ -2692,6 +2692,74 @@ void buses() {
     CHECK(app.stop_recording()); const auto raw = audio::load_wav(take);
     CHECK(raw.frames() == 1024); for (const auto value : raw.samples) CHECK(value == 0.25f);
 }
+void automation_write(){
+    Directory dir;const auto source=dir.path/"write.wav";
+    CHECK(audio::export_native_float_wav(source,48000,48000*4,[](const auto& sink){
+        std::vector<float> signal(48000*8,.25f);sink.write_stereo(signal);
+        return audio::OfflineRenderResult{true,48000*4,.25f};
+    }).completed);
+    Application app;app.import_wav(source);
+    const auto track=app.services().projects->state().project->tracks.front().id;
+    const auto bus=app.add_bus("Send write");app.set_track_sends(track,{{bus,.1f,false}});
+    NativeInsert gain;gain.id=new_id();gain.gain=.75f;app.set_inserts(track,{gain});
+    const AutomationKey volume{TrackAutomationTarget::volume},pan{TrackAutomationTarget::pan},send{TrackAutomationTarget::send,bus},plugin{TrackAutomationTarget::plugin,gain.id,0};
+    app.set_automation_mode(track,volume,AutomationMode::touch);
+    CHECK(app.services().projects->state().project->tracks.front().automation.size()==1);
+    app.set_automation_mode(track,volume,AutomationMode::read);
+    for(const auto& key:{volume,pan,send,plugin}){
+        TrackAutomationLane lane;lane.target=key;lane.points={{0,key==volume?.4f:key==plugin?.25f:0.f},{ppq*4,key==volume?.4f:key==plugin?.25f:0.f}};
+        app.set_track_automation(track,lane);
+    }
+    app.connect(std::make_unique<ManualDevice>(),{0,48000,128,{}, {0,1}});
+    const auto lanes=[&]{return app.services().projects->state().project->tracks.front().automation;};
+    const auto lane=[&](const AutomationKey& key){const auto all=lanes();return *std::ranges::find(all,key,&TrackAutomationLane::target);};
+    const auto before=lanes();
+    app.set_automation_mode(track,volume,AutomationMode::touch);
+    app.set_automation_mode(track,pan,AutomationMode::latch);
+    app.set_automation_mode(track,send,AutomationMode::latch);
+    app.set_automation_mode(track,plugin,AutomationMode::touch);
+    CHECK(!app.write_automation_value(track,volume,.1f,false)); // stopped does not record
+    const auto revision=app.services().projects->state().revision;
+    app.play();std::array<float,1024> output{};
+    auto process=[&]{app.engine()->process(nullptr,output.data(),512);app.poll();};
+    process();CHECK(std::abs(output.back()-.05f)<1e-5f);const auto tick=[&]{const auto p=app.services().projects->state().project;return Timeline(p->time,p->sample_rate).to_ticks(app.engine()->state().sample);};
+    const auto begin=tick();CHECK(app.write_automation_value(track,volume,.8f,false));
+    CHECK(app.automation_write_value(track,volume)==.8f);process();CHECK(std::abs(output.back()-.1f)<1e-5f);
+    CHECK(app.write_automation_value(track,pan,-.5f,true));
+    CHECK(app.preview_send_gain(track,bus,.3f));app.set_send_gain(track,0,.3f);
+    CHECK(app.automation_write_value(track,send)==.3f);
+    auto adjusted=gain;adjusted.gain=1.5f;app.preview_inserts(track,{adjusted});CHECK(app.automation_write_value(track,plugin).has_value());process();
+    // .25 * 1.5 plugin * .8 volume * .5 (legacy master) * .5 right pan, plus existing Send route.
+    CHECK(output[1022]>output[1023]&&output[1023]>.075f);
+    app.set_inserts(track,{adjusted});CHECK(!app.automation_write_value(track,plugin));
+    CHECK(app.write_automation_value(track,volume,.6f,true));const auto end=tick();
+    CHECK(!app.automation_write_value(track,volume)&&app.automation_write_value(track,pan)==-.5f);
+    process();CHECK(app.services().projects->state().revision==revision);CHECK(lanes()==before);
+    CHECK(app.automation_write_lane(track,volume)->points.size()>2);
+    app.stop();process();
+    CHECK(app.services().projects->state().revision==revision+1);
+    auto written=lanes();CHECK(written!=before);
+    CHECK(envelope_value(lane(volume),begin,0)==.8f);CHECK(envelope_value(lane(volume),end,0)==.6f);
+    CHECK(envelope_value(lane(volume),end+2,0)==.4f);
+    CHECK(envelope_value(lane(pan),end,0)==-.5f);CHECK(envelope_value(lane(send),end,0)==.3f);
+    CHECK(lane(plugin).points.size()>2);
+    CHECK(app.services().projects->state().project->tracks.front().mix==Track::Mix{});
+    CHECK(app.services().projects->state().project->tracks.front().inserts.front()==gain);
+    CHECK(app.undo()&&lanes()==before);CHECK(app.redo()&&lanes()==written);
+    app.save_project(dir.path/"written.mrsproject");app.open_project(dir.path/"written.mrsproject");
+    CHECK(lanes()==written);CHECK(app.automation_mode(track,volume)==AutomationMode::read);
+    app.connect(std::make_unique<ManualDevice>(),{0,48000,128,{}, {0,1}});
+    app.set_automation_mode(track,volume,AutomationMode::write);
+    app.play();process();CHECK(app.automation_write_value(track,volume));process();
+    app.stop();process();CHECK(app.automation_mode(track,volume)==AutomationMode::read);
+    // Seek/punch and loop use disjoint segments rather than connecting across a gap.
+    AutomationWriteEntry w;w.lane=before.front();w.target=volume;w.base=.4f;
+    w.write_at(100,.8f);w.write_at(200,.8f);w.write_at(50,.2f);w.write_at(60,.2f);w.close_segment();
+    CHECK(envelope_value(w.lane,55,0)==.2f);CHECK(envelope_value(w.lane,80,0)==.4f);CHECK(envelope_value(w.lane,150,0)==.8f);
+    TrackAutomationLane curved;curved.target=volume;curved.points={{0,.2f,.19f,.32f},{1000,1.2f}};
+    AutomationWriteEntry punch;punch.lane=curved;punch.target=volume;punch.write_at(400,.8f);punch.write_at(600,.8f);punch.close_segment();
+    for(Tick t:{100,200,300,700,800,900})CHECK(std::abs(envelope_value(punch.lane,t,0)-envelope_value(curved,t,0))<1e-5f);
+}
 void mixer() {
     Directory dir; const auto file = dir.path / "mix.wav"; wav(file,1);
     Application app; app.import_wav(file);
@@ -3999,6 +4067,7 @@ int main(int argc, char** argv) {
         if(argc==3&&std::string_view(argv[1])=="cab_combo_real"){cab_combo_real(std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(argv[2]))));return 0;}
         if (argc != 2) throw std::runtime_error("expected suite");
         std::string name = argv[1];
+        if(name=="automation_write"){automation_write();std::cout<<"PASS desktop automation_write\n";return 0;}
         if(name=="clip_capacity"){clip_capacity();return 0;}
         if(name=="disk_reader_capacity"){studio_disk_reader_capacity();return 0;}
         if(name=="processing_recovery"){studio_worker_timeout_recovery();std::cout<<"PASS desktop processing_recovery\n";return 0;}

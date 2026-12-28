@@ -66,6 +66,11 @@ void offline_test(const std::filesystem::path& module,const NodeState& node){
     const audio::PluginEnvelope curve{{TrackAutomationTarget::plugin,node.id,100},0,{{0,.75f}}};
     pcm.fill(1);prepared->process(pcm.data(),64,0,true,120,0,{}, {},std::span<const audio::PluginEnvelope>(&curve,1));
     CHECK(!prepared->failed()&&pcm[0]==.75f);
+    // Live write overrides the old envelope without rebuilding or mutating it.
+    CHECK(prepared->set_automation_write(node.id,100,.2f));
+    pcm.fill(1);prepared->process(pcm.data(),64,64,true,120,0,{}, {},std::span<const audio::PluginEnvelope>(&curve,1));CHECK(std::abs(pcm[0]-.2f)<1e-6f);
+    CHECK(prepared->set_automation_write(node.id,100,{}));
+    pcm.fill(1);prepared->process(pcm.data(),64,128,true,120,0,{}, {},std::span<const audio::PluginEnvelope>(&curve,1));CHECK(pcm[0]==.75f);
     // A realtime chain must not be borrowed by the offline range runner.
     audio::RenderGraph graph;graph.master_inserts=std::make_shared<PreparedGraph>(snapshot(node),ProcessConfig{48000,2,64},hosted_factory);
     rejects([&]{audio::render_master_range({48000,0,2,64},graph,0,64,{[](std::span<const float>){}});});

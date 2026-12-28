@@ -1261,6 +1261,16 @@ void mixer() {
         for(int i=0;i<128;++i)CHECK(std::abs(out[i*2]-automation_bezier(.1,.75,.35,.2,i/128.))<1e-6);
         CHECK(fx->capture().nodes.front().parameters.front().value==.5f);
     }
+    // The existing mixer queue carries a bounded temporary Write override.
+    automated.track_automation[0].volume={{0,.5f}};automated.track_automation[0].pan={{0,0.f}};
+    engine.prepare({48000,0,2,512},automated);CHECK(engine.enqueue({ControlKind::play}));
+    MixerUpdate live;live.count=1;live.tracks[0].gain=1;live.tracks[0].pan=-.5f;live.automation_write[0]=3;
+    CHECK(engine.enqueue_mix(live));const auto beforeWrite=allocation_check::count.load();
+    allocation_check::enabled=true;engine.process(nullptr,out.data(),512);allocation_check::enabled=false;
+    CHECK(allocation_check::count.load()==beforeWrite);
+    CHECK(std::abs(out[1022]-.25f)<1e-6f&&std::abs(out[1023]-.125f)<1e-6f);
+    live.automation_write[0]=0;CHECK(engine.enqueue_mix(live));engine.process(nullptr,out.data(),512);
+    CHECK(std::abs(out[1022]-.125f)<1e-6f&&std::abs(out[1023]-.125f)<1e-6f);
     automated.track_automation.clear();engine.prepare({48000,0,2,512},automated);CHECK(engine.enqueue({ControlKind::play}));engine.process(nullptr,out.data(),512);CHECK(out[0]==.25f&&out[1]==.25f);
 }
 

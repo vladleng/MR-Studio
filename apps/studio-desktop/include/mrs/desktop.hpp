@@ -16,6 +16,7 @@
 #include <mrs/clip_render_plan.hpp>
 #include <mrs/midi_clips.hpp>
 #include <mrs/midi_automation.hpp>
+#include <mrs/automation_write.hpp>
 #include <mrs/waveform.hpp>
 #include <mrs/stretch_cache.hpp>
 #include <future>
@@ -524,6 +525,12 @@ public:
     void set_track_color(const Id&,std::optional<std::uint32_t>);
     void set_track_mix(const Id&, Track::Mix);
     void set_track_automation(const Id&, TrackAutomationLane);
+    AutomationMode automation_mode(const Id&,const AutomationKey&) const;
+    void set_automation_mode(const Id&,const AutomationKey&,AutomationMode);
+    bool write_automation_value(const Id&,const AutomationKey&,float,bool commit);
+    void release_automation_touch(const Id&,const AutomationKey&);
+    std::optional<float> automation_write_value(const Id&,const AutomationKey&) const noexcept;
+    std::optional<TrackAutomationLane> automation_write_lane(const Id&,const AutomationKey&) const;
     void set_track_automation_expanded(const Id&,bool);
     void set_track_automation_view(const Id&,AutomationKey,bool visible,int height,std::uint32_t steps=0);
     std::optional<AutomationKey> last_touched(const Id&) const;
@@ -683,6 +690,16 @@ private:
     struct InsertRuntime {std::shared_ptr<processing::PreparedGraph> graph;std::optional<processing::GraphState> pending;bool settings_failed{};};
     std::map<std::string,InsertRuntime> insert_runtime_;
     std::map<std::string,std::pair<std::uint64_t,AutomationKey>> parameter_touches_;
+    std::vector<AutomationWriteEntry> automation_writes_;
+    bool automation_stop_pending_{};
+    std::optional<Sample> automation_seek_from_;
+    void update_automation_write(AutomationWriteEntry&,std::optional<float>);
+    void apply_automation_write(audio::MixerUpdate&) const;
+    void poll_automation_write();
+    void finish_automation_write(bool seek=false);
+    float automation_manual_value(const Id&,const AutomationKey&) const;
+    bool capture_insert_automation(const Id&,const std::vector<NativeInsert>&,bool commit);
+    bool automation_take_pending() const noexcept;
     // Control-thread transaction: an empty key denotes Master, a null graph an empty chain.
     std::optional<std::string> staged_insert_target_;
     std::shared_ptr<processing::PreparedGraph> staged_insert_graph_;

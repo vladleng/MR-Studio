@@ -33,6 +33,9 @@ struct MixerUpdate {
     float master_gain{1};
     std::array<std::array<float,8>,max_mixer_tracks> send_gains{};
     std::array<std::array<bool,8>,max_mixer_tracks> send_bypass{};
+    // A write pass temporarily gives the physical control priority over Read.
+    // Bits: volume, pan, then eight sends. Published through the existing mixer queue.
+    std::array<std::uint16_t,max_mixer_tracks> automation_write{};
     std::array<bool,max_mixer_tracks> input_monitoring{};
     std::array<bool,max_mixer_tracks> midi_monitor = [] { std::array<bool,max_mixer_tracks> v{};v.fill(true);return v; }();
     std::uint64_t serial{}, performance_token{};

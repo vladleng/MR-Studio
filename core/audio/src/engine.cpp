@@ -171,8 +171,10 @@ void AudioEngine::process_channel(std::size_t t) noexcept {
     std::array<AutomationCursor,8> sendCurves{};
     if(envelope){
         for(std::size_t j=0;j<graph_.sends[t].size();++j)
-            if(!last_mix_update_.send_bypass[t][j])sendCurves[j]=AutomationCursor(envelope->sends[j],job_position_,TrackAutomationTarget::send);
-        const auto& lane=graph_.track_automation[t];volume=AutomationCursor(lane.volume,job_position_);pan=AutomationCursor(lane.pan,job_position_,TrackAutomationTarget::pan);
+            if(!last_mix_update_.send_bypass[t][j]&&!(last_mix_update_.automation_write[t]&(4u<<j)))sendCurves[j]=AutomationCursor(envelope->sends[j],job_position_,TrackAutomationTarget::send);
+        const auto& lane=graph_.track_automation[t];
+        if(!(last_mix_update_.automation_write[t]&1u))volume=AutomationCursor(lane.volume,job_position_);
+        if(!(last_mix_update_.automation_write[t]&2u))pan=AutomationCursor(lane.pan,job_position_,TrackAutomationTarget::pan);
     }
     for(std::uint32_t local=0;local<job_frames_;++local) {
         const auto at=static_cast<std::size_t>(local)*config_.output_channels;

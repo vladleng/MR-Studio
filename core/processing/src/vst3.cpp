@@ -106,6 +106,8 @@ class Plugin final : public IProcessor, public IComponentHandler, public IPlugFr
     std::vector<mrs::processing::ParameterInfo> infos_;
     std::array<std::atomic<float>,4096> values_{};
     std::atomic<std::uint64_t> touch_{};
+    std::array<std::atomic<std::uint64_t>,4096> editor_touch_{};
+    std::array<std::atomic<bool>,4096> editor_active_{};
     audio::SpscQueue<ParameterChange,1024> editor_changes_;
     std::array<bool,4096> initial_pending_{};std::size_t initial_count_{};
     std::unordered_map<ParamID,std::size_t> parameter_index_;
@@ -387,10 +389,12 @@ public:
         else if(FUnknownPrivate::iidEqual(iid,IPlugFrame::iid))*out=static_cast<IPlugFrame*>(this);else{*out=nullptr;return kNoInterface;}return kResultOk;
     }
     uint32 PLUGIN_API addRef() override{return 1;}uint32 PLUGIN_API release() override{return 1;}
-    tresult PLUGIN_API beginEdit(ParamID) override{return kResultOk;}
+    tresult PLUGIN_API beginEdit(ParamID id) override{if(auto i=index(id))editor_active_[*i]=true;return kResultOk;}
     std::uint64_t last_touch()const noexcept override{return touch_.load();}
-    tresult PLUGIN_API performEdit(ParamID id,ParamValue value) override{const auto i=index(id);if(!i||!std::isfinite(value)||value<0||value>1)return kInvalidArgument;values_[*i]=static_cast<float>(value);edited_=true;touch_=mrs::processing::parameter_touch(id);return editor_changes_.push({0,id,static_cast<float>(value)})?kResultOk:kOutOfMemory;}
-    tresult PLUGIN_API endEdit(ParamID) override{edited_=true;return kResultOk;}
+    std::uint64_t editor_touch(std::uint32_t id)const noexcept override{const auto i=index(id);return i?editor_touch_[*i].load():0;}
+    bool editor_touch_active(std::uint32_t id)const noexcept override{const auto i=index(id);return i&&editor_active_[*i].load();}
+    tresult PLUGIN_API performEdit(ParamID id,ParamValue value) override{const auto i=index(id);if(!i||!std::isfinite(value)||value<0||value>1)return kInvalidArgument;values_[*i]=static_cast<float>(value);edited_=true;const auto stamp=mrs::processing::parameter_touch(id);editor_touch_[*i]=stamp;touch_=stamp;return editor_changes_.push({0,id,static_cast<float>(value)})?kResultOk:kOutOfMemory;}
+    tresult PLUGIN_API endEdit(ParamID id) override{if(auto i=index(id))editor_active_[*i]=false;edited_=true;return kResultOk;}
     tresult PLUGIN_API restartComponent(int32 flags) override{
         constexpr auto restart_required=kIoChanged|kLatencyChanged|kReloadComponent;
         if(flags&restart_required){

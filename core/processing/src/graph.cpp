@@ -4,6 +4,7 @@
 #include <mrs/delay.hpp>
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <cmath>
 #include <stdexcept>
 #include <unordered_map>
@@ -43,11 +44,20 @@ struct PreparedGraph::Impl {
         std::array<ParameterValue,max_automated_parameters> manual{};
         std::size_t manual_count{};
         std::vector<std::pair<std::uint32_t,std::size_t>> automation_index;
+        struct WriteSlots {std::array<std::atomic<std::uint64_t>,max_automated_parameters> values{};std::atomic<unsigned> count{};};
+        std::unique_ptr<WriteSlots> write_slots{std::make_unique<WriteSlots>()};
         // Render into this node's existing, bounded event buffer. Remember manual
         // controls separately so stopping or disabling Read restores the control.
         void automate(const Id& slot,std::span<const audio::PluginEnvelope> lanes,Sample position,
-                      std::uint32_t frames,bool vst,std::atomic<std::uint64_t>& dropped) noexcept {
-            if(lanes.empty()&&!manual_count)return;
+                      std::uint32_t frames,bool vst,bool writing,std::atomic<std::uint64_t>& dropped) noexcept {
+            static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
+            std::array<ParameterValue,max_automated_parameters> writes{};std::size_t writeCount{};
+            if(writing&&write_slots->count.load(std::memory_order_acquire))for(const auto& item:write_slots->values){
+                const auto packed=item.load(std::memory_order_acquire);if(!packed)continue;
+                writes[writeCount++]={static_cast<std::uint32_t>(packed>>32),std::bit_cast<float>(static_cast<std::uint32_t>(packed)&0x7fffffffu)};
+            }
+            const auto writeValue=[&](std::uint32_t id){return std::find_if(writes.begin(),writes.begin()+writeCount,[&](const auto& v){return v.id==id;});};
+            if(lanes.empty()&&!manual_count&&!writeCount)return;
             const auto overrides=[&](std::uint32_t id)->const audio::PluginEnvelope*{
                 for(const auto& lane:lanes)if(lane.target.instance==slot&&lane.target.parameter==id&&!lane.points.empty())return &lane;
                 return nullptr;
@@ -55,7 +65,7 @@ struct PreparedGraph::Impl {
             for(std::size_t i=0;i<manual_count;){
                 auto& saved=manual[i];
                 if(vst)saved.value=processor->parameter_value(saved.id).value_or(saved.value);
-                if(overrides(saved.id)){++i;continue;}
+                if(overrides(saved.id)||writeValue(saved.id)!=writes.begin()+writeCount){++i;continue;}
                 const auto pending=std::find_if(parameters.begin(),parameters.begin()+parameter_count,[&](const auto& c){return c.id==saved.id;});
                 if(pending==parameters.begin()+parameter_count){
                     if(parameter_count==event_capacity){++dropped;++i;continue;}
@@ -66,13 +76,13 @@ struct PreparedGraph::Impl {
             const auto active=std::count_if(lanes.begin(),lanes.end(),[&](const auto& lane){
                 return lane.target.instance==slot&&!lane.points.empty();
             });
-            if(!active)return;
+            if(!active&&!writeCount)return;
             // Keep space for every other lane and MIDI-related VST3 changes.
-            const auto capacity=static_cast<unsigned>(event_capacity/static_cast<std::size_t>(active));
+            const auto capacity=static_cast<unsigned>(event_capacity/std::max<std::size_t>(1,static_cast<std::size_t>(active)+writeCount));
             const auto budget=vst?std::min(8u,capacity):capacity;
             for(const auto& lane:lanes){
                 if(lane.target.instance!=slot||lane.points.empty())continue;
-                const auto id=lane.target.parameter;
+                const auto id=lane.target.parameter;if(writeValue(id)!=writes.begin()+writeCount)continue;
                 const auto at=std::lower_bound(automation_index.begin(),automation_index.end(),id,
                     [](const auto& entry,auto key){return entry.first<key;});
                 if(at==automation_index.end()||at->first!=id)continue;
@@ -108,6 +118,15 @@ struct PreparedGraph::Impl {
                     const auto n=std::min(budget,frames);
                     for(unsigned j=1;j<n;++j)emit(j*(frames-1)/(n-1));
                 }
+            }
+            for(std::size_t i=0;i<writeCount;++i){
+                const auto [id,value]=writes[i];const auto at=std::lower_bound(automation_index.begin(),automation_index.end(),id,[](const auto& e,auto key){return e.first<key;});
+                if(at==automation_index.end()||at->first!=id)continue;const auto& info=infos[at->second];
+                auto saved=std::find_if(manual.begin(),manual.begin()+manual_count,[&](const auto& v){return v.id==id;});
+                if(saved==manual.begin()+manual_count){if(manual_count==manual.size()){++dropped;continue;}manual[manual_count++]={id,processor->parameter_value(id).value_or(info.initial)};}
+                std::size_t kept=0;for(std::size_t k=0;k<parameter_count;++k)if(parameters[k].id!=id)parameters[kept++]=parameters[k];parameter_count=kept;
+                if(parameter_count==event_capacity){++dropped;continue;}const auto normalized=info.steps?std::round(double(value)*info.steps)/info.steps:value;
+                parameters[parameter_count++]={0,id,static_cast<float>(std::lerp(double(info.minimum),double(info.maximum),normalized)),true};
             }
         }
         bool bypass{}, full_bypass{};
@@ -605,7 +624,7 @@ void PreparedGraph::process(float* audio, std::uint32_t frames,Sample position,b
         sort_offsets(node.midi.events.data(),node.midi.size);
         const auto& source=p.snapshot.graph->nodes[index];
         node.automate(source.id,playing&&!node.bypass?automation:std::span<const audio::PluginEnvelope>{},
-                      position,frames,source.format==ProcessorFormat::vst3,p.dropped_parameters);
+                      position,frames,source.format==ProcessorFormat::vst3,playing&&!node.bypass,p.dropped_parameters);
         sort_offsets(node.parameters.data(),node.parameter_count);
         // Keep the dry compensation history warm even while processing wet.
         // Only latency-preserving bypass substitutes the delayed dry signal.
@@ -696,6 +715,24 @@ std::optional<std::uint32_t> PreparedGraph::node_tail(const Id& id) const noexce
 std::uint64_t PreparedGraph::last_touch(const Id& id) const noexcept {
     const auto at=impl_->index.find(id.value);
     return at==impl_->index.end()?0:impl_->nodes[at->second].processor->last_touch();
+}
+std::uint64_t PreparedGraph::editor_touch(const Id& id,std::uint32_t parameter)const noexcept {
+    const auto at=impl_->index.find(id.value);return at==impl_->index.end()?0:impl_->nodes[at->second].processor->editor_touch(parameter);
+}
+bool PreparedGraph::editor_touch_active(const Id& id,std::uint32_t parameter)const noexcept {
+    const auto at=impl_->index.find(id.value);return at!=impl_->index.end()&&impl_->nodes[at->second].processor->editor_touch_active(parameter);
+}
+bool PreparedGraph::set_automation_write(const Id& id,std::uint32_t parameter,std::optional<float> value) noexcept {
+    const auto found=impl_->index.find(id.value);if(found==impl_->index.end())return false;
+    auto& node=impl_->nodes[found->second];auto& slots=*node.write_slots;
+    const auto at=std::lower_bound(node.automation_index.begin(),node.automation_index.end(),parameter,[](const auto& e,auto key){return e.first<key;});
+    if(at==node.automation_index.end()||at->first!=parameter||(value&&(!std::isfinite(*value)||*value<0||*value>1)))return false;
+    const auto packed=value?(std::uint64_t(parameter)<<32)|0x80000000u|std::bit_cast<std::uint32_t>(*value):0;
+    std::atomic<std::uint64_t>* empty{};
+    for(auto& slot:slots.values){const auto current=slot.load(std::memory_order_relaxed);if(!current){if(!empty)empty=&slot;continue;}
+        if(static_cast<std::uint32_t>(current>>32)!=parameter)continue;
+        slot.store(packed,std::memory_order_release);if(!value)slots.count.fetch_sub(1,std::memory_order_release);return true;}
+    if(!value)return true;if(!empty)return false;empty->store(packed,std::memory_order_release);slots.count.fetch_add(1,std::memory_order_release);return true;
 }
 std::vector<ParameterInfo> PreparedGraph::parameter_infos(const Id& id) const{auto it=impl_->index.find(id.value);return it==impl_->index.end()?std::vector<ParameterInfo>{}:[&]{auto infos=impl_->nodes[it->second].infos;if(impl_->snapshot.graph->nodes[it->second].format==ProcessorFormat::vst3)for(auto& p:infos)if(auto v=impl_->nodes[it->second].processor->parameter_value(p.id))p.initial=*v;return infos;}();}
 std::uint64_t PreparedGraph::instance_identity() const noexcept {return impl_->identity;}

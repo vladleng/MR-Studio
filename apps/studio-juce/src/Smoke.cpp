@@ -633,6 +633,23 @@ void clipAutomationSmoke(){
         d.app.seek(time.to_samples(mrs::ppq/2));d.app.play();flush();expected(false);
         d.app.stop();flush();check(d.app.undo(),"restore Volume Read after Off test");d.refresh();
         controls(gainPosition(manual.gain),(manual.pan+1.)*.5);
+        // Drive the same mixer and track-header callbacks as a real user.
+        const auto prior=d.project()->tracks.front().automation;
+        d.app.set_automation_mode(track,mrs::TrackAutomationTarget::volume,mrs::desktop::AutomationMode::touch);
+        d.app.set_automation_mode(track,mrs::TrackAutomationTarget::pan,mrs::desktop::AutomationMode::latch);
+        d.app.seek(time.to_samples(mrs::ppq/4));d.app.play();flush();
+        d.mixer.front()->gain.preview(gainPosition(.8f));flush();
+        check(std::abs(a.rows.front()->gain.value-gainPosition(.8f))<.0001,"Touch write displayed on track from mixer");
+        a.rows.front()->pan.commit(.25);flush();
+        check(d.app.automation_write_value(track,mrs::TrackAutomationTarget::pan)==-.5f,"Latch holds after release");
+        referencePreview(a,"automation-writing-latch");
+        d.mixer.front()->gain.commit(gainPosition(.6f));flush();
+        check(!d.app.automation_write_value(track,mrs::TrackAutomationTarget::volume),"Touch returns to Read");
+        d.app.stop();flush();
+        check(d.project()->tracks.front().automation!=prior,"recorded automation committed on Stop");
+        check(d.app.undo()&&d.project()->tracks.front().automation==prior,"one Undo restores the pass");
+        d.app.set_automation_mode(track,mrs::TrackAutomationTarget::volume,mrs::desktop::AutomationMode::read);
+        d.app.set_automation_mode(track,mrs::TrackAutomationTarget::pan,mrs::desktop::AutomationMode::read);d.refresh();
     }
     const auto handle=a.automationCurvePosition(volumeRow,curvedVolume,0,.5f);
     constexpr auto button=juce::ModifierKeys::leftButtonModifier;
