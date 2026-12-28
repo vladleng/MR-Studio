@@ -391,7 +391,7 @@ void Application::replace(persistence::ProjectDocument next) {
     std::erase_if(next.extensions,[](const auto& item){return item.tag=="TMOR";});
     document_ = std::move(next);
     mixer_tracks_.clear(); applied_mix_revision_ = 0;
-    services_ = {projects,transport}; graphs_ = std::move(graphs);parameter_touches_.clear();automation_writes_.clear();automation_stop_pending_=false;automation_seek_from_.reset();
+    services_ = {projects,transport}; graphs_ = std::move(graphs);parameter_touches_.clear();automation_writes_.clear();automation_stop_pending_=false;automation_seek_from_.reset();midi_write_arms_.clear();controller_pass_requested_=false;
     // Hydrate before the initial audio preparation, live routes or preview
     // so the first rendered/pre-listened note uses the restored settings.
     prelisten_store_=services_.projects;
@@ -1916,7 +1916,7 @@ bool Application::edit_midi_velocities(const Project& before,const Project& afte
     if(!changed||normalized!=after)return false;
     require_not_playing();require_not_recording();
     std::optional<audio::AudioEngine::TimingPlan> plan;
-    if(device_)plan=engine_->prepare_timing(after,mixer_tracks_,false,smart_voicing_route(),prelisten_schedule(mixer_tracks_));
+    if(device_){const auto enabled=midi_enabled_project(after);plan=engine_->prepare_timing(enabled?*enabled:after,mixer_tracks_,false,smart_voicing_route(),prelisten_schedule(mixer_tracks_));}
     auto transaction=services_.projects->prepare_transaction(command,history);
     require(transaction!=nullptr,"Project store cannot stage velocity edits");
     transaction->commit();
@@ -2368,7 +2368,7 @@ void Application::publish_midi_routes(){
             if(!has_destination(destinations))continue;
             const auto source=mixer_index(*arranger.lead);
             if(!source||!has_input(*source))continue;
-            const auto recording=std::ranges::any_of(midi_captures_,[&](const auto& take){return take.track==*arranger.lead;});
+            const auto recording=std::ranges::any_of(midi_captures_,[&](const auto& take){return take.track==*arranger.lead&&!take.recorder->controller_write();});
             const auto lead=std::ranges::find(snapshot.project->tracks,*arranger.lead,&Track::id);
             const bool automatic=arranger.input==SmartArrangerInput::track;
             arrangers.push_back({*source,std::move(destinations),arranger.distribution,
@@ -3750,8 +3750,8 @@ void Application::set_midi_quantize_preferences(MidiQuantizePreferences p){
 }
 ClipAutomationPreferencesMap Application::clip_automation_preferences()const{
     const auto found=std::ranges::find(document_.extensions,"CAVW",&persistence::Extension::tag);
-    if(found==document_.extensions.end())return {};
     ClipAutomationPreferencesMap result;
+    if(found!=document_.extensions.end()){
     std::istringstream in(found->bytes);int version{};std::size_t count{};
     if(!(in>>version>>count)||version!=1||count>65536)return {};
     for(std::size_t i=0;i<count;++i){
@@ -3767,7 +3767,23 @@ ClipAutomationPreferencesMap Application::clip_automation_preferences()const{
         }
         if(!result.emplace(id,std::move(prefs)).second)return {};
     }
-    in>>std::ws;if(!in.eof())return {};return result;
+    in>>std::ws;if(!in.eof())return {};
+    }
+    // A separate optional extension preserves compatibility with old CAVW readers.
+    const auto off=std::ranges::find(document_.extensions,"CAOF",&persistence::Extension::tag);
+    if(off!=document_.extensions.end()){
+        std::istringstream stream(off->bytes);int version{};std::size_t count{};
+        if(!(stream>>version>>count)||version!=1||count>65536)return result;
+        ClipAutomationPreferencesMap disabled;
+        for(std::size_t i=0;i<count;++i){std::string id;std::size_t n{};
+            if(!(stream>>std::quoted(id)>>n)||id.empty()||id.size()>128||n>4096)return result;
+            auto& target=disabled[id].disabled;
+            for(std::size_t j=0;j<n;++j){MidiAutomationKey key;if(!(stream>>key.type>>key.channel>>key.number)||!key.valid()||!target.insert(key).second)return result;}
+        }
+        stream>>std::ws;if(!stream.eof())return result;
+        for(auto& [id,prefs]:disabled)result[id].disabled=std::move(prefs.disabled);
+    }
+    return result;
 }
 void Application::set_clip_automation_preferences(const Id& id,ClipAutomationPreferences prefs){
     const auto p=services_.projects->state().project;
@@ -3775,14 +3791,15 @@ void Application::set_clip_automation_preferences(const Id& id,ClipAutomationPre
     require(clip!=p->clips.end()&&clip->midi,"Select a MIDI clip");
     const auto lanes=midi_automation_lanes(clip->midi->events);
     const auto exists=[&](MidiAutomationKey key){return std::ranges::find(lanes,key)!=lanes.end();};
-    require(!prefs.selected||exists(*prefs.selected),"MIDI automation lane changed");
-    require(prefs.colors.size()<=4096,"Too many MIDI automation colors");
-    std::erase_if(prefs.colors,[&](const auto& pair){return !exists(pair.first);});
+    require(!prefs.selected||prefs.selected->valid(),"Invalid MIDI automation lane");
+    require(prefs.colors.size()<=4096&&prefs.disabled.size()<=4096,"Too many MIDI automation settings");
+    std::erase_if(prefs.colors,[&](const auto& pair){return !exists(pair.first)&&prefs.selected!=pair.first;});
     for(const auto& [key,rgb]:prefs.colors)require(key.valid()&&rgb<=0xffffffu,"Invalid MIDI automation color");
+    for(const auto& key:prefs.disabled)require(key.valid(),"Invalid disabled MIDI automation lane");
     auto all=clip_automation_preferences();
     if(const auto old=all.find(id.value);old!=all.end()&&old->second==prefs)return;
     std::erase_if(all,[&](const auto& pair){return std::none_of(p->clips.begin(),p->clips.end(),[&](const auto& c){return c.midi&&c.id.value==pair.first;});});
-    if(!prefs.visible&&!prefs.selected&&prefs.colors.empty())all.erase(id.value);else all.insert_or_assign(id.value,std::move(prefs));
+    if(!prefs.visible&&!prefs.selected&&prefs.colors.empty()&&prefs.disabled.empty())all.erase(id.value);else all.insert_or_assign(id.value,std::move(prefs));
     require(all.size()<=65536,"Too many MIDI automation views");
     std::ostringstream bytes;bytes<<"1 "<<all.size()<<'\n';
     for(const auto& [key,value]:all){
@@ -3792,7 +3809,64 @@ void Application::set_clip_automation_preferences(const Id& id,ClipAutomationPre
     }
     std::erase_if(document_.extensions,[](const auto& e){return e.tag=="CAVW";});
     if(!all.empty())document_.extensions.push_back({"CAVW",bytes.str()});
+    const auto offCount=std::ranges::count_if(all,[](const auto& e){return !e.second.disabled.empty();});
+    std::ostringstream off;off<<"1 "<<offCount<<'\n';
+    for(const auto& [key,value]:all)if(!value.disabled.empty()){
+        off<<std::quoted(key)<<' '<<value.disabled.size()<<'\n';
+        for(const auto& lane:value.disabled)off<<lane.type<<' '<<lane.channel<<' '<<lane.number<<'\n';
+    }
+    std::erase_if(document_.extensions,[](const auto& e){return e.tag=="CAOF";});if(offCount)document_.extensions.push_back({"CAOF",off.str()});
     unsaved_=true;
+}
+AutomationMode Application::midi_automation_mode(const Id& id,MidiAutomationKey key,std::optional<bool> known_off)const{
+    const auto armed=std::ranges::find_if(midi_write_arms_,[&](const auto& a){return a.clip==id&&a.key==key;});
+    if(armed!=midi_write_arms_.end())return armed->mode;
+    if(known_off)return *known_off?AutomationMode::off:AutomationMode::read;
+    const auto prefs=clip_automation_preferences();const auto at=prefs.find(id.value);
+    return at!=prefs.end()&&at->second.disabled.contains(key)?AutomationMode::off:AutomationMode::read;
+}
+void Application::set_midi_automation_mode(const Id& id,MidiAutomationKey key,AutomationMode mode){
+    require_not_playing();require(workspace_!=Workspace::live&&!performance_plan_,"MIDI automation modes are Studio-only");
+    const auto p=services_.projects->state().project;const auto clip=std::ranges::find(p->clips,id,&Clip::id);
+    require(clip!=p->clips.end()&&clip->midi&&key.valid(),"Select a valid MIDI automation lane");
+    const auto track=std::ranges::find(p->tracks,clip->track,&Track::id);
+    if(writing_mode(mode)){
+        require(track!=p->tracks.end()&&track->kind==TrackKind::instrument&&!p->freeze_for(track->id)&&!clip->muted,"Write requires an active instrument MIDI clip");
+        // Avoid ambiguity if two overlapping clips schedule the same physical
+        // channel/controller. Never suppress the other clip's automation.
+        const auto& m=*clip->midi;
+        for(const auto& other:p->clips)if(other.id!=id&&other.track==clip->track&&other.midi&&!other.muted&&
+            other.midi->start<m.start+m.length&&other.midi->start+other.midi->length>m.start){
+            require(std::ranges::none_of(other.midi->events,[&](const auto& e){return midi_automation_key(e)==key;}),"Overlapping clips use the same controller; separate them before writing");
+        }
+    }
+    auto prefs=clip_automation_preferences()[id.value];prefs.selected=key;
+    const bool wasOff=prefs.disabled.contains(key);if(mode==AutomationMode::off)prefs.disabled.insert(key);else prefs.disabled.erase(key);
+    set_clip_automation_preferences(id,prefs);
+    if(writing_mode(mode)){
+        // One controller target per instrument track at a time; all other
+        // controllers remain in Read. Other tracks may be armed independently.
+        std::erase_if(midi_write_arms_,[&](const auto& a){return a.track==clip->track;});
+        midi_write_arms_.push_back({id,clip->track,key,mode});
+    }else std::erase_if(midi_write_arms_,[&](const auto& a){return a.clip==id&&a.key==key;});
+    if(wasOff!=prefs.disabled.contains(key)&&device_)rebuild_audio(true);
+}
+std::optional<Project> Application::midi_enabled_project(const Project& source)const{
+    if(workspace_==Workspace::live||performance_plan_)return {};
+    const auto prefs=clip_automation_preferences();if(std::ranges::none_of(prefs,[](const auto& e){return !e.second.disabled.empty();}))return {};
+    Project result=source;bool changed=false;
+    for(auto& clip:result.clips)if(clip.midi){
+        const auto at=prefs.find(clip.id.value);if(at==prefs.end()||at->second.disabled.empty())continue;
+        changed|=std::erase_if(clip.midi->events,[&](const auto& e){return at->second.disabled.contains(midi_automation_key(e));})!=0;
+    }
+    if(!changed)return {};return result;
+}
+std::optional<MidiClip> Application::midi_controller_preview(const Id& id)const{
+    const auto at=std::ranges::find_if(midi_captures_,[&](const auto& c){const auto& spec=c.recorder->controller_write();return spec&&spec->clip==id;});
+    if(at==midi_captures_.end())return {};
+    const auto p=services_.projects->state().project;const auto clip=std::ranges::find(p->clips,id,&Clip::id);if(clip==p->clips.end()||!clip->midi)return {};
+    const Timeline time(p->time,p->sample_rate);auto midi=*clip->midi;const auto punches=at->recorder->controller_punches(time,true);
+    apply_midi_controller_punches(midi,at->recorder->controller_write()->key,punches);return midi;
 }
 Id Application::duplicate_clip(const Id& id){
     const auto duplicate=new_id();
@@ -4035,7 +4109,7 @@ bool Application::edit_timing(Project candidate,const ICommand* command,std::opt
 #ifdef MRS_HAS_ARA
     ara_timing=ara_&&!midi&&audio_name_!="Offline clock (no sound)";
 #endif
-    if(device_)plan=engine_->prepare_timing(candidate,mixer_tracks_,ara_timing,smart_voicing_route(),prelisten_schedule(mixer_tracks_));
+    if(device_){const auto enabled=midi_enabled_project(candidate);plan=engine_->prepare_timing(enabled?*enabled:candidate,mixer_tracks_,ara_timing,smart_voicing_route(),prelisten_schedule(mixer_tracks_));}
     else validate_project_midi(candidate,smart_voicing_route());
     auto transaction=services_.projects->prepare_transaction(command,history);require(transaction!=nullptr,"Project store cannot stage timing edits");
     bool swapped=false,stopped=false;
@@ -4295,7 +4369,7 @@ void project_mixer(const Project* project,audio::RenderGraph& result,std::vector
 }
 void project_midi(const Application& app,const Project* p,audio::RenderGraph& graph,const std::vector<Id>& mixer_tracks,
                   const audio::ClickSettings& click,bool arrangers=true){
-    const Timeline time(p->time,p->sample_rate);graph.click_time=p->time;graph.click=click;graph.midi_events=audio::compile_midi_events(*p,mixer_tracks);graph.midi_notes=audio::compile_midi_clips(*p,mixer_tracks,app.prelisten_schedule(mixer_tracks),arrangers);
+    const Timeline time(p->time,p->sample_rate);graph.click_time=p->time;graph.click=click;const auto enabled=app.midi_enabled_project(*p);graph.midi_events=audio::compile_midi_events(enabled?*enabled:*p,mixer_tracks);graph.midi_notes=audio::compile_midi_clips(*p,mixer_tracks,app.prelisten_schedule(mixer_tracks),arrangers);
     if(arrangers){
         // Resolve VST3 keyswitches during graph preparation, never in the callback.
         for(std::size_t i=0;i<mixer_tracks.size();++i){
@@ -4325,7 +4399,7 @@ void Application::prepare_midi_clips(audio::RenderGraph& result) {
     // in the project and return to the schedule when the take ends.
     for(const auto& instance:project->smart_arrangers){
         if(instance.input!=SmartArrangerInput::track||!instance.lead||
-           std::ranges::none_of(midi_captures_,[&](const auto& capture){return capture.track==*instance.lead;}))continue;
+           std::ranges::none_of(midi_captures_,[&](const auto& capture){return capture.track==*instance.lead&&!capture.recorder->controller_write();}))continue;
         for(const auto& part:audio::arranger_destinations(*project,mixer_tracks_,instance))
             for(const auto destination:part){
                 result.midi_notes[destination].clear();
@@ -4380,7 +4454,7 @@ void Application::set_smart_voicing_preview(std::optional<audio::SmartVoicingRou
         require(assigned,"Choose at least one Smart Voicing destination");
     }
     if(device_){
-        auto plan=engine_->prepare_timing(*project,mixer_tracks_,false,route?&*route:nullptr,prelisten_schedule(mixer_tracks_));
+        const auto enabled=midi_enabled_project(*project);auto plan=engine_->prepare_timing(enabled?*enabled:*project,mixer_tracks_,false,route?&*route:nullptr,prelisten_schedule(mixer_tracks_));
         bool swapped=false;
         try {
             device_->stop();engine_->quiesce();
@@ -5349,7 +5423,7 @@ audio::RenderGraph Application::render(const audio::DeviceConfig& c,bool retain_
     audio::RenderGraph result;
     result.performance=performance_plan_;result.performance_token=performance_token_;
     result.click=click_settings_;result.click_time=project->time;
-    if(recording())configure_count(result,*project,click_settings_,recording_visible_start_);
+    if(recording()&&!controller_pass_active())configure_count(result,*project,click_settings_,recording_visible_start_);
     for (const auto& capture : captures_) result.recordings.push_back(capture.recorder);
     for(const auto& capture:midi_captures_){const auto at=std::find(mixer_tracks_.begin(),mixer_tracks_.end(),capture.track);require(at!=mixer_tracks_.end(),"missing MIDI record track");result.midi_recordings.push_back({static_cast<std::size_t>(at-mixer_tracks_.begin()),capture.recorder});}
     result.monitoring = monitoring_;
@@ -5654,6 +5728,7 @@ audio::AudioEngine::LibraryPreviewState Application::library_preview_state() con
     return engine_->library_preview_state();
 }
 void Application::play(){
+    if(!midi_write_arms_.empty()&&!recording()&&engine_->state().playback!=PlaybackState::playing){start_midi_controller_recording();return;}
     prepare_transport_play(false);
     if(engine_->state().playback!=PlaybackState::playing&&!automation_take_pending()){
         const auto p=services_.projects->state().project;
@@ -5748,7 +5823,7 @@ audio::RecordStatus Application::recording_status() const {if(recording_)return 
 std::vector<Clip> Application::midi_recording_preview() const {
     if(engine_->state().count_remaining)return {};
     const auto p=services_.projects->state().project;const Timeline time(p->time,p->sample_rate);std::vector<Clip> result;
-    for(const auto& capture:midi_captures_){Clip c;c.id=Id{"record-preview-"+capture.track.value};c.track=capture.track;c.name="Recording MIDI";c.smart_arranger_enabled=use_clip_arranger(*p,capture.track);c.midi=capture.recorder->preview(time);const auto visible=time.to_ticks(recording_visible_start_);c.midi->source_offset=visible-c.midi->start;c.midi->length=std::max(Tick{1},c.midi->length-c.midi->source_offset);c.midi->start=visible;
+    for(const auto& capture:midi_captures_){if(capture.recorder->controller_write())continue;Clip c;c.id=Id{"record-preview-"+capture.track.value};c.track=capture.track;c.name="Recording MIDI";c.smart_arranger_enabled=use_clip_arranger(*p,capture.track);c.midi=capture.recorder->preview(time);const auto visible=time.to_ticks(recording_visible_start_);c.midi->source_offset=visible-c.midi->start;c.midi->length=std::max(Tick{1},c.midi->length-c.midi->source_offset);c.midi->start=visible;
         if(std::ranges::any_of(c.midi->notes,[](const MidiNote& note){return note.riff_source.has_value();})){
             const auto* bass=audio::bass_arranger(*p,capture.track);
             c.midi->source_chords=audio::capture_riff_source_chords(*p,*c.midi,prelisten_ticks(capture.track),bass?bass->settings.key:std::nullopt);
@@ -5764,8 +5839,16 @@ std::vector<AudioRecordingPreview> Application::audio_recording_preview() const 
         result.push_back({std::move(clip),capture.recorder->preview()});}
     return result;
 }
+bool Application::controller_pass_active()const noexcept{
+    return std::ranges::any_of(midi_captures_,[](const auto& c){return c.recorder->controller_write().has_value();});
+}
+void Application::start_midi_controller_recording(){
+    require_not_recording();require(!automation_take_pending(),"Finish the track automation take first");
+    stop_riff_preview();controller_pass_requested_=true;
+    try{start_recording({});controller_pass_requested_=false;}catch(...){controller_pass_requested_=false;throw;}
+}
 void Application::start_project_recording(const std::filesystem::path& projects_folder) {
-    require_not_recording(); sync_arm();
+    require_not_recording();if(!midi_write_arms_.empty()){start_midi_controller_recording();return;}sync_arm();
     const auto p=services_.projects->state().project;
     const bool audio=std::any_of(p->tracks.begin(),p->tracks.end(),[&](const auto& t){return t.kind==TrackKind::audio&&track_armed(t.id);});
     if(!audio){start_recording({});return;}
@@ -5804,7 +5887,8 @@ void Application::start_recording(const std::filesystem::path& destination) {
     stop_library_preview(); // never audition into a live or recording session
     require_not_recording();
     require(stretch_ready(true),"Wait for time / pitch preparation before recording");
-    sync_arm(); require(!armed_tracks_.empty(),"Arm one or more audio/instrument tracks before recording");
+    sync_arm();const bool controller_pass=controller_pass_requested_;
+    require(controller_pass?!midi_write_arms_.empty():!armed_tracks_.empty(),"Arm one or more audio/instrument tracks before recording");
     require(audio_running() && device_config_,"connect audio before recording");
     require(audio_name_ != "Offline clock (no sound)","recording needs a hardware input; Offline clock cannot record");
     const auto p=services_.projects->state().project;
@@ -5821,7 +5905,14 @@ void Application::start_recording(const std::filesystem::path& destination) {
     }
     struct Pending { Id track; std::vector<std::uint32_t> selectors; std::filesystem::path path; };
     std::vector<Pending> pending;std::vector<Id> midi_pending;
-    for (std::size_t i=0; i<armed_tracks_.size(); ++i) {
+    if(controller_pass)for(const auto& arm:midi_write_arms_){
+        const auto t=std::ranges::find(p->tracks,arm.track,&Track::id);
+        const auto clip=std::ranges::find(p->clips,arm.clip,&Clip::id);
+        require(t!=p->tracks.end()&&t->kind==TrackKind::instrument&&!p->freeze_for(t->id)&&t->midi_monitor&&!t->midi_input.empty()&&clip!=p->clips.end()&&clip->midi&&!clip->muted,"Controller Write needs an active MIDI input and monitored instrument clip");
+        require(t->midi_channel<0||t->midi_channel==arm.key.channel,"MIDI controller lane channel does not match the track input");
+        midi_pending.push_back(arm.track);
+    }
+    for (std::size_t i=0; !controller_pass&&i<armed_tracks_.size(); ++i) {
         const auto& id=armed_tracks_[i]; const auto track=std::find_if(p->tracks.begin(),p->tracks.end(),[&](const auto& t) { return t.id == id; });
         if(track->kind==TrackKind::instrument){require(!track->midi_input.empty(),"select a MIDI input for the armed instrument track");midi_pending.push_back(id);continue;}
         const auto inputs=track_inputs(*track,default_inputs_); require(!inputs.empty(),"armed track has no selected input");
@@ -5846,6 +5937,7 @@ void Application::start_recording(const std::filesystem::path& destination) {
         Id track;
         std::size_t notes{}, events{};
         std::vector<std::uint16_t> keys;
+        std::optional<audio::MidiControllerWriteSpec> controller;
     };
     std::vector<MidiBudget> midi_budgets;
     if(!midi_pending.empty()){
@@ -5873,12 +5965,24 @@ void Application::start_recording(const std::filesystem::path& destination) {
             std::sort(budget.keys.begin(),budget.keys.end());
             budget.keys.erase(std::unique(budget.keys.begin(),budget.keys.end()),budget.keys.end());
             budget.notes=std::min(audio::MidiRecorder::max_take_notes,spare_notes);
-            const auto event_capacity=std::min(track_event_limit-std::min(track_events,track_event_limit),spare_events);
+            std::size_t replaced{};
+            if(controller_pass){
+                const auto arm=std::ranges::find(midi_write_arms_,id,&MidiWriteArm::track);
+                const auto clip=std::ranges::find(p->clips,arm->clip,&Clip::id);const auto& m=*clip->midi;
+                const Timeline timeline(p->time,p->sample_rate);
+                const auto onset=std::clamp(timeline.to_ticks(head.loop?head.loop->start:head.sample),m.start,m.start+m.length-1);
+                const auto initial=audio::midi_controller_at(m,arm->key,m.source_offset+onset-m.start);
+                const auto mode=arm->mode==AutomationMode::touch?audio::MidiControllerWriteMode::touch:arm->mode==AutomationMode::latch?audio::MidiControllerWriteMode::latch:audio::MidiControllerWriteMode::write;
+                budget.controller=audio::MidiControllerWriteSpec{clip->id,arm->key,mode,timeline.to_samples(m.start),timeline.to_samples(m.start+m.length),p->sample_rate,{0,static_cast<processing::MidiKind>(initial.kind),static_cast<std::uint8_t>(initial.channel),static_cast<std::uint8_t>(initial.data1),static_cast<std::uint8_t>(initial.data2)}};
+                replaced=static_cast<std::size_t>(std::ranges::count_if(m.events,[&](const auto& e){return midi_automation_key(e)==arm->key&&e.start>=m.source_offset&&e.start<m.source_offset+m.length;}));
+                budget.notes=0;
+            }
+            const auto event_capacity=std::min(track_event_limit-std::min(track_events,track_event_limit)+replaced,spare_events+replaced);
             const auto context=" on "+track->name+" (stored track notes="+std::to_string(track_notes)+
                 ", project notes="+std::to_string(project_notes)+", take notes="+std::to_string(budget.notes)+
                 ", project events="+std::to_string(project_events)+", controller reservation="+std::to_string(track_events)+
                 ", distinct controllers="+std::to_string(budget.keys.size())+")";
-            if(!budget.notes)throw std::invalid_argument("no MIDI recording capacity: project note budget exhausted"+context);
+            if(!budget.notes&&!controller_pass)throw std::invalid_argument("no MIDI recording capacity: project note budget exhausted"+context);
             if(event_capacity<=reserved_release_events)throw std::invalid_argument("no MIDI controller recording capacity"+context);
             if(budget.keys.size()>audio::MidiRecorder::max_controller_keys)
                 throw std::invalid_argument("no MIDI recording capacity: controller key budget exceeded"+context);
@@ -5901,12 +6005,12 @@ void Application::start_recording(const std::filesystem::path& destination) {
     bool prepare_attempted=false,start_attempted=false;
     try {
         if (position.loop) position.sample=position.loop->start;
-        recording_visible_start_=position.sample;audio::RenderGraph count;configure_count(count,*p,click_settings_,position.sample);
+        recording_visible_start_=position.sample;audio::RenderGraph count;if(!controller_pass)configure_count(count,*p,click_settings_,position.sample);
         const auto source_start=position.sample-std::min({position.sample,count.count_frames,Sample{2}*p->sample_rate});
         for (const auto& take : pending) captures_.push_back({take.track,std::make_shared<audio::Recorder>(take.path,p->sample_rate,source_start,take.selectors,position.loop)});
         for(auto& budget:midi_budgets)
             midi_captures_.push_back({budget.track,std::make_shared<audio::MidiRecorder>(
-                source_start,budget.notes,budget.events,std::move(budget.keys),position.loop)});
+                source_start,budget.notes,budget.events,std::move(budget.keys),position.loop,std::move(budget.controller))});
         if(!captures_.empty())recording_=captures_.front().recorder;
         auto next=render(*device_config_,true);
         rollback=engine_->stopped_graph();
@@ -5959,7 +6063,8 @@ bool Application::stop_recording() {
     auto sessions=std::move(captures_);captures_.clear();auto midi_sessions=std::move(midi_captures_);midi_captures_.clear();recording_.reset();
     struct AddTakes final : ICommand {
         std::vector<Clip> clips;
-        std::string_view name() const override { return "Add recorded takes"; }
+        bool controller_only{};
+        std::string_view name() const override { return controller_only?"Write MIDI controller automation":"Add recorded takes"; }
         std::vector<Clip> overdubs;
         void addMidi(const Project& project,Clip clip,const processing::ArticulationKeys& keys,double advance_ticks){
             const auto& take=*clip.midi;
@@ -6119,7 +6224,21 @@ bool Application::stop_recording() {
             } catch (const std::exception& e) { failure=e.what(); }
         }
         const auto project=services_.projects->state().project;const Timeline time(project->time,project->sample_rate);
-        for(const auto& capture:midi_sessions){if(capture.recorder->end()<=recording_visible_start_)continue;auto data=capture.recorder->finish(time);if(capture.recorder->fault())recording_error_="MIDI recording interrupted (input/queue/capacity); captured prefix retained";if(data.notes.empty()&&data.events.empty())continue;const auto visible=time.to_ticks(recording_visible_start_);data.source_offset=visible-data.start;data.length=std::max(Tick{1},data.length-data.source_offset);data.start=visible;Clip clip;clip.id=new_id();clip.track=capture.track;clip.name=capture.recorder->loop()?"MIDI recording":"MIDI take";clip.smart_arranger_enabled=use_clip_arranger(*project,capture.track);const auto keys=instrument_articulation_keys(capture.track);
+        for(const auto& capture:midi_sessions){
+            if(const auto& spec=capture.recorder->controller_write()){
+                command.controller_only=true;
+                const auto clip=std::ranges::find(project->clips,spec->clip,&Clip::id);
+                require(clip!=project->clips.end()&&clip->midi,"MIDI controller target no longer exists");
+                auto punch=capture.recorder->controller_punches(time);
+                if(capture.recorder->fault())recording_error_="MIDI controller write interrupted; captured prefix retained";
+                if(!punch.empty()){
+                    auto replacement=*clip;apply_midi_controller_punches(*replacement.midi,spec->key,punch);
+                    if(replacement!=*clip)command.overdubs.push_back(std::move(replacement));
+                }
+                std::erase_if(midi_write_arms_,[&](const auto& a){return a.clip==spec->clip&&a.key==spec->key&&a.mode==AutomationMode::write;});
+                continue;
+            }
+            if(capture.recorder->end()<=recording_visible_start_)continue;auto data=capture.recorder->finish(time);if(capture.recorder->fault())recording_error_="MIDI recording interrupted (input/queue/capacity); captured prefix retained";if(data.notes.empty()&&data.events.empty())continue;const auto visible=time.to_ticks(recording_visible_start_);data.source_offset=visible-data.start;data.length=std::max(Tick{1},data.length-data.source_offset);data.start=visible;Clip clip;clip.id=new_id();clip.track=capture.track;clip.name=capture.recorder->loop()?"MIDI recording":"MIDI take";clip.smart_arranger_enabled=use_clip_arranger(*project,capture.track);const auto keys=instrument_articulation_keys(capture.track);
             if(std::ranges::any_of(data.notes,[](const MidiNote& note){return note.riff_source.has_value();})){
                 const auto* bass=audio::bass_arranger(*project,capture.track);
                 data.source_chords=audio::capture_riff_source_chords(*project,data,prelisten_ticks(capture.track),bass?bass->settings.key:std::nullopt);

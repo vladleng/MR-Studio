@@ -529,7 +529,7 @@ void clipAutomationSmoke(){
     const auto& c=before.clips.front();
     const auto rect=a.clipRect(c);const auto badge=a.automationBadge(before,c,rect);
     check(!badge.isEmpty(),"MIDI automation badge present");
-    check(a.automationBadge(before,before.clips.back(),a.clipRect(before.clips.back())).isEmpty(),"empty MIDI does not expose nonexistent lanes");
+    check(!a.automationBadge(before,before.clips.back(),a.clipRect(before.clips.back())).isEmpty(),"empty MIDI can arm a new controller");
     check(before.clips.back().id==empty,"fixture ordering");
     const auto mouse=[&](juce::Point<float> pt,int mods){
         return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),pt,juce::ModifierKeys(mods),1,0,0,0,0,&a,&a,juce::Time::getCurrentTime(),pt,juce::Time::getCurrentTime(),1,true);

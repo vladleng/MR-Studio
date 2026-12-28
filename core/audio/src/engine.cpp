@@ -1910,7 +1910,7 @@ void AudioEngine::process_block(const float* input, float* output, std::uint32_t
         if(midi.generation!=midi_generation_.load(std::memory_order_relaxed))continue;
         if(midi.router_epoch&&midi.router_epoch!=midi_router_epoch())continue;
         if(midi.track>=graph_.live_midi.size()||!graph_.live_midi[midi.track]||midi.event.channel>15||midi.event.data1>127||midi.event.data2>127||static_cast<int>(midi.event.kind)<0||midi.event.kind>processing::MidiKind::poly_pressure){++midi_dropped_;continue;}
-        for(const auto& capture:graph_.midi_recordings)if((!midi.router_epoch||midi.record_routed)&&capture.track==midi.track&&capture_head>=capture.recorder->start()&&(rt_.playback==PlaybackState::playing||counting)){
+        for(const auto& capture:graph_.midi_recordings)if((!midi.router_epoch||midi.record_routed||capture.recorder->controller_write())&&capture.track==midi.track&&capture_head>=capture.recorder->start()&&(rt_.playback==PlaybackState::playing||counting)){
             const auto prefix_ns=static_cast<std::uint64_t>(1e9*(rt_.play_start-capture.recorder->start())/config_.sample_rate);
             const auto earliest=record_start_ns_>prefix_ns?record_start_ns_-prefix_ns:0;
             if(!earliest||!midi.timestamp_ns||midi.timestamp_ns>=earliest)capture.recorder->capture(midi_record_sample(capture_head,capture.recorder->start(),midi_now,midi.timestamp_ns,config_.sample_rate),midi.event,midi.riff_source,midi.riff_service);
@@ -1997,10 +1997,11 @@ void AudioEngine::process_block(const float* input, float* output, std::uint32_t
     const auto tempo_at=[&](Sample sample){RenderGraph::TempoSegment result;const auto next=next_tempo(sample);if(next!=graph_.tempos.begin())result=*(next-1);result.quarter+=static_cast<double>(sample-result.sample)*result.bpm/(60*config_.sample_rate);return result;};
     const auto next_meter=[&](Sample sample){return std::upper_bound(graph_.meters.begin(),graph_.meters.end(),sample,[](Sample sample,const auto& point){return sample<point.sample;});};
     const auto meter_at=[&](Sample sample,double quarter,double bpm){const auto next=next_meter(sample);const auto& point=*(next-1);const double width=point.numerator*4./point.denominator;const double bars=std::floor((std::max(0.,quarter-point.quarter)+bpm/(120.*config_.sample_rate))/width);return processing::MeterContext{point.numerator,point.denominator,point.quarter+bars*width,true};};
-    std::array<MidiRecorder*,max_mixer_tracks> loop_midi{};
-    if (loop_capture)
-        for (const auto& capture : graph_.midi_recordings)
-            loop_midi[capture.track]=capture.recorder.get();
+    std::array<MidiRecorder*,max_mixer_tracks> loop_midi{},controller_midi{};
+    for(const auto& capture:graph_.midi_recordings){
+        if(loop_capture)loop_midi[capture.track]=capture.recorder.get();
+        if(capture.recorder->controller_write())controller_midi[capture.track]=capture.recorder.get();
+    }
     std::uint64_t master_ns{};
     last_render_start_=rt_;
     processing::MidiBuffer overdub;
@@ -2039,7 +2040,7 @@ void AudioEngine::process_block(const float* input, float* output, std::uint32_t
                 for (const auto& event : overdub.view()) if(!buffer.push(event)) {overdub_ok=false;break;}
                 if (!overdub_ok) {overdub.clear();midi_panic_=true;}
             }
-            if(!overdub_ok||!midi_playback_[t].render(position,count,playing,buffer,false,riff_preview_.owns_controls(t))){buffer.clear();++midi_dropped_;if(graph_.external_midi)graph_.external_midi->fail();if(t<graph_.inserts.size()&&graph_.inserts[t])graph_.inserts[t]->panic();}
+            if(!overdub_ok||!midi_playback_[t].render(position,count,playing,buffer,false,riff_preview_.owns_controls(t),controller_midi[t],capture_head+base)){buffer.clear();++midi_dropped_;if(graph_.external_midi)graph_.external_midi->fail();if(t<graph_.inserts.size()&&graph_.inserts[t])graph_.inserts[t]->panic();}
             if(graph_.external_midi&&graph_.external_midi_tracks[t]){
                 processing::MidiBuffer external;const bool gate=gate_target_[t]>0;
                 if(gate&&base==0)for(auto event:live_midi_buffers_[t].view()){if(graph_.external_midi_channels[t]>=0)event.channel=static_cast<std::uint8_t>(graph_.external_midi_channels[t]);if(!external.push(event))graph_.external_midi->fail();}
@@ -2048,7 +2049,7 @@ void AudioEngine::process_block(const float* input, float* output, std::uint32_t
                     if(graph_.external_midi_channels[t]>=0)event.channel=static_cast<std::uint8_t>(graph_.external_midi_channels[t]);
                     if(!external.push(event)){graph_.external_midi->fail();break;}
                 }
-                if(!external_playback_[t].render(position,count,playing&&gate,external)){graph_.external_midi->fail();external.clear();}
+                if(!external_playback_[t].render(position,count,playing&&gate,external,false,false,controller_midi[t],capture_head+base,graph_.external_midi_channels[t])){graph_.external_midi->fail();external.clear();}
                 for(const auto& event:external.view())(void)graph_.external_midi->push(t,event,external_now+static_cast<std::uint64_t>(base+event.offset)*1000000000ULL/config_.sample_rate,midi_generation_.load(std::memory_order_relaxed));
             }
         }

@@ -122,6 +122,8 @@ public:
         add("Play",BinaryData::play_svg,BinaryData::play_svgSize);add("Pause",BinaryData::pause_svg,BinaryData::pause_svgSize);add("Stop",BinaryData::stop_svg,BinaryData::stop_svgSize);add("Record (R)",BinaryData::record_svg,BinaryData::record_svgSize);
         add("< Section",BinaryData::previous_svg,BinaryData::previous_svgSize);add("Section >",BinaryData::next_svg,BinaryData::next_svgSize);add("Loop section",BinaryData::loop_svg,BinaryData::loop_svgSize);
         add("host-automation",MRConceptAssets::automation_normal_svg,MRConceptAssets::automation_normal_svgSize);transportColours["host-automation"]=juce::Colour(0xff91bbee);
+        for(const auto* name:{"off","read","touch","latch","write"}){int size{};const auto* data=MRConceptAssets::getNamedResource((juce::String("automation_")+name+"_svg").toRawUTF8(),size);if(!data)throw std::runtime_error("Missing automation mode SVG");const auto key=std::string("host-automation-")+name;add(key.c_str(),data,size);}
+        auto& off=transport.at("host-automation-off");off->replaceColour(juce::Colour(0xff7188ab),juce::Colour(0xff858585));off->replaceColour(juce::Colour(0xffa9bfdc),juce::Colour(0xffb0b0b0));
         add("host-power",MRConceptAssets::power_svg,MRConceptAssets::power_svgSize);add("host-pin",MRConceptAssets::pin_svg,MRConceptAssets::pin_svgSize);transportColours["host-power"]=transportColours["host-pin"]=juce::Colour(0xffdae5f4);
         for(const auto* name:{"editor_attach","editor_detach","editor_fullscreen","editor_restore"}){int size{};const auto* data=MRConceptAssets::getNamedResource((juce::String(name)+"_svg").toRawUTF8(),size);if(!data)throw std::runtime_error("Missing editor SVG");const auto key=std::string("host-")+name;add(key.c_str(),data,size);transportColours[key]=juce::Colour(0xffdae5f4);}
         add("host-arranger",MRConceptAssets::workflow16_svg,MRConceptAssets::workflow16_svgSize);
@@ -193,6 +195,10 @@ public:
         constexpr auto key="host-automation";const auto colour=juce::Colour(active?ConceptSkin::selection:ConceptSkin::muted);
         auto& icon=transport.at(key);icon->replaceColour(transportColours.at(key),colour);transportColours.at(key)=colour;
         icon->drawWithin(g,area,juce::RectanglePlacement::centred,1.f);
+    }
+    void drawAutomationModeGlyph(juce::Graphics& g,juce::Rectangle<float> area,int mode){
+        constexpr const char* names[]{"off","read","touch","latch","write"};if(mode<0||mode>=5)return;
+        transport.at(std::string("host-automation-")+names[mode])->drawWithin(g,area,juce::RectanglePlacement::centred,1.f);
     }
     void drawRiffAdaptGlyph(juce::Graphics& g,juce::Rectangle<float> area,bool active){
         constexpr auto key="host-arranger";

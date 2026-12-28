@@ -91,7 +91,7 @@ bool Application::edit_clip_state(const Project& candidate,const ICommand* comma
         }else{
             std::optional<audio::AudioEngine::TimingPlan> timing;
             std::optional<std::vector<audio::Voice>> voices;
-            if(prepare_midi)timing=engine_->prepare_timing(candidate,mixer_tracks_,false,smart_voicing_route(),prelisten_schedule(mixer_tracks_));
+            if(prepare_midi){const auto enabled=midi_enabled_project(candidate);timing=engine_->prepare_timing(enabled?*enabled:candidate,mixer_tracks_,false,smart_voicing_route(),prelisten_schedule(mixer_tracks_));}
             if(audio_changed)voices=prepare_clip_voices(candidate);
             plan=engine_->prepare_clip_transition(std::move(voices),std::move(timing),prior);
             if(!plan)return false;
@@ -100,7 +100,7 @@ bool Application::edit_clip_state(const Project& candidate,const ICommand* comma
         std::vector<Id> tracks;
         for(const auto& track:candidate.tracks)if(track.kind!=TrackKind::midi)tracks.push_back(track.id);
         auto notes=audio::compile_midi_clips(candidate,tracks);
-        auto events=audio::compile_midi_events(candidate,tracks);
+        const auto enabled=midi_enabled_project(candidate);auto events=audio::compile_midi_events(enabled?*enabled:candidate,tracks);
         audio::apply_project_arrangers(candidate,tracks,notes,events);
         if(candidate.smart_arrangers.empty())
             if(const auto* route=smart_voicing_route())audio::append_smart_voicing(candidate,tracks,*route,notes);

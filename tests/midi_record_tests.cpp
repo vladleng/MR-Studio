@@ -35,6 +35,34 @@ void capture(){
  const auto roles=source.finish(time);CHECK(roles.notes.size()==3&&roles.notes[0].riff_source==captured&&!roles.notes[0].riff_literal&&roles.notes[1].riff_literal&&roles.notes[2].service&&!roles.notes[2].riff_literal);
  MidiRecorder dense(0);for(std::size_t i=0;i<MidiRecorder::capacity+1;++i)dense.capture(static_cast<Sample>(i),{0,MidiKind::cc,0,1,1});CHECK(dense.fault());
 }
+void controller_punch(){
+ const Timeline time(TimeMap{},48000);
+ const MidiAutomationKey key{2,0,1};
+ const auto mk=[&](MidiControllerWriteMode mode){return MidiControllerWriteSpec{new_id(),key,mode,0,96000,48000,{0,MidiKind::cc,0,1,20}};};
+ MidiClip clip;clip.length=4*ppq;clip.notes={{new_id(),0,ppq,60,90,0}};
+ const MidiChannelEvent original1{new_id(),0,2,0,1,20},original2{new_id(),2*ppq,2,0,1,80},other{new_id(),ppq,2,0,11,45};
+ clip.events={original1,other,original2};const auto original=clip;
+ MidiRecorder touch(0,0,100,{}, {},mk(MidiControllerWriteMode::touch));
+ allocations=0;probe=true;touch.capture(1000,{0,MidiKind::note_on,0,70,100});touch.capture(1000,{0,MidiKind::cc,0,11,88});
+ touch.capture(2400,{0,MidiKind::cc,0,1,100});touch.capture(4800,{0,MidiKind::cc,0,1,110});touch.capture(24000,{0,MidiKind::cc,0,1,50});touch.advance(36000);probe=false;
+ CHECK(!allocations&&!touch.fault());CHECK(!touch.controller_active(36000));
+ const auto punches=touch.controller_punches(time);CHECK(punches.size()==2);CHECK(punches.front().events.front().data2==100);
+ apply_midi_controller_punches(clip,key,punches);
+ CHECK(clip.notes==original.notes&&clip.start==original.start&&clip.length==original.length);
+ CHECK(std::ranges::find(clip.events,other)!=clip.events.end());CHECK(std::ranges::find(clip.events,original2)!=clip.events.end());
+ CHECK(std::ranges::any_of(clip.events,[](const auto& e){return e.kind==2&&e.data1==1&&e.data2==110;}));
+ MidiRecorder latch(0,0,100,{}, {},mk(MidiControllerWriteMode::latch));latch.capture(2400,{0,MidiKind::cc,0,1,92});latch.advance(36000);
+ CHECK(latch.controller_active(35000));CHECK(latch.controller_punches(time).size()==1);
+ MidiRecorder write(0,0,100,{}, {},mk(MidiControllerWriteMode::write));write.advance(24000);CHECK(write.controller_active(0));CHECK(write.controller_punches(time).front().events.front().data2==20);
+ MidiRecorder loop(0,0,100,{},LoopRange{0,24000},mk(MidiControllerWriteMode::latch));
+ loop.capture(2400,{0,MidiKind::cc,0,1,34});loop.capture(26400,{0,MidiKind::cc,0,1,95});loop.advance(48000);
+ auto loopClip=original;apply_midi_controller_punches(loopClip,key,loop.controller_punches(time));CHECK(midi_controller_at(loopClip,key,time.to_ticks(2400)).data2==95);CHECK(loopClip.notes==original.notes);
+ MidiPlayback playback;playback.prepare({{0,24000,60,90,0}},{{0,{0,MidiKind::cc,0,1,20}},{3000,{0,MidiKind::cc,0,1,30}},{3000,{0,MidiKind::cc,0,11,45}}});
+ MidiBuffer buffer;CHECK(playback.render(0,128,true,buffer));buffer.clear();
+ MidiRecorder sensor(0,0,100,{}, {},mk(MidiControllerWriteMode::touch));sensor.capture(3000,{0,MidiKind::cc,0,1,99});allocations=0;probe=true;CHECK(playback.render(3000,128,true,buffer,false,false,&sensor,3000));probe=false;CHECK(!allocations);
+ CHECK(std::ranges::none_of(buffer.view(),[](const auto& e){return e.kind==MidiKind::cc&&e.data1==1&&e.data2!=99;}));
+ CHECK(std::ranges::any_of(buffer.view(),[](const auto& e){return e.kind==MidiKind::cc&&e.data1==11;}));
+}
 void preview(){MidiRecorder recorder(0);std::atomic<bool> done{};std::thread producer([&]{for(int i=0;i<2000;++i){recorder.capture(i*24,{0,MidiKind::note_on,0,60,100});recorder.capture(i*24+12,{0,MidiKind::note_off,0,60,0});recorder.advance(i*24+24);}done.store(true,std::memory_order_release);});bool valid=true;do{const auto take=recorder.preview(Timeline(TimeMap{},48000));valid=valid&&take.notes.size()<=2000&&std::all_of(take.notes.begin(),take.notes.end(),[](const auto& n){return n.pitch==60&&n.velocity==100&&n.length>0;});}while(!done.load(std::memory_order_acquire));producer.join();CHECK(valid);const auto before=recorder.preview(Timeline(TimeMap{},48000)),after=recorder.finish(Timeline(TimeMap{},48000));CHECK(before.notes.size()==after.notes.size()&&before.length==after.length);}
 void ordering(){
  MidiPlayback playback;playback.prepare({},{{0,{0,MidiKind::cc,0,1,100}},{100,{0,MidiKind::pitch_bend,0,0,70}}});MidiBuffer buffer;buffer.push({0,MidiKind::note_on,0,60,100});buffer.push({0,MidiKind::note_off,0,60,0});CHECK(playback.render(0,64,true,buffer));CHECK(buffer.events[0].kind==MidiKind::note_on&&buffer.events[1].kind==MidiKind::note_off);for(const auto& e:buffer.view())CHECK(e.offset<64);
@@ -328,8 +356,36 @@ void recording_preparation_failure(){
     app.play();app.engine()->process(input.data(),out.data(),128);CHECK(app.engine()->state().sample>stopped.sample);
     app.disconnect();
 }
+void controller_application(const NativeInsert& fx){
+ Directory dir;Application app;app.new_project();const auto track=app.add_instrument_track("Controller overdub");
+ app.set_inserts(track,{fx});app.set_midi_input(track,"fixture:midi",-1,true);
+ const auto clip=app.create_midi_clip(track,0,4*ppq);
+ app.set_midi_notes(clip,{{new_id(),0,ppq,60,91,0}});
+ const MidiChannelEvent expression{new_id(),ppq,2,0,11,63};app.set_midi_events(clip,{{new_id(),0,2,0,1,12},expression,{new_id(),3*ppq,2,0,1,80}});
+ const MidiAutomationKey modulation{2,0,1};
+ app.connect(std::make_unique<Device>(),{0,48000,128,{}, {0,1}});
+ app.set_midi_automation_mode(clip,modulation,AutomationMode::touch);const auto before=*app.services().projects->state().project;CHECK(app.midi_automation_mode(clip,modulation)==AutomationMode::touch);
+ app.play();CHECK(app.recording());std::array<float,256> out{};
+ auto engine=app.engine();engine->process(nullptr,out.data(),128);
+ CHECK(engine->enqueue_live_midi({engine->midi_generation(),0,{0,MidiKind::cc,0,1,99}}));
+ CHECK(engine->enqueue_live_midi({engine->midi_generation(),0,{0,MidiKind::cc,0,11,88}}));
+ CHECK(engine->enqueue_live_midi({engine->midi_generation(),0,{0,MidiKind::note_on,0,67,100}}));
+ for(int i=0;i<8;++i)engine->process(nullptr,out.data(),128);
+ CHECK(app.midi_controller_preview(clip).has_value());CHECK(app.midi_recording_preview().empty());
+ app.stop();engine->process(nullptr,out.data(),128);
+ const auto after=*app.services().projects->state().project;CHECK(after.clips.size()==1&&after.clips.front().id==clip);
+ CHECK(after.clips.front().midi->notes==before.clips.front().midi->notes);
+ CHECK(std::ranges::find(after.clips.front().midi->events,expression)!=after.clips.front().midi->events.end());
+ CHECK(std::ranges::any_of(after.clips.front().midi->events,[](const auto& e){return e.kind==2&&e.data1==1&&e.data2==99;}));
+ CHECK(app.undo());CHECK(*app.services().projects->state().project==before);CHECK(app.redo());CHECK(*app.services().projects->state().project==after);
+ app.set_midi_automation_mode(clip,modulation,AutomationMode::off);CHECK(app.midi_enabled_project(after)->clips.front().midi->events.size()==1);
+ const auto file=dir.path/"cc.mrsproject";app.save_project(file);app.open_project(file);
+ CHECK(app.midi_automation_mode(clip,modulation)==AutomationMode::off);CHECK(app.services().projects->state().project->clips==after.clips);
+ app.disconnect();
+}
 void application(const std::filesystem::path& fixture){
  Directory dir;const auto plugin=dir.path/"instrument.vst3";std::filesystem::copy_file(fixture,plugin);const auto u=plugin.u8string();const auto info=probe_vst3(std::string(u.begin(),u.end())).front();NativeInsert fx;fx.id=new_id();fx.kind=InsertKind::vst3;fx.plugin_path=info.path;fx.class_id=info.class_id;fx.plugin_name=info.name;
+ controller_application(fx);
  recording_capacity(fx);
  recording_preparation_failure();
  bass_take(fx,4,false);
@@ -385,4 +441,4 @@ void application(const std::filesystem::path& fixture){
 }
 }
 void* operator new(std::size_t n){if(probe)++allocations;if(auto p=std::malloc(n?n:1))return p;throw std::bad_alloc{};}void operator delete(void* p)noexcept{std::free(p);}void operator delete(void* p,std::size_t)noexcept{std::free(p);}
-int main(int argc,char** argv){try{CHECK(argc==2);capture();preview();ordering();transitions();precount_poll();prerecord();application(argv[1]);std::cout<<"PASS MIDI recording\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(int argc,char** argv){try{CHECK(argc==2);capture();controller_punch();preview();ordering();transitions();precount_poll();prerecord();application(argv[1]);std::cout<<"PASS MIDI recording\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

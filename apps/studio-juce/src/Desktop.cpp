@@ -3490,7 +3490,7 @@ juce::Rectangle<float> Arrangement::riffAdaptBadge(const mrs::Project& p,const m
 }
 juce::Rectangle<float> Arrangement::automationBadge(const mrs::Project& p,const mrs::Clip& c,juce::Rectangle<float> r) const{
     if(owner.standaloneLive||owner.app.workspace()==mrs::desktop::Workspace::live||clipInCollapsedFolder(c)||
-       !c.midi||c.midi->events.empty()||r.getHeight()<38.f)return {};
+       !c.midi||r.getHeight()<38.f)return {};
     const auto x=r.getX()+(riffAdaptBadge(p,c,r).isEmpty()?8.f:25.f);
     if(x+21.f>r.getRight())return {};
     return {x,r.getBottom()-17.f,14.f,14.f};
@@ -3501,8 +3501,9 @@ mrs::desktop::ClipAutomationPreferences automationPrefs(const mrs::desktop::Clip
 }
 std::optional<mrs::MidiAutomationKey> resolvedAutomation(const mrs::MidiClip& midi,const mrs::desktop::ClipAutomationPreferences& prefs){
     auto lanes=mrs::midi_automation_lanes(midi.events);
-    if(lanes.empty())return {};
-    return prefs.selected&&std::ranges::find(lanes,*prefs.selected)!=lanes.end()?prefs.selected:std::optional{lanes.front()};
+    if(prefs.selected&&prefs.selected->valid())return prefs.selected;
+    if(lanes.empty())return mrs::MidiAutomationKey{2,midi.notes.empty()?0:midi.notes.front().channel,1};
+    return lanes.front();
 }
 }
 void Arrangement::toggleClipAutomation(const mrs::Id& id){
@@ -3515,12 +3516,18 @@ void Arrangement::toggleClipAutomation(const mrs::Id& id){
 void Arrangement::automationMenu(const mrs::Id& id,juce::Point<int> point){
     const auto p=owner.project();const auto c=std::ranges::find(p->clips,id,&mrs::Clip::id);
     if(c==p->clips.end()||!c->midi)return;
-    const auto lanes=mrs::midi_automation_lanes(c->midi->events);
-    if(lanes.empty())return;
+    auto lanes=mrs::midi_automation_lanes(c->midi->events);
     const auto prefs=automationPrefs(owner.app.clip_automation_preferences(),id);
     const auto active=resolvedAutomation(*c->midi,prefs);
+    if(active&&std::ranges::find(lanes,*active)==lanes.end())lanes.push_back(*active);
+    const int channel=active?active->channel:0;
+    const auto addLane=[&](mrs::MidiAutomationKey key){if(std::ranges::find(lanes,key)==lanes.end())lanes.push_back(key);};
+    const auto existing=lanes.size();for(int cc=0;cc<128;++cc)addLane({2,channel,cc});addLane({5,channel,0});addLane({4,channel,0});addLane({3,channel,0});
     juce::PopupMenu menu;menu.setLookAndFeel(&owner.theme);
-    for(std::size_t i=0;i<lanes.size();++i)menu.addItem(static_cast<int>(i)+1,midi_automation::laneLabel(lanes[i]),true,active==lanes[i]);
+    for(std::size_t i=0;i<existing;++i)menu.addItem(static_cast<int>(i)+1,midi_automation::laneLabel(lanes[i]),true,active==lanes[i]);
+    juce::PopupMenu extra;for(std::size_t i=existing;i<lanes.size();++i)extra.addItem(static_cast<int>(i)+1,midi_automation::laneLabel(lanes[i]));menu.addSubMenu("Add controller",extra);
+    constexpr int modeBase=51000;constexpr const char* modeNames[]{"Off","Read","Touch","Latch","Write"};
+    if(active){menu.addSeparator();const auto mode=owner.app.midi_automation_mode(id,*active);for(int i=0;i<5;++i)menu.addItem(modeBase+i,modeNames[i],true,static_cast<int>(mode)==i);}
     auto color=std::make_shared<std::uint32_t>(active?prefs.color(*active):0x91bbee);
     menu.addSeparator();auto palette=std::make_unique<MenuColourPalette>(owner.theme,*color,color,true,owner.assetSkin()!=nullptr);
     constexpr int paletteId=50000;
@@ -3531,7 +3538,8 @@ void Arrangement::automationMenu(const mrs::Id& id,juce::Point<int> point){
         safe->owner.run([&]{
             if(store!=safe->owner.app.services().projects)throw std::runtime_error("Project changed; reopen automation menu");
             auto prefs=automationPrefs(safe->owner.app.clip_automation_preferences(),id);
-            if(result==paletteId&&active){prefs.selected=active;prefs.colors[*active]=*color;}
+            if(result>=modeBase&&result<modeBase+5&&active){safe->owner.app.set_midi_automation_mode(id,*active,static_cast<mrs::desktop::AutomationMode>(result-modeBase));prefs=automationPrefs(safe->owner.app.clip_automation_preferences(),id);}
+            else if(result==paletteId&&active){prefs.selected=active;prefs.colors[*active]=*color;}
             else if(result>=1&&static_cast<std::size_t>(result)<=lanes.size())prefs.selected=lanes[static_cast<std::size_t>(result-1)];
             else return;
             prefs.visible=true;safe->owner.app.set_clip_automation_preferences(id,std::move(prefs));safe->owner.refresh();
@@ -3595,10 +3603,11 @@ void Arrangement::paintTrackAutomation(juce::Graphics& g){
         g.drawText(row.title,23,int(y+2),left-56,23,juce::Justification::centredLeft);
         const auto mode=owner.app.automation_mode(row.track,row.target);const bool taking=owner.app.automation_write_value(row.track,row.target).has_value();
         constexpr std::array<const char*,5> modeNames{"Off","Read","Touch","Latch","Write"};
+        owner.theme.drawAutomationModeGlyph(g,{8.f,y+26.f,12.f,12.f},static_cast<int>(mode));
         g.setColour(taking?juce::Colours::red:juce::Colour(secondaryText));
         g.drawText(row.missing?"Unavailable":modeNames[static_cast<std::size_t>(mode)],23,int(y+25),100,16,juce::Justification::centredLeft);
         // Small close glyph: hides the view only. Restore from the track's automation menu.
-        const auto closeX=float(left-18);g.drawLine(closeX-4,y+9,closeX+4,y+17,1.3f);g.drawLine(closeX+4,y+9,closeX-4,y+17,1.3f);
+        g.setColour(juce::Colour(secondaryText));const auto closeX=float(left-18);g.drawLine(closeX-4,y+9,closeX+4,y+17,1.3f);g.drawLine(closeX+4,y+9,closeX-4,y+17,1.3f);
         g.setColour(juce::Colour(panel).withAlpha(.35f));g.fillRect(float(left),y,float(getWidth()-left),float(row.height-1));
         g.setColour(juce::Colour(separatorColour));g.drawHorizontalLine(int(y+row.height-1),0.f,float(getWidth()));
         g.saveState();g.reduceClipRegion(left,int(y),getWidth()-left,row.height);
@@ -4159,7 +4168,8 @@ void Arrangement::paint(juce::Graphics& g){g.fillAll(juce::Colour(arrangementCan
                     if(area.getWidth()>1&&area.getHeight()>1){
                         juce::Graphics::ScopedSaveState drawing(g);g.reduceClipRegion(area.expanded(3.f).getIntersection(r).toNearestInt());
                         std::vector<const mrs::MidiChannelEvent*> lane;
-                        const auto& source=clipEnvelope&&clipEnvelope->id==c.id?clipEnvelope->preview.events:midi->events;
+                        const auto live=owner.app.midi_controller_preview(c.id);
+                        const auto& source=clipEnvelope&&clipEnvelope->id==c.id?clipEnvelope->preview.events:live?live->events:midi->events;
                         for(const auto& event:source)if(mrs::midi_automation_key(event)==*key)lane.push_back(&event);
                         std::stable_sort(lane.begin(),lane.end(),[](auto a,auto b){return a->start<b->start;});
                         const auto begin=midi->source_offset,end=begin+midi->length;
@@ -4193,7 +4203,7 @@ void Arrangement::paint(juce::Graphics& g){g.fillAll(juce::Colour(arrangementCan
                 }
                 if(const auto badge=automationBadge(*p,c,r);!badge.isEmpty()){
                     g.setColour(juce::Colour(surface).withAlpha(.94f));g.fillRoundedRectangle(badge,2.f);
-                    owner.theme.drawAutomationGlyph(g,badge.reduced(1.f),prefs.visible);
+                    if(const auto key=resolvedAutomation(*midi,prefs))owner.theme.drawAutomationModeGlyph(g,badge.reduced(1.f),static_cast<int>(owner.app.midi_automation_mode(c.id,*key,prefs.disabled.contains(*key))));
                     if(prefs.visible){g.setColour(juce::Colour(ConceptSkin::selection));g.drawRoundedRectangle(badge,2.f,1.f);}
                 }
             }

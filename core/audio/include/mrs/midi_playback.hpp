@@ -1,6 +1,7 @@
 #pragma once
 #include <mrs/processing.hpp>
 namespace mrs::audio {
+class MidiRecorder;
 enum class NoteRole { music, latch, momentary };
 struct PlaybackMidiNote {
     Sample start{},end{};
@@ -48,7 +49,7 @@ public:
     void invalidate() noexcept {expected_=-1;}
     void forget() noexcept {switch_count_=0;active_count_=0;expected_=-1;was_playing_=false;}
     // Preview termination releases its temporary controller state; ordinary timeline stop keeps continuous CC.
-    bool render(Sample,std::uint32_t,bool,processing::MidiBuffer&,bool reset_preview_controls=false,bool preview_owns_controls=false) noexcept;
+    bool render(Sample,std::uint32_t,bool,processing::MidiBuffer&,bool reset_preview_controls=false,bool preview_owns_controls=false,const MidiRecorder* write=nullptr,Sample capture_position=0,int channel_override=-1) noexcept;
 private:
     struct Event {Sample sample{};processing::MidiEvent midi;};
     std::vector<PlaybackMidiNote> notes_;
@@ -68,7 +69,7 @@ private:
     std::array<std::uint16_t,128> active_{};
     std::size_t active_count_{},cursor_{};
     Sample expected_{-1};
-    bool was_playing_{}, notes_changed_{}, controls_changed_{};
+    bool was_playing_{}, notes_changed_{}, controls_changed_{},controller_overridden_{};
     std::array<std::pair<std::uint16_t,processing::MidiEvent>,64> previous_controls_{};
     std::size_t previous_control_count_{};
     bool emit(processing::MidiEvent,processing::MidiBuffer&) noexcept;

@@ -47,6 +47,7 @@ struct ClipAutomationPreferences {
     bool visible{};
     std::optional<MidiAutomationKey> selected;
     std::map<MidiAutomationKey,std::uint32_t> colors;
+    std::set<MidiAutomationKey> disabled; // playback Off; source events remain in the clip
     std::uint32_t color(MidiAutomationKey key)const{
         const auto at=colors.find(key);return at!=colors.end()?at->second:0x91bbee;
     }
@@ -382,6 +383,10 @@ public:
     void set_midi_quantize_preferences(MidiQuantizePreferences);
     ClipAutomationPreferencesMap clip_automation_preferences()const;
     void set_clip_automation_preferences(const Id&,ClipAutomationPreferences);
+    AutomationMode midi_automation_mode(const Id&,MidiAutomationKey,std::optional<bool> known_off={}) const;
+    void set_midi_automation_mode(const Id&,MidiAutomationKey,AutomationMode);
+    std::optional<Project> midi_enabled_project(const Project&) const; // filter Off lanes for playback/export, never change source
+    std::optional<MidiClip> midi_controller_preview(const Id&) const;
     Id duplicate_clip(const Id&);
     std::vector<Id> duplicate_clips_at_ticks(std::vector<Id>,Tick delta);
 #ifdef MRS_HAS_ARA
@@ -742,6 +747,11 @@ private:
     std::vector<std::filesystem::path> last_takes_;
     struct MidiCapture {Id track;std::shared_ptr<audio::MidiRecorder> recorder;};
     std::vector<MidiCapture> midi_captures_;
+    struct MidiWriteArm {Id clip,track;MidiAutomationKey key;AutomationMode mode;};
+    std::vector<MidiWriteArm> midi_write_arms_;
+    bool controller_pass_requested_{};
+    bool controller_pass_active()const noexcept;
+    void start_midi_controller_recording();
     std::string recording_error_,recording_stop_report_;
     std::filesystem::path last_take_;
     audio::RecordStatus last_recording_status_{};

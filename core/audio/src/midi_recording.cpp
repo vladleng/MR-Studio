@@ -9,7 +9,12 @@ Sample midi_record_sample(Sample head,Sample start,std::uint64_t now,std::uint64
     return head-std::min(head-start,static_cast<Sample>(std::min(elapsed,static_cast<long double>(max_sample))));
 }
 MidiRecorder::MidiRecorder(Sample start,std::size_t note_limit,std::size_t event_limit,std::vector<std::uint16_t> existing_keys,
-                           std::optional<LoopRange> loop):start_(start),loop_(loop),end_(start),entries_(capacity),note_limit_(note_limit),event_limit_(event_limit){
+                           std::optional<LoopRange> loop,std::optional<MidiControllerWriteSpec> controller):start_(start),loop_(loop),controller_(std::move(controller)),end_(start),entries_(capacity),note_limit_(note_limit),event_limit_(event_limit){
+    if(controller_){
+        if(!controller_->key.valid()||controller_->begin<0||controller_->end<=controller_->begin||!controller_->rate||!controller_->matches(controller_->initial))
+            throw std::invalid_argument("invalid MIDI controller write target");
+        controller_held_=controller_->initial;
+    }
     if (loop_ && (loop_->start < start_ || loop_->end <= loop_->start || loop_->end > max_sample))
         throw std::invalid_argument("invalid MIDI recording loop");
     if (loop_) {
@@ -18,7 +23,7 @@ MidiRecorder::MidiRecorder(Sample start,std::size_t note_limit,std::size_t event
     }
     std::sort(existing_keys.begin(),existing_keys.end());
     existing_keys.erase(std::unique(existing_keys.begin(),existing_keys.end()),existing_keys.end());
-    if(!note_limit||note_limit>max_take_notes)
+    if((!note_limit&&!controller_)||note_limit>max_take_notes)
         throw std::invalid_argument("no MIDI recording capacity: invalid take note budget");
     if(event_limit>max_take_events)
         throw std::invalid_argument("no MIDI recording capacity: invalid take event budget");
@@ -28,12 +33,17 @@ MidiRecorder::MidiRecorder(Sample start,std::size_t note_limit,std::size_t event
 }
 void MidiRecorder::capture(Sample sample,processing::MidiEvent event,const std::optional<RiffNoteHarmony>& source,bool service) noexcept {
     if(fault_)return;
+    if(controller_){
+        if(!controller_->matches(event)||controller_timeline(sample)<controller_->begin||controller_timeline(sample)>=controller_->end)return;
+        if(controller_timeline(sample)>=controller_->end)return;
+    }
     if(count_==entries_.size()){fail();return;}
     if(event.kind==processing::MidiKind::note_on){if(note_count_==note_limit_){fail();return;}const auto key=static_cast<std::size_t>(event.channel)*128+event.data1;if(!held_[key]){if(held_count_==128){fail();return;}held_[key]=true;++held_count_;}++note_count_;}
     else if(event.kind!=processing::MidiKind::note_off){if(event_count_>=event_limit_){fail();return;}const auto key=static_cast<std::uint16_t>((static_cast<int>(event.kind)*16+event.channel)*128+((event.kind==processing::MidiKind::cc||event.kind==processing::MidiKind::poly_pressure)?event.data1:0));const auto end=keys_.begin()+static_cast<std::ptrdiff_t>(key_count_);if(std::find(keys_.begin(),end,key)==end){if(key_count_==keys_.size()){fail();return;}keys_[key_count_++]=key;}++event_count_;}
     if(event.kind==processing::MidiKind::note_off){auto& held=held_[static_cast<std::size_t>(event.channel)*128+event.data1];if(held){held=false;--held_count_;}}
     if(event.kind==processing::MidiKind::cc&&(event.data1==120||event.data1==123))for(std::size_t n=0;n<128;++n){auto& held=held_[event.channel*128+n];if(held){held=false;--held_count_;}}
-    if (loop_ && sample>=loop_->start) schedule_replay(sample,event);
+    if(controller_){if(controller_first_<0)controller_first_=sample;controller_last_=sample;controller_held_=event;}
+    if (!controller_&&loop_ && sample>=loop_->start) schedule_replay(sample,event);
     entries_[count_++]={std::max(start_,sample),event,false,source,service};published_.store(count_,std::memory_order_release);
 }
 void MidiRecorder::schedule_replay(Sample sample,processing::MidiEvent event) noexcept {
@@ -88,7 +98,67 @@ bool MidiRecorder::replay(Sample position,std::uint32_t frames,bool wrap,process
     if (!ok) replay_.clear();
     return ok;
 }
-void MidiRecorder::cut(Sample sample) noexcept {if(count_==entries_.size()){fail();return;}if(event_count_+16>event_limit_){fail();return;}event_count_+=16;held_.fill(false);held_count_=0;entries_[count_++]={std::max(start_,sample),{},true};published_.store(count_,std::memory_order_release);}
+void MidiRecorder::cut(Sample sample) noexcept {if(controller_){if(controller_->mode==MidiControllerWriteMode::touch)controller_last_=-1;return;}if(count_==entries_.size()){fail();return;}if(event_count_+16>event_limit_){fail();return;}event_count_+=16;held_.fill(false);held_count_=0;entries_[count_++]={std::max(start_,sample),{},true};published_.store(count_,std::memory_order_release);}
+Sample MidiRecorder::controller_timeline(Sample absolute)const noexcept{
+    return loop_&&absolute>=loop_->end?loop_->start+(absolute-loop_->start)%(loop_->end-loop_->start):absolute;
+}
+bool MidiRecorder::controller_active(Sample absolute)const noexcept{
+    if(!controller_||fault_||absolute<start_)return false;
+    const auto timeline=controller_timeline(absolute);
+    if(timeline<controller_->begin||timeline>=controller_->end)return false;
+    if(controller_->mode==MidiControllerWriteMode::write)return true;
+    if(controller_first_<0||controller_last_<0||absolute<controller_first_)return false;
+    return controller_->mode==MidiControllerWriteMode::latch||absolute<=controller_last_+static_cast<Sample>(controller_->rate)*150/1000;
+}
+bool MidiRecorder::owns_controller(processing::MidiEvent e,Sample absolute,int mapped)const noexcept{return controller_active(absolute)&&controller_->matches(e,mapped);}
+processing::MidiEvent MidiRecorder::controller_value(int mapped)const noexcept{auto value=controller_held_;if(mapped>=0)value.channel=static_cast<std::uint8_t>(mapped);value.offset=0;return value;}
+std::vector<MidiControllerPunch> MidiRecorder::controller_punches(const Timeline& time,bool preview)const{
+    if(!controller_)return {};
+    const auto& spec=*controller_;const auto head=end();
+    const auto count=preview?published_.load(std::memory_order_acquire):count_;
+    if(head<=start_)return {};
+    auto events=std::vector<Entry>(entries_.begin(),entries_.begin()+static_cast<std::ptrdiff_t>(count));
+    std::erase_if(events,[&](const auto& e){return e.cut||!spec.matches(e.event)||e.sample>=head;});
+    std::stable_sort(events.begin(),events.end(),[](const auto& a,const auto& b){return a.sample<b.sample;});
+    const auto width=loop_?loop_->end-loop_->start:Sample{0};
+    const auto pass=[&](Sample x){return loop_&&x>=loop_->start?(x-loop_->start)/width:Sample{0};};
+    std::vector<MidiControllerPunch> result;
+    const auto window=[&](Sample first,Sample last){
+        first=std::max(first,start_);last=std::min(last,head);if(first>=last)return;
+        // Only passes containing input, the final partial pass and the last
+        // full pass in each gap can affect the final result. Avoid iteration
+        // across hours of very short loops.
+        std::vector<Sample> passes{pass(first),pass(last-1)};
+        for(const auto& e:events)if(e.sample>=first&&e.sample<last)passes.push_back(pass(e.sample));
+        std::ranges::sort(passes);passes.erase(std::unique(passes.begin(),passes.end()),passes.end());
+        auto ordered=passes;for(std::size_t n=1;n<passes.size();++n)if(passes[n]>passes[n-1]+1)ordered.push_back(passes[n]-1);
+        std::ranges::sort(ordered);
+        for(const auto k:ordered){
+            const auto shift=k*width;
+            auto left=std::max(first,spec.begin+shift),right=std::min(last,spec.end+shift);
+            if(loop_){left=std::max(left,loop_->start+shift);right=std::min(right,loop_->end+shift);}
+            if(left>=right)continue;
+            const auto begin=time.to_ticks(left-shift),finish=std::max(begin,time.to_ticks(right-1-shift));
+            MidiControllerPunch punch{begin,finish,{}};
+            auto at=std::lower_bound(events.begin(),events.end(),left,[](const auto& e,Sample x){return e.sample<x;});
+            auto value=at!=events.begin()?std::prev(at)->event:spec.initial;
+            const auto put=[&](Sample sample,processing::MidiEvent e){MidiChannelEvent point{new_id(),std::clamp(time.to_ticks(sample-shift),begin,finish),static_cast<int>(e.kind),e.channel,e.data1,e.data2};if(!punch.events.empty()&&punch.events.back().start==point.start)punch.events.back()=point;else punch.events.push_back(std::move(point));};
+            put(left,value);
+            for(;at!=events.end()&&at->sample<right;++at){value=at->event;put(at->sample,value);}
+            if(punch.events.back().start<finish)put(right-1,value);
+            result.push_back(std::move(punch));
+        }
+    };
+    if(spec.mode==MidiControllerWriteMode::write)window(start_,head);
+    else if(!events.empty()&&spec.mode==MidiControllerWriteMode::latch)window(events.front().sample,head);
+    else if(!events.empty()){
+        const auto idle=static_cast<Sample>(spec.rate)*150/1000;
+        auto first=events.front().sample,last=first+idle;
+        for(const auto& e:events){if(e.sample>last){window(first,last);first=e.sample;}last=e.sample+idle;}
+        window(first,last);
+    }
+    return result;
+}
 MidiClip MidiRecorder::finish(const Timeline& time) const {return materialize(time,count_,end());}
 MidiClip MidiRecorder::preview(const Timeline& time) const {const auto count=published_.load(std::memory_order_acquire);return materialize(time,count,end());}
 MidiClip MidiRecorder::materialize(const Timeline& time,std::size_t count,Sample head) const {

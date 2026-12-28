@@ -1,4 +1,5 @@
 #include <mrs/midi_playback.hpp>
+#include <mrs/midi_recording.hpp>
 #include <mrs/midi_automation.hpp>
 #include <mrs/riff_preview.hpp>
 #include <mrs/smart_voicing.hpp>
@@ -257,6 +258,7 @@ std::vector<std::vector<PlaybackMidiEvent>> compile_midi_events(const Project& p
     for(const auto& lane:result){MidiPlayback check;check.prepare({},lane);}return result;
 }
 void MidiPlayback::prepare(std::vector<PlaybackMidiNote> notes,std::vector<PlaybackMidiEvent> controls){
+    controller_overridden_=false;
     if(notes.size()>max_project_midi_notes)throw std::invalid_argument("MIDI playback supports 32768 notes per track");
     for(const auto& n:notes)if(n.start<0||n.end<=n.start||n.end>max_sample||n.channel>15||n.pitch>127||n.velocity<1||n.velocity>127)throw std::invalid_argument("invalid playback MIDI note");
     has_momentary_=false;has_service_=std::ranges::any_of(notes,[](const auto& note){return note.service;});latches_.clear();
@@ -513,10 +515,20 @@ bool MidiPlayback::render_switches(Sample pos,std::uint32_t frames,bool playing,
     switch_count_=latches_.size();
     return true;
 }
-bool MidiPlayback::render(Sample position,std::uint32_t frames,bool playing,processing::MidiBuffer& buffer,bool reset_preview_controls,bool preview_owns_controls) noexcept{
+bool MidiPlayback::render(Sample position,std::uint32_t frames,bool playing,processing::MidiBuffer& buffer,bool reset_preview_controls,bool preview_owns_controls,const MidiRecorder* write,Sample capture_position,int channel_override) noexcept{
     const auto ingress=buffer.size;
     const bool discontinuity=position!=expected_||playing!=was_playing_;
     bool ok=true;
+    const bool writeActive=playing&&write&&write->controller_active(capture_position);
+    const auto push_control=[&](processing::MidiEvent event){return write&&playing&&write->owns_controller(event,capture_position+event.offset,channel_override)?true:buffer.push(event);};
+    if(writeActive&&(!controller_overridden_||discontinuity))ok=buffer.push(write->controller_value(channel_override));
+    if(playing&&controller_overridden_&&!writeActive&&write&&write->controller_write()){
+        for(std::size_t lane=0;lane<control_lanes_.size()&&ok;++lane)if(!control_lanes_[lane].empty()&&write->controller_write()->matches(control_lanes_[lane].front().event,channel_override)){
+            const auto& points=control_lanes_[lane];const auto next=std::upper_bound(points.begin(),points.end(),position,[](Sample t,const auto& e){return t<e.sample;});
+            if(next!=points.begin())ok=buffer.push(control_at(*(next-1),position));else ok=buffer.push(chase_control(control_keys_[lane],points,position,true));
+        }
+    }
+    controller_overridden_=writeActive;
     std::array<const PlaybackMidiNote*,128> chased;
     std::size_t chase_count{};
     if((discontinuity||notes_changed_)&&playing&&!notes_.empty()){
@@ -548,7 +560,7 @@ bool MidiPlayback::render(Sample position,std::uint32_t frames,bool playing,proc
         for(const auto& [key,old]:previous){
             if(ok&&std::find(control_keys_.begin(),control_keys_.end(),key)==control_keys_.end()){
                 const auto reset=chase_control(key,{},0,false);
-                if(old!=reset)ok=buffer.push(reset);
+                if(old!=reset)ok=push_control(reset);
             }
         }
         // Preview owns this gap; don't overwrite its first CC/Bend with
@@ -565,7 +577,7 @@ bool MidiPlayback::render(Sample position,std::uint32_t frames,bool playing,proc
                     if(was_playing_||position<first.sample)continue;
                     const auto next=std::upper_bound(points.begin(),points.end(),position,
                         [](Sample t,const auto& point){return t<point.sample;});
-                    ok=buffer.push(control_at(*(next-1),position));
+                    ok=push_control(control_at(*(next-1),position));
                     continue;
                 }
                 const auto next=std::lower_bound(points.begin(),points.end(),position,
@@ -573,9 +585,9 @@ bool MidiPlayback::render(Sample position,std::uint32_t frames,bool playing,proc
                 if(next!=points.end()&&next->sample==position)continue;
             }
             const auto state=chase_control(key,points,position,playing);
-            if(discontinuity){ok=buffer.push(state);continue;}
+            if(discontinuity){ok=push_control(state);continue;}
             const auto old=std::find_if(previous.begin(),previous.end(),[key](const auto& value){return value.first==key;});
-            if(state!=(old!=previous.end()?old->second:chase_control(key,{},0,false)))ok=buffer.push(state);
+            if(state!=(old!=previous.end()?old->second:chase_control(key,{},0,false)))ok=push_control(state);
         }
         control_cursor_=static_cast<std::size_t>(std::lower_bound(controls_.begin(),controls_.end(),position,[](const auto& e,Sample s){return e.sample<s;})-controls_.begin());
     }
@@ -607,7 +619,7 @@ bool MidiPlayback::render(Sample position,std::uint32_t frames,bool playing,proc
             if(!emit(e.midi,buffer)){ok=false;break;}
         }
     }
-    if(playing&&ok){std::size_t budget=processing::event_capacity;while(control_cursor_<controls_.size()&&controls_[control_cursor_].sample<position+frames){if(!budget--){ok=false;break;}auto e=controls_[control_cursor_++];e.event.offset=static_cast<std::uint32_t>(e.sample-position);if(!buffer.push(e.event)){ok=false;break;}}}
+    if(playing&&ok){std::size_t budget=processing::event_capacity;while(control_cursor_<controls_.size()&&controls_[control_cursor_].sample<position+frames){if(!budget--){ok=false;break;}auto e=controls_[control_cursor_++];e.event.offset=static_cast<std::uint32_t>(e.sample-position);if(!push_control(e.event)){ok=false;break;}}}
     // Sample active curves only. Authored events and note-offs have priority.
     // Bound the extra messages per block and per VST3 parameter queue.
     if(playing&&ok&&frames&&!control_lanes_.empty()){
@@ -627,7 +639,7 @@ bool MidiPlayback::render(Sample position,std::uint32_t frames,bool playing,proc
                 auto event=control_at(point,sample);
                 if(event==control_at(point,std::max(prior,point.sample)))continue;
                 event.offset=offset;
-                buffer.push(event);
+                push_control(event);
             }
         }
     }

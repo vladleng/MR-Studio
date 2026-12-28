@@ -1,5 +1,6 @@
 #pragma once
 #include <mrs/processing.hpp>
+#include <mrs/midi_controller_write.hpp>
 #include <atomic>
 #include <bitset>
 namespace mrs::audio {
@@ -15,7 +16,7 @@ public:
     static constexpr std::size_t max_controller_keys=64;
     struct Entry {Sample sample{};processing::MidiEvent event;bool cut{};std::optional<RiffNoteHarmony> riff_source{};bool riff_service{};};
     explicit MidiRecorder(Sample start,std::size_t note_limit=max_take_notes,std::size_t event_limit=default_take_events,std::vector<std::uint16_t> existing_keys={},
-                          std::optional<LoopRange> loop={});
+                          std::optional<LoopRange> loop={},std::optional<MidiControllerWriteSpec> controller={});
     void capture(Sample,processing::MidiEvent,const std::optional<RiffNoteHarmony>& source={},bool service=false) noexcept;
     void cut(Sample sample) noexcept;
     bool replay(Sample position,std::uint32_t frames,bool wrap,processing::MidiBuffer&) noexcept;
@@ -27,6 +28,11 @@ public:
     Sample end() const noexcept {return end_.load();}
     // Callback must be stopped and joined before finish reads entries.
     MidiClip finish(const Timeline&) const;
+    const std::optional<MidiControllerWriteSpec>& controller_write()const noexcept{return controller_;}
+    bool controller_active(Sample absolute)const noexcept;
+    bool owns_controller(processing::MidiEvent event,Sample absolute,int channel_override=-1)const noexcept;
+    processing::MidiEvent controller_value(int channel_override=-1)const noexcept;
+    std::vector<MidiControllerPunch> controller_punches(const Timeline&,bool preview=false)const;
     // Message-thread copy of the immutable published prefix; never reads live counters.
     MidiClip preview(const Timeline&) const;
 private:
@@ -34,6 +40,10 @@ private:
     std::atomic<std::size_t> published_{};
     Sample start_{};
     std::optional<LoopRange> loop_;
+    std::optional<MidiControllerWriteSpec> controller_;
+    Sample controller_first_{-1},controller_last_{-1};
+    processing::MidiEvent controller_held_{};
+    Sample controller_timeline(Sample)const noexcept;
     std::atomic<Sample> end_{};
     std::vector<Entry> entries_;
     std::size_t count_{},note_count_{},event_count_{},key_count_{};
