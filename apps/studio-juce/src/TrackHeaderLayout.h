@@ -143,7 +143,7 @@ public:
                     || !role("solo", "button", true) || !role("gain", "fader", true)
                     || !role("record", "button", recordable) || !role("monitor", "button", recordable)
                     || !role("folder-toggle", "button", folder) || !role("folder-menu", "button", folder)
-                    || !role("freeze", "button", false) || !role("frozen", "badge", false)
+                    || !role("freeze", "button", false) || !role("frozen", "badge", false) || !role("automation", "button", false)
                     || !role("color", "button", false) || !role("gain-value", "label", false)
                     || !role("link-bus", "label", false) || !role("pan", "badge", i > 0)
                     || !role("meter", "meter", i > 0 && types[type] != Type::folder)

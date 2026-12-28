@@ -1179,6 +1179,19 @@ void mixer() {
     std::array<float,512> input{}; input.fill(0.4f); engine.prepare({48000,1,2,512},graph);
     engine.process(input.data(),out.data(),512); CHECK(std::abs(out[0]-0.1f)<0.00001f && out[1] == 0);
     graph.monitor_track = 2; rejects([&] { engine.prepare({48000,1,2,512},graph); });
+    // Native track envelopes must be evaluated at the actual transport sample,
+    // including stereo pan, seek, mute and the allocation-free worker path.
+    RenderGraph automated;automated.mixer={{1,0,false,false}};
+    automated.voices={{data,0,0,4096,{{0,0,1},{1,1,1}}}};automated.voices.front().mixer_track=0;
+    automated.track_automation.resize(1);automated.track_automation[0].volume={{0,.5f},{512,1.f}};automated.track_automation[0].pan={{0,-1.f},{512,1.f}};
+    engine.prepare({48000,0,2,512},automated);CHECK(engine.enqueue({ControlKind::play}));
+    const auto allocations=allocation_check::count.load();allocation_check::enabled=true;engine.process(nullptr,out.data(),512);allocation_check::enabled=false;
+    CHECK(allocation_check::count.load()==allocations);CHECK(std::abs(out[0]-.125f)<1e-6f&&out[1]==0);CHECK(std::abs(out[512]-.1875f)<1e-6f&&std::abs(out[513]-.1875f)<1e-6f);
+    engine.process(nullptr,out.data(),512);CHECK(out[0]==0&&std::abs(out[1]-.25f)<1e-6f);
+    MixerUpdate mute;mute.count=1;mute.tracks[0].mute=true;CHECK(engine.enqueue_mix(mute));engine.process(nullptr,out.data(),512);CHECK(out[1022]==0&&out[1023]==0);
+    engine.prepare({48000,0,2,512},automated);CHECK(engine.enqueue({ControlKind::play}));std::array<float,1024> scratch{},master{};
+    CHECK(engine.render_master_block(scratch,master));CHECK(std::abs(master[0]-.125f)<1e-6f&&std::abs(master[512]-.1875f)<1e-6f&&std::abs(master[513]-.1875f)<1e-6f);
+    automated.track_automation.clear();engine.prepare({48000,0,2,512},automated);CHECK(engine.enqueue({ControlKind::play}));engine.process(nullptr,out.data(),512);CHECK(out[0]==.25f&&out[1]==.25f);
 }
 
 

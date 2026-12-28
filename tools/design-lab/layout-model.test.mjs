@@ -92,7 +92,13 @@ test('folder with Bus and instrument add native roles without changing existing 
 
 test('approved v5 six variants and every reference profile are preserved',()=>{
  const result=normalizeLayout(base);
- assert.deepEqual(result,base);
+ const withoutAutomation=structuredClone(result);
+ for(const profiles of [withoutAutomation.profiles,...Object.values(withoutAutomation.trackTypes)])for(const [mode,p] of Object.entries(profiles))p.elements=p.elements.filter(e=>e.id!==mode+'-automation');
+ assert.deepEqual(withoutAutomation,base);
+ for(const profiles of [result.profiles,...Object.entries(result.trackTypes).filter(([type])=>type!=='folder').map(([,p])=>p)])for(const [mode,p] of Object.entries(profiles)){
+   const role=p.elements.find(e=>e.id===mode+'-automation');assert.ok(role);assert.equal(role.kind,'button');assert.equal(role.y,p.height-19);
+ }
+ assert.deepEqual(normalizeLayout(result),result);
  assert.deepEqual(Object.keys(result.trackTypes).sort(),['bus','folder','folder-bus','fx','instrument']);
  for(const profiles of [result.profiles,...Object.values(result.trackTypes)])for(const p of Object.values(profiles))for(const e of p.elements)if(e.assetId)assert.ok(manifest.assets.some(a=>a.id===e.assetId),e.assetId);
 });

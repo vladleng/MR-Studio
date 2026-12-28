@@ -796,7 +796,7 @@ private:
     juce::TextEditor nameEditor;
     void finishNameEdit(bool);
     juce::TextButton mute{"M"},solo{"S"},arm{"R"},monitor{"I"},input{"Input"},
-        output{"Out: Master"},sends{"+ Send"},add{"+"},instrument{"Instrument"},piano{""};
+        output{"Out: Master"},sends{"+ Send"},add{"+"},instrument{"Instrument"},piano{""},automationToggle{""};
     FreezeButton freeze;
     class ColorField final:public juce::TextButton,private juce::Timer{
     public:
@@ -894,6 +894,17 @@ public:
     std::vector<std::vector<std::size_t>> folderMembers;
     std::vector<std::unique_ptr<TrackFolderHeader>> folderHeaders;
     std::vector<int> trackPositions, trackDepths;
+    struct AutomationRow {mrs::Id track; mrs::TrackAutomationTarget target;int y{};};
+    static constexpr int automationHeight=58;
+    std::vector<AutomationRow> automationRows;
+    struct AutomationDrag { AutomationRow row; mrs::TrackAutomationLane lane; std::size_t point{}; };
+    std::optional<AutomationDrag> automationDrag;
+    std::optional<AutomationRow> automationRowAt(juce::Point<float>)const;
+    mrs::TrackAutomationLane automationLane(const AutomationRow&)const;
+    void paintTrackAutomation(juce::Graphics&);
+    bool automationMouseDown(const juce::MouseEvent&);
+    void updateAutomationDrag(const juce::MouseEvent&);
+    void trackAutomationMenu(AutomationRow,juce::Point<int>,std::optional<std::size_t>);
     std::vector<juce::Range<int>> collapsedClipBands;
     void syncFolderChannels();
     int contentHeight{},layoutTrackHeight{};

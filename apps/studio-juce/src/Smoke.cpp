@@ -545,6 +545,20 @@ void clipAutomationSmoke(){
     const auto hidden=d.app.clip_automation_preferences().at(clip.value);
     check(!hidden.visible&&hidden.selected==color.selected&&hidden.color(*hidden.selected)==0xf04459,"hide retains lane and colors");
     check(*d.project()==before,"toggle does not edit MIDI");
+    const auto* initial=d.project()->tracks.data();check(!initial->automation_expanded,"track starts collapsed");
+    auto* toggle=dynamic_cast<juce::TextButton*>(a.rows.front()->findChildWithID("track-automation-toggle"));
+    check(toggle&&toggle->isVisible(),"track header automation toggle");toggle->onClick();
+    check(d.project()->tracks.front().automation_expanded&&a.automationRows.size()==2,"track expands Volume and Pan");
+    const auto row=a.automationRows.front();const float y=float(a.headerHeight()+row.y-a.vertical);
+    const juce::Point<float> pt(float(a.left+30),y+25);
+    a.mouseDown(mouse(pt,juce::ModifierKeys::leftButtonModifier));a.mouseUp(mouse(pt,0));
+    check(d.project()->tracks.front().automation.size()==1&&d.project()->tracks.front().automation.front().points.size()==1,"arrangement point creates real lane");
+    mrs::TrackAutomationLane volume;volume.points={{0,.25f},{mrs::ppq,1.f},{3*mrs::ppq,.5f}};volume.color=0x65cc9a;
+    d.app.set_track_automation(track,volume);mrs::TrackAutomationLane pan;pan.target=mrs::TrackAutomationTarget::pan;pan.color=0xe6b37a;pan.points={{0,-.7f},{2*mrs::ppq,.8f}};d.app.set_track_automation(track,pan);d.refresh();
+    referencePreview(a,"track-automation");
+    check(d.project()->tracks.front().automation.size()==2,"both envelopes coexist");
+    toggle=dynamic_cast<juce::TextButton*>(a.rows.front()->findChildWithID("track-automation-toggle"));toggle->onClick();
+    check(a.automationRows.empty()&&d.project()->tracks.front().automation.size()==2,"collapse preserves automation");
 }
 void tempo83Smoke(){
     const auto check=[](bool ok,const char* message){if(!ok)throw std::runtime_error(message);};

@@ -523,6 +523,8 @@ public:
     void rename_track(const Id&, std::string);
     void set_track_color(const Id&,std::optional<std::uint32_t>);
     void set_track_mix(const Id&, Track::Mix);
+    void set_track_automation(const Id&, TrackAutomationLane);
+    void set_track_automation_expanded(const Id&,bool);
     void set_master_gain(float);
     void set_inserts(std::optional<Id>, std::vector<NativeInsert>);
     std::shared_ptr<audio::CabCollection> cab_library() const {return cab_library_;}

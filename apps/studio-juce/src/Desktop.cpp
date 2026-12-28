@@ -2571,6 +2571,9 @@ Strip::Strip(Desktop& d,std::optional<mrs::Id> id,bool small,std::optional<mrs::
     monitor.onClick=[this]{owner.run([&]{const auto& t=track();if(t.kind==mrs::TrackKind::instrument)owner.app.set_midi_input(*target,t.midi_input,t.midi_channel,!t.midi_monitor);else owner.app.set_track_monitoring(*target,!t.input_monitor);});};
     arm.setComponentID("track-arm");monitor.setComponentID("track-monitor");add.setComponentID("mixer-add-insert");
     addAndMakeVisible(freeze);
+    addChildComponent(automationToggle);automationToggle.setComponentID("track-automation-toggle");automationToggle.setTitle("Track automation");automationToggle.setTooltip("Show Volume and Pan automation");
+    automationToggle.getProperties().set("mrHostIcon","automation");automationToggle.getProperties().set("mrSmallToolbarIcon",true);
+    automationToggle.onClick=[this]{if(!target)return;const auto id=*target;const bool expanded=!track().automation_expanded;owner.run([&]{owner.app.set_track_automation_expanded(id,expanded);});};
     freeze.onClick=[this]{
         if(!target||owner.app.export_active())return;
         const auto id=*target;
@@ -2828,6 +2831,13 @@ void Strip::resized(){const int w=getWidth(),h=getHeight()-(mini?0:mixerNameExtr
             gain.compact = (item->style == "micro");
             gain.trackHeaderVisual = item->faderVisual;
         }
+    }
+    automationToggle.setVisible(mini&&target&&!owner.standaloneLive&&track().kind!=mrs::TrackKind::midi);
+    if(automationToggle.isVisible()){
+        automationToggle.setBounds(12,juce::jmax(0,h-19),18,18);
+        if(const auto* layout=owner.trackLayout())if(const auto* item=layout->find(h,"automation",headerType())){automationToggle.setBounds(layout->rectangle(h,w,*item,"automation",headerType()));automationToggle.setVisible(item->visible);}
+        automationToggle.setToggleState(track().automation_expanded,juce::dontSendNotification);
+        for(auto* c:std::array<juce::Component*,3>{&input,&output,&gain})if(automationToggle.isVisible()&&c->isVisible()&&c->getBounds().intersects(automationToggle.getBounds())){auto r=c->getBounds();const auto end=r.getRight();if(end>automationToggle.getRight()+3)c->setBounds(automationToggle.getRight()+3,r.getY(),end-automationToggle.getRight()-3,r.getHeight());}
     }
     nameEditor.setBounds(nameBounds());
 }
@@ -3121,7 +3131,8 @@ public:
     bool keyPressed(const juce::KeyPress& k) override{if(k==juce::KeyPress::returnKey||k==juce::KeyPress::spaceKey){toggle();return true;}return false;}
 };
 void Arrangement::rebuildFolderLayout(){
-    const auto p=owner.project();trackPositions.assign(p->tracks.size(),-1);trackDepths.assign(p->tracks.size(),0);collapsedClipBands.assign(p->tracks.size(),{});folderRows.clear();folderHeaders.clear();folderMembers.clear();contentHeight=0;layoutTrackHeight=trackHeight;
+    const auto p=owner.project();trackPositions.assign(p->tracks.size(),-1);trackDepths.assign(p->tracks.size(),0);collapsedClipBands.assign(p->tracks.size(),{});folderRows.clear();folderHeaders.clear();folderMembers.clear();automationRows.clear();contentHeight=0;layoutTrackHeight=trackHeight;
+    const auto appendAutomation=[&](int i){const auto& track=p->tracks[static_cast<std::size_t>(i)];if(!owner.standaloneLive&&track.kind!=mrs::TrackKind::midi&&track.automation_expanded)for(auto target:{mrs::TrackAutomationTarget::volume,mrs::TrackAutomationTarget::pan}){automationRows.push_back({track.id,target,contentHeight});contentHeight+=automationHeight;}};
     // A Bus linked to a folder is that folder's channel, so it never becomes a
     // second row at the end of the track list.
     std::set<std::string> linked;
@@ -3135,7 +3146,7 @@ void Arrangement::rebuildFolderLayout(){
             if(child&&emitted.insert(child->value).second)result.push_back({child,-1,depth});}
         for(const auto& folder:p->folders)if(folder.parent==parent&&emitted.insert(folder.id.value).second)result.push_back({folder.id,-1,depth});return result;};
     auto roots=children({},0);std::vector<Task> tasks(roots.rbegin(),roots.rend());
-    while(!tasks.empty()){const auto task=tasks.back();tasks.pop_back();if(task.track>=0){trackDepths[static_cast<std::size_t>(task.track)]=task.depth;trackPositions[static_cast<std::size_t>(task.track)]=contentHeight;contentHeight+=trackHeight;continue;}
+    while(!tasks.empty()){const auto task=tasks.back();tasks.pop_back();if(task.track>=0){trackDepths[static_cast<std::size_t>(task.track)]=task.depth;trackPositions[static_cast<std::size_t>(task.track)]=contentHeight;contentHeight+=trackHeight;appendAutomation(task.track);continue;}
         const auto f=std::find_if(p->folders.begin(),p->folders.end(),[&](const auto& v){return task.folder==v.id;});if(f==p->folders.end())continue;
         FolderRow row;row.folder=*f;row.y=contentHeight;row.depth=task.depth;row.height=owner.trackLayout()&&owner.trackLayout()->hasVariant(TrackHeaderLayout::Type::folder)?trackHeight:36;
         if(f->bus){const auto at=std::find_if(p->tracks.begin(),p->tracks.end(),[&](const auto& t){return t.id==*f->bus&&t.kind==mrs::TrackKind::bus;});
@@ -3161,7 +3172,7 @@ void Arrangement::rebuildFolderLayout(){
                 collapsedClipBands[members[static_cast<std::size_t>(member)]]={top,bottom};
             }
         }
-        folderRows.push_back(row);contentHeight+=row.height;
+        folderRows.push_back(row);contentHeight+=row.height;if(row.channel>=0&&!f->collapsed)appendAutomation(row.channel);
         if(!f->collapsed){const auto next=children(f->id,task.depth+1);tasks.insert(tasks.end(),next.rbegin(),next.rend());}}
     for(std::size_t i=0;i<folderRows.size();++i){if(folderRows[i].channel>=0)continue;auto component=std::make_unique<TrackFolderHeader>(*this,owner,folderRows[i]);rowsBody.addAndMakeVisible(*component);folderRows[i].header=static_cast<int>(folderHeaders.size());folderHeaders.push_back(std::move(component));}
 }
@@ -3344,6 +3355,82 @@ void Arrangement::automationMenu(const mrs::Id& id,juce::Point<int> point){
             prefs.visible=true;safe->owner.app.set_clip_automation_preferences(id,std::move(prefs));safe->owner.refresh();
         });
     });
+}
+namespace {
+float automationFraction(mrs::TrackAutomationTarget target,float v){
+    if(target==mrs::TrackAutomationTarget::pan)return (v+1.f)*.5f;
+    return v<=1.f?v*.5f:.5f+.5f*std::log(v)/std::log(16.f);
+}
+float automationValue(mrs::TrackAutomationTarget target,float fraction){
+    fraction=juce::jlimit(0.f,1.f,fraction);
+    if(target==mrs::TrackAutomationTarget::pan)return fraction*2.f-1.f;
+    return fraction<=.5f?2.f*fraction:std::pow(16.f,2.f*fraction-1.f);
+}
+}
+std::optional<Arrangement::AutomationRow> Arrangement::automationRowAt(juce::Point<float> pt)const{
+    if(pt.y<headerHeight()||pt.y>=getHeight())return {};
+    for(const auto& row:automationRows){const auto y=headerHeight()+row.y-vertical;if(pt.y>=y&&pt.y<y+automationHeight)return row;}
+    return {};
+}
+mrs::TrackAutomationLane Arrangement::automationLane(const AutomationRow& row)const{
+    const auto p=owner.project();const auto t=std::ranges::find(p->tracks,row.track,&mrs::Track::id);
+    if(t!=p->tracks.end()){const auto lane=std::ranges::find(t->automation,row.target,&mrs::TrackAutomationLane::target);if(lane!=t->automation.end())return *lane;}
+    mrs::TrackAutomationLane lane;lane.target=row.target;lane.color=row.target==mrs::TrackAutomationTarget::volume?0x91bbee:0xe4b879;return lane;
+}
+void Arrangement::paintTrackAutomation(juce::Graphics& g){
+    const auto p=owner.project();mrs::Timeline time(p->time,p->sample_rate);
+    g.saveState();g.reduceClipRegion(0,headerHeight(),getWidth(),getHeight()-headerHeight());
+    const auto x=[&](mrs::Tick t){return static_cast<float>(left+double(time.to_samples(t))/p->sample_rate*pixelsPerSecond-horizontal);};
+    for(const auto& row:automationRows){
+        const float y=headerHeight()+row.y-vertical;if(y+automationHeight<=headerHeight()||y>=getHeight())continue;
+        const auto lane=automationDrag&&automationDrag->row.track==row.track&&automationDrag->row.target==row.target?automationDrag->lane:automationLane(row);
+        const auto t=std::ranges::find(p->tracks,row.track,&mrs::Track::id);if(t==p->tracks.end())continue;
+        const float base=row.target==mrs::TrackAutomationTarget::volume?t->mix.gain:t->mix.pan;
+        const auto py=[&](float v){return y+automationHeight-7.f-automationFraction(row.target,v)*(automationHeight-14.f);};
+        const auto color=juce::Colour(0xff000000u|lane.color);
+        g.setColour(juce::Colour(panel));g.fillRect(0.f,y,float(left-5),float(automationHeight-1));
+        g.setColour(color);g.fillRoundedRectangle(8.f,y+10.f,9.f,9.f,2.f);g.setFont(Theme::detailFont());
+        g.drawText(row.target==mrs::TrackAutomationTarget::volume?"Volume":"Pan",23,int(y+2),110,23,juce::Justification::centredLeft);
+        g.setColour(juce::Colour(secondaryText));g.drawText(lane.read?"Read":"Off",23,int(y+27),100,22,juce::Justification::centredLeft);
+        g.setColour(juce::Colour(panel).withAlpha(.35f));g.fillRect(float(left),y,float(getWidth()-left),float(automationHeight-1));
+        g.setColour(juce::Colour(separatorColour));g.drawHorizontalLine(int(y+automationHeight-1),0.f,float(getWidth()));
+        g.saveState();g.reduceClipRegion(left,int(y),getWidth()-left,automationHeight);
+        g.setColour(color.withAlpha(lane.read?.9f:.35f));
+        if(lane.points.empty()){g.drawHorizontalLine(int(py(base)),float(left),float(getWidth()));}
+        else{
+            auto previous=juce::Point<float>(float(left),py(lane.points.front().value));
+            for(const auto& pt:lane.points){const juce::Point<float> next(x(pt.tick),py(pt.value));g.drawLine(previous.x,previous.y,next.x,next.y,1.4f);previous=next;}
+            g.drawLine(previous.x,previous.y,float(getWidth()),previous.y,1.4f);
+            for(const auto& pt:lane.points){const auto px=x(pt.tick);if(px>=left-4&&px<getWidth()+4)g.fillEllipse(px-3,py(pt.value)-3,6,6);}
+        }
+        g.restoreState();
+    }
+    g.restoreState();
+}
+bool Arrangement::automationMouseDown(const juce::MouseEvent& e){
+    const auto row=automationRowAt(e.position);if(!row)return false;
+    const auto p=owner.project();mrs::Timeline time(p->time,p->sample_rate);auto lane=automationLane(*row);
+    const float y=headerHeight()+row->y-vertical;
+    std::optional<std::size_t> hit;float best=8.f;
+    for(std::size_t i=0;i<lane.points.size();++i){const auto& pt=lane.points[i];const auto x=float(left+double(time.to_samples(pt.tick))/p->sample_rate*pixelsPerSecond-horizontal);const auto py=y+automationHeight-7.f-automationFraction(row->target,pt.value)*(automationHeight-14.f);const auto d=e.position.getDistanceFrom({x,py});if(d<best){best=d;hit=i;}}
+    if(e.mods.isPopupMenu()||e.x<left){trackAutomationMenu(*row,e.getScreenPosition(),hit);return true;}
+    if(!e.mods.isLeftButtonDown()||owner.app.recording())return true;
+    const auto tick=time.to_ticks(sampleAt(e.position.x,!e.mods.isShiftDown()));
+    if(!hit){if(lane.points.size()>=8192)return true;auto at=std::lower_bound(lane.points.begin(),lane.points.end(),tick,[](const auto& pt,mrs::Tick t){return pt.tick<t;});hit=static_cast<std::size_t>(at-lane.points.begin());if(at==lane.points.end()||at->tick!=tick)lane.points.insert(at,{tick,automationValue(row->target,(y+automationHeight-7.f-e.position.y)/(automationHeight-14.f))});}
+    automationDrag=AutomationDrag{*row,std::move(lane),*hit};updateAutomationDrag(e);return true;
+}
+void Arrangement::updateAutomationDrag(const juce::MouseEvent& e){
+    if(!automationDrag)return;auto& gesture=*automationDrag;const auto p=owner.project();mrs::Timeline time(p->time,p->sample_rate);auto& points=gesture.lane.points;
+    auto tick=time.to_ticks(sampleAt(juce::jmax(float(left),e.position.x),!e.mods.isShiftDown()));
+    const auto minimum=gesture.point?points[gesture.point-1].tick+1:0;const auto maximum=gesture.point+1<points.size()?points[gesture.point+1].tick-1:mrs::max_tick;
+    const auto y=headerHeight()+gesture.row.y-vertical;
+    points[gesture.point]={std::clamp(tick,minimum,maximum),automationValue(gesture.row.target,(y+automationHeight-7.f-e.position.y)/(automationHeight-14.f))};repaint();
+}
+void Arrangement::trackAutomationMenu(AutomationRow row,juce::Point<int> position,std::optional<std::size_t> point){
+    const auto lane=automationLane(row);juce::PopupMenu menu;menu.setLookAndFeel(&owner.theme);menu.addItem(1,"Read automation",true,lane.read);menu.addItem(2,"Delete point",point.has_value());menu.addItem(3,"Clear envelope",!lane.points.empty());
+    auto color=std::make_shared<std::uint32_t>(lane.color);menu.addSeparator();menu.addCustomItem(4,std::make_unique<MenuColourPalette>(owner.theme,*color,color,true,owner.assetSkin()!=nullptr),nullptr,"Automation color");
+    const auto store=owner.app.services().projects;juce::Component::SafePointer<Arrangement> safe(this);
+    menu.showMenuAsync(studioPopupOptions(nullptr,position),[safe,store,row,lane,point,color](int result){if(!safe||!result)return;safe->owner.run([&]{if(store!=safe->owner.app.services().projects||safe->automationLane(row)!=lane)throw std::runtime_error("Automation changed; reopen menu");auto next=lane;if(result==1)next.read=!next.read;else if(result==2&&point&&*point<next.points.size())next.points.erase(next.points.begin()+*point);else if(result==3)next.points.clear();else if(result==4)next.color=*color;else return;safe->owner.app.set_track_automation(row.track,std::move(next));});});
 }
 int Arrangement::edgeAt(const mrs::Clip& c,juce::Point<float> point) const{
     const auto r=clipRect(c);if(clipInCollapsedFolder(c)||!r.contains(point))return 0;
@@ -3660,6 +3747,7 @@ void Arrangement::paint(juce::Graphics& g){g.fillAll(juce::Colour(arrangementCan
     }
     g.setFont(ui::Theme::channelFont());paintGrid(g,20,static_cast<float>(getHeight()),true);
     g.setFont(Theme::detailFont());
+    paintTrackAutomation(g);
 
     g.saveState();g.reduceClipRegion(left,headerHeight(),getWidth()-left,getHeight()-headerHeight());
     g.setFont(Theme::stripFont());
@@ -4008,6 +4096,7 @@ mrs::TranscriptionPlacement Arrangement::transcriptionRange(mrs::Id clip)const{
 }
 void Arrangement::mouseDown(const juce::MouseEvent& e){
     grabKeyboardFocus();rulerSeeking=false;fadeDrag.reset();shiftRemove=false;
+    if(automationMouseDown(e))return;
     if(!owner.knifeMode&&!owner.app.recording()&&(e.mods.isPopupMenu()||(!e.mods.isAnyModifierKeyDown()&&e.mods.isLeftButtonDown()))){
         if(const auto id=clipAt(e.position)){const auto p=owner.project();const auto c=std::ranges::find(p->clips,*id,&mrs::Clip::id);
             if(c!=p->clips.end()&&automationBadge(*p,*c,clipRect(*c)).contains(e.position)){
@@ -4111,6 +4200,7 @@ void Arrangement::mouseDown(const juce::MouseEvent& e){
     selectedAudioRange.reset();drag.reset();dragTrack.reset();selecting=true;selectionOrigin=e.position;selectionBox={e.position,e.position};selectionBase=e.mods.isShiftDown()?owner.selectedClips:std::set<std::string>{};if(e.mods.isShiftDown()&&owner.selectedClip)selectionBase.insert(owner.selectedClip->value);owner.selectedClips=selectionBase;if(selectionBase.empty())owner.selectedClip.reset();repaint();
 }
 void Arrangement::mouseDrag(const juce::MouseEvent& e){
+    if(automationDrag){updateAutomationDrag(e);return;}
     if(rulerLoop){updateRulerLoop(e.position.x);repaint();return;}
     if(stretchDrag){updateStretchDrag(e.position.x,owner.snap&&!e.mods.isShiftDown());repaint();return;}
     if(selectingAudioRange&&selectedAudioRange){for(const auto& c:owner.project()->clips)if(c.id==selectedAudioRange->clip){const auto end=rangePoint(c,e.position.x);selectedAudioRange->offset=std::min(audioRangeAnchor,end);selectedAudioRange->length=std::abs(end-audioRangeAnchor);}repaint();return;}
@@ -4152,6 +4242,7 @@ void Arrangement::mouseDrag(const juce::MouseEvent& e){
     if(targetIndex<static_cast<int>(p->tracks.size())&&p->tracks[static_cast<std::size_t>(targetIndex)].kind==mrs::TrackKind::bus){repaint();return;}int wanted=targetIndex-static_cast<int>(anchor-p->tracks.begin()),low=0,high=static_cast<int>(p->tracks.size())-1;if(!dragGroup.empty()){low=-static_cast<int>(p->tracks.size());high=static_cast<int>(p->tracks.size());for(const auto& c:dragGroup){const auto t=std::find_if(p->tracks.begin(),p->tracks.end(),[&](const auto& item){return item.id==c.track;});const int at=static_cast<int>(t-p->tracks.begin());low=std::max(low,-at);high=std::min(high,static_cast<int>(p->tracks.size())-1-at);}}dragTrackDelta=std::clamp(wanted,low,high);dragTrack=p->tracks[static_cast<std::size_t>(static_cast<int>(anchor-p->tracks.begin())+dragTrackDelta)].id;dragMoved=dragMoved||std::abs(e.x-dragX)>=2||dragTrackDelta!=0;repaint();
 }
 void Arrangement::mouseUp(const juce::MouseEvent& e){
+    if(automationDrag){updateAutomationDrag(e);auto change=std::move(*automationDrag);automationDrag.reset();owner.run([&]{owner.app.set_track_automation(change.row.track,std::move(change.lane));});repaint();return;}
     if(rulerLoop){
         updateRulerLoop(e.position.x);
         const auto range=rulerLoop->preview;
@@ -4225,7 +4316,7 @@ bool Arrangement::keyPressed(const juce::KeyPress& key){if(key.getKeyCode()!=juc
 if(owner.separationJob)owner.separationJob->cancel();
 #endif
 cancelGesture();return true;}
-void Arrangement::cancelGesture(){rangeSource.reset();if(selectingAudioRange)selectedAudioRange.reset();rulerLoop.reset();stretchDrag.reset();transcriptionDrop=false;selectingAudioRange=false;rulerSeeking=false;fadeDrag.reset();shiftRemove=false;setMouseCursor(juce::MouseCursor::NormalCursor);drag.reset();dragTrack.reset();dragGroup.clear();copyDrag=false;dragMoved=false;selecting=false;selectionBox={};repaint();}
+void Arrangement::cancelGesture(){automationDrag.reset();rangeSource.reset();if(selectingAudioRange)selectedAudioRange.reset();rulerLoop.reset();stretchDrag.reset();transcriptionDrop=false;selectingAudioRange=false;rulerSeeking=false;fadeDrag.reset();shiftRemove=false;setMouseCursor(juce::MouseCursor::NormalCursor);drag.reset();dragTrack.reset();dragGroup.clear();copyDrag=false;dragMoved=false;selecting=false;selectionBox={};repaint();}
 void Arrangement::focusLost(FocusChangeType){cancelGesture();}
 void Arrangement::wheel(float delta,juce::ModifierKeys mods,float x,float y){
     if(rulerLoop||stretchDrag)return;
@@ -4269,6 +4360,7 @@ void Arrangement::wheel(float delta,juce::ModifierKeys mods,float x,float y){
 }
 void Arrangement::mouseWheelMove(const juce::MouseEvent& e,const juce::MouseWheelDetails& w){const bool horizontalWheel=std::abs(w.deltaX)>std::abs(w.deltaY);wheel(horizontalWheel?w.deltaX:w.deltaY,horizontalWheel?juce::ModifierKeys(e.mods.getRawFlags()|juce::ModifierKeys::shiftModifier):e.mods,e.position.x,e.position.y);}
 void Arrangement::mouseDoubleClick(const juce::MouseEvent& e){
+    if(automationRowAt(e.position))return;
     if(stretchDrag||owner.knifeMode||!e.mods.isLeftButtonDown())return;
     if(const auto id=clipAt(e.position)){const auto p=owner.project();const auto c=std::ranges::find(p->clips,*id,&mrs::Clip::id);
         if(c!=p->clips.end()&&automationBadge(*p,*c,clipRect(*c)).contains(e.position))return;

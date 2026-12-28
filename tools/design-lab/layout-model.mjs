@@ -50,7 +50,7 @@ export function normalizeLayout(value){
 
 function variantProfile(profile,key,type){
   const excluded=type==="folder"
-    ? ["record","monitor","input","output","freeze","frozen","color","meter","gain-value"]
+    ? ["record","monitor","input","output","freeze","frozen","color","meter","gain-value","automation"]
     : type==="instrument"?[]:["record","monitor","input","freeze","frozen"];
   const icon={bus:"bus",folder:"folder",fx:"plugin_fx","folder-bus":"folder",instrument:"track_synth"}[type];
   const name={bus:"Bus 01",folder:"Folder 01",fx:"FX 01","folder-bus":"Folder Bus 01",instrument:"Instrument 01"}[type];
@@ -119,6 +119,9 @@ function normalizeProfiles(profiles,type){
         label:"Link Bus",visible:false,style:"slide",assetId:""});
     }
     if(type!=="folder"){
+      const automationId=key+"-automation";
+      if(ids.has(automationId)&&ids.get(automationId)!=="button")throw Error("Invalid automation role: "+automationId);
+      if(!elements.some(e=>e.id===automationId))elements.push({id:automationId,kind:"button",x:12,y:p.height-19,w:18,h:18,label:"Automation",visible:true,style:"slide",assetId:"icons/concept_pack/automation_normal"});
       const id=key+"-gain-value";
       if(ids.has(id)&&ids.get(id)!=="label")throw Error("Неверная роль: "+id);
       if(!ids.has(id))elements.push({id,kind:"label",x:208,y:Math.min(p.height-10,key==="compact"?48:65),w:34,h:10,

@@ -165,6 +165,10 @@ void AudioEngine::process_channel(std::size_t t) noexcept {
     const bool owned=domain_owned_[t];
     if(owned&&!graph_.inserts.empty()&&graph_.inserts[t])graph_.inserts[t]->process(track_block_[t].data(),job_frames_,job_position_,job_playing_,job_tempo_,job_quarter_,chunk_midi_buffers_[t].view(),job_meter_);
     channel_peaks_[t]=owned?std::array<float,2>{}:std::array<float,2>{domain_meters_[t].left,domain_meters_[t].right};
+    AutomationCursor volume,pan;
+    if(owned&&job_playing_&&t<graph_.track_automation.size()){
+        const auto& lane=graph_.track_automation[t];volume=AutomationCursor(lane.volume,job_position_);pan=AutomationCursor(lane.pan,job_position_);
+    }
     for(std::uint32_t local=0;local<job_frames_;++local) {
         const auto at=static_cast<std::size_t>(local)*config_.output_channels;
         auto& tail=audition_tails_[t];const float auditionGain=owned&&tail.active?std::min(1.f,static_cast<float>(tail.remaining)/std::max(1U,tail.fade)):1.f;
@@ -172,9 +176,16 @@ void AudioEngine::process_channel(std::size_t t) noexcept {
           --tail.remaining;
         if (owned && audition_live_busy_[t])
           --audition_live_busy_[t];
+        auto coefficients=mix_gain_[t];
+        if(volume.active()||pan.active()){
+            const auto manual=std::max(coefficients[0],coefficients[1]);
+            const auto level=volume.active()?gate_[t]*volume.value(job_position_+local):manual;
+            const auto balance=pan.active()?pan.value(job_position_+local):(manual>1e-10f?(coefficients[1]-coefficients[0])/manual:last_mix_update_.tracks[t].pan);
+            coefficients={level*(1.f-std::max(0.f,balance)),level*(1.f+std::min(0.f,balance))};
+        }
         for(std::uint32_t c=0;c<config_.output_channels;++c) {
             track_block_[t][at+c]*=auditionGain;
-            const auto sample=track_block_[t][at+c]*mix_gain_[t][c%2];
+            const auto sample=track_block_[t][at+c]*coefficients[c%2];
             const auto boundary=[&](std::size_t edge){return domain_input_?domain_input_[edge*static_cast<std::size_t>(domain_stride_)*config_.output_channels+static_cast<std::size_t>(job_base_+local)*config_.output_channels+c]:0.f;};
             route_contributions_[t][at+c]=owned?route_delays_[t].sample(sample,c):boundary(domain_edges_[t]);
             for(std::size_t j=0;j<graph_.sends[t].size();++j) {
@@ -859,6 +870,7 @@ std::unique_ptr<AudioEngine::PreparedState> AudioEngine::prepare_state(RenderCon
         graph.editor_renderers.size()>8 || std::any_of(graph.editor_renderers.begin(),graph.editor_renderers.end(),[](const auto& r){return !r;}))
         throw std::invalid_argument("invalid render configuration");
     validate_voice_capacity(graph.voices);
+    if(!graph.track_automation.empty()&&graph.track_automation.size()!=graph.mixer.size())throw std::invalid_argument("track automation size mismatch");
     if (graph.mixer.size() > max_mixer_tracks || !std::isfinite(graph.master_gain) || graph.master_gain < 0 || graph.master_gain > 16 ||
         (graph.monitor_track != no_mixer_track && graph.monitor_track >= graph.mixer.size()))
         throw std::invalid_argument("invalid mixer configuration");
@@ -1097,6 +1109,7 @@ AudioEngine::TimingPlan AudioEngine::prepare_timing(const Project& p,std::span<c
     if(smart_voicing&&p.smart_arrangers.empty())append_smart_voicing(p,tracks,*smart_voicing,plan.notes);
     for(const auto& point:p.time.tempos){const auto sample=time.to_samples(point.tick);if(!plan.tempos.empty()&&sample<=plan.tempos.back().sample)throw std::invalid_argument("tempo points must occupy distinct audio samples");plan.tempos.push_back({sample,point.bpm,static_cast<double>(point.tick)/ppq});}
     plan.meters=prepare_meters(p.time,p.sample_rate);
+    plan.track_automation=compile_track_automation(p,tracks);
     plan.playback.resize(tracks.size());plan.external.resize(tracks.size());
     for(std::size_t t=0;t<tracks.size();++t){plan.playback[t].prepare(plan.notes[t],plan.events[t]);
         if(control_graph().external_midi&&control_graph().external_midi_tracks[t]){auto notes=plan.notes[t];auto events=plan.events[t];const auto channel=control_graph().external_midi_channels[t];
@@ -1146,7 +1159,7 @@ void AudioEngine::swap_timing(TimingPlan& plan,bool midi_only){
         next_domains=build_routing(next_graph,config_).domains;
     }
     auto next_voice_index=plan.voices?std::make_unique<VoiceIndex>(*plan.voices):nullptr;
-    if(!midi_only){using std::swap;swap(metronome_,plan.metronome);swap(graph_.click_time,plan.time);graph_.tempos.swap(plan.tempos);graph_.meters.swap(plan.meters);}
+    if(!midi_only){using std::swap;swap(metronome_,plan.metronome);swap(graph_.click_time,plan.time);graph_.tempos.swap(plan.tempos);graph_.meters.swap(plan.meters);graph_.track_automation.swap(plan.track_automation);}
     if(plan.voices){
         graph_.voices.swap(*plan.voices);
         voice_index_.swap(next_voice_index);

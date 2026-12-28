@@ -305,7 +305,7 @@ function paintTrackElement(node,el,previewState,isSelected=false,type=trackType,
       const line1=document.createElement('span');line1.className='meter-line';
       const line2=document.createElement('span');line2.className='meter-line';line2.style.opacity='.55';
       node.append(line1,line2);
-    }else if(el.kind==='asset'||node.dataset.role==='instrument-editor'){
+    }else if(el.kind==='asset'||node.dataset.role==='instrument-editor'||node.dataset.role==='automation'){
       const url=assetUrl(el.assetId);
       if(url){const img=document.createElement('img');img.src=url;img.alt=el.label||'SVG';img.draggable=false;node.append(img);}
       else{node.textContent='◇';node.title='SVG появится после загрузки каталога';}

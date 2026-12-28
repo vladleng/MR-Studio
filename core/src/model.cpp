@@ -260,6 +260,18 @@ void Project::validate() const {
                     !source->part.empty() && text(source->part, 128), "invalid Smart Arranger source");
         }
         track.mix.validate(); physical(track.hardware_outputs); inserts(track.inserts);
+        require(track.kind!=TrackKind::midi||(!track.automation_expanded&&track.automation.empty()),"automation requires an audio mixer track");
+        require(track.automation.size()<=2,"duplicate or unsupported automation lane");
+        bool seen[2]{};
+        for(const auto& lane:track.automation){
+            const auto target=static_cast<int>(lane.target);
+            require(target>=0&&target<2,"invalid automation target");
+            require(!seen[target]&&lane.color<=0xffffff&&lane.points.size()<=8192,"invalid automation lane");seen[target]=true;
+            Tick previous=-1;
+            for(const auto& point:lane.points){
+                require(point.tick>previous&&point.tick<=max_tick&&std::isfinite(point.value)&&point.value>=(target==0?0.f:-1.f)&&point.value<=(target==0?16.f:1.f),"invalid automation point");previous=point.tick;
+            }
+        }
         require(!track.fx_channel||track.kind==TrackKind::bus,"FX role requires bus");
         require(track.kind != TrackKind::midi || track.inserts.empty(),"audio inserts require an audio track or bus");
         require(track.hardware_outputs.empty() || (!track.output && track.kind != TrackKind::midi),"hardware output conflicts with bus/MIDI routing");

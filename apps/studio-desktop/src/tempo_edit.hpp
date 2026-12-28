@@ -53,6 +53,7 @@ inline void preserve(Project& p,const Timeline& old,const Timeline& next,const T
     // All endpoints share the same rounding rule, including hidden source events.
     const auto tick=[&](Tick t) { return next.to_ticks(old.to_samples(t)); };
     for(auto& marker:p.markers)marker.tick=tick(marker.tick);
+    for(auto& track:p.tracks)for(auto& lane:track.automation)for(auto& point:lane.points)point.tick=tick(point.tick);
     const auto ranges=[&](auto& lane){
         for(auto& item:lane){item.start=tick(item.start);item.end=tick(item.end);}
     };
@@ -155,13 +156,18 @@ inline void follow(Project& p,const std::vector<Segment>& map){
     p.clips=std::move(result);
 }
 
+inline bool same_automation(const Project& a,const Project& b){
+    if(a.tracks.size()!=b.tracks.size())return false;
+    for(const auto& track:a.tracks){const auto other=std::ranges::find(b.tracks,track.id,&Track::id);if(other==b.tracks.end()||track.automation!=other->automation)return false;}
+    return true;
+}
 // Mixer changes, plugin parameter edits and renaming a project do not
 // invalidate the source. Never replay a snapshot over edited clips or lanes.
 inline bool matches(const Project& last,const Project& current,bool follows){
     return &last==&current||(last.id==current.id&&last.sample_rate==current.sample_rate&&
         last.time==current.time&&last.clips==current.clips&&
         (follows||(last.chords==current.chords&&last.sections==current.sections&&
-                   last.markers==current.markers&&last.instrument_freezes==current.instrument_freezes)));
+                   last.markers==current.markers&&last.instrument_freezes==current.instrument_freezes&&same_automation(last,current))));
 }
 inline void project_from(Project& candidate,const Project& origin,bool follows){
     const Timeline old(origin.time,origin.sample_rate),next(candidate.time,candidate.sample_rate);
@@ -173,6 +179,7 @@ inline void project_from(Project& candidate,const Project& origin,bool follows){
         candidate.chords=origin.chords;
         candidate.sections=origin.sections;
         candidate.markers=origin.markers;
+        for(auto& track:candidate.tracks){const auto source=std::ranges::find(origin.tracks,track.id,&Track::id);if(source!=origin.tracks.end())track.automation=source->automation;}
         if(origin.time!=candidate.time)preserve(candidate,old,next,origin.time);
     }
 }
@@ -203,9 +210,16 @@ inline std::string encode_origin(const Project& origin,bool follows){
     out.imbue(std::locale::classic());
     out<<std::setprecision(17);
     const auto put=[&](const auto&... values){((out<<values<<' '),...);};
-    put(1,follows,origin.time.tempos.size());
+    const bool automation=!follows&&std::ranges::any_of(origin.tracks,[](const auto& t){return !t.automation.empty();});
+    put(automation?2:1,follows,origin.time.tempos.size());
     for(const auto& t:origin.time.tempos)put(t.tick,t.bpm);
-    if(!follows)musical_fields(origin,put,[&](const auto& events){put(events.size());});
+    if(!follows){
+        musical_fields(origin,put,[&](const auto& events){put(events.size());});
+        if(automation){
+            put(std::ranges::count_if(origin.tracks,[](const auto& t){return !t.automation.empty();}));
+            for(const auto& t:origin.tracks)if(!t.automation.empty()){put(std::quoted(t.id.value),t.automation.size());for(const auto& lane:t.automation){put(int(lane.target),lane.points.size());for(const auto& point:lane.points)put(point.tick);}}
+        }
+    }
     else{
         put(origin.clips.size());
         for(const auto& c:origin.clips){
@@ -228,7 +242,7 @@ inline std::shared_ptr<const Project> restore_origin(const Project& current,cons
     int version{};
     std::size_t count{};
     get(version,follows,count);
-    check(version==1&&count&&count<=65536);
+    check((version==1||version==2)&&(!follows||version==1)&&count&&count<=65536);
     auto origin=std::make_shared<Project>(current);
     origin->time.tempos.resize(count);
     for(auto& t:origin->time.tempos)get(t.tick,t.bpm);
@@ -237,6 +251,11 @@ inline std::shared_ptr<const Project> restore_origin(const Project& current,cons
         musical_fields(*origin,get,[&](auto& events){
             std::size_t size{};get(size);check(size<=events.size());events.resize(size);
         });
+        if(version==2){
+            get(count);check(count<=origin->tracks.size());
+            for(std::size_t i=0;i<count;++i){std::string id;std::size_t lanes{};get(std::quoted(id),lanes);auto track=std::ranges::find(origin->tracks,Id{id},&Track::id);check(track!=origin->tracks.end()&&lanes==track->automation.size());
+                for(auto& lane:track->automation){int target{};std::size_t points{};get(target,points);check(target==int(lane.target)&&points==lane.points.size());for(auto& point:lane.points)get(point.tick);}}
+        }
     }else{
         get(count);
         check(count<=current.clips.size());

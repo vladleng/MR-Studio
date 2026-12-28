@@ -22,7 +22,7 @@ inline constexpr Tick ppq = 960;
 inline constexpr std::size_t max_project_midi_notes = 32768;
 inline constexpr Tick max_tick = 1'000'000'000'000;
 inline constexpr Sample max_sample = 4'503'599'627'370'496;
-inline constexpr std::uint32_t schema_version = 73;
+inline constexpr std::uint32_t schema_version = 74;
 struct Id {
     std::string value;
     bool operator==(const Id&) const = default;
@@ -248,6 +248,19 @@ struct ArticulationEvent {
     int velocity{}; // Zero inherits the map. Only Momentary uses an override.
     bool operator==(const ArticulationEvent&) const = default;
 };
+enum class TrackAutomationTarget { volume, pan };
+struct TrackAutomationPoint {
+    Tick tick{};
+    float value{};
+    bool operator==(const TrackAutomationPoint&) const = default;
+};
+struct TrackAutomationLane {
+    TrackAutomationTarget target{TrackAutomationTarget::volume};
+    bool read{true};
+    std::uint32_t color{0x91bbee};
+    std::vector<TrackAutomationPoint> points;
+    bool operator==(const TrackAutomationLane&) const = default;
+};
 struct Track {
     Id id;
     std::string name;
@@ -290,6 +303,8 @@ struct Track {
     std::optional<ArrangerPartSource> arranger_part{};
     std::optional<ArticulationMap> articulations{};
     std::vector<std::string> articulation_lane_names{};
+    std::vector<TrackAutomationLane> automation;
+    bool automation_expanded{};
     std::uint32_t default_clip_color() const noexcept { return color.value_or(default_channel_color); }
     bool operator==(const Track&) const = default;
 };

@@ -128,7 +128,7 @@ bool same_clip_kind(const Project& a,const Project& b,bool midi){
 bool same_metadata(const Project& a,const Project& b){
     const auto base=[](const Project& p){return std::tie(p.version,p.id,p.title,p.artist,p.sample_rate,p.time,p.master_gain,p.master_outputs,p.master_inserts,p.ara_bindings,p.smart_arrangers);};
     if(base(a)!=base(b)||a.tracks.size()!=b.tracks.size()||a.clips.size()!=b.clips.size())return false;
-    const auto track=[](const Track& t){return std::tie(t.id,t.kind,t.mix,t.output,t.sends,t.input,t.input_stereo,t.input_monitor,t.hardware_outputs,t.inserts,t.midi_input,t.midi_channel,t.midi_monitor,t.midi_output,t.midi_output_channel,t.stretch_backend,t.fx_channel,t.arranger_part);};
+    const auto track=[](const Track& t){return std::tie(t.id,t.kind,t.mix,t.output,t.sends,t.input,t.input_stereo,t.input_monitor,t.hardware_outputs,t.inserts,t.midi_input,t.midi_channel,t.midi_monitor,t.midi_output,t.midi_output_channel,t.stretch_backend,t.fx_channel,t.arranger_part,t.automation);};
     for(std::size_t i=0;i<a.tracks.size();++i)if(track(a.tracks[i])!=track(b.tracks[i]))return false;
     const auto clip=[](const Clip& c){return std::tie(c.id,c.track,c.start,c.length,c.source_offset,c.source,c.midi,c.fade_in,c.fade_out,c.stretch,c.muted,c.smart_arranger_enabled,c.fade_curves,c.pitch);};
     for(std::size_t i=0;i<a.clips.size();++i)if(clip(a.clips[i])!=clip(b.clips[i]))return false;
@@ -137,9 +137,14 @@ bool same_metadata(const Project& a,const Project& b){
 bool same_mix_only(const Project& a,const Project& b){
     const auto base=[](const Project& p){return std::tie(p.version,p.id,p.title,p.artist,p.sample_rate,p.time,p.folders,p.clips,p.markers,p.chords,p.sections,p.master_outputs,p.master_inserts,p.ara_bindings,p.separation_results,p.smart_arrangers,p.keys);};
     if(base(a)!=base(b)||a.tracks.size()!=b.tracks.size())return false;
-    const auto track=[](const Track& t){return std::tie(t.id,t.name,t.kind,t.folder,t.output,t.sends,t.input,t.input_stereo,t.input_monitor,t.hardware_outputs,t.inserts,t.midi_input,t.midi_channel,t.midi_monitor,t.midi_output,t.midi_output_channel,t.stretch_backend,t.fx_channel,t.color,t.drum_map,t.midi_drum_mode,t.midi_note_color_mode,t.arranger_part,t.articulations);};
+    const auto track=[](const Track& t){return std::tie(t.id,t.name,t.kind,t.folder,t.output,t.sends,t.input,t.input_stereo,t.input_monitor,t.hardware_outputs,t.inserts,t.midi_input,t.midi_channel,t.midi_monitor,t.midi_output,t.midi_output_channel,t.stretch_backend,t.fx_channel,t.color,t.drum_map,t.midi_drum_mode,t.midi_note_color_mode,t.arranger_part,t.articulations,t.automation,t.automation_expanded);};
     for(std::size_t i=0;i<a.tracks.size();++i)if(track(a.tracks[i])!=track(b.tracks[i]))return false;
     return true;
+}
+bool automation_only(Project a,const Project& b){
+    if(a.tracks.size()!=b.tracks.size())return false;
+    for(std::size_t i=0;i<a.tracks.size();++i){a.tracks[i].automation=b.tracks[i].automation;a.tracks[i].automation_expanded=b.tracks[i].automation_expanded;}
+    return a==b;
 }
 bool channel_order_only(Project a,Project b){
     const auto byId=[](const Track& x,const Track& y){return x.id.value<y.id.value;};
@@ -2700,7 +2705,7 @@ void Application::set_track_color(const Id& id,std::optional<std::uint32_t> colo
 bool Application::history_preserves_plugins(bool redo) const {
     const auto target=services_.projects->history_target(redo);if(!target)return true;
     const auto& current=*services_.projects->state().project;
-    if(same_except_clips(current,*target)||same_metadata(current,*target)||same_mix_only(current,*target))return true;
+    if(same_except_clips(current,*target)||same_metadata(current,*target)||same_mix_only(current,*target)||automation_only(current,*target))return true;
     if(history_changes_only_inputs(redo))return true;
     if(same_except_clips(*services_.projects->state().project,*target))return true;
     if(channel_order_only(*services_.projects->state().project,*target))return true;
@@ -2755,6 +2760,9 @@ bool Application::history(bool redo) {
         return redo?services_.projects->redo():services_.projects->undo();
     }
     auto before = *services_.projects->state().project, after = *target;
+    if(automation_only(before,after)){
+        require_not_playing();const bool changed=redo?services_.projects->redo():services_.projects->undo();if(changed)rebuild_audio(true);return changed;
+    }
     if(before.instrument_freezes!=after.instrument_freezes){
         commit_freeze_change(after,nullptr,redo);return true;
     }
@@ -2855,6 +2863,28 @@ bool Application::history(bool redo) {
 }
 bool Application::undo() { return history(false); }
 bool Application::redo() { return history(true); }
+namespace {
+class EditTrackAutomation final:public ICommand {
+    Id id_;std::optional<TrackAutomationLane> lane_;bool expanded_{};
+public:
+    EditTrackAutomation(Id id,TrackAutomationLane lane):id_(std::move(id)),lane_(std::move(lane)){}
+    EditTrackAutomation(Id id,bool expanded):id_(std::move(id)),expanded_(expanded){}
+    std::string_view name()const override{return lane_?"Edit track automation":"Show track automation";}
+    void apply(Project& p)const override{
+        auto track=std::ranges::find(p.tracks,id_,&Track::id);
+        require(track!=p.tracks.end()&&track->kind!=TrackKind::midi,"Missing mixer track");
+        if(!lane_){track->automation_expanded=expanded_;return;}
+        auto at=std::ranges::find(track->automation,lane_->target,&TrackAutomationLane::target);
+        if(at==track->automation.end())track->automation.push_back(*lane_);else *at=*lane_;
+    }
+};
+}
+void Application::set_track_automation(const Id& id,TrackAutomationLane lane){
+    require_not_playing();require_not_recording();edit(EditTrackAutomation{id,std::move(lane)},{},true,true);
+}
+void Application::set_track_automation_expanded(const Id& id,bool expanded){
+    services_.projects->execute(EditTrackAutomation{id,expanded});
+}
 void Application::set_track_mix(const Id& id, Track::Mix mix) {
     services_.projects->execute(SetTrackMix{id,mix}); cancel_mix_preview();
 }
@@ -3710,6 +3740,12 @@ bool Application::edit_timing(Project candidate,const ICommand* command,std::opt
     bool audioChanged=false;
     if(projectTempo){
         only_time.markers=before->markers;only_time.chords=before->chords;only_time.sections=before->sections;
+        require(only_time.tracks.size()==before->tracks.size(),"Unexpected automation track change");
+        for(std::size_t i=0;i<only_time.tracks.size();++i){
+            auto& target=only_time.tracks[i].automation;const auto& source=before->tracks[i].automation;
+            require(target.size()==source.size(),"Unexpected automation lane change");
+            for(std::size_t l=0;l<target.size();++l){require(target[l].points.size()==source[l].points.size(),"Unexpected automation point count");for(std::size_t j=0;j<target[l].points.size();++j)target[l].points[j].tick=source[l].points[j].tick;}
+        }
         require(only_time.instrument_freezes.size()==before->instrument_freezes.size(),"Unexpected Freeze change");
         for(std::size_t i=0;i<only_time.instrument_freezes.size();++i)
             only_time.instrument_freezes[i].originals=before->instrument_freezes[i].originals;
@@ -3990,6 +4026,7 @@ void project_mixer(const Project* project,audio::RenderGraph& result,std::vector
         }
         result.outputs.push_back(destination == mixer_tracks.end() ? audio::no_mixer_track : static_cast<std::size_t>(destination-mixer_tracks.begin()));
     }
+    result.track_automation=audio::compile_track_automation(*project,mixer_tracks);
     result.master_gain = project->master_gain;
 }
 void project_midi(const Application& app,const Project* p,audio::RenderGraph& graph,const std::vector<Id>& mixer_tracks,
@@ -4277,7 +4314,7 @@ std::shared_ptr<Application::PreparedInstrumentFreeze> Application::make_instrum
             "Resolve pending or failed instrument state before Freeze");
     Project isolated;
     isolated.id=original->id;isolated.title=original->title;isolated.sample_rate=original->sample_rate;isolated.time=original->time;
-    auto track=*at;track.folder.reset();track.mix={};track.output.reset();track.sends.clear();track.hardware_outputs.clear();
+    auto track=*at;track.folder.reset();track.mix={};track.automation.clear();track.automation_expanded=false;track.output.reset();track.sends.clear();track.hardware_outputs.clear();
     // With inserts the rendered take has to be exactly what the live pre-fader
     // chain produces; without inserts only the instrument is baked and the FX
     // stay live and editable.
@@ -4810,7 +4847,7 @@ std::shared_ptr<Application::PreparedClipRender> Application::prepare_clip_rende
         isolated.id=original->id;isolated.title=original->title;isolated.sample_rate=original->sample_rate;
         isolated.time=original->time;isolated.master_gain=1.f;
         auto isolated_track=*track;
-        isolated_track.folder.reset();isolated_track.mix={};isolated_track.output.reset();
+        isolated_track.folder.reset();isolated_track.mix={};isolated_track.automation.clear();isolated_track.automation_expanded=false;isolated_track.output.reset();
         isolated_track.sends.clear();isolated_track.hardware_outputs.clear();isolated_track.inserts.clear();
         isolated_track.midi_input.clear();isolated_track.midi_output.clear();isolated_track.input_monitor=false;
         isolated_track.midi_monitor=false;

@@ -4,6 +4,7 @@
 #include <mrs/midi_playback.hpp>
 #include <mrs/riff_preview.hpp>
 #include <mrs/core.hpp>
+#include <mrs/track_automation.hpp>
 #include <mrs/performance.hpp>
 #include <mrs/processing.hpp>
 #include <mrs/profiling.hpp>
@@ -129,6 +130,7 @@ struct RenderGraph {
     std::shared_ptr<Recorder> recording{};
     bool monitoring{true};
     std::vector<Track::Mix> mixer{};
+    std::vector<PreparedTrackAutomation> track_automation;
     float master_gain{1};
     std::size_t monitor_track{no_mixer_track};
     std::vector<std::size_t> outputs{}; // channel destinations, no_mixer_track -> master
@@ -420,6 +422,7 @@ public:
         std::uint32_t rate{};TimeMap time;Metronome metronome;
         std::vector<RenderGraph::TempoSegment> tempos;
         std::vector<RenderGraph::MeterSegment> meters;
+        std::vector<PreparedTrackAutomation> track_automation;
         std::vector<std::vector<PlaybackMidiNote>> notes;
         std::vector<std::vector<PlaybackMidiEvent>> events;
         std::vector<MidiPlayback> playback,external;
