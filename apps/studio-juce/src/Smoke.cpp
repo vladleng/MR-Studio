@@ -556,12 +556,19 @@ void clipAutomationSmoke(){
     mrs::TrackAutomationLane volume;volume.points={{0,.25f},{mrs::ppq,1.f},{3*mrs::ppq,.5f}};volume.color=0x65cc9a;
     d.app.set_track_automation(track,volume);mrs::TrackAutomationLane pan;pan.target=mrs::TrackAutomationTarget::pan;pan.color=0xe6b37a;pan.points={{0,-.7f},{2*mrs::ppq,.8f}};d.app.set_track_automation(track,pan);d.refresh();
     const auto volumeRow=a.automationRows.front();const auto curvePoint=a.automationCurvePosition(volumeRow,volume,0,.5f);const auto dragged=curvePoint.translated(0,-12);
-    a.mouseMove(mouse(curvePoint,0));check(a.automationHover.has_value(),"track curve exposes handle");
-    a.mouseDown(mouse(curvePoint,juce::ModifierKeys::leftButtonModifier|juce::ModifierKeys::ctrlModifier));a.mouseDrag(mouse(dragged,juce::ModifierKeys::leftButtonModifier));a.mouseUp(mouse(dragged,0));
+    a.mouseMove(mouse(curvePoint,0));check(a.getMouseCursor()==juce::MouseCursor::NormalCursor,"normal track hover");
+    a.mouseDown(mouse(curvePoint,juce::ModifierKeys::leftButtonModifier|juce::ModifierKeys::ctrlModifier));
+    check(a.getMouseCursor()==juce::MouseCursor::UpDownResizeCursor,"track bend cursor");
+    referencePreview(a,"track-bending");a.mouseDrag(mouse(dragged,juce::ModifierKeys::leftButtonModifier));a.mouseUp(mouse(dragged,0));
     auto curvedVolume=d.project()->tracks.front().automation.front();check(curvedVolume.points.size()==3&&curvedVolume.points.front().bend>0,"track curve committed without adding points");
     check(d.app.undo()&&d.project()->tracks.front().automation.front()==volume,"track curve Undo");check(d.app.redo()&&d.project()->tracks.front().automation.front()==curvedVolume,"track curve Redo");d.refresh();
+    check(a.getMouseCursor()==juce::MouseCursor::NormalCursor,"track bend release");
     const auto handle=a.automationCurvePosition(volumeRow,curvedVolume,0,.5f);
     constexpr auto button=juce::ModifierKeys::leftButtonModifier;
+    const bool savedSnap=d.snap;d.snap=false;
+    a.mouseDown(mouse(handle,button));a.mouseUp(mouse(handle,0));d.snap=savedSnap;
+    check(d.project()->tracks.front().automation.front().points.size()==4,"click curved track segment adds a point");
+    check(d.app.undo(),"undo point insertion");d.refresh();
     for(float dx:{-6.f,6.f}){
         const auto moved=handle.translated(dx,0);
         a.mouseDown(mouse(handle,button|juce::ModifierKeys::ctrlModifier));a.mouseDrag(mouse(moved,button));a.mouseUp(mouse(moved,0));
@@ -1323,19 +1330,24 @@ void controllerCurveSmoke(){
     const auto straight=lane.current(*d.project()).events;
     check(straight.size()==2&&straight.front().start==mrs::ppq&&straight.back().start==3*mrs::ppq,"one straight segment");
     const auto mid=r.getCentre(),bent=mid.translated(0,-40);
-    graph.mouseMove(mouse(mid,0));check(lane.handle.has_value(),"hollow point on hover");
+    graph.mouseMove(mouse(mid,0));check(!lane.handle&&graph.getMouseCursor()==juce::MouseCursor::NormalCursor,"normal CC hover");
     graph.mouseDown(mouse(mid,left|juce::ModifierKeys::ctrlModifier));graph.mouseDrag(mouse(bent,left));
+    check(graph.getMouseCursor()==juce::MouseCursor::UpDownResizeCursor,"CC bend cursor");
+    referencePreview(graph,"cc-bending");
     check(lane.events[0].bend>0&&lane.current(*d.project()).events==straight,"curve preview");
     graph.keyPressed(juce::KeyPress(juce::KeyPress::escapeKey));
     check(lane.events==straight,"escape restores line");
     graph.mouseDown(mouse(mid,left|juce::ModifierKeys::ctrlModifier));graph.mouseDrag(mouse(bent,left));graph.mouseUp(mouse(bent,0));
     const auto curved=lane.current(*d.project()).events;
     check(curved.size()==2&&curved.front().bend>0,"bend leaves two nodes");
-    const auto onArc=lane.onCurve({0,1,.5f});graph.mouseMove(mouse(onArc,0));check(lane.handle.has_value(),"hover follows curved segment");
+    const auto onArc=lane.onCurve({0,1,.5f});graph.mouseMove(mouse(onArc,0));check(!lane.handle&&graph.getMouseCursor()==juce::MouseCursor::NormalCursor,"CC bend release");
     referencePreview(graph,"expression-curve");
     check(d.app.undo()&&lane.current(*d.project()).events==straight,"undo bend");
     check(d.app.redo()&&lane.current(*d.project()).events==curved,"redo bend");
     lane.reload();
+    graph.mouseDown(mouse(onArc,left));graph.mouseUp(mouse(onArc,0));
+    check(lane.current(*d.project()).events.size()==3,"click curved CC segment adds a point");
+    check(d.app.undo()&&lane.current(*d.project()).events==curved,"undo CC point insertion");lane.reload();
     for(float dx:{-35.f,35.f}){
         const auto moved=onArc.translated(dx,0);
         graph.mouseDown(mouse(onArc,left|juce::ModifierKeys::ctrlModifier));graph.mouseDrag(mouse(moved,left));graph.mouseUp(mouse(moved,0));

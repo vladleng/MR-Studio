@@ -126,6 +126,7 @@ private:
     struct Handle {std::size_t a,b;float fraction;};
     std::optional<Handle> handle;
     bool drawingLine{};
+    std::optional<mrs::MidiChannelEvent> insertedPoint;
     bool curves() const{return owner.standaloneLive?mrs::continuous_cc(displayedCC()):!mrs::midi_automation_steps(currentLane());}
     juce::Point<float> onCurve(const Handle& h) const{
         const auto& a=events[h.a];const auto& b=events[h.b];
@@ -134,7 +135,7 @@ private:
         return {point(a).x+(point(b).x-point(a).x)*h.fraction,r.getBottom()-value01*r.getHeight()};
     }
     std::optional<Handle> hitCurve(juce::Point<float> pos) const{
-        if(!curves()||!plot().expanded(5).contains(pos))return {};
+        if(!plot().expanded(5).contains(pos))return {};
         std::optional<std::size_t> left,right;
         for(std::size_t i=0;i<events.size();++i){
             const auto& item=events[i];
@@ -151,8 +152,8 @@ private:
         return h;
     }
     void hover(juce::Point<float> pos){
-        if(dragging||selecting)return;
-        handle=hitCurve(pos);
+        if(!owner.standaloneLive||dragging||selecting)return;
+        handle=curves()?hitCurve(pos):std::nullopt;
         graph.setMouseCursor(handle?juce::MouseCursor::UpDownResizeCursor:juce::MouseCursor::NormalCursor);
         graph.repaint();
     }
@@ -192,7 +193,7 @@ private:
             g.setColour(selection.contains(item.id.value)||(selected&&*selected==item.id)?juce::Colours::white:ink);
             g.fillEllipse(p.x-4,p.y-4,8,8);
         }
-        if(handle&&handle->a<events.size()&&handle->b<events.size()&&matches(events[handle->a])){
+        if(owner.standaloneLive&&handle&&handle->a<events.size()&&handle->b<events.size()&&matches(events[handle->a])){
             const auto p=onCurve(*handle);
             g.setColour(juce::Colour(surface));g.fillEllipse(p.x-5,p.y-5,10,10);
             g.setColour(juce::Colours::white);g.drawEllipse(p.x-5,p.y-5,10,10,1.6f);
@@ -239,13 +240,26 @@ private:
            std::ranges::none_of(events,[&](const auto& item){return matches(item)&&point(item).getDistanceFrom(origin)<9;})){
             baseline=clip;dragging=drawingLine=true;lineStart=mrs::new_id();lineEnd=mrs::new_id();return;
         }
-        if((owner.standaloneLive?!e.mods.isCtrlDown():(e.mods.isCtrlDown()||e.mods.isAltDown()))&&(handle=hitCurve(origin))){
+        if(!owner.standaloneLive&&!e.mods.isAnyModifierKeyDown()){
+            if(const auto segment=hitCurve(origin)){
+                auto item=events[segment->a];
+                item.start=tickAt(origin.x);
+                if(item.start<=events[segment->a].start||item.start>=events[segment->b].start)return;
+                item.id=mrs::new_id();item.control_x=0;item.bend=0;
+                mrs::set_midi_event_value(item,valueAt(origin.y));
+                baseline=clip;insertedPoint=item;events.push_back(item);
+                selected=dragAnchor=item.id;selection={item.id.value};dragging=true;graph.repaint();return;
+            }
+        }
+        if(curves()&&(owner.standaloneLive?!e.mods.isCtrlDown():(e.mods.isCtrlDown()||e.mods.isAltDown()))&&(handle=hitCurve(origin))){
             baseline=clip;dragging=true;
             if(e.mods.isAltDown()){auto& a=events[handle->a];a.bend=0;a.control_x=a.kind==2?0.f:.5f;laneUp();}
+            else if(!owner.standaloneLive)graph.setMouseCursor(juce::MouseCursor::UpDownResizeCursor);
             return;
         }
         for(auto it=events.rbegin();it!=events.rend();++it)if(matches(*it)&&point(*it).getDistanceFrom(e.position)<9){if(e.mods.isCtrlDown()||e.mods.isShiftDown()){if(selection.contains(it->id.value)){selection.erase(it->id.value);selected.reset();graph.repaint();return;}selection.insert(it->id.value);}else if(!selection.contains(it->id.value))selection={it->id.value};selected=it->id;dragAnchor=it->id;reload();baseline=clip;dragging=true;return;}initialSelection=(e.mods.isCtrlDown()||e.mods.isShiftDown())?selection:std::set<std::string>{};selection=initialSelection;selected.reset();selector.setSelectedId(0,juce::dontSendNotification);apply.setEnabled(false);remove.setEnabled(!selection.empty());selecting=true;selectionBox={origin,origin};graph.repaint();}catch(const std::exception& ex){hint.setText(juce::String::fromUTF8(ex.what()),juce::dontSendNotification);}}
     void laneDrag(const juce::MouseEvent& e){if(selecting){selectionBox=juce::Rectangle<float>(origin,e.position).getIntersection(plot());selection=initialSelection;for(const auto& event:events)if(matches(event)&&selectionBox.expanded(.5f).contains(point(event)))selection.insert(event.id.value);remove.setEnabled(!selection.empty());graph.repaint();return;}if(!dragging)return;cursor=e.position;events=baseline.events;
+        if(insertedPoint)events.push_back(*insertedPoint);
         if(drawingLine){previewLine(e.position);graph.repaint();return;}
         if(handle){
             auto& item=events[handle->a];
@@ -272,8 +286,8 @@ private:
             graph.repaint();return;
         }
         const auto anchor=std::find_if(events.begin(),events.end(),[&](const auto& event){return event.id==dragAnchor;});if(anchor==events.end())return;const auto destination=point(*anchor)+(e.position-origin);auto dt=tickAt(destination.x)-anchor->start;int dv=valueAt(destination.y)-mrs::midi_event_value(*anchor);mrs::Tick low=-mrs::max_tick,high=mrs::max_tick;int vlow=-16383,vhigh=16383;for(const auto& event:events)if(selection.contains(event.id.value)){low=std::max(low,clip.source_offset-event.start);high=std::min(high,clip.source_offset+clip.length-event.start);const int v=mrs::midi_event_value(event);vlow=std::max(vlow,(event.kind==5?-8192:0)-v);vhigh=std::min(vhigh,(event.kind==5?8191:127)-v);}dt=std::clamp(dt,low,std::max(low,high));dv=std::clamp(dv,vlow,std::max(vlow,vhigh));for(auto& event:events)if(selection.contains(event.id.value)){event.start+=dt;mrs::set_midi_event_value(event,mrs::midi_event_value(event)+dv);}graph.repaint();}
-    void laneUp(){if(selecting){selecting=false;graph.repaint();return;}if(!dragging)return;dragging=false;drawingLine=false;handle.reset();try{const auto p=owner.project();if(current(*p)!=baseline)throw std::runtime_error("Clip changed during gesture; cancelled");if(events!=baseline.events){owner.app.set_midi_events(id,events);owner.refresh();}reload();}catch(const std::exception& e){reload();hint.setText(juce::String::fromUTF8(e.what()),juce::dontSendNotification);}}
-    void cancel(){handle.reset();drawingLine=false;graph.setMouseCursor(juce::MouseCursor::NormalCursor);if(selecting){selecting=false;selection=initialSelection;}if(dragging){dragging=false;events=baseline.events;}graph.repaint();}
+    void laneUp(){if(selecting){selecting=false;graph.repaint();return;}if(!dragging)return;dragging=false;drawingLine=false;handle.reset();insertedPoint.reset();graph.setMouseCursor(juce::MouseCursor::NormalCursor);try{const auto p=owner.project();if(current(*p)!=baseline)throw std::runtime_error("Clip changed during gesture; cancelled");if(events!=baseline.events){owner.app.set_midi_events(id,events);owner.refresh();}reload();}catch(const std::exception& e){reload();hint.setText(juce::String::fromUTF8(e.what()),juce::dontSendNotification);}}
+    void cancel(){if(insertedPoint){insertedPoint.reset();selection.clear();selected.reset();}handle.reset();drawingLine=false;graph.setMouseCursor(juce::MouseCursor::NormalCursor);if(selecting){selecting=false;selection=initialSelection;}if(dragging){dragging=false;events=baseline.events;}graph.repaint();}
     void timerCallback() override{graph.repaint();mrs::audio::RealtimeState state;if((dragging||selecting)&&(owner.app.recording()||!owner.app.engine()->try_state(state)||(owner.standaloneLive&&state.playback==mrs::PlaybackState::playing)))cancel();if(dragging||selecting)return;try{const auto p=owner.project();if(current(*p)!=clip)reload();}catch(...){cancel();setEnabled(false);}}
 };
 }

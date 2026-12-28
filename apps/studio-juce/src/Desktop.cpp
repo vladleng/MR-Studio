@@ -3432,9 +3432,6 @@ void Arrangement::paintTrackAutomation(juce::Graphics& g){
                 juce::Path path;path.startNewSubPath(from,drawY(from));for(float px=from+1;px<to;px+=1)path.lineTo(px,drawY(px));path.lineTo(to,drawY(to));g.strokePath(path,juce::PathStrokeType(1.4f));}
             g.drawLine(x(last.tick),py(last.value),float(getWidth()),py(last.value),1.4f);
             for(const auto& pt:lane.points){const auto px=x(pt.tick);if(px>=left-4&&px<getWidth()+4)g.fillEllipse(px-3.5f,py(pt.value)-3.5f,7,7);}
-            auto hover=automationHover;if(automationDrag&&automationDrag->curve)hover=AutomationCurveHit{automationDrag->row,automationDrag->point,automationDrag->fraction};
-            if(hover&&hover->row.track==row.track&&hover->row.target==row.target&&hover->point+1<lane.points.size()){
-                auto center=automationCurvePosition(row,lane,hover->point,hover->fraction);g.setColour(juce::Colour(panel));g.fillEllipse(center.x-5,center.y-5,10,10);g.setColour(juce::Colours::white);g.drawEllipse(center.x-5,center.y-5,10,10,1.5f);}
         }
         g.restoreState();
     }
@@ -3461,9 +3458,9 @@ bool Arrangement::automationMouseDown(const juce::MouseEvent& e){
     if(e.mods.isPopupMenu()||e.x<left){trackAutomationMenu(*row,e.getScreenPosition(),hit);return true;}
     if(!e.mods.isLeftButtonDown()||owner.app.recording())return true;
     if(e.getNumberOfClicks()>1)return true; // double-click handler owns deletion
-    if(!hit&&!e.mods.isShiftDown())if(const auto curve=automationCurveHit(*row,lane,e.position)){
+    if(!hit&&!e.mods.isShiftDown()&&(e.mods.isCtrlDown()||e.mods.isAltDown()))if(const auto curve=automationCurveHit(*row,lane,e.position)){
         if(e.mods.isAltDown()){lane.points[curve->point].bend=0;lane.points[curve->point].control_x=row->target==mrs::TrackAutomationTarget::volume?.5f:0.f;owner.run([&]{owner.app.set_track_automation(row->track,std::move(lane));});return true;}
-        if(!e.mods.isCtrlDown())return true;
+        setMouseCursor(juce::MouseCursor::UpDownResizeCursor);
         automationDrag=AutomationDrag{*row,lane,original,curve->point,curve->fraction,e.position,true,false,e.position};repaint();return true;
     }
     auto index=hit;bool created=false;const auto tick=time.to_ticks(sampleAt(e.position.x,!e.mods.isShiftDown()));
@@ -3497,7 +3494,7 @@ void Arrangement::updateAutomationDrag(const juce::MouseEvent& e){
 }
 void Arrangement::automationDoubleClick(const juce::MouseEvent& e){
     const auto row=automationRowAt(e.position);if(!row||e.x<left||!e.mods.isLeftButtonDown()||owner.app.recording())return;
-    automationDrag.reset();automationHover.reset();auto lane=automationLane(*row);if(const auto hit=automationPointHit(*row,lane,e.position)){lane.points.erase(lane.points.begin()+*hit);owner.run([&]{owner.app.set_track_automation(row->track,std::move(lane));});}repaint();
+    automationDrag.reset();automationHover.reset();setMouseCursor(juce::MouseCursor::NormalCursor);auto lane=automationLane(*row);if(const auto hit=automationPointHit(*row,lane,e.position)){lane.points.erase(lane.points.begin()+*hit);owner.run([&]{owner.app.set_track_automation(row->track,std::move(lane));});}repaint();
 }
 void Arrangement::trackAutomationMenu(AutomationRow row,juce::Point<int> position,std::optional<std::size_t> point){
     const auto lane=automationLane(row);juce::PopupMenu menu;menu.setLookAndFeel(&owner.theme);menu.addItem(1,"Read automation",true,lane.read);menu.addItem(2,"Delete point",point.has_value());menu.addItem(3,"Clear envelope",!lane.points.empty());
@@ -3569,7 +3566,7 @@ void Arrangement::mouseMove(const juce::MouseEvent& e){
     const bool hadAutomationHover=automationHover.has_value();automationHover.reset();if(const auto row=automationRowAt(e.position)){const float y=headerHeight()+row->y-vertical;
         if(e.x<left&&e.position.y>=y+row->height-5){setTooltip("Drag to resize automation lane");setMouseCursor(juce::MouseCursor::UpDownResizeCursor);}
         else if(e.x>=left-30&&e.x<left-5&&e.position.y<y+25){setTooltip("Hide automation lane; restore from track automation menu");setMouseCursor(juce::MouseCursor::PointingHandCursor);}
-        else if(e.x>=left&&(automationHover=automationCurveHit(*row,automationLane(*row),e.position))){setTooltip("Ctrl-drag to bend; Alt-click to straighten");setMouseCursor(juce::MouseCursor::UpDownResizeCursor);}
+        else if(e.x>=left&&(automationHover=automationCurveHit(*row,automationLane(*row),e.position))){setTooltip("Click to add; Ctrl-drag to bend; Alt-click to straighten");setMouseCursor(juce::MouseCursor::NormalCursor);}
         else{setTooltip(e.x<left?"Right-click for automation settings":"Click to add; double-click a point to delete");setMouseCursor(juce::MouseCursor::NormalCursor);}repaint();return;}
     if(hadAutomationHover)repaint();
     if(!owner.standaloneLive&&e.x>=left&&e.y>=0&&e.y<20){
@@ -4323,7 +4320,7 @@ void Arrangement::mouseDrag(const juce::MouseEvent& e){
 }
 void Arrangement::mouseUp(const juce::MouseEvent& e){
     if(automationResize){const auto change=*automationResize;automationResize.reset();owner.run([&]{owner.app.set_track_automation_view(change.row.track,change.row.target,true,change.height);});rebuildFolderLayout();resized();repaint();return;}
-    if(automationDrag){updateAutomationDrag(e);auto change=std::move(*automationDrag);automationDrag.reset();if(change.lane!=change.original)owner.run([&]{owner.app.set_track_automation(change.row.track,std::move(change.lane));});repaint();return;}
+    if(automationDrag){updateAutomationDrag(e);auto change=std::move(*automationDrag);automationDrag.reset();setMouseCursor(juce::MouseCursor::NormalCursor);if(change.lane!=change.original)owner.run([&]{owner.app.set_track_automation(change.row.track,std::move(change.lane));});repaint();return;}
     if(rulerLoop){
         updateRulerLoop(e.position.x);
         const auto range=rulerLoop->preview;
