@@ -261,15 +261,18 @@ void Project::validate() const {
         }
         track.mix.validate(); physical(track.hardware_outputs); inserts(track.inserts);
         require(track.kind!=TrackKind::midi||(!track.automation_expanded&&track.automation.empty()),"automation requires an audio mixer track");
-        require(track.automation.size()<=2,"duplicate or unsupported automation lane");
-        bool seen[2]{};
+        require(track.automation.size()<=max_automation_lanes,"too many automation lanes");
+        std::map<std::string,std::size_t> automated;
         for(const auto& lane:track.automation){
-            const auto target=static_cast<int>(lane.target);
-            require(target>=0&&target<2,"invalid automation target");
-            require(!seen[target]&&lane.color<=0xffffff&&lane.points.size()<=8192&&lane.height>=TrackAutomationLane::minimum_height&&lane.height<=TrackAutomationLane::maximum_height,"invalid automation lane");seen[target]=true;
+            const auto target=static_cast<int>(lane.target.kind);
+            require(target>=0&&target<=3&&(target>=2)==!lane.target.instance.value.empty()&&
+                (target==3||(!lane.target.parameter&&!lane.steps))&&lane.steps<=2147483647u,"invalid automation target");
+            if(target==3&&lane.read&&!lane.points.empty())
+                require(++automated[lane.target.instance.value]<=max_automated_parameters,"too many automated parameters on one insert");
+            require(std::ranges::count(track.automation,lane.target,&TrackAutomationLane::target)==1&&lane.color<=0xffffff&&lane.points.size()<=8192&&lane.height>=TrackAutomationLane::minimum_height&&lane.height<=TrackAutomationLane::maximum_height,"invalid automation lane");
             Tick previous=-1;
             for(const auto& point:lane.points){
-                require(point.control_x>=0&&point.control_x<1&&point.tick>previous&&point.tick<=max_tick&&std::isfinite(point.value)&&std::isfinite(point.bend)&&point.bend>=-1.f&&point.bend<=1.f&&point.value>=(target==0?0.f:-1.f)&&point.value<=(target==0?16.f:1.f),"invalid automation point");previous=point.tick;
+                require(point.control_x>=0&&point.control_x<1&&point.tick>previous&&point.tick<=max_tick&&std::isfinite(point.value)&&std::isfinite(point.bend)&&point.bend>=-1.f&&point.bend<=1.f&&point.value>=(target==1?-1.f:0.f)&&point.value<=((target==0||target==2)?16.f:1.f),"invalid automation point");previous=point.tick;
             }
         }
         require(!track.fx_channel||track.kind==TrackKind::bus,"FX role requires bus");

@@ -1091,7 +1091,24 @@ void sends() {
     AudioEngine engine; engine.prepare({48000,0,2,512},graph); CHECK(engine.enqueue({ControlKind::play}));
     std::array<float,1024> out{};
     allocation_check::count = 0; allocation_check::enabled = true; engine.process(nullptr,out.data(),512); allocation_check::enabled = false;
-    CHECK(allocation_check::count == 0 && out[0] == 0.203125f); // dry .125 + return (.125 + .03125)*.5
+    CHECK(allocation_check::count == 0 && out[0] == 0.203125f);
+    {
+        auto automated=graph;automated.track_automation.resize(4);
+        auto& lanes=automated.track_automation.front();
+        lanes.sends[0]={{0,1},{512,0}};lanes.sends[1]={{0,.5f}};
+        engine.prepare({48000,0,2,512},automated);
+        CHECK(engine.enqueue({ControlKind::loop,0,512}));CHECK(engine.enqueue({ControlKind::play}));
+        for(int pass=0;pass<2;++pass){
+            allocation_check::count=0;allocation_check::enabled=true;
+            engine.process(nullptr,out.data(),512);allocation_check::enabled=false;
+            CHECK(allocation_check::count==0);
+            for(int i=0;i<512;++i)CHECK(std::abs(out[i*2]-(.15625f+.125f*(1.f-i/512.f)))<1e-6f);
+        }
+        CHECK(engine.enqueue({ControlKind::seek,256}));engine.process(nullptr,out.data(),128);
+        CHECK(std::abs(out[0]-.21875f)<1e-6f);
+        engine.prepare({48000,0,2,512},graph);CHECK(engine.enqueue({ControlKind::play}));engine.process(nullptr,out.data(),512);
+    }
+    CHECK(out[0] == 0.203125f); // dry .125 + return (.125 + .03125)*.5
     MixerUpdate update; update.count=4; std::copy(graph.mixer.begin(),graph.mixer.end(),update.tracks.begin());
     update.send_gains[0] = {0.5f,0.25f}; update.tracks[0].gain=0; CHECK(engine.enqueue_mix(update)); engine.process(nullptr,out.data(),512);
     CHECK(out[1022] == 0.0625f); // pre remains; post and dry follow zero fader
@@ -1222,6 +1239,27 @@ void mixer() {
             CHECK(std::abs(out[2*i+1]-.25*v*(1+std::min(0.,pan)))<1e-6);
             CHECK(out[2*i]==master[2*i]&&out[2*i+1]==master[2*i+1]);
         }
+    }
+    {
+        using namespace mrs::processing;
+        const auto state=std::make_shared<const GraphState>(demo_graph());
+        auto fx=std::make_shared<PreparedGraph>(GraphSnapshot{state,0,false,false},ProcessConfig{48000,2,512});
+        PluginEnvelope volume{{TrackAutomationTarget::plugin,state->nodes.front().id,0},1,{{0,0},{73,1},{109,0}}};
+        const auto lanes=std::span<const PluginEnvelope>(&volume,1);
+        out.fill(.25f);allocation_check::count=0;allocation_check::enabled=true;
+        fx->process(out.data(),128,0,true,120,0,{}, {},lanes);
+        allocation_check::enabled=false;CHECK(allocation_check::count==0);
+        CHECK(out[144]==0&&out[146]==1&&out[216]==1&&out[218]==0);
+        out.fill(.25f);fx->process(out.data(),128,74,true,120,0,{}, {},lanes);
+        CHECK(out[0]==1&&out[70]==0);
+        out.fill(.25f);fx->process(out.data(),128,0,false);
+        CHECK(out[0]==.125f);
+        volume.steps=0;volume.points={{0,.1f,.35f,.2f},{128,.75f}};
+        out.fill(.25f);allocation_check::count=0;allocation_check::enabled=true;
+        fx->process(out.data(),128,0,true,120,0,{}, {},lanes);
+        allocation_check::enabled=false;CHECK(allocation_check::count==0);
+        for(int i=0;i<128;++i)CHECK(std::abs(out[i*2]-automation_bezier(.1,.75,.35,.2,i/128.))<1e-6);
+        CHECK(fx->capture().nodes.front().parameters.front().value==.5f);
     }
     automated.track_automation.clear();engine.prepare({48000,0,2,512},automated);CHECK(engine.enqueue({ControlKind::play}));engine.process(nullptr,out.data(),512);CHECK(out[0]==.25f&&out[1]==.25f);
 }

@@ -919,7 +919,17 @@ public:
     std::vector<std::vector<std::size_t>> folderMembers;
     std::vector<std::unique_ptr<TrackFolderHeader>> folderHeaders;
     std::vector<int> trackPositions, trackDepths;
-    struct AutomationRow {mrs::Id track; mrs::TrackAutomationTarget target;int y{},height{mrs::TrackAutomationLane::default_height};};
+    struct AutomationRow {
+        mrs::Id track; mrs::AutomationKey target;int y{},height{mrs::TrackAutomationLane::default_height};
+        juce::String title;float base{},minimum{},maximum{1};bool missing{};
+    };
+    struct ClipEnvelopeDrag {
+        mrs::Id id; mrs::MidiClip original,preview;juce::Rectangle<float> bounds,area;
+        juce::Point<float> origin,cursor;std::size_t index{},right{};bool curve{},created{};
+    };
+    std::optional<ClipEnvelopeDrag> clipEnvelope;
+    bool clipEnvelopeDown(const juce::MouseEvent&,bool remove=false);
+    void updateClipEnvelope(const juce::MouseEvent&);
     std::vector<AutomationRow> automationRows;
     struct AutomationDrag { AutomationRow row; mrs::TrackAutomationLane lane,original; std::size_t point{}; float fraction{}; juce::Point<float> origin; bool curve{},created{}; juce::Point<float> cursor{}; };
     struct AutomationResize {AutomationRow row;int originY{},height{};};

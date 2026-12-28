@@ -219,7 +219,7 @@ inline std::string encode_origin(const Project& origin,bool follows){
         musical_fields(origin,put,[&](const auto& events){put(events.size());});
         if(automation){
             put(std::ranges::count_if(origin.tracks,[](const auto& t){return !t.automation.empty();}));
-            for(const auto& t:origin.tracks)if(!t.automation.empty()){put(std::quoted(t.id.value),t.automation.size());for(const auto& lane:t.automation){put(int(lane.target),lane.points.size());for(const auto& point:lane.points)put(point.tick);}}
+            for(const auto& t:origin.tracks)if(!t.automation.empty()){put(std::quoted(t.id.value),t.automation.size());for(const auto& lane:t.automation){put(int(lane.target.kind),lane.points.size());for(const auto& point:lane.points)put(point.tick);}}
         }
     }
     else{
@@ -256,7 +256,7 @@ inline std::shared_ptr<const Project> restore_origin(const Project& current,cons
         if(version==2){
             get(count);check(count<=origin->tracks.size());
             for(std::size_t i=0;i<count;++i){std::string id;std::size_t lanes{};get(std::quoted(id),lanes);auto track=std::ranges::find(origin->tracks,Id{id},&Track::id);check(track!=origin->tracks.end()&&lanes==track->automation.size());
-                for(auto& lane:track->automation){int target{};std::size_t points{};get(target,points);check(target==int(lane.target)&&points==lane.points.size());for(auto& point:lane.points)get(point.tick);}}
+                for(auto& lane:track->automation){int target{};std::size_t points{};get(target,points);check(target==int(lane.target.kind)&&points==lane.points.size());for(auto& point:lane.points)get(point.tick);}}
         }
     }else{
         get(count);

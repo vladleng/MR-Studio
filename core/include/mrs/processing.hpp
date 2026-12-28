@@ -1,5 +1,6 @@
 #pragma once
-#include <mrs/core.hpp>
+#include <mrs/automation.hpp>
+#include <atomic>
 #include <mrs/profiling.hpp>
 #include <array>
 #include <bitset>
@@ -68,6 +69,7 @@ struct ParameterInfo {
     bool automatable{true};
     std::string name{};
     bool hidden{};
+    std::uint32_t steps{};
 };
 struct ParameterValue {
     std::uint32_t id{};
@@ -152,9 +154,16 @@ struct ProcessBlock {
 };
 using ArticulationKeys = std::array<std::bitset<128>,16>;
 
+// Shared ordering for edits from native controls and VST3 performEdit.
+// One atomic snapshot prevents mixing the ID of one edit with another timestamp.
+inline std::uint64_t parameter_touch(std::uint32_t id) noexcept {
+    static std::atomic<std::uint32_t> serial{};
+    return (std::uint64_t(++serial)<<32)|id;
+}
 class IProcessor {
 public:
     virtual ~IProcessor() = default;
+    virtual std::uint64_t last_touch() const noexcept {return 0;}
     virtual std::vector<ParameterInfo> parameters() const = 0;
     virtual void prepare(ProcessConfig) = 0;
     virtual void restore(const PluginState&) = 0;
@@ -254,7 +263,8 @@ public:
     void adopt_instrument_output(float gain,bool bypass) noexcept;
     void reset_anticipation() noexcept; // single quiescent DSP owner, retain parameter targets
     // Single audio-thread consumer; no allocation, locks or I/O.
-    void process(float* interleaved, std::uint32_t frames, Sample position=0,bool playing=false,double tempo=120,double quarter=0,std::span<const MidiEvent> live_midi={},MeterContext meter={}) noexcept;
+    void process(float* interleaved, std::uint32_t frames, Sample position=0,bool playing=false,double tempo=120,double quarter=0,std::span<const MidiEvent> live_midi={},MeterContext meter={},
+                 std::span<const audio::PluginEnvelope> automation={}) noexcept;
     bool pop_midi_output(MidiOutput&) noexcept; // single control-thread consumer
     const GraphSnapshot& snapshot() const;
     ProcessConfig config() const;
@@ -265,6 +275,7 @@ public:
     GraphState capture() const; // quiescent: reads processor state
     std::uint32_t node_latency(const Id&) const;
     std::optional<std::uint32_t> node_tail(const Id&) const noexcept; // quiescent owner only
+    std::uint64_t last_touch(const Id&) const noexcept;
     std::vector<ParameterInfo> parameter_infos(const Id&) const;
     bool open_editor(const Id&,void*,int&,int&);
     void close_editor(const Id&) noexcept;

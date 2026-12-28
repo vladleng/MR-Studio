@@ -163,10 +163,15 @@ void AudioEngine::channel_job(void* context,std::uint32_t index) noexcept {
 void AudioEngine::process_channel(std::size_t t) noexcept {
     const auto started=(measure_channels_||profile_block_)?std::chrono::steady_clock::now():std::chrono::steady_clock::time_point{};
     const bool owned=domain_owned_[t];
-    if(owned&&!graph_.inserts.empty()&&graph_.inserts[t])graph_.inserts[t]->process(track_block_[t].data(),job_frames_,job_position_,job_playing_,job_tempo_,job_quarter_,chunk_midi_buffers_[t].view(),job_meter_);
+    const auto* envelope=owned&&job_playing_&&t<graph_.track_automation.size()?&graph_.track_automation[t]:nullptr;
+    if(owned&&!graph_.inserts.empty()&&graph_.inserts[t])graph_.inserts[t]->process(track_block_[t].data(),job_frames_,job_position_,job_playing_,job_tempo_,job_quarter_,chunk_midi_buffers_[t].view(),job_meter_,
+        envelope?std::span<const PluginEnvelope>(envelope->plugins):std::span<const PluginEnvelope>{});
     channel_peaks_[t]=owned?std::array<float,2>{}:std::array<float,2>{domain_meters_[t].left,domain_meters_[t].right};
     AutomationCursor volume,pan;
-    if(owned&&job_playing_&&t<graph_.track_automation.size()){
+    std::array<AutomationCursor,8> sendCurves{};
+    if(envelope){
+        for(std::size_t j=0;j<graph_.sends[t].size();++j)
+            if(!last_mix_update_.send_bypass[t][j])sendCurves[j]=AutomationCursor(envelope->sends[j],job_position_,TrackAutomationTarget::send);
         const auto& lane=graph_.track_automation[t];volume=AutomationCursor(lane.volume,job_position_);pan=AutomationCursor(lane.pan,job_position_,TrackAutomationTarget::pan);
     }
     for(std::uint32_t local=0;local<job_frames_;++local) {
@@ -190,7 +195,7 @@ void AudioEngine::process_channel(std::size_t t) noexcept {
             route_contributions_[t][at+c]=owned?route_delays_[t].sample(sample,c):boundary(domain_edges_[t]);
             for(std::size_t j=0;j<graph_.sends[t].size();++j) {
                 const auto& send=graph_.sends[t][j];
-                send_contributions_[t][j][at+c]=owned?send_delays_[t][j].sample((send.pre_fader?track_block_[t][at+c]*gate_[t]:sample)*send_gain_[t][j],c):boundary(domain_edges_[t]+1+j);
+                send_contributions_[t][j][at+c]=owned?send_delays_[t][j].sample((send.pre_fader?track_block_[t][at+c]*gate_[t]:sample)*(sendCurves[j].active()?sendCurves[j].value(job_position_+local):send_gain_[t][j]),c):boundary(domain_edges_[t]+1+j);
             }
             if(owned&&c<2)channel_peaks_[t][c]=std::max(channel_peaks_[t][c],std::abs(sample));
         }
@@ -1085,7 +1090,7 @@ void AudioEngine::prepare(RenderConfig config, RenderGraph graph, RealtimeState 
     std::copy(graph_.input_monitoring.begin(),graph_.input_monitoring.end(),mix.input_monitoring.begin());
     std::copy(graph_.midi_monitor.begin(),graph_.midi_monitor.end(),mix.midi_monitor.begin());
     MixerUpdate discarded_mix; while (mixer_controls_.pop(discarded_mix)) {}
-    for (std::size_t i=0; i<graph_.sends.size(); ++i) for (std::size_t j=0; j<graph_.sends[i].size(); ++j) mix.send_gains[i][j] = graph_.sends[i][j].gain;
+    for (std::size_t i=0; i<graph_.sends.size(); ++i) for (std::size_t j=0; j<graph_.sends[i].size(); ++j) {mix.send_gains[i][j] = graph_.sends[i][j].gain;mix.send_bypass[i][j]=graph_.sends[i][j].bypass;}
     set_mix(mix,false);
     for (auto& channel : meter_peaks_) for (auto& p : channel) p.store(0,std::memory_order_relaxed);
     monitor_enabled_ = graph_.monitoring; input_peak_ = 0;
@@ -1484,7 +1489,7 @@ bool AudioEngine::adopt_transition(bool play) noexcept {
     std::copy(graph_.mixer.begin(),graph_.mixer.end(),mix.tracks.begin());
     std::copy(graph_.input_monitoring.begin(),graph_.input_monitoring.end(),mix.input_monitoring.begin());
     std::copy(graph_.midi_monitor.begin(),graph_.midi_monitor.end(),mix.midi_monitor.begin());
-    for(std::size_t i=0;i<graph_.sends.size();++i)for(std::size_t j=0;j<graph_.sends[i].size();++j)mix.send_gains[i][j]=graph_.sends[i][j].gain;
+    for(std::size_t i=0;i<graph_.sends.size();++i)for(std::size_t j=0;j<graph_.sends[i].size();++j){mix.send_gains[i][j]=graph_.sends[i][j].gain;mix.send_bypass[i][j]=graph_.sends[i][j].bypass;}
     set_mix(mix,false);monitor_enabled_=graph_.monitoring;
     for(auto& row:meter_peaks_)for(auto& peak:row)peak.store(0,std::memory_order_relaxed);
     for(auto& voice:graph_.voices)if(voice.stream)voice.stream->begin(voice.source_offset+std::clamp(rt_.sample-voice.start,Sample{0},voice.length-1));

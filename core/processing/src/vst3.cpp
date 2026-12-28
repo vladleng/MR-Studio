@@ -105,6 +105,7 @@ class Plugin final : public IProcessor, public IComponentHandler, public IPlugFr
     }
     std::vector<mrs::processing::ParameterInfo> infos_;
     std::array<std::atomic<float>,4096> values_{};
+    std::atomic<std::uint64_t> touch_{};
     audio::SpscQueue<ParameterChange,1024> editor_changes_;
     std::array<bool,4096> initial_pending_{};std::size_t initial_count_{};
     std::unordered_map<ParamID,std::size_t> parameter_index_;
@@ -194,7 +195,7 @@ public:
         if(!processor_ || !controller_)throw std::runtime_error("VST3 requires audio processor and controller");
         controller_->setComponentHandler(this);
         auto n=controller_->getParameterCount();if(n<0||n>4096)throw std::runtime_error("VST3 parameter count "+std::to_string(n)+" exceeds 4096 parameter limit");
-        for(int32 i=0;i<n;++i){Vst::ParameterInfo p{};if(controller_->getParameterInfo(i,p)!=kResultOk)continue;auto v=static_cast<float>(controller_->getParamNormalized(p.id));infos_.push_back({p.id,0,1,v,(p.flags&Vst::ParameterInfo::kCanAutomate)!=0});infos_.back().name=StringConvert::convert(p.title);infos_.back().hidden=(p.flags&Vst::ParameterInfo::kIsHidden)!=0;parameter_index_[p.id]=infos_.size()-1;values_[infos_.size()-1]=v;}
+        for(int32 i=0;i<n;++i){Vst::ParameterInfo p{};if(controller_->getParameterInfo(i,p)!=kResultOk)continue;auto v=static_cast<float>(controller_->getParamNormalized(p.id));infos_.push_back({p.id,0,1,v,(p.flags&Vst::ParameterInfo::kCanAutomate)!=0});infos_.back().steps=static_cast<std::uint32_t>(std::max<int32>(0,p.stepCount));infos_.back().name=StringConvert::convert(p.title);infos_.back().hidden=(p.flags&Vst::ParameterInfo::kIsHidden)!=0;parameter_index_[p.id]=infos_.size()-1;values_[infos_.size()-1]=v;}
     }
     ~Plugin() override{close_editor();if(controller_)controller_->setComponentHandler(nullptr);if(processor_&&processing_)processor_->setProcessing(false);if(component_&&active_)component_->setActive(false);processor_=nullptr;controller_=nullptr;component_=nullptr;provider_.reset();}
     void prepare(ProcessConfig c) override{
@@ -387,7 +388,8 @@ public:
     }
     uint32 PLUGIN_API addRef() override{return 1;}uint32 PLUGIN_API release() override{return 1;}
     tresult PLUGIN_API beginEdit(ParamID) override{return kResultOk;}
-    tresult PLUGIN_API performEdit(ParamID id,ParamValue value) override{const auto i=index(id);if(!i||!std::isfinite(value)||value<0||value>1)return kInvalidArgument;values_[*i]=static_cast<float>(value);edited_=true;return editor_changes_.push({0,id,static_cast<float>(value)})?kResultOk:kOutOfMemory;}
+    std::uint64_t last_touch()const noexcept override{return touch_.load();}
+    tresult PLUGIN_API performEdit(ParamID id,ParamValue value) override{const auto i=index(id);if(!i||!std::isfinite(value)||value<0||value>1)return kInvalidArgument;values_[*i]=static_cast<float>(value);edited_=true;touch_=mrs::processing::parameter_touch(id);return editor_changes_.push({0,id,static_cast<float>(value)})?kResultOk:kOutOfMemory;}
     tresult PLUGIN_API endEdit(ParamID) override{edited_=true;return kResultOk;}
     tresult PLUGIN_API restartComponent(int32 flags) override{
         constexpr auto restart_required=kIoChanged|kLatencyChanged|kReloadComponent;

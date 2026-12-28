@@ -32,6 +32,7 @@ struct MixerUpdate {
     std::size_t count{};
     float master_gain{1};
     std::array<std::array<float,8>,max_mixer_tracks> send_gains{};
+    std::array<std::array<bool,8>,max_mixer_tracks> send_bypass{};
     std::array<bool,max_mixer_tracks> input_monitoring{};
     std::array<bool,max_mixer_tracks> midi_monitor = [] { std::array<bool,max_mixer_tracks> v{};v.fill(true);return v; }();
     std::uint64_t serial{}, performance_token{};
@@ -118,7 +119,7 @@ void validate_voice_capacity(std::span<const Clip>, std::size_t reserved = 0,
                              Sample from = 0, Sample until = max_sample);
 void validate_voice_capacity(std::span<const Voice>);
 struct MonitorRoute { std::uint32_t input_channel{}, output_channel{}; float gain{1}; std::size_t mixer_track{no_mixer_track}; };
-struct SendRoute { std::size_t destination{}; float gain{1}; bool pre_fader{}; };
+struct SendRoute { std::size_t destination{}; float gain{1}; bool pre_fader{},bypass{}; };
 class ExternalMidiQueue;
 struct SmartVoicingRoute;
 struct RenderGraph {

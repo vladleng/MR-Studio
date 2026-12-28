@@ -525,7 +525,8 @@ public:
     void set_track_mix(const Id&, Track::Mix);
     void set_track_automation(const Id&, TrackAutomationLane);
     void set_track_automation_expanded(const Id&,bool);
-    void set_track_automation_view(const Id&,TrackAutomationTarget,bool visible,int height);
+    void set_track_automation_view(const Id&,AutomationKey,bool visible,int height,std::uint32_t steps=0);
+    std::optional<AutomationKey> last_touched(const Id&) const;
     void set_master_gain(float);
     void set_inserts(std::optional<Id>, std::vector<NativeInsert>);
     std::shared_ptr<audio::CabCollection> cab_library() const {return cab_library_;}
@@ -681,6 +682,7 @@ private:
     std::shared_ptr<processing::PreparedGraph> prepared_;
     struct InsertRuntime {std::shared_ptr<processing::PreparedGraph> graph;std::optional<processing::GraphState> pending;bool settings_failed{};};
     std::map<std::string,InsertRuntime> insert_runtime_;
+    std::map<std::string,std::pair<std::uint64_t,AutomationKey>> parameter_touches_;
     // Control-thread transaction: an empty key denotes Master, a null graph an empty chain.
     std::optional<std::string> staged_insert_target_;
     std::shared_ptr<processing::PreparedGraph> staged_insert_graph_;

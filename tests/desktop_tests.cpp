@@ -2434,7 +2434,42 @@ void offline_stem_wavs() {
     for(const auto& entry:std::filesystem::directory_iterator(dir.path))
         CHECK(!entry.path().filename().string().starts_with(".mrs-export-"));
 }
+void automation_export(){
+    Directory dir;const auto input=dir.path/"source.wav";wav(input,2,48000);
+    Application app;app.import_wav(input);
+    const auto track=app.services().projects->state().project->clips.front().track;
+    const auto bus=app.add_bus("Automated return");
+    app.set_track_sends(track,{{bus,.1f,false}});
+    app.set_send_gain(track,0,.25f);
+    TrackAutomationLane send;send.target={TrackAutomationTarget::send,bus};send.points={{0,.5f}};
+    CHECK(app.last_touched(track)==send.target);
+    app.set_track_automation(track,send);
+    NativeInsert a,b;a.id=new_id();b.id=new_id();a.gain=.75f;b.gain=.5f;
+    app.set_inserts(track,{a,b});
+    a.gain=1;app.set_inserts(track,{a,b});
+    TrackAutomationLane fx;fx.target={TrackAutomationTarget::plugin,a.id,0};fx.points={{0,.5f}};
+    CHECK(app.last_touched(track)==fx.target);
+    app.set_track_automation(track,fx);
+    const auto render=[&](int n,double factor){
+        const auto dest=dir.path/("automation-"+std::to_string(n)+".wav");
+        CHECK(app.export_wav(dest,0,512).completed);
+        const auto pcm=audio::load_wav(dest);
+        for(const auto value:pcm.samples)CHECK(std::abs(value-factor*4000./65536)<3e-7);
+    };
+    render(1,1.5);
+    app.set_inserts(track,{b,a});render(2,1.5);
+    app.save_project(dir.path/"auto.mrsproject");app.open_project(dir.path/"auto.mrsproject");
+    CHECK(app.services().projects->state().project->tracks.front().automation==std::vector<TrackAutomationLane>({send,fx}));
+    render(3,1.5);
+    fx.read=false;app.set_track_automation(track,fx);render(4,.75);
+    CHECK(app.undo());render(5,1.5);CHECK(app.redo());render(6,.75);
+    send.read=false;app.set_track_automation(track,send);render(7,.625);
+    send.read=true;app.set_track_automation(track,send);app.set_send_bypassed(track,0,true);render(8,.5);
+    app.set_send_bypassed(track,0,false);fx.read=true;app.set_track_automation(track,fx);
+    app.set_inserts(track,{b});render(9,.75);
+}
 void offline_wav_file() {
+    automation_export();
     Directory dir;const auto input=dir.path/"input.wav";wav(input,2,48000);
     Application app;app.import_wav(input);
     const auto before=app.services().projects->state();

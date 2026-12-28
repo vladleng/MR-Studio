@@ -24,7 +24,7 @@ inline constexpr Tick ppq = 960;
 inline constexpr std::size_t max_project_midi_notes = 32768;
 inline constexpr Tick max_tick = 1'000'000'000'000;
 inline constexpr Sample max_sample = 4'503'599'627'370'496;
-inline constexpr std::uint32_t schema_version = 76;
+inline constexpr std::uint32_t schema_version = 77;
 struct Id {
     std::string value;
     bool operator==(const Id&) const = default;
@@ -250,16 +250,32 @@ struct ArticulationEvent {
     int velocity{}; // Zero inherits the map. Only Momentary uses an override.
     bool operator==(const ArticulationEvent&) const = default;
 };
-enum class TrackAutomationTarget { volume, pan };
+enum class TrackAutomationTarget { volume, pan, send, plugin };
+// Track-local identity. Sends are unique per destination bus. Plugin parameters
+// follow the insert UUID, never its position in the chain.
+struct AutomationKey {
+    TrackAutomationTarget kind{TrackAutomationTarget::volume};
+    Id instance{};
+    std::uint32_t parameter{};
+    AutomationKey()=default;
+    AutomationKey(TrackAutomationTarget type,Id slot={},std::uint32_t param=0)
+        :kind(type),instance(std::move(slot)),parameter(param){}
+    bool operator==(const AutomationKey&) const=default;
+};
+inline constexpr std::size_t max_automation_lanes=128;
+inline constexpr std::size_t max_automated_parameters=32; // per insert, 8 events each
+
 inline double automation_curve(double a,double b,double midpoint,double t,double minimum,double maximum)noexcept{
     const auto value=a+(b-a)*t+4.0*midpoint*t*(1.0-t);
     return value<minimum?minimum:value>maximum?maximum:value;
 }
 // Smooth fader scale, with unity at half height and exact endpoints.
 inline double automation_fraction(TrackAutomationTarget target,double v) noexcept {
+    if(target==TrackAutomationTarget::plugin)return v;
     return target==TrackAutomationTarget::pan?(v+1)*.5:15*v/(16+14*v);
 }
 inline double automation_value(TrackAutomationTarget target,double y) noexcept {
+    if(target==TrackAutomationTarget::plugin)return y;
     return target==TrackAutomationTarget::pan?2*y-1:16*y/(15-14*y);
 }
 // Invert x(u) of a quadratic Bezier using the rationalized quadratic root.
@@ -276,7 +292,8 @@ inline double automation_bezier(double a,double b,double depth,double x,double t
 inline double track_automation_curve(TrackAutomationTarget target,double a,double b,double bend,double t,double control_x=0)noexcept{
     if(control_x>0)return automation_value(target,automation_bezier(automation_fraction(target,a),
         automation_fraction(target,b),bend,control_x,t));
-    const double low=target==TrackAutomationTarget::volume?0.0:-1.0,high=target==TrackAutomationTarget::volume?16.0:1.0;
+    const double low=target==TrackAutomationTarget::pan?-1.:0.;
+    const double high=target==TrackAutomationTarget::volume||target==TrackAutomationTarget::send?16.:1.;
     return automation_curve(a,b,bend*(high-low),t,low,high);
 }
 struct TrackAutomationPoint {
@@ -287,13 +304,14 @@ struct TrackAutomationPoint {
     bool operator==(const TrackAutomationPoint&) const = default;
 };
 struct TrackAutomationLane {
-    TrackAutomationTarget target{TrackAutomationTarget::volume};
+    AutomationKey target{};
     bool read{true};
     std::uint32_t color{0x91bbee};
     std::vector<TrackAutomationPoint> points;
     bool visible{true};
     static constexpr int default_height=58,minimum_height=42,maximum_height=320;
     int height{default_height};
+    std::uint32_t steps{}; // 0 continuous, otherwise normalized intervals
     bool operator==(const TrackAutomationLane&) const = default;
 };
 struct Track {

@@ -391,7 +391,7 @@ void Application::replace(persistence::ProjectDocument next) {
     std::erase_if(next.extensions,[](const auto& item){return item.tag=="TMOR";});
     document_ = std::move(next);
     mixer_tracks_.clear(); applied_mix_revision_ = 0;
-    services_ = {projects,transport}; graphs_ = std::move(graphs);
+    services_ = {projects,transport}; graphs_ = std::move(graphs);parameter_touches_.clear();
     // Hydrate before the initial audio preparation, live routes or preview
     // so the first rendered/pre-listened note uses the restored settings.
     prelisten_store_=services_.projects;
@@ -979,7 +979,7 @@ void Application::set_live_hardware_output(const Id& track,std::vector<int> outp
     std::size_t index=0;
     for(const auto& row:before->tracks)if(row.kind!=TrackKind::midi){
         rollback.mixer[index]=row.mix;rollback.input_monitoring[index]=row.input_monitor;rollback.midi_monitor[index]=row.midi_monitor;
-        for(std::size_t j=0;j<row.sends.size();++j)rollback.sends[index][j].gain=row.sends[j].bypass?0.f:row.sends[j].gain;
+        for(std::size_t j=0;j<row.sends.size();++j){rollback.sends[index][j].bypass=row.sends[j].bypass;rollback.sends[index][j].gain=row.sends[j].bypass?0.f:row.sends[j].gain;}
         ++index;
     }
     auto oldRuntime=insert_runtime_;auto oldMixer=mixer_tracks_;auto oldPrepared=prepared_;const auto oldApplied=applied_mix_revision_;
@@ -1145,9 +1145,39 @@ void Application::select_tone_model(std::optional<Id> track,const Id& slot,const
     validate_cab_metadata(metadata);at->loader->restore(audio::tone_source_state(source,model.title),std::filesystem::path(std::u8string(source.root.begin(),source.root.end())));
     at->tone=ToneRequest{at->loader->snapshot()->revision,std::move(metadata),source.id,model.id,std::nullopt};
 }
+std::optional<AutomationKey> Application::last_touched(const Id& track) const {
+    const auto p=services_.projects->state().project;
+    const auto t=std::ranges::find(p->tracks,track,&Track::id);
+    if(t==p->tracks.end())return {};
+    std::optional<AutomationKey> result;
+    std::uint64_t latest{};
+    if(const auto touch=parameter_touches_.find(track.value);touch!=parameter_touches_.end()){
+        latest=touch->second.first;result=touch->second.second;
+    }
+    const auto runtime=insert_runtime_.find(track.value);
+    if(runtime!=insert_runtime_.end()&&runtime->second.graph)for(const auto& insert:t->inserts){
+        const auto stamp=runtime->second.graph->last_touch(insert.id);
+        if(stamp>latest){latest=stamp;result=AutomationKey{TrackAutomationTarget::plugin,insert.id,static_cast<std::uint32_t>(stamp)};}
+    }
+    return result;
+}
 void Application::preview_inserts(std::optional<Id> track,const std::vector<NativeInsert>& inserts){
     const auto p=services_.projects->state().project;require(parameter_only(insert_chain(*p,track),inserts),"Pause/Stop to change insert structure");
-    const auto found=insert_runtime_.find(track?track->value:std::string{});if(found!=insert_runtime_.end()){found->second.pending=processing::insert_graph(inserts);publish_inserts();}
+    const auto found=insert_runtime_.find(track?track->value:std::string{});if(found!=insert_runtime_.end()){
+        auto next=processing::insert_graph(inserts);
+        if(track){
+            const auto before=processing::insert_graph(insert_chain(*p,track));
+            for(std::size_t i=0;i<next.nodes.size();++i){
+                const auto& node=next.nodes[i];const auto& values=before.nodes[i].parameters;
+                for(const auto& param:node.parameters){
+                    const auto old=std::ranges::find(values,param.id,&processing::ParameterValue::id);
+                    if(old==values.end()||param.value!=old->value)
+                        parameter_touches_[track->value]={processing::parameter_touch(param.id),{TrackAutomationTarget::plugin,node.id,param.id}};
+                }
+            }
+        }
+        found->second.pending=std::move(next);publish_inserts();
+    }
 }
 void Application::cancel_insert_preview(){const auto p=services_.projects->state().project;for(auto& [key,r]:insert_runtime_){r.pending=processing::insert_graph(insert_chain(*p,key.empty()?std::nullopt:std::optional<Id>{Id{key}}));}publish_inserts();}
 void Application::set_inserts(std::optional<Id> track, std::vector<NativeInsert> inserts) {
@@ -1621,7 +1651,9 @@ void Application::set_send_gain(const Id& id, std::size_t index, float gain) {
     const auto t = std::find_if(p->tracks.begin(),p->tracks.end(),[&](const auto& track) { return track.id == id; });
     require(t != p->tracks.end() && index < t->sends.size(),"unknown send");
     auto sends = t->sends; sends[index].gain = gain;
+    const auto bus=sends[index].bus;
     services_.projects->execute(SetTrackSends{id,std::move(sends)}); cancel_mix_preview();
+    parameter_touches_[id.value]={processing::parameter_touch(0),{TrackAutomationTarget::send,bus}};
 }
 void Application::set_send_bypassed(const Id& id,std::size_t index,bool bypass) {
     const auto p=services_.projects->state().project;
@@ -2141,7 +2173,7 @@ void Application::update_live_channels(const std::vector<Id>& owned,std::vector<
         rollback.input_monitoring[mixerIndex]=track.input_monitor;
         rollback.midi_monitor[mixerIndex]=track.midi_monitor;
         for(std::size_t j=0;j<track.sends.size();++j)
-            rollback.sends[mixerIndex][j].gain=track.sends[j].bypass?0.f:track.sends[j].gain;
+            {rollback.sends[mixerIndex][j].bypass=track.sends[j].bypass;rollback.sends[mixerIndex][j].gain=track.sends[j].bypass?0.f:track.sends[j].gain;}
         ++mixerIndex;
     }
     const auto oldApplied=applied_mix_revision_;
@@ -2885,18 +2917,29 @@ void Application::set_track_automation(const Id& id,TrackAutomationLane lane){
 void Application::set_track_automation_expanded(const Id& id,bool expanded){
     services_.projects->execute(EditTrackAutomation{id,expanded});
 }
-void Application::set_track_automation_view(const Id& id,TrackAutomationTarget target,bool visible,int height){
+void Application::set_track_automation_view(const Id& id,AutomationKey target,bool visible,int height,std::uint32_t steps){
     const auto p=services_.projects->state().project;const auto t=std::ranges::find(p->tracks,id,&Track::id);
     require(t!=p->tracks.end()&&t->kind!=TrackKind::midi,"Missing mixer track");
     const auto existing=std::ranges::find(t->automation,target,&TrackAutomationLane::target);
     TrackAutomationLane lane;lane.target=target;lane.color=target==TrackAutomationTarget::volume?0x91bbee:0xe4b879;
     if(existing!=t->automation.end())lane=*existing;
-    if(lane.visible==visible&&lane.height==height)return;
+    else {
+        lane.steps=steps;
+        if(!target.instance.value.empty()){
+            constexpr std::array<std::uint32_t,6> colors{0x69c7ad,0xd18cce,0xe2c36d,0x82abed,0xe88d7b,0x88cc76};
+            lane.color=colors[t->automation.size()%colors.size()];
+        }
+    }
+    if(existing!=t->automation.end()&&lane.visible==visible&&lane.height==height)return;
     lane.visible=visible;lane.height=height;
     services_.projects->execute(EditTrackAutomation{id,std::move(lane)});
 }
 void Application::set_track_mix(const Id& id, Track::Mix mix) {
+    const auto p=services_.projects->state().project;
+    const auto before=std::ranges::find(p->tracks,id,&Track::id);
     services_.projects->execute(SetTrackMix{id,mix}); cancel_mix_preview();
+    if(before!=p->tracks.end()&&(before->mix.gain!=mix.gain||before->mix.pan!=mix.pan))
+        parameter_touches_[id.value]={processing::parameter_touch(0),before->mix.pan!=mix.pan?TrackAutomationTarget::pan:TrackAutomationTarget::volume};
 }
 void Application::set_master_gain(float gain) {
     services_.projects->execute(SetMasterGain{gain}); cancel_mix_preview();
@@ -2910,7 +2953,7 @@ void Application::publish_mix() {
     audio::MixerUpdate update; update.master_gain = state.project->master_gain;
     for (const auto& t : state.project->tracks) if (t.kind != TrackKind::midi) {
         if (update.count >= mixer_tracks_.size() || mixer_tracks_[update.count] != t.id) return;
-        for (std::size_t j=0; j<t.sends.size(); ++j) update.send_gains[update.count][j] = t.sends[j].bypass?0.f:t.sends[j].gain;
+        for (std::size_t j=0; j<t.sends.size(); ++j) {update.send_bypass[update.count][j]=t.sends[j].bypass;update.send_gains[update.count][j] = t.sends[j].bypass?0.f:t.sends[j].gain;}
         update.midi_monitor[update.count]=t.midi_monitor;update.input_monitoring[update.count]=t.input_monitor; update.tracks[update.count++] = t.mix;
     }
     if (update.count != mixer_tracks_.size()) return;
@@ -2923,7 +2966,7 @@ bool Application::preview_mix(std::optional<Id> id, Track::Mix mix, float master
     const auto p = services_.projects->state().project;
     for (const auto& t : p->tracks) if (t.kind != TrackKind::midi) {
         if (update.count >= mixer_tracks_.size() || mixer_tracks_[update.count] != t.id) return false;
-        for (std::size_t j=0; j<t.sends.size(); ++j) update.send_gains[update.count][j] = t.sends[j].bypass?0.f:t.sends[j].gain;
+        for (std::size_t j=0; j<t.sends.size(); ++j) {update.send_bypass[update.count][j]=t.sends[j].bypass;update.send_gains[update.count][j] = t.sends[j].bypass?0.f:t.sends[j].gain;}
         update.midi_monitor[update.count]=t.midi_monitor;update.input_monitoring[update.count]=t.input_monitor; update.tracks[update.count++] = id && t.id == *id ? mix : t.mix;
     }
     return engine_->enqueue_mix(update);
@@ -2939,7 +2982,7 @@ bool Application::preview_mixes(const std::vector<std::pair<Id, Track::Mix>>& mi
     audio::MixerUpdate update; update.master_gain = master;
     for (const auto& t : p->tracks) if (t.kind != TrackKind::midi) {
         if (update.count >= mixer_tracks_.size() || mixer_tracks_[update.count] != t.id) return false;
-        for (std::size_t j=0; j<t.sends.size(); ++j) update.send_gains[update.count][j] = t.sends[j].bypass?0.f:t.sends[j].gain;
+        for (std::size_t j=0; j<t.sends.size(); ++j) {update.send_bypass[update.count][j]=t.sends[j].bypass;update.send_gains[update.count][j] = t.sends[j].bypass?0.f:t.sends[j].gain;}
         update.midi_monitor[update.count] = t.midi_monitor; update.input_monitoring[update.count] = t.input_monitor;
         auto mix = t.mix;
         for (const auto& entry : mixes) if (entry.first == t.id) { mix = entry.second; break; }
@@ -2952,7 +2995,7 @@ bool Application::preview_send_gain(const Id& source,const Id& bus,float gain) {
     audio::MixerUpdate update;const auto p=services_.projects->state().project;update.master_gain=p->master_gain;bool found=false;
     for(const auto& t:p->tracks)if(t.kind!=TrackKind::midi){
         if(update.count>=mixer_tracks_.size()||mixer_tracks_[update.count]!=t.id)return false;
-        for(std::size_t j=0;j<t.sends.size();++j){const bool selected=t.id==source&&t.sends[j].bus==bus;found|=selected;update.send_gains[update.count][j]=t.sends[j].bypass?0.f:(selected?gain:t.sends[j].gain);}
+        for(std::size_t j=0;j<t.sends.size();++j){const bool selected=t.id==source&&t.sends[j].bus==bus;found|=selected;update.send_bypass[update.count][j]=t.sends[j].bypass;update.send_gains[update.count][j]=t.sends[j].bypass?0.f:(selected?gain:t.sends[j].gain);}
         update.midi_monitor[update.count]=t.midi_monitor;update.input_monitoring[update.count]=t.input_monitor;update.tracks[update.count++]=t.mix;
     }
     if(!found||update.count!=mixer_tracks_.size())return false;
@@ -4032,7 +4075,7 @@ void project_mixer(const Project* project,audio::RenderGraph& result,std::vector
         for (const auto& send : t.sends) {
             const auto bus = std::find(mixer_tracks.begin(),mixer_tracks.end(),send.bus);
             require(bus != mixer_tracks.end(),"missing send bus");
-            result.sends.back().push_back({static_cast<std::size_t>(bus-mixer_tracks.begin()),send.bypass?0.f:send.gain,send.pre_fader});
+            result.sends.back().push_back({static_cast<std::size_t>(bus-mixer_tracks.begin()),send.bypass?0.f:send.gain,send.pre_fader,send.bypass});
         }
         result.outputs.push_back(destination == mixer_tracks.end() ? audio::no_mixer_track : static_cast<std::size_t>(destination-mixer_tracks.begin()));
     }

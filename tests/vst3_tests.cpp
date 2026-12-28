@@ -41,6 +41,14 @@ public:
 void processing_test(const NodeState& node){PreparedGraph graph{snapshot(node),{48000,2,64},hosted_factory};std::array<float,128> audio;audio.fill(1);graph.process(audio.data(),64);for(auto v:audio)CHECK(v==0.5f);CHECK(graph.latency().output==7&&!graph.latency().live_safe);
     CHECK(graph.enqueue_parameter(node.id,{0,100,0.25f}));audio.fill(1);graph.process(audio.data(),64);for(auto v:audio)CHECK(v==0.25f);
     audio.fill(0);for(std::size_t i=0;i<audio.size();i+=2)audio[i]=1;graph.process(audio.data(),64);CHECK(audio[0]==0.25f&&audio[1]==0);
+    const mrs::audio::PluginEnvelope curve{{TrackAutomationTarget::plugin,node.id,100},0,{{0,.125f},{128,.75f}}};
+    const auto lanes=std::span<const mrs::audio::PluginEnvelope>(&curve,1);
+    audio.fill(1);const auto before=allocations.load();probing=true;
+    graph.process(audio.data(),64,128,true,120,0,{}, {},lanes);probing=false;
+    CHECK(allocations.load()==before&&audio[0]==.75f);
+    audio.fill(1);graph.process(audio.data(),64,0,true,120,0,{}, {},lanes);
+    CHECK(std::abs(audio[0]-(.125f+.625f*63/128))<1e-6f);
+    audio.fill(1);graph.process(audio.data(),64,0,false);CHECK(audio[0]==.25f);
     auto bypass=node;bypass.bypass=true;PreparedGraph dry{snapshot(bypass),{48000,2,64},hosted_factory};audio.fill(0.75f);dry.process(audio.data(),64);CHECK(dry.latency().output==7);for(std::size_t i=0;i<audio.size();++i)CHECK(audio[i]==(i<14?0.f:0.75f));
     rejects([&]{auto bad=node;bad.plugin.class_id="00000000000000000000000000000000";PreparedGraph fail{snapshot(bad),{48000,2,64},hosted_factory};});
 }
@@ -55,6 +63,9 @@ void offline_test(const std::filesystem::path& module,const NodeState& node){
     std::array<float,128> pcm;pcm.fill(1.f);
     prepared->process(pcm.data(),64);CHECK(!prepared->failed());
     for(float value:pcm)CHECK(value==.5f);
+    const audio::PluginEnvelope curve{{TrackAutomationTarget::plugin,node.id,100},0,{{0,.75f}}};
+    pcm.fill(1);prepared->process(pcm.data(),64,0,true,120,0,{}, {},std::span<const audio::PluginEnvelope>(&curve,1));
+    CHECK(!prepared->failed()&&pcm[0]==.75f);
     // A realtime chain must not be borrowed by the offline range runner.
     audio::RenderGraph graph;graph.master_inserts=std::make_shared<PreparedGraph>(snapshot(node),ProcessConfig{48000,2,64},hosted_factory);
     rejects([&]{audio::render_master_range({48000,0,2,64},graph,0,64,{[](std::span<const float>){}});});
@@ -65,6 +76,34 @@ void offline_test(const std::filesystem::path& module,const NodeState& node){
     const auto result=audio::render_master_range({48000,0,2,64},std::move(graph),0,32,{
         [&](std::span<const float> block){for(float value:block)CHECK(value==.25f);count+=block.size();}});
     CHECK(result.completed&&result.frames_written==32&&count==64);
+    const auto source=dir.path/L"automation.wav";
+    CHECK(audio::export_native_float_wav(source,48000,2048,[](const auto& sink){
+        std::array<float,4096> samples;samples.fill(.25f);sink.write_stereo(samples);
+        return audio::OfflineRenderResult{true,2048,.25f};
+    }).completed);
+    desktop::Application app;app.import_wav(source);
+    const auto track=app.snapshot().project.tracks.front().id;
+    NativeInsert fx;fx.id=new_id();fx.kind=InsertKind::vst3;fx.plugin_path=node.processor_id;fx.class_id=node.plugin.class_id;
+    NativeInsert trim;trim.id=new_id();trim.gain=.5f;
+    app.set_inserts(track,{fx,trim});
+    app.connect(std::make_unique<ManualDevice>(),{0,48000,128,{}, {0,1}});
+    TrackAutomationLane lane;lane.target={TrackAutomationTarget::plugin,fx.id,100};lane.points={{0,.75f}};
+    app.set_track_automation(track,lane);
+    app.play();std::array<float,256> block{};app.engine()->process(nullptr,block.data(),128);
+    // import_wav retains the legacy demo graph (unity track mix, 0.5 master processor).
+    // 0.25 source * 0.75 automated VST * 0.5 trim * 0.5 legacy graph.
+    constexpr float expected_on=.046875f,expected_off=.03125f;
+    CHECK(std::abs(block[100]-expected_on)<1e-6f);
+    app.stop();app.engine()->process(nullptr,block.data(),128);app.poll();
+    app.set_inserts(track,{trim,fx});
+    const auto checkExport=[&](const auto& name,float expected){
+        const auto dest=dir.path/name;CHECK(app.export_wav(dest,0,512).completed);
+        const auto rendered=audio::load_wav(dest);CHECK(std::abs(rendered.samples.at(100)-expected)<1e-6f);
+    };
+    checkExport(L"on.wav",expected_on);
+    app.save_project(dir.path/L"automated.mrsproject");app.open_project(dir.path/L"automated.mrsproject");
+    checkExport(L"reopened.wav",expected_on);
+    lane.read=false;app.set_track_automation(track,lane);checkExport(L"off.wav",expected_off);
 }
 void freeze_tail_test(const std::filesystem::path& module,const NodeState& node){
     Directory dir;
@@ -200,6 +239,7 @@ void desktop_test(const NodeState& node){Directory dir;desktop::Application app;
     CHECK(app.engine()->state().playback!=PlaybackState::playing);
     std::cout<<"VST3 paused: editor and chain edits\n";
     auto parent=CreateWindowW(L"STATIC",L"editor",WS_OVERLAPPED,0,0,400,200,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);int w{},h{};CHECK(app.open_plugin_editor(id,fx.id,parent,w,h));SendMessageW(GetWindow(parent,GW_CHILD),WM_COMMAND,MAKEWPARAM(1,BN_CLICKED),0);app.engine()->process(nullptr,output.data(),128);app.close_plugin_editors();DestroyWindow(parent);
+    CHECK(app.last_touched(id)==AutomationKey(TrackAutomationTarget::plugin,fx.id,100));
     const auto before_bad=app.services().projects->state();auto unavailable=fx;unavailable.id=new_id();unavailable.plugin_path+=".missing";const auto stops_before_bad=driver->stops;rejects([&]{app.set_inserts(id,{unavailable});});CHECK(app.services().projects->state().revision==before_bad.revision&&driver->stops>stops_before_bad&&driver->status().phase==audio::DevicePhase::running);
     auto heldModule=LoadLibraryW(std::filesystem::path(node.processor_id).c_str());CHECK(heldModule);
     const auto creations=reinterpret_cast<unsigned(*)()>(GetProcAddress(heldModule,"mrsFixtureCreations"));CHECK(creations);

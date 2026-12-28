@@ -538,6 +538,35 @@ void clipAutomationSmoke(){
     const auto shown=d.app.clip_automation_preferences().at(clip.value);
     check(shown.visible&&shown.selected==mrs::MidiAutomationKey{2,0,11},"badge click shows real first controller");
     check(*d.project()==before,"display does not modify MIDI source");
+    {
+        const auto area=rect.withTrimmedTop(23.f).withTrimmedBottom(3.f).reduced(2.f,3.f);
+        const auto& events=c.midi->events;const auto level=mrs::midi_automation_normalized_value(events[0],events[1],.5);
+        const juce::Point<float> onLine(rect.getX()+rect.getWidth()*.375f,area.getBottom()-float(level)*area.getHeight());
+        constexpr auto leftClick=juce::ModifierKeys::leftButtonModifier;
+        const auto saved=d.snap;d.snap=false;
+        a.mouseDown(mouse(onLine,leftClick));check(a.clipEnvelope&&a.clipEnvelope->created,"click the MIDI curve, not the clip");
+        a.mouseUp(mouse(onLine,0));check(d.project()->clips.front().midi->events.size()==5,"add shared MIDI point");
+        check(d.app.undo()&&*d.project()==before,"undo clip overlay point");d.refresh();
+        const juce::Point<float> endPoint(rect.getX()+rect.getWidth()*.75f,area.getBottom()-123.f/127*area.getHeight());
+        const auto movedPoint=endPoint.translated(-12,18);
+        a.mouseDown(mouse(endPoint,leftClick));a.mouseDrag(mouse(movedPoint,leftClick));a.mouseUp(mouse(movedPoint,0));
+        const auto edited=d.project()->clips.front().midi->events[1];
+        check(edited.id==events[1].id&&edited.start<events[1].start&&edited.data2<events[1].data2,"move shared point in clip");
+        check(d.app.undo()&&*d.project()==before,"undo clip point drag");d.refresh();
+        const auto shifted=onLine.translated(-18,10);
+        a.mouseDown(mouse(onLine,leftClick|juce::ModifierKeys::ctrlModifier));a.mouseDrag(mouse(shifted,leftClick));a.mouseUp(mouse(shifted,0));
+        check(d.project()->clips.front().midi->events.front().control_x>0&&d.project()->clips.front().midi->events.size()==4,"clip bend edits same events");
+        referencePreview(a,"clip-envelope-edit");
+        check(d.app.undo()&&*d.project()==before,"undo clip bend");d.refresh();
+        const auto away=onLine.translated(0,30);
+        const auto movedClip=away.translated(24,0);
+        a.mouseDown(mouse(away,leftClick));a.mouseDrag(mouse(movedClip,leftClick));a.mouseUp(mouse(movedClip,0));
+        check(!a.clipEnvelope&&d.project()->clips.front().midi->start>0&&d.project()->clips.front().midi->events==events,"off-curve drag moves clip");
+        check(d.app.undo()&&*d.project()==before,"undo off-curve drag");d.refresh();d.activateClip(clip);
+        d.knifeMode=true;a.mouseDown(mouse(onLine,leftClick));a.mouseUp(mouse(onLine,0));d.knifeMode=false;
+        check(!a.clipEnvelope&&d.project()->clips.size()==3,"knife takes priority over envelope");
+        check(d.app.undo()&&*d.project()==before,"undo knife");d.snap=saved;d.refresh();d.activateClip(clip);
+    }
     auto color=shown;color.selected=mrs::MidiAutomationKey{2,0,64};color.colors[*color.selected]=0xf04459;
     d.app.set_clip_automation_preferences(clip,color);d.refresh();
     referencePreview(a,"clip-automation");
@@ -603,6 +632,19 @@ void clipAutomationSmoke(){
     check(d.project()->tracks.front().automation.size()==2,"both envelopes coexist");
     toggle=dynamic_cast<juce::TextButton*>(a.rows.front()->findChildWithID("track-automation-toggle"));toggle->onClick();
     check(a.automationRows.empty()&&d.project()->tracks.front().automation.size()==2,"collapse preserves automation");
+    d.setSize(1200,1000);
+    const auto source=d.app.add_audio_track("Source"),bus=d.app.add_bus("Return");
+    d.app.set_track_sends(source,{{bus,.5f}});
+    mrs::NativeInsert eq;eq.id=mrs::new_id();eq.kind=mrs::InsertKind::channel_eq;
+    d.app.set_inserts(source,{eq});
+    d.app.set_track_automation_expanded(source,true);
+    d.app.set_track_automation_view(source,{mrs::TrackAutomationTarget::send,bus},true,60);
+    mrs::TrackAutomationLane gate;gate.target={mrs::TrackAutomationTarget::plugin,eq.id,3};gate.steps=1;
+    gate.points={{0,0},{mrs::ppq,1},{2*mrs::ppq,0}};d.app.set_track_automation(source,gate);d.refresh(true);
+    check(a.automationRows.size()==4&&a.automationRows.back().target==gate.target,"plugin and Send lanes");
+    check(!a.automationRows.back().missing&&a.automationRows.back().title.contains("Enabled"),"native discrete automation label");
+    const auto& discrete=a.automationRows.back();const auto enabled=a.automationPoint(discrete,gate.points[1]);
+    a.mouseDown(mouse(enabled,button));referencePreview(a,"automation-targets");a.mouseUp(mouse(enabled,0));
 }
 void tempo83Smoke(){
     const auto check=[](bool ok,const char* message){if(!ok)throw std::runtime_error(message);};
