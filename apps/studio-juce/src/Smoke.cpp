@@ -521,6 +521,28 @@ void tempo83Smoke(){
     auto pump=[](){for(int n=0;n<10;++n){MSG msg{};while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){TranslateMessage(&msg);DispatchMessageW(&msg);}juce::Thread::sleep(1);}};
     auto field=[&](juce::String name){auto* form=lane.popupEditor();check(form!=nullptr,"tempo popup opens");for(auto* child:form->getChildren())if(auto* editor=dynamic_cast<juce::TextEditor*>(child))if(editor->getName()==name)return editor;throw std::runtime_error("tempo field missing");};
     auto save=[&]{for(auto* child:lane.popupEditor()->getChildren())if(auto* button=dynamic_cast<juce::TextButton*>(child))if(button->getButtonText()=="Apply"){button->onClick();pump();return;}throw std::runtime_error("tempo Apply missing");};
+    const auto checked=[&]{
+        const auto menu=d.getMenuForIndex(2,"Edit");
+        juce::PopupMenu::MenuItemIterator items(menu);
+        while(items.next()){
+            const auto& item=items.getItem();
+            if(item.text=="Follow Tempo"&&item.itemID==947&&!item.subMenu)return item.isTicked;
+        }
+        throw std::runtime_error("Missing Follow Tempo checkbox");
+    };
+    const auto track=d.project()->tracks.front().id;
+    d.app.create_midi_clip(track,0,2*mrs::ppq);
+    check(!checked()&&!d.view.followTempo,"Preserve Timing is the default");
+    d.tempoReadout.open();field("BPM")->setText("115");save();
+    check(d.project()->clips.front().midi->length==1840,"footer preserves elapsed time");
+    d.action(10);
+    d.action(947);
+    lane.edit(mrs::TempoPoint{0,120});field("BPM")->setText("115");save();
+    check(d.project()->time.tempos.front().bpm==115&&d.project()->clips.front().midi->length==1920,"lane follows tempo");
+    d.action(10);
+    check(checked()&&d.view.followTempo&&ViewSettings::decode(d.view.encode()).followTempo,"Follow Tempo preference round trip");
+    d.action(947);
+    check(!d.view.followTempo,"Follow Tempo toggle off");
     lane.edit(mrs::TempoPoint{0,120});check(field("Position")->isReadOnly(),"tempo anchor cannot move");field("BPM")->setText("125");save();check(d.project()->time.tempos.front().bpm==125&&d.message.isEmpty(),"tempo anchor BPM editable");d.action(10);check(d.project()->time.tempos.front().bpm==120,"tempo BPM Undo");
     lane.edit({},4*mrs::ppq);field("BPM")->setText("90");save();lane.edit({},8*mrs::ppq);field("BPM")->setText("140");save();check(d.project()->time.tempos==std::vector<mrs::TempoPoint>{{0,120},{4*mrs::ppq,90},{8*mrs::ppq,140}},"120/90/140 GUI map");
     const auto map=d.project()->time;const auto revision=d.app.services().projects->state().revision;lane.edit(map.tempos[1]);field("Position")->setText("1:1:0");save();check(d.project()->time==map&&d.app.services().projects->state().revision==revision&&!d.message.isEmpty(),"tempo duplicate atomic");

@@ -1059,6 +1059,16 @@ mrs::audio::RealtimeState Desktop::displayState() const noexcept{app.engine()->t
 double Desktop::visualSample(){const auto* engine=app.engine().get();if(liveDocument&&liveDocument->projects.empty()&&liveRuntimeToken&&engine->performance_status().token!=liveRuntimeToken){visualTransport.reset();return lastVisualSample=0;}if(engine!=visualEngine){visualEngine=engine;visualTransport.reset();}mrs::audio::RealtimeState state;if(!engine->try_state(state))return lastVisualSample;return lastVisualSample=visualTransport.sample(state,project()->sample_rate,juce::Time::getMillisecondCounterHiRes());}
 double Desktop::visualTick(){const auto p=project();double sample=visualSample(),tick=0;for(std::size_t i=0;i<p->time.tempos.size();++i){const auto& tempo=p->time.tempos[i];const double perTick=60.*p->sample_rate/(tempo.bpm*mrs::ppq);if(i+1==p->time.tempos.size())return tick+sample/perTick;const double length=static_cast<double>(p->time.tempos[i+1].tick-tempo.tick),frames=length*perTick;if(sample<frames)return tick+sample/perTick;sample-=frames;tick+=length;}return 0;}
 void Desktop::showProjectHome(bool visible){if(!home||(standaloneLive&&visible))return;homeVisible=visible;if(!visible)projectSessionStarted=true;for(auto* child:getChildren())if(child!=home.get())child->setVisible(!visible);home->setVisible(visible);if(visible){closeEditors();home->toFront(false);}resized();repaint();}
+void Desktop::editProjectTempos(const mrs::TimeMap& time,std::vector<mrs::TempoPoint> values){
+    if(standaloneLive||app.workspace()==mrs::desktop::Workspace::live){
+        app.set_tempos(time,std::move(values));
+        return;
+    }
+    const auto previousTempos=time.tempos;
+    app.edit_project_tempos(time,std::move(values),view.followTempo);
+    if(view.followTempo&&!project()->video.empty()&&previousTempos!=project()->time.tempos)
+        message="Follow Tempo: video speed is unchanged. Check audio/video sync.";
+}
 void Desktop::saveSettings(){if(testing)return;
     prefs.workspace=app.workspace();view.sidebar=sidebar;view.browserWidth=browserWidth;view.snap=snap;view.channelInspector=inspectorVisible;
     if(arrangement){view.trackHeight=arrangement->trackHeight;view.pixelsPerSecond=arrangement->pixelsPerSecond;}
@@ -1721,7 +1731,7 @@ juce::PopupMenu Desktop::getMenuForIndex(int n,const juce::String&){juce::PopupM
         if(!standaloneLive)m.addSubMenu("Import Project...",projectImportMenu());
 #endif
         juce::PopupMenu recent;for(std::size_t i=0;i<prefs.recent_projects.size();++i)recent.addItem(1000+static_cast<int>(i),label(prefs.recent_projects[i]));m.addSubMenu("Open recent project",recent);m.addSeparator();m.addItem(7,"Open diagnostics folder");}
-    if(originalIndex==1){m.addItem(10,"Undo",app.services().projects->state().can_undo);m.addItem(11,"Redo",app.services().projects->state().can_redo);m.addItem(24,"Split selected clip (S)");m.addItem(25,"Delete selected clip (Backspace)");m.addItem(43,"Create MIDI clip at cursor",selectedTrack.has_value());m.addItem(44,"Edit MIDI clip notes",selectedClip.has_value());m.addItem(45,"Duplicate selected clip (D)",selectedClip.has_value());m.addItem(52,"Merge MIDI clips (G)",selectedClips.size()>=2);m.addItem(46,"Loop selected clip",selectedClip.has_value());}
+    if(originalIndex==1){m.addItem(10,"Undo",app.services().projects->state().can_undo);m.addItem(11,"Redo",app.services().projects->state().can_redo);if(!standaloneLive&&app.workspace()!=mrs::desktop::Workspace::live)m.addItem(947,"Follow Tempo",true,view.followTempo);m.addItem(24,"Split selected clip (S)");m.addItem(25,"Delete selected clip (Backspace)");m.addItem(43,"Create MIDI clip at cursor",selectedTrack.has_value());m.addItem(44,"Edit MIDI clip notes",selectedClip.has_value());m.addItem(45,"Duplicate selected clip (D)",selectedClip.has_value());m.addItem(52,"Merge MIDI clips (G)",selectedClips.size()>=2);m.addItem(46,"Loop selected clip",selectedClip.has_value());}
     if(originalIndex==1&&!standaloneLive){m.addSeparator();m.addItem(717,"Preferences... (Ctrl+,)",!app.recording());}
     if(originalIndex==2){m.addItem(20,"Add audio track");m.addItem(28,"Add instrument track");m.addItem(21,"Add bus");m.addItem(22,"Rename track");m.addItem(23,folderSelection(selectedTrack).size()>1?"Delete selected tracks":"Delete track",selectedTrack.has_value()&&!app.recording());m.addItem(26,"Move track up");m.addItem(27,"Move track down");
         m.addSeparator();
@@ -1961,7 +1971,8 @@ void Desktop::action(int n){
     else if(n==61)freezeTrack(selectedTrack,true);
     else if(n==23 && selectedTrack){const auto tracks=folderSelection(selectedTrack);closeEditors();app.remove_tracks(tracks);selectedTracks.clear();selectedTrack.reset();selectedClip.reset();}
     else if((n==26 || n==27) && selectedTrack){const auto p=project();for(std::size_t i=0;i<p->tracks.size();++i)if(p->tracks[i].id==selectedTrack && ((n==26&&i>0)||(n==27&&i+1<p->tracks.size())))app.reorder_track(*selectedTrack,n==26?i-1:i+1);}
-    else if(n==47){textDialog("Project tempo (BPM at project start)",juce::String(project()->time.tempos.front().bpm),[this](juce::String text){std::size_t used{};const auto value=std::stod(text.toStdString(),&used);if(used!=static_cast<std::size_t>(text.length()))throw std::runtime_error("Enter a valid BPM number");auto time=project()->time;time.tempos.front().bpm=value;app.set_time_map(std::move(time));});}
+    else if(n==947){view.followTempo=!view.followTempo;saveSettings();}
+    else if(n==47){textDialog("Project tempo (BPM at project start)",juce::String(project()->time.tempos.front().bpm),[this](juce::String text){std::size_t used{};const auto value=std::stod(text.toStdString(),&used);if(used!=static_cast<std::size_t>(text.length()))throw std::runtime_error("Enter a valid BPM number");const auto time=project()->time;auto points=time.tempos;points.front().bpm=value;editProjectTempos(time,std::move(points));});}
     else if(n==43 && selectedTrack){const mrs::Timeline t(project()->time,project()->sample_rate);selectedClip=app.create_midi_clip(*selectedTrack,t.to_ticks(app.engine()->state().sample));openMidiClip(*selectedClip);}
     else if(n==44 && selectedClip){openMidiClip(*selectedClip);}
     else if(n==45 && arrangement->markers->hasSelection()){arrangement->markers->duplicateSelected();}

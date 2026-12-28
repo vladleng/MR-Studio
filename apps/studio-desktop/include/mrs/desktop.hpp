@@ -394,6 +394,7 @@ public:
     Id copy_clip_range(const Clip&,Sample offset,Sample length,Sample destination,int track_delta);
     std::vector<Id> copy_clips(std::vector<Id>,Sample delta,int track_delta=0);
     void set_time_map(TimeMap);
+    void edit_project_tempos(const TimeMap&,std::vector<TempoPoint>,bool follow=false);
     void set_project_key(std::optional<ProjectKey>);
     void set_keys(const std::vector<KeyPoint>&,std::vector<KeyPoint>);
     void set_musical_data(TimeMap,std::vector<Chord>,std::vector<ArrangerSection>,std::vector<Marker> = {});
@@ -724,6 +725,9 @@ private:
     void prepare_midi_clips(audio::RenderGraph&);
     void prepare_inserts(audio::RenderGraph&,const audio::DeviceConfig&,bool retain=false);
     bool history(bool redo);
+    bool publish_tempo(const Project&,const ICommand*,std::optional<bool> history={});
+    std::shared_ptr<const Project> tempo_origin_,tempo_result_;
+    bool tempo_follow_{};
     void edit_metadata(const ICommand&,bool staged=false);
     void edit_track_folders(const ICommand&);
     bool edit_timing(Project,const ICommand*,std::optional<bool> history={},bool midi=false,bool allow_loop=false,

@@ -148,6 +148,96 @@ void finish(desktop::Application& app){
     }while(std::chrono::steady_clock::now()<end);
     throw std::runtime_error("Cache preparation timed out");
 }
+void tempo_test(const fs::path& wav,const fs::path& root){
+    desktop::Application app;
+    app.import_wav(wav);
+    const auto track=app.add_instrument_track("Tempo MIDI");
+    app.create_midi_clip(track,0,2*ppq);
+    auto doc=app.snapshot();
+    auto& p=doc.project;
+    auto& audio=p.clips.front();
+    audio.source_offset=13;audio.length=48000;audio.fade_in=230;audio.fade_out=460;
+    auto& midi=*p.clips.back().midi;
+    midi.source_offset=120;
+    midi.notes={{new_id(),1080,480},{new_id(),132,23}};
+    midi.events={{new_id(),1080,2,0,11,80,5},{new_id(),2040,2,0,11,100}};
+    midi.articulations={{1080,240,"legato"}};
+    p.markers={{new_id(),"Beat",ppq}};
+    p.sections={{new_id(),"Verse",0,2*ppq}};
+    p.chords={{new_id(),"C",ppq,2*ppq}};
+    const auto file=root/"tempo.mrsproject";
+    persistence::save_project(file,doc);
+    app.open_project(file);
+    app.connect(std::make_unique<Device>(),{0,48000,128,{}, {0,1}});
+    const auto project=[&]{return app.services().projects->state().project;};
+    const auto start=project();
+    for(bool follow:{false,true}){
+        app.edit_project_tempos(start->time,{{0,115}},follow);
+        finish(app);
+        const auto now=project();
+        const auto& m=*now->clips.back().midi;
+        const auto beat=follow?960:920;
+        CHECK(m.notes.front().start-m.source_offset==beat&&m.length==2*beat);
+        CHECK(m.events.front().start==m.notes.front().start&&m.events.front().bend==5);
+        CHECK(m.articulations.front().start==m.notes.front().start);
+        CHECK(now->markers.front().tick==beat&&now->chords.front().start==beat&&now->sections.front().end==2*beat);
+        const auto& a=now->clips.front();
+        CHECK(a.source_offset==13&&a.length==(follow?50087:48000));
+        CHECK(a.fade_in==(follow?240:230)&&a.fade_out==(follow?480:460));
+        CHECK(follow?m==*start->clips.back().midi:a==start->clips.front());
+        if(app.engine()->stopped_graph().voices.empty())
+            throw std::runtime_error("Missing tempo voice: "+app.stretch_status().message);
+        const auto& graph=app.engine()->stopped_graph();
+        CHECK(graph.voices.front().length==a.length);
+        const auto attack=follow?25043:24000;
+        CHECK(graph.midi_notes.size()==2);
+        CHECK(std::any_of(graph.midi_notes.back().begin(),graph.midi_notes.back().end(),
+            [&](const auto& note){return note.start==attack;}));
+        const auto out=root/(follow?"follow.wav":"preserve.wav");
+        const auto render=app.export_wav(out,0,a.length);
+        CHECK(render.completed&&render.frames==a.length&&render.peak>0);
+        CHECK(app.undo()&&*project()==*start);
+        CHECK(app.redo()&&*project()==*now);
+        app.edit_project_tempos(now->time,{{0,120}},follow);
+        CHECK(*project()==*start);
+    }
+    app.edit_project_tempos(start->time,{{0,115},{ppq,90}});
+    const auto variableMidi=project();
+    CHECK(variableMidi->clips.back().midi->events.size()==3);
+    const Timeline timeline(variableMidi->time,48000);
+    CHECK(std::abs(timeline.to_samples(variableMidi->sections.front().end)-48000)<=17);
+    CHECK(app.undo()&&*project()==*start);
+    app.edit_project_tempos(start->time,{{0,115},{ppq,120}},true);
+    finish(app);
+    const auto variable=project();
+    CHECK(variable->clips.size()==3&&variable->clips[0].length==25043);
+    CHECK(variable->clips[1].start==25043&&variable->clips[1].source_offset==24013);
+    CHECK(variable->clips[1].length==24000&&variable->clips[1].fade_out==460);
+    CHECK(app.engine()->stopped_graph().voices.size()==2);
+    app.save_project(file);
+    app.open_project(file);
+    CHECK(project()->time==variable->time&&project()->clips.size()==3);
+    CHECK(project()->clips[0].stretch==variable->clips[0].stretch);
+    CHECK(project()->clips[1].source_offset==24013);
+    CHECK(project()->clips.back().midi==variable->clips.back().midi);
+
+    app.import_wav(wav);
+    const auto id=project()->clips.front().id;
+    stretch::Parameters shift;shift.duration_ratio=1.25;shift.semitones=3;
+    app.set_clip_stretch(id,shift);
+    app.trim_clip(id,5000,53000);
+    app.set_video({{"reference.mp4",120,20,48000,50000,25.}});
+    const auto trimmed=project();
+    for(int pass=0;pass<4;++pass){
+        app.edit_project_tempos(trimmed->time,{{0,115}},true);
+        const auto& c=project()->clips.front();
+        CHECK(project()->video==trimmed->video);
+        CHECK(c.start==5217&&c.length==50087&&c.stretch->parameters.semitones==3);
+        CHECK(c.stretch->window_begin==trimmed->clips.front().stretch->window_begin);
+        app.edit_project_tempos(project()->time,{{0,120}},true);
+        CHECK(*project()==*trimmed);
+    }
+}
 void desktop_test(){
     CHECK(desktop::Application::stretch_worker_limit(0,16)==4);
     CHECK(desktop::Application::stretch_worker_limit(0,4)==2);
@@ -157,6 +247,7 @@ void desktop_test(){
     Directory dir;auto source=signal();auto p=fixture();stretch::Parameters params;params.duration_ratio=1.25;
     SetAudioStretch{p.clips[0].id,params}.apply(p);auto seed=audio::prepare_stretch_cache(source,p.clips[0]);
     const auto wav=dir.path/"source.wav";fs::copy_file(seed->data->file->path,wav);
+    tempo_test(wav,dir.path);
     desktop::Application app;app.import_wav(wav);app.connect(std::make_unique<Device>(),{0,48000,128,{}, {0,1}});
     const auto id=app.services().projects->state().project->clips[0].id;
     app.set_clip_stretch(id,params);CHECK(app.stretch_status().busy);rejects([&]{app.play();});finish(app);

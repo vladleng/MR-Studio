@@ -470,6 +470,7 @@ public:
     void itemDropped(const SourceDetails&) override;
     void dropTrack(const juce::String&,std::size_t boundary);
     void saveSettings();
+    void editProjectTempos(const mrs::TimeMap&,std::vector<mrs::TempoPoint>);
     bool shortcutAllowed() const;
     bool shortcutAllowedFor(juce::Component*) const;
     ViewSettings view;

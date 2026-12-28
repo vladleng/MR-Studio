@@ -3,7 +3,7 @@
 #ifdef MRS_VIDEO
 namespace ui { void videoSmoke(std::function<void(juce::String)>); }
 #endif
-namespace ui { void clipCopySmoke(); void clipRangeSmoke(); void noteGridSmoke(); void exportAudioSmoke(); void chordTrackSmoke(); void musicalContextSmoke(bool checkArrangeGeometry); }
+namespace ui { void tempo83Smoke(); void clipCopySmoke(); void clipRangeSmoke(); void noteGridSmoke(); void exportAudioSmoke(); void chordTrackSmoke(); void musicalContextSmoke(bool checkArrangeGeometry); }
 #if defined(MRS_DRUM_MAP_UI)
 #include "DrumMapEditor.h"
 namespace ui { void drumGridSmoke(); void articulationSmoke(); }
@@ -245,6 +245,14 @@ public:
             }
             catch(const std::exception& e){
                 juce::File::getCurrentWorkingDirectory().getChildFile(args.contains("--clip-range-smoke")?"clip-range-failure.txt":"clip-copy-failure.txt").replaceWithText(e.what());
+                setApplicationReturnValue(1);
+            }
+            quit();return;
+        }
+        if(args.contains("--tempo-smoke")){
+            try{ui::tempo83Smoke();setApplicationReturnValue(0);}
+            catch(const std::exception& e){
+                juce::File::getCurrentWorkingDirectory().getChildFile("tempo-failure.txt").replaceWithText(e.what());
                 setApplicationReturnValue(1);
             }
             quit();return;

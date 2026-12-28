@@ -1,4 +1,5 @@
 #include <mrs/desktop.hpp>
+#include "tempo_edit.hpp"
 #include <mrs/playback_preflight.hpp>
 #include <mrs/midi_import.hpp>
 #include <mrs/drum_maps.hpp>
@@ -374,6 +375,7 @@ void Application::replace(persistence::ProjectDocument next) {
 #ifdef MRS_HAS_ARA
     ara_.reset();ara_cycle_.reset();
 #endif
+    tempo_origin_.reset();tempo_result_.reset();
     document_ = std::move(next);
     mixer_tracks_.clear(); applied_mix_revision_ = 0;
     services_ = {projects,transport}; graphs_ = std::move(graphs);
@@ -2694,6 +2696,7 @@ bool Application::history_preserves_plugins(bool redo) const {
     if(insert_order_only(*services_.projects->state().project,*target))return true;
     if(insert_parameters_only(*services_.projects->state().project,*target))return true;
     const auto name=services_.projects->history_name(redo);
+    if(name==tempo_edit::Command::label)return true;
     if(name=="Audio clip fades"){auto prior=*services_.projects->state().project;if(prior.clips.size()==target->clips.size())for(std::size_t i=0;i<prior.clips.size();++i){prior.clips[i].fade_in=target->clips[i].fade_in;prior.clips[i].fade_out=target->clips[i].fade_out;prior.clips[i].fade_curves=target->clips[i].fade_curves;}if(prior==*target)return true;}
     if(name=="Edit MIDI notes"||name=="Musical note edit"||name=="Delete clip"||name=="Remove selected clips"||name=="Split MIDI clip"||name=="Merge MIDI clips"||name=="Duplicate clip"||name=="Split selected clips"||name=="Resize selected clips"||name.starts_with("AI proposal (")){auto prior=*services_.projects->state().project,after=*target;std::erase_if(prior.clips,[](const auto& c){return c.midi.has_value();});std::erase_if(after.clips,[](const auto& c){return c.midi.has_value();});prior.markers=after.markers;if(prior==after)return true;}
     auto time_before=*services_.projects->state().project;time_before.time=target->time;if(time_before==*target)return true;
@@ -2718,6 +2721,7 @@ bool Application::history(bool redo) {
     const auto target = services_.projects->history_target(redo);
     if (!target) return false;
     const auto& currentSnapshot=*services_.projects->state().project;
+    if(services_.projects->history_name(redo)==tempo_edit::Command::label)return edit_timing(*target,nullptr,redo);
     // Pitch history changes the prepared audio, not just editor metadata.
     // Preserve the stopped-transport contract while regional PCM is pending.
     if(services_.projects->history_name(redo).starts_with("MR Pitch "))
@@ -3596,6 +3600,49 @@ void Application::set_keys(const std::vector<KeyPoint>& expected,std::vector<Key
     require_not_recording();
     if(expected!=values)edit_metadata(SetKeyMap{expected,std::move(values)});
 }
+void Application::edit_project_tempos(const TimeMap& expected,std::vector<TempoPoint> values,bool follow){
+    const auto current=services_.projects->state().project;
+    auto candidate=*current;
+    UpdateTempoMap{expected,std::move(values)}.apply(candidate);
+    if(candidate.time==current->time)return;
+    // Consecutive edits always project from the same unrounded source snapshot.
+    const auto origin=tempo_result_&&tempo_follow_==follow&&
+        (tempo_result_==current||*tempo_result_==*current)?tempo_origin_:current;
+    const Timeline old(origin->time,origin->sample_rate),next(candidate.time,candidate.sample_rate);
+    candidate.clips=origin->clips;
+    if(follow){
+        tempo_edit::follow(candidate,tempo_edit::segments(origin->time,candidate.time,old,next));
+    }else{
+        candidate.instrument_freezes=origin->instrument_freezes;
+        candidate.chords=origin->chords;
+        candidate.sections=origin->sections;
+        candidate.markers=origin->markers;
+        if(origin->time!=candidate.time)
+            tempo_edit::preserve(candidate,old,next,origin->time);
+    }
+    const tempo_edit::Command command(candidate);
+    edit_timing(candidate,&command);
+    tempo_origin_=origin;
+    tempo_result_=services_.projects->state().project;
+    tempo_follow_=follow;
+}
+bool Application::publish_tempo(const Project& candidate,const ICommand* command,std::optional<bool> history){
+    validate_project_midi(candidate,smart_voicing_route());
+    if(device_)validate_audio_edit_capacity(candidate);
+    auto transaction=services_.projects->prepare_transaction(command,history);
+    require(transaction!=nullptr,"Cannot stage tempo change");
+    try{
+        transaction->commit();
+        rebuild_audio(true);
+        transaction->finish();
+    }catch(...){
+        transaction->rollback();
+        if(device_)try{rebuild_audio(true);}catch(...){disconnect();}
+        throw;
+    }
+    transport_->poll();musical_->refresh();
+    return true;
+}
 void Application::set_time_map(TimeMap time){
     const auto p=services_.projects->state().project;const SetMusicalData command{std::move(time),p->chords,p->sections,p->markers};auto candidate=*p;command.apply(candidate);edit_timing(std::move(candidate),&command);
 }
@@ -3611,13 +3658,32 @@ bool Application::edit_timing(Project candidate,const ICommand* command,std::opt
     require(allow_loop||!head.loop,"Turn off loop before editing tempo/meter");require(!head.count_remaining,"End count-in before editing tempo/meter");
     const auto before=services_.projects->state().project;candidate.validate();if(candidate==*before)return false;
     auto only_time=candidate;only_time.time=before->time;
-    if(harmony_metadata)require(midi&&same_metadata(*before,candidate),"MIDI metadata publication must only edit metadata");
+    const bool projectTempo=command?dynamic_cast<const tempo_edit::Command*>(command)!=nullptr:
+        history&&services_.projects->history_name(*history)==tempo_edit::Command::label;
+    bool audioChanged=false;
+    if(projectTempo){
+        only_time.markers=before->markers;only_time.chords=before->chords;only_time.sections=before->sections;
+        require(only_time.instrument_freezes.size()==before->instrument_freezes.size(),"Unexpected Freeze change");
+        for(std::size_t i=0;i<only_time.instrument_freezes.size();++i)
+            only_time.instrument_freezes[i].originals=before->instrument_freezes[i].originals;
+        auto prior=*before;
+        const auto midiClip=[](const Clip& clip){return clip.midi.has_value();};
+        std::erase_if(only_time.clips,midiClip);
+        std::erase_if(prior.clips,midiClip);
+        audioChanged=only_time.clips!=prior.clips;
+        only_time.clips.clear();prior.clips.clear();
+        require(only_time==prior,"Unexpected change outside project timing");
+        audio::validate_voice_capacity(candidate.clips);
+    }
+    else if(harmony_metadata)require(midi&&same_metadata(*before,candidate),"MIDI metadata publication must only edit metadata");
     else if(midi){auto prior=*before;std::erase_if(only_time.clips,[](const auto& c){return c.midi.has_value();});std::erase_if(prior.clips,[](const auto& c){return c.midi.has_value();});only_time.markers=prior.markers;require(only_time==prior&&candidate.time==before->time,"MIDI command must only change MIDI clips and markers");audio::validate_voice_capacity(candidate.clips);}
     else require(only_time==*before,"Timing command must only change the time map");
     auto document=snapshot();document.project=candidate;document.validate();
     const Timeline prepared_time(candidate.time,candidate.sample_rate);(void)prepared_time.musical_position(prepared_time.to_ticks(head.sample));Sample prior=-1;for(const auto& point:candidate.time.tempos){const auto sample=prepared_time.to_samples(point.tick);require(sample>prior,"Tempo points must occupy distinct samples");prior=sample;}
     prior=-1;for(const auto& point:candidate.time.meters){const auto sample=prepared_time.to_samples(prepared_time.to_ticks({point.bar,1,0}));require(sample>prior,"Meter points must occupy distinct samples");prior=sample;}
     std::optional<audio::AudioEngine::TimingPlan> plan;
+    // A TimingPlan can reuse existing voices only when the audio is unchanged.
+    if(audioChanged)return publish_tempo(candidate,command,history);
     bool ara_timing=false;
 #ifdef MRS_HAS_ARA
     ara_timing=ara_&&!midi&&audio_name_!="Offline clock (no sound)";
