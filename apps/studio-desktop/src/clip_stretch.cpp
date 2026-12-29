@@ -58,6 +58,7 @@ struct Application::PitchJob {
     std::stop_source stop;
     std::atomic<float> progress{};
     std::shared_ptr<IProjectStore> projects;
+    std::stop_token session;
     std::uint64_t revision{};
     using Entries = std::map<std::string, std::shared_ptr<const audio::StretchCache>>;
     std::future<Entries> result;
@@ -280,14 +281,15 @@ std::uint64_t Application::audition_pitch_correction(const std::shared_ptr<pitch
     // publishes this instance or its PCM to the project or playback graph.
     const auto session_stop=session->stop_token();
     auto prepare=[processor=pitch_processor_,asset=input->second.data,path=pitch_source_file(clip.id),analysis=group.analysis,
-                  instance=std::move(instance),session_stop](std::stop_token preview_stop){
+                  instance=std::move(instance),session_stop,clipId=clip.id](std::stop_token preview_stop){
         std::stop_source stop;
         std::stop_callback from_preview(preview_stop,[&]{stop.request_stop();});
         std::stop_callback from_session(session_stop,[&]{stop.request_stop();});
         if(stop.stop_requested())return std::shared_ptr<const audio::AudioData>{};
         const auto source=open_pitch_source(path,asset);
         const auto renderer=processor?processor:std::make_shared<PitchNetProcessor>();
-        const auto cache=renderer->prepare_cache(source,instance,*analysis,{},stop.get_token());
+        const auto cache=renderer->prepare_cache(source,instance,*analysis,{},stop.get_token(),{},nullptr,
+                                                  {session_stop,clipId,true});
         if(!cache&&make_pitch_analysis_key(path,instance.analysis.recipe,stop.get_token())!=instance.analysis)
             throw std::runtime_error("PitchNet source changed; re-analyze the clip");
         return cache?cache->data:source;
@@ -355,7 +357,7 @@ void Application::edit_pitch_layout(const std::shared_ptr<pitch::Session>& expec
             const auto source=open_pitch_source(pitch_source_file(expected.id),input);
             if(!pitch_processor_)pitch_processor_=std::make_shared<PitchNetProcessor>();
             auto prepared=pitch_processor_->prepare_cache(source,*changed->pitch,*analysis,{},
-                                                           expected_session->stop_token());
+                expected_session->stop_token(),{},nullptr,{expected_session->stop_token(),expected.id});
             if(!prepared||!prepared->source_current())
                 throw std::runtime_error("MR Pitch timing PCM is unavailable; the previous timing was kept");
             stretch_cache_.insert_or_assign(key,std::move(prepared));
@@ -592,7 +594,9 @@ void Application::poll_stretch() {
     const auto state = services_.projects->state();
 
 #if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
-    if (pitch_job_ && (pitch_job_->projects != services_.projects || pitch_job_->revision != state.revision)) {
+    if (pitch_job_ && (pitch_job_->projects != services_.projects || pitch_job_->revision != state.revision ||
+                       !pitch_session_ || pitch_job_->session.stop_requested() ||
+                       pitch_job_->session != pitch_session_->stop_token())) {
         pitch_job_->stop.request_stop();
         retired_pitch_.push_back(std::move(pitch_job_));
         stretch_status_.busy = false;
@@ -724,6 +728,7 @@ void Application::poll_stretch() {
             }
             if (!pitchRequests.empty()) {
                 auto job = std::make_shared<PitchJob>();
+                job->session = sessionStop;
                 job->projects = services_.projects;
                 job->revision = state.revision;
                 auto stop = job->stop;
@@ -732,6 +737,9 @@ void Application::poll_stretch() {
                 job->result = std::async(std::launch::async,
                     [requests = std::move(pitchRequests), cacheRoot, analysisCache, sessionStop,
                      processor, stop, progress]() mutable {
+                        // Propagate close into the active analysis/PSOLA operation, including
+                        // the interval before the next control-thread poll.
+                        std::stop_callback onClose(sessionStop, [stop]() mutable { stop.request_stop(); });
                         const auto token = stop.get_token();
                         PitchJob::Entries entries;
                         for (std::size_t i = 0; i < requests.size(); ++i) {
@@ -752,13 +760,15 @@ void Application::poll_stretch() {
                                 throw std::runtime_error("PitchNet source changed; re-analyze the clip");
                             const float analysisFraction = needsAnalysis ? (needsRender ? 0.65f : 1.0f) : 0.0f;
                             if (!analysis) {
-                                analysis = analysisCache->publish(processor->analyze(
+                                auto computed = processor->analyze(
                                     source, request.clip.pitch->analysis, token,
                                     [&, i](float value) {
                                         const auto part = std::clamp(value, 0.0f, 1.0f);
                                         progress->store((static_cast<float>(i) + part * analysisFraction) /
                                                         static_cast<float>(requests.size()));
-                                    }));
+                                    });
+                                if (token.stop_requested()) throw std::runtime_error("PitchNet analysis cancelled");
+                                analysis = analysisCache->publish(std::move(computed));
                                 if (!analysis)
                                     throw std::runtime_error("MR Pitch project session closed before analysis publication");
                             }
@@ -771,7 +781,7 @@ void Application::poll_stretch() {
                                         progress->store((static_cast<float>(i) + analysisFraction +
                                                         part * (1.0f - analysisFraction)) /
                                                         static_cast<float>(requests.size()));
-                                    });
+                                    }, nullptr, {sessionStop, request.clip.id});
                                 if (!entry) throw std::runtime_error("PitchNet did not produce the requested PCM cache");
                                 entries.emplace(request.render_key, std::move(entry));
                             }

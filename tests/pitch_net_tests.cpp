@@ -927,6 +927,33 @@ void real_vocal_persistence_contract(const std::filesystem::path& wav) {
         "One Redo did not restore all group targets");
     same_pcm(groupedAudio,export_clip(app,total),"Group Redo exported stale PCM");
 
+    // Export without polling between edits. Compare the final graph against
+    // the same changes applied one at a time, including the reference track.
+    {
+        auto left = *session->find(clip.id)->pitch;
+        auto right = *session->find(second)->pitch;
+        left.edits.front().semitones = 4.0;
+        right.edits.front().semitones = -5.0;
+        app.set_pitch_instance(clip.id,left);
+        const auto leftOnly = export_clip(app,total);
+        app.set_pitch_instance(second,right);
+        const auto expected = export_clip(app,total);
+        require(leftOnly != groupedAudio && leftOnly != expected,"Rapid edit fixture did not change both clips");
+        require(app.undo() && app.undo(),"Could not reset sequential edits");
+        same_pcm(groupedAudio,export_clip(app,total),"Sequential edits failed to reset");
+        auto interim = left;
+        interim.edits.front().semitones = -7.0;
+        app.set_pitch_instance(clip.id,interim);
+        app.set_pitch_instance(second,right);
+        app.set_pitch_instance(clip.id,left);
+        same_pcm(expected,export_clip(app,total),"Rapid alternating edits published stale or swapped PCM");
+        require(app.undo() && app.redo(),"Rapid edit Undo/Redo failed");
+        same_pcm(expected,export_clip(app,total),"Rapid edit Redo published stale PCM");
+        require(app.undo() && app.undo() && app.undo(),"Could not undo rapid edits");
+        same_pcm(groupedAudio,export_clip(app,total),"Rapid edit Undo lost the grouped render");
+        std::cout << "Real vocal rapid alternating edits, immediate export and Undo/Redo PASS\n";
+    }
+
     // Restore only the selected note on one target; keep the other target
     // and the independent reference untouched.
     app.edit_pitch_notes(session,allowed,{{*session->find(second),secondGuide,{index}}},std::nullopt);
@@ -1010,6 +1037,38 @@ void regional_render_contract() {
     for (int i = 400 * hop; i < total * hop; ++i)
         require(b->data->samples[static_cast<std::size_t>(i)] == pcm[static_cast<std::size_t>(i)],
             "Updating a note changed the independent phrase");
+    // Interleave two clips and a transient preview on one analysis. A later
+    // edit must resume from the last render of its own clip in this session.
+    {
+        std::stop_source session, reopened;
+        using Scope = mrs::desktop::PitchRenderScope;
+        const Scope left{session.get_token(),mrs::Id{"left"}};
+        const Scope right{session.get_token(),mrs::Id{"right"}};
+        const Scope preview{session.get_token(),left.clip,true};
+        mrs::desktop::PitchRenderStats stats;
+        auto render = [&](const auto& owner, const auto& edits) {
+            return processor.prepare_cache(source,edits,analysis,{},{},{},&stats,owner);
+        };
+        const auto baseLeft = render(left, first);
+        require(baseLeft && !stats.reused_regions,"New clip reused unscoped PCM");
+        auto other = first;
+        other.edits.back().semitones = 5.0;
+        const auto baseRight = render(right, other);
+        require(baseRight && !stats.reused_regions,"Independent clip inherited incremental PCM");
+        const auto temporary = render(preview, other);
+        require(temporary && !stats.reused_regions,"Audition reused project render history");
+        const auto updated = render(left, next);
+        require(updated && stats.reused_regions == 1 && stats.synthesized_regions == 1,
+                "Other clip or preview replaced the first clip's incremental history");
+        same_pcm(updated->data->samples,reference->data->samples,"Interleaved clip PCM differs from cold render");
+        rejects([&]{(void)processor.prepare_cache(source,first,analysis,{},{},
+            [&](float){session.request_stop();},nullptr,left);},"Closed session published pending PCM");
+        rejects([&]{(void)render(right, other);},"Closed session started a new render");
+        const auto fresh = render(Scope{reopened.get_token(),left.clip},next);
+        require(fresh && !stats.reused_regions,"Reopened project inherited a previous session render");
+        same_pcm(fresh->data->samples,reference->data->samples,"Reopened clip PCM differs from cold render");
+        std::cout << "PitchNet alternating clip, preview and closed-session isolation PASS\n";
+    }
     // Removing an isolated edit must restore the pristine source, retaining
     // the still-edited phrase without running PSOLA again.
     next.edits.erase(next.edits.begin());

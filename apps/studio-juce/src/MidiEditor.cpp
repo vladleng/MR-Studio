@@ -4407,7 +4407,13 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
     struct NoteKey {
         mrs::Id clip;
         std::size_t index{};
-        bool operator==(const NoteKey&) const=default;
+        // The index is only a hint in the current projection. Splitting a
+        // preceding note shifts it without changing this source interval.
+        std::shared_ptr<const mrs::pitch::Analysis> source;
+        mrs::Sample begin{},end{};
+        bool operator==(const NoteKey& other) const {
+            return clip==other.clip && source==other.source && begin==other.begin && end==other.end;
+        }
     };
     struct SeparationHit {
         NoteKey key;
@@ -4627,7 +4633,9 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
             (!pinned(c.track)&&enabledTrack(c.track))));
     }
     bool isSelected(const mrs::Id& clipId,std::size_t index) const {
-        return std::find(selection.begin(),selection.end(),NoteKey{clipId,index})!=selection.end();
+        return std::any_of(selection.begin(),selection.end(),[&](const auto& key){
+            return key.clip==clipId&&key.index==index;
+        });
     }
     void cancelGesture(){
         if(dragging)stopAudition();
@@ -4670,18 +4678,55 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         };
         return c.pitch&&!c.pitch->segments.empty()?first(c.pitch->segments):first(a.notes);
     }
+    static NoteKey noteKey(const mrs::Clip& c,const std::shared_ptr<const mrs::pitch::Analysis>& a,
+                           std::size_t index){
+        const auto note=editorNote(c,*a,index);
+        return {c.id,index,a,note.begin,note.end};
+    }
+    static std::optional<std::size_t> resolveNote(const NoteKey& key,const mrs::Clip& c,
+            const std::shared_ptr<const mrs::pitch::Analysis>& a){
+        if(!a||a!=key.source||key.clip!=c.id||!c.pitch||c.pitch->analysis!=a->key)return {};
+        const auto matches=[&](std::size_t index){
+            if(index>=noteCount(c,*a))return false;
+            const auto note=editorNote(c,*a,index);
+            return note.begin==key.begin&&note.end==key.end;
+        };
+        if(matches(key.index))return key.index;
+        const auto index=firstEditorNote(c,*a,key.begin);
+        if(matches(index))return index;
+        return {};
+    }
+    void restoreSelection(std::vector<NoteKey> keys){
+        selection.clear();
+        // Keep only an intact selection. A split or merge of a target itself
+        // invalidates the gesture instead of moving it to a neighbour.
+        for(auto& key:keys){
+            std::optional<std::size_t> current;
+            visitEditable([&](const auto& c,const auto& a){
+                if(c.id==key.clip && noteOutput(c,key.end)>c.source_offset &&
+                   noteOutput(c,key.begin)<c.source_offset+c.length)
+                    current=resolveNote(key,c,a);
+            });
+            if(!current)return;
+            key.index=*current;
+        }
+        selection=std::move(keys);
+    }
     std::vector<mrs::pitch::NoteSelection> selectedGroups() const {
         std::vector<mrs::pitch::NoteSelection> groups;
         visitEditable([&](const auto& c,const auto& a){
             mrs::pitch::NoteSelection group{c,a,{}};
             group.effective_segment_indices=hasCustomSegments(c);
-            for(const auto& key:selection)if(key.clip==c.id&&key.index<noteCount(c,*a)){
-                const auto note=editorNote(c,*a,key.index);
-                if(note.end>c.source_offset&&note.begin<c.source_offset+c.length)
-                    group.notes.push_back(key.index);
+            for(const auto& key:selection)if(auto index=resolveNote(key,c,a)){
+                if(noteOutput(c,key.end)>c.source_offset&&noteOutput(c,key.begin)<c.source_offset+c.length)
+                    group.notes.push_back(*index);
             }
             if(!group.notes.empty())groups.push_back(std::move(group));
         });
+        // Never silently apply only the surviving part of a captured group.
+        std::size_t resolved=0;
+        for(const auto& group:groups)resolved+=group.notes.size();
+        if(resolved!=selection.size())return {};
         return groups;
     }
     struct PointPresentation {
@@ -4979,7 +5024,13 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         if(projectionDirty||projectionRevision!=projectState.revision){
             displayShapes.clear();
             projectionDirty=false;projectionRevision=projectState.revision;
-            if(selectionRevision!=projectState.revision){clearSelection();selectionRevision=projectState.revision;}
+            std::vector<NoteKey> priorSelection;
+            if(selectionRevision!=projectState.revision){
+                if(!dragging&&!marquee&&!timingDrag&&!drawingNote&&!correctionDirty())
+                    priorSelection=selection;
+                clearSelection();
+                selectionRevision=projectState.revision;
+            }
             auto previous=std::move(extraClips);extraClips.clear();
             displayStart=clip.start;displayEnd=clip.start+clip.length;
             std::erase_if(pinnedTracks,[&](const auto& track){
@@ -5011,6 +5062,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
                 midiNotes=midiSource?session->midi_reference(*midiSource,midiEntireTrack):
                     std::vector<mrs::pitch::MidiReferenceNote>{};
             }else midiNotes.clear();
+            if(!priorSelection.empty())restoreSelection(std::move(priorSelection));
             indexMidiTargets();resolveCorrectionTargets(correctionGroups);
             if(extraLookup&&std::none_of(extraClips.begin(),extraClips.end(),[&](const auto& item){
                 return item.clip.id==extraLookup->clip&&item.clip.source==extraLookup->source&&item.clip.pitch&&
@@ -5386,7 +5438,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
             committed=true;
         });
         reloadClip();projectionDirty=true;updateProjection(owner.app.stretch_status());
-        if(committed){selection=keep;selectionRevision=projectionRevision;}
+        if(committed){restoreSelection(keep);selectionRevision=projectionRevision;}
         updateSelectedControls();canvas.repaint();
     }
     void updateSelectedControls(){
@@ -5455,7 +5507,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         });
         reloadClip();projectionDirty=true;
         updateProjection(owner.app.stretch_status());
-        if(committed){selection=keep;selectionRevision=owner.app.services().projects->state().revision;}
+        if(committed){restoreSelection(keep);selectionRevision=owner.app.services().projects->state().revision;}
         updateSelectedControls();canvas.repaint();
         return committed;
     }
@@ -5676,7 +5728,9 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         if(repeat)return;
         if(projectionRevision!=owner.app.services().projects->state().revision)return;
         visitEditable([&](const auto& c,const auto& a){
-            if(c.id!=key.clip||key.index>=noteCount(c,*a))return;
+            const auto resolved=resolveNote(key,c,a);
+            if(!resolved)return;
+            key.index=*resolved;
             const auto [first,end]=noteWindow(c,*a,key.index,!shift);
             std::optional<std::pair<std::size_t,double>> change;
             if(shift)change=std::pair{key.index,*shift};
@@ -5750,7 +5804,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
                 const auto pitch=note.midi_pitch+shiftForClip(c,note);
                 const auto y=static_cast<float>(rulerHeight)+(static_cast<float>(pitchMax)-static_cast<float>(pitch)+.5f)*rowHeight;
                 const auto left=xAt(aTick),right=xAt(bTick);
-                visit(NoteKey{c.id,index},
+                visit(noteKey(c,a,index),
                     juce::Rectangle<float>{left,y-rowHeight*.8f,std::max(1.f,right-left),rowHeight*1.6f});
             }
         });
@@ -5797,7 +5851,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
                 if(score>=distance)return;
                 if(left<=near||right<=near){
                     if(left<=right&&left<=near&&key.index>0&&noteOutput(c,note.begin)>=c.source_offset&&visible(key.index-1))
-                        hit=SeparationHit{NoteKey{key.clip,key.index-1},std::nullopt,bounds,bounds.getX()};
+                        hit=SeparationHit{noteKey(c,a,key.index-1),std::nullopt,bounds,bounds.getX()};
                     else if(right<left&&right<=near&&noteOutput(c,note.end)<=c.source_offset+c.length&&visible(key.index+1))
                         hit=SeparationHit{key,std::nullopt,bounds,bounds.getRight()};
                     else return;
@@ -5841,7 +5895,14 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
             separationClickSplit=hit->cut.has_value();
             // The new right part is selected so the next pitch drag can
             // immediately edit it independently, not move both halves.
-            selection={{hit->key.clip,hit->key.index+(hit->cut?1u:0u)}};
+            selection.clear();
+            visitEditable([&](const auto& c,const auto& a){
+                if(c.id!=hit->key.clip||a!=captured)return;
+                const auto begin=hit->cut.value_or(hit->key.begin);
+                const auto index=firstEditorNote(c,*a,begin);
+                if(index<noteCount(c,*a)&&editorNote(c,*a,index).begin==begin)
+                    selection.push_back(noteKey(c,a,index));
+            });
             selectionRevision=owner.app.services().projects->state().revision;
         }
         separationHover.reset();
@@ -6028,7 +6089,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         const auto baseline=drawingReference(group,note,at);
         if(!baseline){lastBrushSample.reset();return;}
         if(!drawingNote){
-            drawingNote=NoteKey{group.expected.id,index};
+            drawingNote=noteKey(group.expected,group.analysis,index);
             drawingCurve=drawingSeed(group.expected,note);
         }
         const auto target=static_cast<double>(pitchMax)+.5-(point.y-rulerHeight)/rowHeight;
@@ -6806,8 +6867,7 @@ public:
     }
 private:
     void timerCallback() override {
-        if(!correctionGroups.empty()&&(correctionRevision!=owner.app.services().projects->state().revision||
-           projectionSession!=owner.app.pitch_session()))clearSelection();
+        if(projectionSession!=owner.app.pitch_session())clearSelection();
         if(viewProjectKey!=keyFor(owner.project()->id)){stopAudition();return;}
         if(audition&&(!owner.app.engine()->editor_preview_active(audition)||
            auditionRevision!=owner.app.services().projects->state().revision||
@@ -7022,6 +7082,9 @@ void pitchEditorSmoke(){
         editor.clip.pitch->analysis=fixture->key;
         editor.clip.pitch->segments={{originalNote.begin,cut,60.0},{cut,originalNote.end,60.0}};
         editor.clip.pitch->segment_shifts={{cut,originalNote.end,2.0}};
+        editor.selection={bounds.front().first};
+        check(editor.selectedGroups().empty(),"MR Pitch stale selection targeted a different note after Split");
+        editor.selection.clear();
         editor.setSeparationMode(true);
         std::vector<std::pair<PitchClipPanel::NoteKey,juce::Rectangle<float>>> splitBounds;
         editor.visitNoteBounds([&](const auto& key,const auto& rect){splitBounds.emplace_back(key,rect);});
@@ -7036,6 +7099,17 @@ void pitchEditorSmoke(){
             "Separation Tool reserves boundary double-click for same-clip merge");
         check(editor.keyPressed(juce::KeyPress(juce::KeyPress::escapeKey))&&!separationButton->getToggleState(),
             "Escape leaves Separation Tool");
+        const auto splitSegments=editor.clip.pitch->segments;
+        const auto earlierCut=originalNote.begin+(cut-originalNote.begin)/2;
+        editor.clip.pitch->segments={{originalNote.begin,earlierCut,60.0},{earlierCut,cut,60.0},splitSegments.back()};
+        editor.restoreSelection({splitBounds[1].first,bounds[1].first});
+        check(editor.selection.size()==2&&editor.selection.front().index==2&&
+              editor.selection.front()==splitBounds[1].first&&editor.selection.back().index==0,
+              "Unchanged note identity survives an earlier split across clips");
+        editor.clip.pitch->segments.clear();
+        editor.restoreSelection({splitBounds[1].first,bounds[1].first});
+        check(editor.selection.empty(),"Merge must invalidate the entire stale group");
+        editor.clip.pitch->segments=splitSegments;
         editor.selection={splitBounds[1].first};editor.selectionRevision=revision;editor.updateSelectedControls();
         const auto groups=editor.selectedGroups();
         check(groups.size()==1&&groups.front().effective_segment_indices&&groups.front().notes==std::vector<std::size_t>{1}&&

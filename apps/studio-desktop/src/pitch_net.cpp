@@ -1336,6 +1336,7 @@ struct PitchNetProcessor::Impl {
     }
 
     struct Memo {
+        PitchRenderScope scope;
         PitchInstance instance;
         std::uint32_t channels{};
         std::weak_ptr<const audio::StretchCache> cache;
@@ -1344,22 +1345,23 @@ struct PitchNetProcessor::Impl {
     // Weak references: do not retain PCM outside the existing session cache.
     std::mutex memo_mutex;
     std::vector<Memo> memo;
-    PreviousPitchRender previous(const PitchAnalysisKey& key, std::uint32_t channels) {
+    PreviousPitchRender previous(const PitchAnalysisKey& key, std::uint32_t channels, const PitchRenderScope& scope) {
         std::lock_guard lock(memo_mutex);
         const auto it = std::find_if(memo.begin(), memo.end(), [&](const auto& entry) {
-            return entry.instance.analysis == key && entry.channels == channels;
+            return entry.scope == scope && entry.instance.analysis == key && entry.channels == channels;
         });
         if (it == memo.end()) return {};
         return {it->instance, it->cache.lock(), it->labels};
     }
-    void remember(const PitchInstance& instance, std::uint32_t channels,
+    void remember(const PitchRenderScope& scope, const PitchInstance& instance, std::uint32_t channels,
                   const std::shared_ptr<const audio::StretchCache>& cache,
                   std::shared_ptr<const std::vector<std::uint8_t>> labels) {
         std::lock_guard lock(memo_mutex);
         std::erase_if(memo, [&](const auto& entry) {
-            return entry.instance.analysis == instance.analysis && entry.channels == channels;
+            return entry.scope.session.stop_requested() ||
+                   (entry.scope == scope && entry.instance.analysis == instance.analysis && entry.channels == channels);
         });
-        memo.push_back({instance, channels, cache, std::move(labels)});
+        memo.push_back({scope, instance, channels, cache, std::move(labels)});
         if (memo.size() > 8) memo.erase(memo.begin());
     }
 
@@ -1535,8 +1537,9 @@ std::shared_ptr<const audio::StretchCache> PitchNetProcessor::prepare_cache(
     const std::filesystem::path& project_root,
     std::stop_token stop,
     std::function<void(float)> progress,
-    PitchRenderStats* stats) {
+    PitchRenderStats* stats, PitchRenderScope scope) {
     if (stats) *stats = {};
+    if (scope.session.stop_requested()) throw std::runtime_error("MR Pitch session closed");
     if (!source) throw std::invalid_argument("Missing PitchNet render source");
     validate_source(*source);
     if (!has_effective_edits(instance)) return {};
@@ -1562,7 +1565,7 @@ std::shared_ptr<const audio::StretchCache> PitchNetProcessor::prepare_cache(
     // is retained for API compatibility only; no generated WAV is read/written.
     (void)project_root;
     const auto channels=source->channels;
-    auto previous=impl_->previous(instance.analysis,channels);
+    auto previous=impl_->previous(instance.analysis,channels,scope);
     const bool previousValid=current_previous(*source,instance,previous);
     auto labels=previous.labels;
     if(progress)progress(0.0f);
@@ -1579,7 +1582,8 @@ std::shared_ptr<const audio::StretchCache> PitchNetProcessor::prepare_cache(
     if(after.digest!=fingerprint.digest||after.time!=fingerprint.time||after.bytes!=fingerprint.bytes)
         throw std::runtime_error("PitchNet source changed during regional preparation");
     if(stop.stop_requested())throw std::runtime_error("PitchNet render cancelled");
-    impl_->remember(instance,channels,entry,labels);
+    if (scope.session.stop_requested()) throw std::runtime_error("MR Pitch session closed");
+    impl_->remember(scope,instance,channels,entry,labels);
     if(progress)progress(1.0f);
     return entry;
 }

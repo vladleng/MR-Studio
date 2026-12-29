@@ -15,6 +15,15 @@ namespace mrs::desktop {
 
 // Adapter over the pinned PitchNet algorithms. Model inference and PSOLA are
 // worker-only; the audio callback only ever sees the prepared AudioData.
+// Transient owner of incremental PCM. The session token distinguishes even
+// two opens of the same project. Never serialized or hashed into project data.
+struct PitchRenderScope {
+    std::stop_token session;
+    Id clip;
+    bool preview{};
+    bool operator==(const PitchRenderScope&) const = default;
+};
+
 struct PitchRenderStats {
     Sample source_frames{}, synthesized_frames{}, reused_frames{};
     std::size_t synthesized_regions{}, reused_regions{};
@@ -66,7 +75,8 @@ public:
         const std::filesystem::path& project_root = {},
         std::stop_token stop = {},
         std::function<void(float)> progress = {},
-        PitchRenderStats* stats = nullptr);
+        PitchRenderStats* stats = nullptr,
+        PitchRenderScope scope = {});
 
 private:
     struct Impl;
