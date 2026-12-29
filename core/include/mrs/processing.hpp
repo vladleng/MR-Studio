@@ -70,6 +70,7 @@ struct ParameterInfo {
     std::string name{};
     bool hidden{};
     std::uint32_t steps{};
+    int midi_cc{-1}; // Display metadata only. Negative if unmapped or ambiguous across channels.
 };
 struct ParameterValue {
     std::uint32_t id{};

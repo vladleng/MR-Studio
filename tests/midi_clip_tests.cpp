@@ -220,6 +220,9 @@ void tempo_context(const std::filesystem::path& fixture){
     engine.prepare({48000,0,2,256},graph,{PlaybackState::paused,50,LoopRange{0,220}});CHECK(engine.enqueue({ControlKind::play}));engine.process(nullptr,out.data(),256);CHECK(std::all_of(out.begin(),out.end(),[](float value){return value>0;}));
     NativeInsert synth=fx;synth.id=new_id();synth.plugin_path=synthInfo.path;synth.class_id=synthInfo.class_id;synth.plugin_name=synthInfo.name;
     graph.voices.clear();graph.live_midi={true};graph.inserts={prepare(synth,true)};graph.midi_notes={{{0,221,60,127,0}}};engine.prepare({48000,0,2,256},graph);CHECK(engine.enqueue({ControlKind::play}));probe=true;engine.process(nullptr,out.data(),256);probe=false;CHECK(allocations==0);
+    const auto parameters=graph.inserts.front()->parameter_infos(synth.id);
+    CHECK(std::ranges::any_of(parameters,[](const auto& p){return p.id==300&&p.midi_cc==64;}));
+    CHECK(std::ranges::all_of(parameters,[](const auto& p){return p.id==300||p.midi_cc<0;}));
     CHECK(out[2*99]>0&&out[2*100]>0&&out[2*199]>0&&out[2*200]>0&&out[2*220]>0&&out[2*221]==0);
 }
 void meter_context(const std::filesystem::path& fixture){

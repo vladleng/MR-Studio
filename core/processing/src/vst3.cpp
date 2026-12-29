@@ -216,6 +216,15 @@ public:
         for(auto& ch:midi_mapping_)ch.fill(kNoParamId);
         FUnknownPtr<IMidiMapping> mapping(controller_);
         if(mapping&&c.instrument)for(int16 ch=0;ch<16;++ch)for(int16 cc=0;cc<131;++cc){ParamID id=kNoParamId;if(mapping->getMidiControllerAssignment(0,ch,cc,id)==kResultOk)midi_mapping_[ch][cc]=id;}
+        // Reuse the prepared assignment table. Pitch bend and pressure are not CCs.
+        if(mapping&&c.instrument)for(const auto& channel:midi_mapping_)for(int cc=0;cc<128;++cc){
+            if(channel[cc]==kNoParamId)continue;
+            if(auto i=index(channel[cc])){
+                auto& number=infos_[*i].midi_cc;
+                if(number==-1)number=cc;
+                else if(number!=cc)number=-2;
+            }
+        }
         const auto mode=c.offline?kOffline:kRealtime;
         ok(processor_->canProcessSampleSize(kSample32),"32-bit processing unsupported");
         setup_mode(mode);

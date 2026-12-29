@@ -1494,7 +1494,12 @@ void bassPianoRollToolsSmoke(Desktop& d,const mrs::Id& id){
     const auto& markedClip=*std::ranges::find(markedProject->clips,riff,&mrs::Clip::id);
     const juce::Rectangle<float> testBounds{100.f,50.f,200.f,80.f};
     const auto badge=d.arrangement->riffAdaptBadge(*markedProject,markedClip,testBounds);
-    check(!badge.isEmpty()&&badge.getX()>testBounds.getX()+7.f&&badge.getBottom()<testBounds.getBottom()&&badge.getY()>testBounds.getY()+20.f,"Riff Adapt badge lies in the lower left without stealing clip trim or title");
+    check(!badge.isEmpty()&&badge.getX()>testBounds.getX()+7.f&&badge.getY()==testBounds.getY()+22.f,"Riff Adapt below title outside trim");
+    const auto compact=testBounds.withSizeKeepingCentre(48.f,38.f);
+    const auto compactRiff=d.arrangement->riffAdaptBadge(*markedProject,markedClip,compact);
+    const auto automation=d.arrangement->automationBadge(*markedProject,markedClip,compact);
+    check(compactRiff.getWidth()==14.f&&automation.getWidth()==14.f&&compactRiff.getY()==automation.getY()&&
+          compactRiff.getRight()<automation.getX()&&compact.contains(compactRiff)&&compact.contains(automation),"compact MIDI badges share one row");
     check(d.keyPressed(juce::KeyPress('G',juce::ModifierKeys(juce::ModifierKeys::ctrlModifier),0)),"Ctrl+G toggles selected clip");
     bassClipPanel.roll.sync();
     check(bassClipPanel.roll.displayedPitch(root)==50&&bassClipPanel.roll.noteRect(root).getY()==originalY-2*bassClipPanel.roll.rowHeight,"Visual adaptation follows sounded pitch without modifying source");
@@ -3451,7 +3456,13 @@ void noteEditorLayoutSmoke(){
     for(std::size_t i=0;i<editor.controllerKeys.size();++i){editor.quickCC[i].onClick();check(lane.currentLane()==editor.controllerKeys[i]&&lane.matches(events[i]),"quick CC selects correct lane");for(std::size_t j=0;j<editor.quickCC.size();++j)check(editor.quickCC[j].getToggleState()==(i==j),"CC button state follows lane");}
     lane.kind.setSelectedId(5,juce::sendNotificationSync);for(auto& b:editor.quickCC)check(!b.getToggleState(),"pitch bend clears CC toggle");
     lane.setEnabled(false);check(!lane.controlsContent().isEnabled(),"reparented controller form follows disabled state");lane.setEnabled(true);
-    lane.selectCC(1);auto p=lane.point(events.front());lane.graph.mouseDown(mouse(lane.graph,p,p,juce::ModifierKeys::leftButtonModifier));lane.graph.mouseDrag(mouse(lane.graph,p.translated(50,-10),p,juce::ModifierKeys::leftButtonModifier));editor.quickCC[1].onClick();lane.graph.mouseUp(mouse(lane.graph,p,p,0));check(!lane.dragging&&lane.events==events,"switch CC cancels controller preview without commit");
+    lane.selectCC(1);auto p=lane.point(events.front());lane.graph.mouseDown(mouse(lane.graph,p,p,juce::ModifierKeys::leftButtonModifier));lane.graph.mouseDrag(mouse(lane.graph,p.translated(50,-10),p,juce::ModifierKeys::leftButtonModifier));
+    {
+        auto image=lane.graph.createComponentSnapshot(lane.graph.getLocalBounds());
+        auto stream=juce::File::getCurrentWorkingDirectory().getChildFile("juce-piano-point-held.png").createOutputStream();
+        check(stream&&stream->setPosition(0)&&stream->truncate().wasOk()&&juce::PNGImageFormat().writeImageToStream(image,*stream),"Piano Roll held value preview");
+    }
+    editor.quickCC[1].onClick();lane.graph.mouseUp(mouse(lane.graph,p,p,0));check(!lane.dragging&&lane.events==events,"switch CC cancels controller preview without commit");
     lane.selectCC(1);p=lane.point(events.front());lane.graph.mouseDown(mouse(lane.graph,p,p,juce::ModifierKeys::leftButtonModifier));lane.graph.mouseDrag(mouse(lane.graph,p.translated(40,-8),p,juce::ModifierKeys::leftButtonModifier));lane.controlsContent().keyPressed(juce::KeyPress(juce::KeyPress::escapeKey));lane.graph.mouseUp(mouse(lane.graph,p,p,0));check(!lane.dragging&&lane.events==events,"reparented form retains controller Escape route");
     const auto graphPoint=lane.getPosition()+lane.graph.getPosition()+lane.plot().getCentre().toInt();
     check(editor.getComponentAt(graphPoint)==&lane.graph,"automation pane retains hit testing");

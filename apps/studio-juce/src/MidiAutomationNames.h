@@ -23,6 +23,16 @@ namespace ui::midi_automation {
         else name="Controller";
         return name;
     }
+    inline juce::String numberedName(int cc,juce::String name){
+        if(cc<0||cc>127)return name;
+        const auto prefix="CC"+juce::String(cc);
+        if(name=="CC "+juce::String(cc)||name==prefix)return prefix;
+        if(name.startsWithIgnoreCase(prefix+" "))return name;
+        return prefix+juce::String::fromUTF8(" \xe2\x80\x94 ")+name;
+    }
+    inline juce::String menuLabel(mrs::MidiAutomationKey key){
+        return numberedName(key.type==2?key.number:-1,laneName(key))+" / Ch "+juce::String(key.channel+1);
+    }
     inline juce::String laneLabel(mrs::MidiAutomationKey key){return laneName(key)+" / Ch "+juce::String(key.channel+1);}
     inline juce::String laneTooltip(mrs::MidiAutomationKey key){return laneLabel(key)+(key.type==2?" (CC "+juce::String(key.number)+")":juce::String{});}
 }

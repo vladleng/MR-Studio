@@ -125,7 +125,7 @@ private:
         bool keyPressed(const juce::KeyPress& k) override{return owner.keyPressed(k);}
     };
     Desktop& owner;mrs::Id id;Graph graph;juce::ComboBox kind,channel,snap,selector;juce::TextEditor number,position,value;std::array<juce::Label,5> labels;juce::TextButton add{"Add event"},apply{"Apply"},remove{"Delete"};juce::Label hint;
-    mrs::MidiClip clip,baseline;bool liveControllerPreview{};std::vector<mrs::MidiChannelEvent> events;std::optional<mrs::Id> selected;bool dragging{},selecting{};std::set<std::string> selection,initialSelection;juce::Point<float> origin,cursor;juce::Rectangle<float> selectionBox;mrs::Id dragAnchor,sweepOrigin;
+    mrs::MidiClip clip,baseline;bool liveControllerPreview{};std::vector<mrs::MidiChannelEvent> events;std::optional<mrs::Id> selected;bool dragging{},selecting{};std::set<std::string> selection,initialSelection;juce::Point<float> origin;juce::Rectangle<float> selectionBox;mrs::Id dragAnchor,sweepOrigin;
     const mrs::MidiClip& current(const mrs::Project& p) const{const auto at=std::find_if(p.clips.begin(),p.clips.end(),[&](const auto& c){return c.id==id;});if(at==p.clips.end()||!at->midi)throw std::runtime_error("MIDI clip no longer exists");return *at->midi;}
     static double numberValue(const juce::TextEditor& field){std::istringstream in(field.getText().toStdString());in.imbue(std::locale::classic());double v{};if(!(in>>v)||!std::isfinite(v))throw std::invalid_argument("Enter a finite number");in>>std::ws;if(!in.eof())throw std::invalid_argument("Unexpected characters in field");return v;}
     bool matches(const mrs::MidiChannelEvent& e) const{return mrs::midi_automation_key(e)==currentLane();}
@@ -246,7 +246,7 @@ private:
     void paintLane(juce::Graphics& g){g.fillAll(juce::Colour(surface));auto r=plot();paintSharedGrid(g,r);g.setFont(owner.theme.font(11));g.setColour(juce::Colours::lightgrey);g.drawText(kind.getText()+" / ch "+juce::String(channel.getSelectedId())+" / # "+number.getText(),0,0,graph.getWidth(),20,juce::Justification::centred);for(int i=0;i<=4;++i){const float y=r.getY()+i*r.getHeight()/4;g.setColour(juce::Colours::lightgrey);const int v=kind.getSelectedId()==5?8191-static_cast<int>(std::lround(i*16383./4)):127-static_cast<int>(std::lround(i*127./4));g.drawText(juce::String(v),0,static_cast<int>(y)-8,40,16,juce::Justification::centredRight);const auto tick=static_cast<mrs::Tick>((viewLength>0?viewFirst:clip.source_offset)+(viewLength>0?viewLength:clip.length)*i/4);g.drawText(juce::String(static_cast<double>(tick+(viewLength>0?clip.start-clip.source_offset:0))/mrs::ppq,2),juce::jlimit(0,juce::jmax(0,graph.getWidth()-50),static_cast<int>(r.getX()+i*r.getWidth()/4)-18),graph.getHeight()-22,50,18,juce::Justification::centred);}g.saveState();g.reduceClipRegion(r.expanded(5).toNearestInt());drawPoints(g);g.restoreState();
         if(dragging&&!drawingLine&&!handle&&!owner.standaloneLive){
             const auto anchor=std::ranges::find(events,dragAnchor,&mrs::MidiChannelEvent::id);
-            if(anchor!=events.end())drawAutomationValue(g,graph.getLocalBounds(),cursor,juce::String(mrs::midi_event_value(*anchor)));
+            if(anchor!=events.end())drawAutomationValue(g,graph.getLocalBounds(),point(*anchor),juce::String(mrs::midi_event_value(*anchor)));
         }
         if(selecting){g.setColour(juce::Colours::skyblue.withAlpha(.12f));g.fillRect(selectionBox);g.setColour(juce::Colours::skyblue);g.drawRect(selectionBox,1.f);}if(graph.hasKeyboardFocus(true)){g.setColour(juce::Colours::skyblue);g.drawRect(graph.getLocalBounds(),1);}}
     void laneDoubleClick(const juce::MouseEvent& e){
@@ -257,7 +257,7 @@ private:
             position.setText(juce::String(static_cast<double>(tickAt(e.position.x))/mrs::ppq,6));value.setText(juce::String(valueAt(e.position.y)));edit(0);
         }catch(const std::exception& ex){reload();hint.setText(juce::String::fromUTF8(ex.what()),juce::dontSendNotification);}
     }
-    void laneDown(const juce::MouseEvent& e){cancel();if(!e.mods.isLeftButtonDown()||!plot().expanded(5).contains(e.position))return;try{if(owner.app.recording())throw std::runtime_error("End recording before editing controllers");if(owner.standaloneLive&&owner.app.engine()->state().playback==mrs::PlaybackState::playing)throw std::runtime_error("Pause or stop before editing controllers");const auto p=owner.project();clip=current(*p);events=clip.events;cursor=origin=e.position;
+    void laneDown(const juce::MouseEvent& e){cancel();if(!e.mods.isLeftButtonDown()||!plot().expanded(5).contains(e.position))return;try{if(owner.app.recording())throw std::runtime_error("End recording before editing controllers");if(owner.standaloneLive&&owner.app.engine()->state().playback==mrs::PlaybackState::playing)throw std::runtime_error("Pause or stop before editing controllers");const auto p=owner.project();clip=current(*p);events=clip.events;origin=e.position;
         if(mrs::continuous_cc(displayedCC())&&e.mods.isShiftDown()&&!e.mods.isCtrlDown()&&
            std::ranges::none_of(events,[&](const auto& item){return matches(item)&&point(item).getDistanceFrom(origin)<9;})){
             baseline=clip;dragging=drawingLine=true;lineStart=mrs::new_id();lineEnd=mrs::new_id();return;
@@ -280,7 +280,7 @@ private:
             return;
         }
         for(auto it=events.rbegin();it!=events.rend();++it)if(matches(*it)&&point(*it).getDistanceFrom(e.position)<9){if(e.mods.isCtrlDown()||e.mods.isShiftDown()){if(selection.contains(it->id.value)){selection.erase(it->id.value);selected.reset();graph.repaint();return;}selection.insert(it->id.value);}else if(!selection.contains(it->id.value))selection={it->id.value};selected=it->id;dragAnchor=it->id;sweepOrigin=mrs::new_id();reload();baseline=clip;dragging=true;return;}initialSelection=(e.mods.isCtrlDown()||e.mods.isShiftDown())?selection:std::set<std::string>{};selection=initialSelection;selected.reset();selector.setSelectedId(0,juce::dontSendNotification);apply.setEnabled(false);remove.setEnabled(!selection.empty());selecting=true;selectionBox={origin,origin};graph.repaint();}catch(const std::exception& ex){hint.setText(juce::String::fromUTF8(ex.what()),juce::dontSendNotification);}}
-    void laneDrag(const juce::MouseEvent& e){if(selecting){selectionBox=juce::Rectangle<float>(origin,e.position).getIntersection(plot());selection=initialSelection;for(const auto& event:events)if(matches(event)&&selectionBox.expanded(.5f).contains(point(event)))selection.insert(event.id.value);remove.setEnabled(!selection.empty());graph.repaint();return;}if(!dragging)return;cursor=e.position;events=baseline.events;
+    void laneDrag(const juce::MouseEvent& e){if(selecting){selectionBox=juce::Rectangle<float>(origin,e.position).getIntersection(plot());selection=initialSelection;for(const auto& event:events)if(matches(event)&&selectionBox.expanded(.5f).contains(point(event)))selection.insert(event.id.value);remove.setEnabled(!selection.empty());graph.repaint();return;}if(!dragging)return;events=baseline.events;
         if(insertedPoint)events.push_back(*insertedPoint);
         if(drawingLine){previewLine(e.position);graph.repaint();return;}
         if(handle){

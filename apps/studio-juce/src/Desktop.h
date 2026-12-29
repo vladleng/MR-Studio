@@ -40,8 +40,15 @@ inline AutomationBend dragAutomationBend(double a,double b,double oldValue,float
                     +dy/mrs::bezier_weight(x,t);
     return {x,static_cast<float>(std::clamp(depth,-chord,1-chord))};
 }
-inline void drawAutomationValue(juce::Graphics& g,juce::Rectangle<int> area,juce::Point<float> cursor,const juce::String& value){
-    auto box=juce::Rectangle<int>(76,17).withCentre(cursor.roundToInt().translated(0,18)).constrainedWithin(area);
+inline juce::Rectangle<int> automationValueBox(juce::Rectangle<int> area,juce::Point<float> point){
+    const auto centre=point.roundToInt();
+    auto box=juce::Rectangle<int>(76,17).withCentre(centre.translated(0,-17));
+    // Keep the point visible when there is no room above it.
+    if(box.getY()<area.getY())box=box.withCentre(centre.translated(0,17));
+    return box.constrainedWithin(area);
+}
+inline void drawAutomationValue(juce::Graphics& g,juce::Rectangle<int> area,juce::Point<float> point,const juce::String& value){
+    const auto box=automationValueBox(area,point);
     g.setColour(juce::Colour(panel));g.fillRoundedRectangle(box.toFloat(),3.f);
     g.setColour(juce::Colours::white);g.setFont(Theme::detailFont());
     g.drawText(value,box,juce::Justification::centred);
@@ -890,6 +897,8 @@ public:
     juce::Rectangle<float> riffAdaptBadge(const mrs::Project&,const mrs::Clip&,juce::Rectangle<float>) const;
     juce::Rectangle<float> automationBadge(const mrs::Project&,const mrs::Clip&,juce::Rectangle<float>) const;
     void automationMenu(const mrs::Id&,juce::Point<int>);
+    void showUsedAutomation(const mrs::Id& track,mrs::MidiAutomationKey key);
+    static std::vector<mrs::MidiAutomationKey> usedAutomation(const mrs::Project&,const mrs::Id& track);
     void toggleClipAutomation(const mrs::Id&);
     bool clipInCollapsedFolder(const mrs::Clip&) const;
     mrs::Tick displaySpacing() const;
@@ -927,7 +936,7 @@ public:
     };
     struct ClipEnvelopeDrag {
         mrs::Id id; mrs::MidiClip original,preview;juce::Rectangle<float> bounds,area;
-        juce::Point<float> origin,cursor;std::size_t index{},right{};bool curve{},created{};std::optional<mrs::MidiChannelEvent> anchor; mrs::Id sweepOrigin;std::vector<mrs::MidiChannelEvent> group{};
+        juce::Point<float> origin;std::size_t index{},right{};bool curve{},created{};std::optional<mrs::MidiChannelEvent> anchor; mrs::Id sweepOrigin;std::vector<mrs::MidiChannelEvent> group{};
     };
     std::optional<ClipEnvelopeDrag> clipEnvelope;
     std::optional<mrs::Id> selectedEnvelopeClip;std::set<std::string> selectedEnvelopePoints;
@@ -940,12 +949,14 @@ public:
     bool clipEnvelopeDown(const juce::MouseEvent&,bool remove=false);
     void updateClipEnvelope(const juce::MouseEvent&);
     std::vector<AutomationRow> automationRows;
-    struct AutomationDrag { AutomationRow row; mrs::TrackAutomationLane lane,original; std::size_t point{}; float fraction{}; juce::Point<float> origin; bool curve{},created{}; juce::Point<float> cursor{};std::optional<mrs::TrackAutomationPoint> anchor;std::vector<mrs::TrackAutomationPoint> group{};bool marqueeCandidate{}; };
+    struct AutomationDrag { AutomationRow row; mrs::TrackAutomationLane lane,original; std::size_t point{}; float fraction{}; juce::Point<float> origin; bool curve{},created{};std::optional<mrs::TrackAutomationPoint> anchor;std::vector<mrs::TrackAutomationPoint> group{}; };
     struct AutomationResize {AutomationRow row;int originY{},height{};};
     struct AutomationCurveHit {AutomationRow row;std::size_t point{};float fraction{};};
     std::optional<AutomationDrag> automationDrag;
     struct AutomationMarquee {std::optional<AutomationRow> row;std::optional<mrs::Id> clip;std::optional<mrs::MidiAutomationKey> key;juce::Point<float> origin;juce::Rectangle<float> box;std::set<mrs::Tick> ticks{};std::set<std::string> ids{};};
     std::optional<AutomationMarquee> automationMarquee;
+    struct PendingAutomationClick { AutomationRow row; juce::Point<float> origin; bool snap; };
+    std::optional<PendingAutomationClick> pendingAutomationClick;
     void updateAutomationMarquee(juce::Point<float>);
 
     std::optional<AutomationResize> automationResize;

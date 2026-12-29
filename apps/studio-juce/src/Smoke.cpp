@@ -1,4 +1,5 @@
 #include "MeterTrack.h"
+#include "MidiAutomationNames.h"
 #include "GrooveBrowser.h"
 #include "KeyTrack.h"
 #include <mrs/wav_resample.hpp>
@@ -528,7 +529,15 @@ void clipAutomationSmoke(){
     const auto before=*d.project();
     const auto& c=before.clips.front();
     const auto rect=a.clipRect(c);const auto badge=a.automationBadge(before,c,rect);
-    check(!badge.isEmpty(),"MIDI automation badge present");
+    check(!badge.isEmpty()&&badge.getY()==rect.getY()+22.f,"MIDI automation badge below title");
+    check(midi_automation::menuLabel({2,0,1})==juce::String::fromUTF8("CC1 \xe2\x80\x94 Modulation / Ch 1")&&
+          midi_automation::menuLabel({2,0,11}).startsWith("CC11 ")&&midi_automation::menuLabel({2,0,105})=="CC105 / Ch 1"&&
+          midi_automation::menuLabel({5,0,0})=="Pitch Bend / Ch 1"&&!midi_automation::menuLabel({4,0,0}).contains("CC"),"CC menu numbering");
+    check(a.usedAutomation(before,track)==std::vector<mrs::MidiAutomationKey>{{2,0,11},{2,0,64}},"used lanes omit empty defaults and duplicates");
+    const juce::Rectangle<int> valueArea{0,0,320,100};
+    const auto valueBox=automationValueBox(valueArea,{120,60});
+    check(valueBox.getCentreX()==120&&valueBox.getBottom()<56&&valueArea.contains(automationValueBox(valueArea,{1,2}))&&
+          automationValueBox(valueArea,{1,2}).getY()>5,"point label sits above point or clears top edge");
     check(!a.automationBadge(before,before.clips.back(),a.clipRect(before.clips.back())).isEmpty(),"empty MIDI can arm a new controller");
     check(before.clips.back().id==empty,"fixture ordering");
     const auto mouse=[&](juce::Point<float> pt,int mods){
@@ -538,6 +547,11 @@ void clipAutomationSmoke(){
     const auto shown=d.app.clip_automation_preferences().at(clip.value);
     check(shown.visible&&shown.selected==mrs::MidiAutomationKey{2,0,11},"badge click shows real first controller");
     check(*d.project()==before,"display does not modify MIDI source");
+    a.showUsedAutomation(track,{2,0,64});
+    const auto views=d.app.clip_automation_preferences();
+    check(views.at(clip.value).visible&&views.at(clip.value).selected==mrs::MidiAutomationKey{2,0,64}&&
+          !views.contains(empty.value)&&*d.project()==before,"open used lane without creating events or arming empty clips");
+    a.showUsedAutomation(track,{2,0,11});
     {
         const auto area=rect.withTrimmedTop(23.f).withTrimmedBottom(3.f).reduced(2.f,3.f);
         const auto first=juce::Point<float>(rect.getX(),area.getBottom()-12.f/127*area.getHeight());
@@ -581,7 +595,7 @@ void clipAutomationSmoke(){
         check(d.app.undo()&&*d.project()==before,"undo clip overlay point");d.refresh();
         const juce::Point<float> endPoint(rect.getX()+rect.getWidth()*.75f,area.getBottom()-123.f/127*area.getHeight());
         const auto movedPoint=endPoint.translated(-12,18);
-        a.mouseDown(mouse(endPoint,leftClick));a.mouseDrag(mouse(movedPoint,leftClick));a.mouseUp(mouse(movedPoint,0));
+        a.mouseDown(mouse(endPoint,leftClick));a.mouseDrag(mouse(movedPoint,leftClick));referencePreview(a,"clip-point-held");a.mouseUp(mouse(movedPoint,0));
         const auto edited=d.project()->clips.front().midi->events[1];
         check(edited.id==events[1].id&&edited.start<events[1].start&&edited.data2<events[1].data2,"move shared point in clip");
         check(d.app.undo()&&*d.project()==before,"undo clip point drag");d.refresh();
@@ -635,7 +649,9 @@ void clipAutomationSmoke(){
         check(a.selectedAutomationTicks.size()==2,"select track automation points");
         const auto initialSnap=d.snap;d.snap=false;
         const auto anchorPoint=a.automationPoint(volumeRow,volume.points[1]);const auto movedGroupPoint=anchorPoint.translated(17,0);
-        a.mouseDown(mouse(anchorPoint,juce::ModifierKeys::leftButtonModifier));a.mouseDrag(mouse(movedGroupPoint,juce::ModifierKeys::leftButtonModifier));a.mouseUp(mouse(movedGroupPoint,0));
+        a.mouseDown(mouse(anchorPoint,juce::ModifierKeys::leftButtonModifier));a.mouseDrag(mouse(movedGroupPoint,juce::ModifierKeys::leftButtonModifier));
+        check(a.automationDrag&&a.automationDrag->point==1,"label follows the grabbed group member");
+        a.mouseUp(mouse(movedGroupPoint,0));
         const auto groupMoved=d.project()->tracks.front().automation.front().points;
         check(groupMoved.size()==3&&groupMoved[0].tick>0&&groupMoved[1].tick-groupMoved[0].tick==mrs::ppq&&groupMoved[2]==volume.points[2],"group track drag retains interval and outside point");
         check(a.keyPressed(juce::KeyPress('D')),"D routes to selected automation points");
@@ -707,6 +723,19 @@ void clipAutomationSmoke(){
     const auto handle=a.automationCurvePosition(volumeRow,curvedVolume,0,.5f);
     constexpr auto button=juce::ModifierKeys::leftButtonModifier;
     const bool savedSnap=d.snap;d.snap=false;
+    const juce::Point<float> freePoint(float(a.getWidth()-80),float(a.headerHeight()+volumeRow.y-a.vertical+12));
+    const auto revisionBeforeMarquee=d.app.services().projects->state().revision;
+    a.mouseDown(mouse(freePoint,button));
+    check(!a.automationDrag,"empty press must not preview an inserted point");
+    a.mouseDrag(mouse(freePoint.translated(-8,5),button));
+    check(a.automationMarquee&&!a.automationDrag,"empty drag starts marquee directly");
+    const auto corner=juce::Point<float>(float(a.left),freePoint.y+volumeRow.height-14.f);
+    a.mouseDrag(mouse(corner,button));a.mouseUp(mouse(corner,0));
+    check(!a.selectedAutomationTicks.empty()&&d.app.services().projects->state().revision==revisionBeforeMarquee&&
+          d.project()->tracks.front().automation.front()==curvedVolume,"marquee selects without changing history");
+    a.mouseDown(mouse(freePoint,button));a.mouseUp(mouse(freePoint,0));
+    check(d.project()->tracks.front().automation.front().points.size()==4,"empty click adds on release");
+    check(d.app.undo()&&d.app.redo()&&d.app.undo(),"empty click undo and redo");d.refresh();
     a.mouseDown(mouse(handle,button));a.mouseUp(mouse(handle,0));d.snap=savedSnap;
     check(d.project()->tracks.front().automation.front().points.size()==4,"click curved track segment adds a point");
     check(d.app.undo(),"undo point insertion");d.refresh();
