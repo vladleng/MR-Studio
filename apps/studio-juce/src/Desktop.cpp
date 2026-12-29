@@ -3757,6 +3757,17 @@ juce::Rectangle<float> Arrangement::automationKnobRect(const AutomationRow& row)
     const float y=headerHeight()+row.y-vertical,side=std::min(32.f,float(row.height)-12.f);
     return {float(left-62),y+(row.height-side)*.5f,side,side};
 }
+float Arrangement::automationHeaderValue(const AutomationRow& row,const mrs::TrackAutomationLane& lane,float base)const{
+    if(automationKnob&&automationKnob->row.track==row.track&&automationKnob->row.target==row.target)
+        return automationValue(lane,automationKnob->fraction);
+    if(row.missing)return base;
+    if(const auto active=owner.app.automation_write_value(row.track,row.target))return *active;
+    // The edit preview is the same envelope as the curve being painted. The
+    // stopped playhead is a valid read position; no playback is needed.
+    if(lane.read){const auto p=owner.project();const mrs::Timeline time(p->time,p->sample_rate);
+        return mrs::desktop::envelope_value(lane,time.to_ticks(owner.displayState().sample),base);}
+    return base;
+}
 void Arrangement::beginAutomationKnob(AutomationRow row,bool capture,juce::Point<float> screen){
     finishAutomationKnob();if(row.missing||owner.app.recording())return;
     float value{};try{value=owner.app.automation_control_value(row.track,row.target);}catch(const std::exception& e){owner.message=label(e.what());repaint();return;}
@@ -3822,9 +3833,8 @@ void Arrangement::paintTrackAutomation(juce::Graphics& g){
         g.setColour(taking?juce::Colours::red:juce::Colour(secondaryText));
         g.drawText(row.missing?"Unavailable":modeNames[static_cast<std::size_t>(mode)],23,int(y+25),100,16,juce::Justification::centredLeft);
         const bool captured=automationKnob&&automationKnob->row.track==row.track&&automationKnob->row.target==row.target;
-        float fraction=automationFraction(row.target,base);
-        if(captured)fraction=automationKnob->fraction;
-        else if(!row.missing){const auto active=owner.app.automation_write_value(row.track,row.target);if(active)fraction=automationFraction(row.target,*active);else if(lane.read&&owner.displayState().playback==mrs::PlaybackState::playing)fraction=automationFraction(row.target,mrs::desktop::envelope_value(lane,time.to_ticks(owner.displayState().sample),base));}
+        const auto headerValue=automationHeaderValue(row,lane,base);
+        const auto fraction=automationFraction(row.target,headerValue);
         ConceptSkin::pan(g,automationKnobRect(row).reduced(2),fraction,!row.missing,captured);
         const auto learned=owner.app.temporary_cc_label(row.track,row.target);
         if(captured&&automationKnob->captured){g.setColour(juce::Colour(ConceptSkin::selection));g.drawText("Captured · Esc / Stop",75,int(y+25),left-149,16,juce::Justification::centredLeft);}
@@ -3835,7 +3845,7 @@ void Arrangement::paintTrackAutomation(juce::Graphics& g){
         g.setColour(juce::Colour(separatorColour));g.drawHorizontalLine(int(y+row.height-1),0.f,float(getWidth()));
         g.saveState();g.reduceClipRegion(left,int(y),getWidth()-left,row.height);
         g.setColour(color.withAlpha(lane.read?.9f:.35f));
-        if(lane.points.empty()){g.drawHorizontalLine(int(py(base)),float(left),float(getWidth()));}
+        if(lane.points.empty()){g.drawHorizontalLine(int(py(headerValue)),float(left),float(getWidth()));}
         else{
             const auto first=lane.points.front(),last=lane.points.back();g.drawLine(float(left),py(first.value),x(first.tick),py(first.value),1.4f);
             for(std::size_t i=0;i+1<lane.points.size();++i){const auto& a=lane.points[i];const auto& b=lane.points[i+1];const auto ax=x(a.tick),bx=x(b.tick);if(bx<=ax||bx<left||ax>getWidth())continue;
@@ -4419,7 +4429,8 @@ void Arrangement::paint(juce::Graphics& g){g.fillAll(juce::Colour(arrangementCan
             }
             if(!owner.standaloneLive&&owner.app.workspace()!=mrs::desktop::Workspace::live&&!clipInCollapsedFolder(c)){
                 const auto prefs=automationPrefs(automationViews,c.id);
-                if(prefs.visible)if(const auto plugin=resolvedPluginAutomation(c,prefs))paintPluginClipAutomation(g,c,*plugin,time,r);
+                if(prefs.visible)if(const auto plugin=resolvedPluginAutomation(c,prefs))
+                    if(!clipPluginOverlay||!clipPluginOverlay->drawsClip(c.id,plugin->target))paintPluginClipAutomation(g,c,*plugin,time,r);
                 if(prefs.visible)if(const auto key=resolvedAutomation(*midi,prefs)){
                     const auto area=r.withTrimmedTop(23.f).withTrimmedBottom(3.f).reduced(2.f,3.f);
                     if(area.getWidth()>1&&area.getHeight()>1){
@@ -4499,7 +4510,8 @@ void Arrangement::paint(juce::Graphics& g){g.fillAll(juce::Colour(arrangementCan
         }
         if(!owner.standaloneLive&&owner.app.workspace()!=mrs::desktop::Workspace::live&&!clipInCollapsedFolder(c)){
             const auto prefs=automationPrefs(automationViews,c.id);
-            if(prefs.visible)if(const auto plugin=resolvedPluginAutomation(c,prefs))paintPluginClipAutomation(g,c,*plugin,time,r);
+            if(prefs.visible)if(const auto plugin=resolvedPluginAutomation(c,prefs))
+                    if(!clipPluginOverlay||!clipPluginOverlay->drawsClip(c.id,plugin->target))paintPluginClipAutomation(g,c,*plugin,time,r);
             if(const auto badge=automationBadge(*p,c,r);!badge.isEmpty()){
                 g.setColour(juce::Colour(surface).withAlpha(.94f));g.fillRoundedRectangle(badge,2.f);
                 const auto plugin=resolvedPluginAutomation(c,prefs);owner.theme.drawAutomationModeGlyph(g,badge.reduced(1.f),plugin?static_cast<int>(owner.app.clip_plugin_automation_mode(c.id,plugin->target)):0);

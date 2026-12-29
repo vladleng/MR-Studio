@@ -3707,6 +3707,12 @@ public:
             addChildComponent(*automation);addAndMakeVisible(chooseAutomation);
             chooseAutomation.setComponentID("audio-clip-automation-menu");
             chooseAutomation.onClick=[this]{choosePlugin();};
+            lastTouch=std::make_unique<LastTouchedControl>(owner,[this]()->std::optional<mrs::Id>{
+                const auto p=owner.project();const auto c=std::ranges::find(p->clips,id,&mrs::Clip::id);
+                return c==p->clips.end()||c->midi?std::optional<mrs::Id>{}:c->track;
+            });
+            lastTouch->onAdd=[this](auto key,auto steps){selectPluginAutomation(key,steps);};
+            addAndMakeVisible(*lastTouch);
         }
         start.setTitle("Clip start (seconds)");start.setComponentID("audio-trim-start");end.setComponentID("audio-trim-end");end.setTitle("Clip end (seconds)");apply.setTitle("Apply audio trim");attach.setComponentID("editor-attach");apply.setComponentID("audio-trim-apply");attach.onClick=[this]{juce::Component::SafePointer<AudioClipPanel> safe(this);juce::MessageManager::callAsync([safe]{if(safe)safe->owner.attachClipEditor(safe,safe->id,!static_cast<bool>(safe->getProperties()["mrs-attached"]));});};apply.onClick=[this]{owner.run([&]{const auto p=owner.project();const auto parse=[](const juce::TextEditor& f){std::istringstream in(f.getText().toStdString());in.imbue(std::locale::classic());double n{};if(!(in>>n)||!std::isfinite(n)||n<0||n>static_cast<double>(mrs::max_sample)/192000)throw std::runtime_error("Enter valid trim seconds");in>>std::ws;if(!in.eof())throw std::runtime_error("Unexpected trim characters");return n;};owner.app.trim_clip(id,static_cast<mrs::Sample>(std::llround(parse(start)*p->sample_rate)),static_cast<mrs::Sample>(std::llround(parse(end)*p->sample_rate)));reload();});};setSize(1000,600);reload();startTimer(150);}
     bool keyPressed(const juce::KeyPress& key) override{return owner.workspaceShortcut(key);}
@@ -3716,9 +3722,20 @@ public:
         pitch.setBounds(getWidth()-236,8,106,26);pitch.setVisible(!owner.standaloneLive);
 #endif
         attach.setButtonText(static_cast<bool>(getProperties()["mrs-attached"])?"Detach":"Attach");
-        auto waveArea=juce::Rectangle<int>{16,44,getWidth()-32,std::max(0,getHeight()-132)};
+        const bool secondRow=lastTouch&&getWidth()<760;
+        const int contentTop=secondRow?76:44;
+        auto waveArea=juce::Rectangle<int>{16,contentTop,getWidth()-32,std::max(0,getHeight()-contentTop-88)};
+        titleBounds={16,8,std::max(0,getWidth()-250),26};
         if(automation){
-            chooseAutomation.setBounds(std::max(16,getWidth()-368),8,124,26);
+            const int menuLeft=std::max(16,getWidth()-368);
+            chooseAutomation.setBounds(menuLeft,8,124,26);
+            titleBounds.setWidth(std::max(0,menuLeft-24));
+            if(lastTouch){
+                if(secondRow)lastTouch->setBounds(16,40,std::max(0,getWidth()-32),26);
+                else {const int width=std::min(260,std::max(132,menuLeft-256));
+                    lastTouch->setBounds(menuLeft-width-8,8,width,26);
+                    titleBounds.setWidth(std::max(0,lastTouch->getX()-24));}
+            }
             if(automation->isVisible()){
                 const auto lane=waveArea.removeFromBottom(waveArea.getHeight()/2);
                 automation->setBounds(lane);
@@ -3728,12 +3745,18 @@ public:
             }
         }
         wave.setBounds(waveArea);start.setBounds(16,getHeight()-76,150,26);end.setBounds(174,getHeight()-76,150,26);apply.setBounds(332,getHeight()-76,160,26);hint.setBounds(16,getHeight()-40,getWidth()-32,28);}
-    void paint(juce::Graphics& g) override{g.fillAll(juce::Colour(background));g.setColour(juce::Colour(primaryText));g.drawText("Audio editor - "+juce::String::fromUTF8(clip.name.c_str()),16,8,getWidth()-250,26,juce::Justification::left);}
+    void paint(juce::Graphics& g) override{g.fillAll(juce::Colour(background));g.setColour(juce::Colour(primaryText));g.drawFittedText("Audio editor - "+juce::String::fromUTF8(clip.name.c_str()),titleBounds,juce::Justification::left,1);}
 private:
     struct Wave final:juce::Component {AudioClipPanel& owner;explicit Wave(AudioClipPanel& p):owner(p){}void paint(juce::Graphics& g) override{g.fillAll(juce::Colour(surface));if(const auto* waveform=owner.owner.app.waveform(owner.clip.source)){g.setColour(juce::Colours::skyblue);drawWaveform(g,*waveform,getLocalBounds().toFloat(),static_cast<double>(owner.clip.source_offset),static_cast<double>(owner.clip.length)/juce::jmax(1,getWidth()));}else{g.setColour(juce::Colours::lightgrey);g.drawText("Waveform unavailable",getLocalBounds(),juce::Justification::centred);}}};
     Desktop& owner;mrs::Id id;mrs::Clip clip;Wave wave;juce::TextButton attach{"Attach"},apply{"Apply trim"};
     std::unique_ptr<ClipPluginAutomationPanel> automation;
+    std::unique_ptr<LastTouchedControl> lastTouch;
+    juce::Rectangle<int> titleBounds;
     juce::TextButton chooseAutomation{"Automation"};
+    void selectPluginAutomation(mrs::AutomationKey key,std::uint32_t steps){
+        if(!automation)return;
+        automation->select(id,std::move(key),steps);automation->setVisible(true);owner.refresh();resized();
+    }
     void choosePlugin(){
         if(!automation)return;const auto choices=clipParameterChoices(owner,id);
         juce::PopupMenu menu;menu.setLookAndFeel(&owner.theme);
@@ -3743,8 +3766,7 @@ private:
         juce::Component::SafePointer<AudioClipPanel> safe(this);const auto store=owner.app.services().projects;
         menu.showMenuAsync(studioPopupOptions(&chooseAutomation),[safe,store,choices](int result){
             if(!safe||result<1||std::size_t(result)>choices.size()||safe->owner.app.services().projects!=store)return;
-            safe->owner.run([&]{const auto& item=choices[std::size_t(result-1)];safe->automation->select(safe->id,item.key,item.steps);
-                safe->automation->setVisible(true);safe->owner.refresh();safe->resized();});
+            safe->owner.run([&]{const auto& item=choices[std::size_t(result-1)];safe->selectPluginAutomation(item.key,item.steps);});
         });
     }
 #if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET

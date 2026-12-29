@@ -2999,7 +2999,7 @@ float Application::automation_control_value(const Id& id,const AutomationKey& ke
     const auto base=automation_manual_value(id,key);const auto p=services_.projects->state().project;
     const auto t=std::ranges::find(p->tracks,id,&Track::id);if(t==p->tracks.end())return base;
     const auto lane=std::ranges::find(t->automation,key,&TrackAutomationLane::target);
-    if(lane==t->automation.end()||!lane->read||engine_->state().playback!=PlaybackState::playing)return base;
+    if(lane==t->automation.end()||!lane->read)return base;
     const Timeline time(p->time,p->sample_rate);return envelope_value(*lane,time.to_ticks(engine_->state().sample),base);
 }
 void Application::set_automation_control(const Id& id,const AutomationKey& key,float value,bool commit){

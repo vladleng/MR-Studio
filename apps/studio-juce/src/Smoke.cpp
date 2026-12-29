@@ -783,8 +783,77 @@ void clipAutomationSmoke(){
     gate.points={{0,0},{mrs::ppq,1},{2*mrs::ppq,0}};d.app.set_track_automation(source,gate);d.refresh(true);
     check(a.automationRows.size()==4&&a.automationRows.back().target==gate.target,"plugin and Send lanes");
     check(!a.automationRows.back().missing&&a.automationRows.back().title.contains("Enabled"),"native discrete automation label");
-    const auto& discrete=a.automationRows.back();const auto enabled=a.automationPoint(discrete,gate.points[1]);
+    const auto discrete=a.automationRows.back();const auto enabled=a.automationPoint(discrete,gate.points[1]);
     a.mouseDown(mouse(enabled,button));referencePreview(a,"automation-targets");a.mouseUp(mouse(enabled,0));
+    // Stopped automation feedback: a knob moves the empty baseline before
+    // mouse-up; a point under the playhead updates the header during its drag.
+    const auto sendRow=a.automationRows[a.automationRows.size()-2];
+    const auto sendLane=a.automationLane(sendRow);
+    check(sendLane.points.empty(),"empty Send envelope fixture");
+    const auto revision=d.app.services().projects->state().revision;
+    a.beginAutomationKnob(sendRow,false,{0,0});a.moveAutomationKnob({0,-24});
+    check(a.automationKnob&&std::abs(a.automationHeaderValue(sendRow,sendLane,.5f)-.5f)>.001f,
+          "empty automation baseline follows uncommitted knob preview");
+    check(d.app.services().projects->state().revision==revision,"knob preview does not edit history");
+    a.finishAutomationKnob(false);
+    const mrs::Timeline time(d.project()->time,d.project()->sample_rate);
+    d.app.seek(time.to_samples(mrs::ppq));std::array<float,256> feedbackAudio{};d.app.engine()->process(nullptr,feedbackAudio.data(),128);d.app.poll();d.refresh();
+    check(d.displayState().playback!=mrs::PlaybackState::playing&&a.automationHeaderValue(discrete,gate,0)==1.f,
+          "stopped header reads envelope at playhead");
+    a.mouseDown(mouse(enabled,button));a.mouseDrag(mouse(enabled.translated(0,float(discrete.height-14)),button));
+    check(a.automationDrag&&a.automationHeaderValue(discrete,a.automationDrag->lane,0)==0.f,
+          "stopped header follows point height before mouse-up");
+    a.mouseUp(mouse(enabled.translated(0,float(discrete.height-14)),0));
+    check(d.app.undo(),"point gesture remains one Undo");
+    // Audio editor and arrangement share the same clip automation model and
+    // Last Touched component. The active overlay must own the visible curve.
+    Desktop audioDesktop(true);audioDesktop.app.demo();
+    const auto ac=audioDesktop.project()->clips.front();
+    mrs::NativeInsert fx;fx.id=mrs::new_id();fx.kind=mrs::InsertKind::reverb;
+    audioDesktop.app.set_inserts(ac.track,{fx});fx.reverb.mix=.37f;audioDesktop.app.set_inserts(ac.track,{fx});
+    const mrs::AutomationKey key{mrs::TrackAutomationTarget::plugin,fx.id,2};
+    check(audioDesktop.app.last_touched(ac.track)==key,"audio FX Last Touched fixture");
+    audioDesktop.setSize(1200,850);audioDesktop.setVisible(true);audioDesktop.refresh(true);
+    audioDesktop.view.editorAttached=true;audioDesktop.openClipEditor(ac.id,false,true);
+    auto* editor=audioDesktop.dockedEditor.get();check(editor&&editor->getComponentID()=="audio-clip-editor","audio editor attached");
+    const auto findControl=[](juce::Component& root,const juce::String& search){
+        const auto find=[&](auto&& self,juce::Component& component)->juce::Component*{
+            if(component.getComponentID()==search)return &component;
+            for(auto* child:component.getChildren())if(auto* found=self(self,*child))return found;
+            return nullptr;};return find(find,root);
+    };
+    auto* touch=dynamic_cast<juce::TextButton*>(findControl(*editor,"last-touched-add-automation"));
+    check(touch!=nullptr,"audio editor Last Touched button");
+    auto* control=dynamic_cast<LastTouchedControl*>(touch->getParentComponent());
+    check(control!=nullptr,"audio editor uses shared Last Touched control");
+    control->sync();check(touch->isEnabled(),"audio Last Touched displays available parameter");touch->onClick();
+    auto* graph=dynamic_cast<ClipPluginAutomationPanel*>(findControl(*editor,"clip-plugin-automation"));
+    check(graph&&graph->isVisible()&&audioDesktop.project()->clips.front().automation.size()==1&&audioDesktop.project()->clips.front().automation.front().target==key,
+          "audio Last Touched creates and opens clip automation");
+    touch->onClick();check(audioDesktop.project()->clips.front().automation.size()==1,"audio Last Touched does not duplicate lane");
+    auto lane=audioDesktop.project()->clips.front().automation.front();lane.color=0xe920dc;
+    const auto t=ac.source_offset+ac.length/2;lane.points={{t,.5f}};
+    audioDesktop.app.set_clip_plugin_automation(ac.id,lane);
+    auto prefs=audioDesktop.app.clip_automation_preferences()[ac.id.value];prefs.visible=true;prefs.plugin_selected=key;
+    audioDesktop.app.set_clip_automation_preferences(ac.id,prefs);
+    audioDesktop.setWorkspace(mrs::desktop::Workspace::arrange);audioDesktop.activateClip(ac.id);audioDesktop.refresh(true);
+    auto& arrange=*audioDesktop.arrangement;arrange.pixelsPerSecond=12.;arrange.horizontal=0;audioDesktop.snap=false;
+    arrange.updateClipPluginOverlay();auto* audioOverlay=arrange.clipPluginOverlay.get();
+    check(audioOverlay&&audioOverlay->drawsClip(ac.id,key),"audio clip active audioOverlay is sole renderer");
+    const auto audioRect=arrange.clipRect(ac);const auto overlayBounds=audioOverlay->getBounds();
+    const auto pos=juce::Point<float>(audioRect.getCentreX()-overlayBounds.getX(),overlayBounds.getHeight()*.5f);
+    check(audioOverlay->getLocalBounds().contains(pos.toInt()),"audio automation point visible");
+    const auto event=[&](juce::Point<float> pt,int mods){return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),pt,juce::ModifierKeys(mods),1,0,0,0,0,audioOverlay,audioOverlay,juce::Time::getCurrentTime(),pos,juce::Time::getCurrentTime(),1,true);};
+    const auto hasMagenta=[&](const juce::Image& image,juce::Point<int> pt){for(int dy=-1;dy<=1;++dy)for(int dx=-1;dx<=1;++dx){const auto x=pt.x+dx,y=pt.y+dy;if(x<0||y<0||x>=image.getWidth()||y>=image.getHeight())continue;const auto pixel=image.getPixelAt(x,y);if(pixel.getRed()>140&&pixel.getBlue()>130&&pixel.getGreen()<105)return true;}return false;};
+    const auto oldPixel=(pos+juce::Point<float>(float(overlayBounds.getX()),float(overlayBounds.getY()))).roundToInt();
+    const auto beforeImage=arrange.createComponentSnapshot(arrange.getLocalBounds());
+    check(hasMagenta(beforeImage,oldPixel),"original audio automation point rendered");
+    const auto movedPos=pos.translated(0,-juce::jmax(5.f,overlayBounds.getHeight()*.24f));
+    audioOverlay->mouseDown(event(pos,button));audioOverlay->mouseDrag(event(movedPos,button));
+    const auto previewImage=arrange.createComponentSnapshot(arrange.getLocalBounds());
+    check(!hasMagenta(previewImage,oldPixel),"audio automation drag does not paint old envelope underneath");
+    audioOverlay->mouseUp(event(movedPos,0));
+    check(audioDesktop.project()->clips.front().automation.front().points.front().value>.5f,"audio clip drag commits moved point");
 }
 void tempo83Smoke(){
     const auto check=[](bool ok,const char* message){if(!ok)throw std::runtime_error(message);};

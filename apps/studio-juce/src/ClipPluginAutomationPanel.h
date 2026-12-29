@@ -70,6 +70,7 @@ public:
     }
     void clear(){cancel();selectedKey.reset();activeRegion.reset();selection.clear();setVisible(false);}
     bool selected()const{return selectedKey.has_value();}
+    bool drawsClip(const mrs::Id& clip,const mrs::AutomationKey& key)const{return overlay&&isVisible()&&id==clip&&selectedKey==key;}
     void setTimeView(double start,double duration,int left=0,int right=16){
         first=start;length=duration;rail=left;inset=right;repaint();
     }
@@ -106,6 +107,13 @@ public:
             g.reduceClipRegion(juce::Rectangle<float>{x0,plot.getY()-4,x1-x0,plot.getHeight()+8}.toNearestInt());
         }
         g.setColour(juce::Colour(0xff000000u|lane.color).withAlpha(lane.read?1.f:.35f));
+        // The active overlay replaces the static curve, including its constant
+        // extension to the visible source boundaries (also for a single point).
+        if(!lane.points.empty()){
+            const auto& a=lane.points.front();const auto& b=lane.points.back();
+            if(visibleBegin<a.tick)g.drawLine(juce::Line<float>{point({visibleBegin,a.value}),point(a)},1.3f);
+            if(visibleEnd>b.tick)g.drawLine(juce::Line<float>{point(b),point({visibleEnd,b.value})},1.3f);
+        }
         for(std::size_t i=1;i<lane.points.size();++i){
             const auto a=lane.points[i-1],b=lane.points[i];const auto left=point(a),right=point(b);
             if(right.x<plot.getX()||left.x>plot.getRight())continue;

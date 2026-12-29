@@ -975,6 +975,7 @@ public:
     struct AutomationKnob {AutomationRow row;float fraction{};juce::Point<float> screen;bool captured{},moved{},wasPlaying{};std::shared_ptr<mrs::IProjectStore> project;};
     std::optional<AutomationKnob> automationKnob;
     juce::Rectangle<float> automationKnobRect(const AutomationRow&)const;
+    float automationHeaderValue(const AutomationRow&, const mrs::TrackAutomationLane&, float base) const;
     void beginAutomationKnob(AutomationRow,bool capture,juce::Point<float> screen);
     void moveAutomationKnob(juce::Point<float> screen);
     void finishAutomationKnob(bool commit=true);
