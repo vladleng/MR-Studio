@@ -1,5 +1,6 @@
 #include <mrs/desktop.hpp>
 #include <mrs/arrangement.hpp>
+#include <mrs/automation_clip_ops.hpp>
 #include <algorithm>
 #include <ranges>
 #include <stdexcept>
@@ -45,7 +46,7 @@ bool Application::edit_clip_state(const Project& candidate,const ICommand* comma
     require_not_recording();
     poll_clip_updates();
     const auto& before=*services_.projects->state().project;
-    if(performance_plan_)return false;
+    if(performance_plan_||clip_automation::scoped_changed(before,candidate))return false;
     const auto midi=[](const Clip& clip){return clip.midi.has_value();};
     const auto wave=[](const Clip& clip){return !clip.midi;};
     const bool audio_changed=!std::ranges::equal(before.clips|std::views::filter(wave),

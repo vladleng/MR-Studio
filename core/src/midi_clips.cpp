@@ -133,6 +133,23 @@ void MergeMidiClips::apply(Project& p) const {
     if(merged.riff_adapt_enabled)result.smart_arranger_enabled=false;
     struct OrderedEvent{MidiChannelEvent event;unsigned order;};std::vector<OrderedEvent> controls;
     for(const auto& c:sources){const auto& m=*c.midi;const auto offset=m.start-start;
+        for(const auto& lane:c.automation){
+            auto at=std::ranges::find(result.automation,lane.target,&TrackAutomationLane::target);
+            if(at==result.automation.end()){
+                auto fresh=lane;fresh.points.clear();fresh.clip_regions.clear();fresh.read=false;
+                result.automation.push_back(std::move(fresh));at=std::prev(result.automation.end());
+            }
+            at->read|=lane.read&&!c.muted;
+            const auto append=[&](Tick begin,Tick finish,bool read,const std::vector<TrackAutomationPoint>& points){
+                begin=std::max(begin,m.source_offset);finish=std::min(finish,m.source_offset+m.length);
+                if(begin>=finish||points.empty())return;
+                ClipAutomationRegion part{offset+begin-m.source_offset,offset+finish-m.source_offset,read&&lane.read&&!c.muted,points};
+                for(auto& point:part.points)point.tick+=offset-m.source_offset;
+                at->clip_regions.push_back(std::move(part));
+            };
+            if(lane.clip_regions.empty())append(m.source_offset,m.source_offset+m.length,true,lane.points);
+            else for(const auto& part:lane.clip_regions)append(part.begin,part.end,part.read,part.points);
+        }
         for(const auto& n:m.notes){const auto a=std::max(n.start,m.source_offset),b=std::min(n.start+n.length,m.source_offset+m.length);if(a>=b)continue;
             auto note=n;note.id=new_id();note.start=offset+a-m.source_offset;note.length=b-a;merged.notes.push_back(note);}
         for(auto marker:m.source_chords){

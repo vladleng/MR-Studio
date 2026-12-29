@@ -48,6 +48,7 @@ struct ClipAutomationPreferences {
     std::optional<MidiAutomationKey> selected;
     std::map<MidiAutomationKey,std::uint32_t> colors;
     std::set<MidiAutomationKey> disabled; // playback Off; source events remain in the clip
+    std::optional<AutomationKey> plugin_selected{};
     std::uint32_t color(MidiAutomationKey key)const{
         const auto at=colors.find(key);return at!=colors.end()?at->second:0x91bbee;
     }
@@ -529,6 +530,12 @@ public:
     void rename_track(const Id&, std::string);
     void set_track_color(const Id&,std::optional<std::uint32_t>);
     void set_track_mix(const Id&, Track::Mix);
+    void set_clip_plugin_automation(const Id&, TrackAutomationLane);
+    AutomationMode clip_plugin_automation_mode(const Id&,const AutomationKey&) const;
+    void set_clip_plugin_automation_mode(const Id&,const AutomationKey&,AutomationMode);
+    std::optional<TrackAutomationLane> clip_plugin_automation_preview(const Id&,const AutomationKey&)const;
+    void learn_clip_plugin_automation(const Id&,const AutomationKey&);
+    std::string temporary_clip_plugin_cc_label(const Id&,const AutomationKey&) const;
     void set_track_automation(const Id&, TrackAutomationLane);
     AutomationMode automation_mode(const Id&,const AutomationKey&) const;
     void set_automation_mode(const Id&,const AutomationKey&,AutomationMode);

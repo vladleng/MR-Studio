@@ -858,6 +858,7 @@ private:
     void sendList();
 };
 
+class ClipPluginAutomationPanel;
 class Arrangement final : public juce::Component, public juce::FileDragAndDropTarget, public juce::DragAndDropTarget, public juce::SettableTooltipClient {
 public:
     explicit Arrangement(Desktop&);
@@ -936,6 +937,8 @@ public:
         juce::Point<float> origin;std::size_t index{},right{};bool curve{},created{};std::optional<mrs::MidiChannelEvent> anchor; mrs::Id sweepOrigin;std::vector<mrs::MidiChannelEvent> group{};
     };
     std::optional<ClipEnvelopeDrag> clipEnvelope;
+    std::unique_ptr<ClipPluginAutomationPanel> clipPluginOverlay;
+    void updateClipPluginOverlay();
     std::optional<mrs::Id> selectedEnvelopeClip;std::set<std::string> selectedEnvelopePoints;
     std::vector<mrs::MidiChannelEvent> midiAutomationClipboard;
     std::vector<mrs::TrackAutomationPoint> trackAutomationClipboard;

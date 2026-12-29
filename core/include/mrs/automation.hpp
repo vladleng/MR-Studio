@@ -5,10 +5,35 @@
 
 namespace mrs::audio {
 struct AutomationSamplePoint { Sample sample{}; float value{}; float bend{}; float control_x{}; };
+struct ScopedAutomationCurve {
+    Sample begin{},end{};
+    std::vector<AutomationSamplePoint> points;
+};
+struct ScopedAutomationInterval {
+    Sample begin{},end{};
+    std::size_t curve{};
+};
 struct PluginEnvelope {
     AutomationKey target;
     std::uint32_t steps{};
     std::vector<AutomationSamplePoint> points;
+    // Curves retain their source shape; intervals are a prepared, disjoint priority map.
+    std::vector<ScopedAutomationCurve> clips{};
+    std::vector<ScopedAutomationInterval> intervals{};
+    auto first_interval(Sample start) const noexcept {
+        return std::upper_bound(intervals.begin(),intervals.end(),start,
+            [](Sample s,const auto& interval){return s<interval.end;});
+    }
+    bool active(Sample start,Sample end) const noexcept {
+        if(!points.empty())return true;
+        const auto at=first_interval(start);
+        return at!=intervals.end()&&at->begin<end;
+    }
+    std::span<const AutomationSamplePoint> at(Sample sample) const noexcept {
+        const auto i=first_interval(sample);
+        if(i!=intervals.end()&&i->begin<=sample)return clips[i->curve].points;
+        return points;
+    }
 };
 // Created on the stack once per processing chunk. No callback allocation.
 class AutomationCursor {

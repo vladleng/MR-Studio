@@ -1,5 +1,7 @@
 #pragma once
 #include <mrs/core.hpp>
+#include <mrs/arrangement.hpp>
+#include <cmath>
 #include <algorithm>
 #include <set>
 #include <stdexcept>
@@ -82,6 +84,38 @@ public:
         Clip replacement{rendered_,selection_.track,first.name+" Rendered",
             selection_.begin,selection_.end-selection_.begin,0,source_};
         replacement.color=first.color;
+        // Render in Place intentionally excludes track inserts. Preserve the
+        // source clip envelopes, mapped into the new neutral PCM time domain.
+        for(const auto& clip:selection_.clips){
+            const auto mapped=[&](Tick coordinate){
+                const auto raw=static_cast<long double>(clip.start-selection_.begin)+
+                    static_cast<long double>(coordinate-clip.source_offset)*audio_time_ratio(clip)-
+                    (clip.stretch?audio_output_offset(clip):0);
+                return static_cast<Tick>(std::llround(std::clamp(raw,-static_cast<long double>(max_sample),static_cast<long double>(max_sample))));
+            };
+            for(const auto& lane:clip.automation){
+                auto at=std::ranges::find(replacement.automation,lane.target,&TrackAutomationLane::target);
+                if(at==replacement.automation.end()){
+                    auto fresh=lane;fresh.points.clear();fresh.clip_regions.clear();fresh.read=false;
+                    replacement.automation.push_back(std::move(fresh));at=std::prev(replacement.automation.end());
+                }
+                at->read|=lane.read&&!clip.muted;
+                const auto append=[&](Tick begin,Tick end,bool read,const std::vector<TrackAutomationPoint>& points){
+                    begin=std::max(begin,clip.start-selection_.begin);
+                    end=std::min(end,clip.start-selection_.begin+clip.length);
+                    if(begin>=end||points.empty())return;
+                    ClipAutomationRegion region{begin,end,read&&lane.read&&!clip.muted,{}};
+                    for(auto point:points){
+                        point.tick=mapped(point.tick);
+                        if(!region.points.empty()&&region.points.back().tick==point.tick)region.points.back()=point;
+                        else region.points.push_back(point);
+                    }
+                    at->clip_regions.push_back(std::move(region));
+                };
+                if(lane.clip_regions.empty())append(clip.start-selection_.begin,clip.start-selection_.begin+clip.length,true,lane.points);
+                else for(const auto& region:lane.clip_regions)append(mapped(region.begin),mapped(region.end),region.read,region.points);
+            }
+        }
         replacement.muted=std::all_of(selection_.clips.begin(),selection_.clips.end(),
             [](const Clip& clip){return clip.muted;});
         // New clip defaults are neutral. Fades and stretch are already

@@ -1,3 +1,5 @@
+#include <cmath>
+#include <mrs/arrangement.hpp>
 #include <mrs/core.hpp>
 #include <algorithm>
 #include <stdexcept>
@@ -156,6 +158,49 @@ void FreezeInstrument::apply(Project& project) const {
     std::erase_if(project.clips,[&](const auto& clip){return clip.track==track->id;});
     auto rendered=rendered_;
     rendered.color=track->color;
+    // Instrument-only Freeze leaves the rest of the insert chain live. Its
+    // clip-scoped automation must follow the newly rendered audio; baked
+    // parameters remain only on the saved originals to avoid double application.
+    if(mode_==FreezeMode::instrument_only){
+        const Timeline time(project.time,project.sample_rate);
+        for(const auto& clip:freeze.originals){
+            const auto mapped=[&](Tick coordinate){
+                long double sample{};
+                if(clip.midi){
+                    const auto tick=clip.midi->start+coordinate-clip.midi->source_offset;
+                    if(tick<0)sample=static_cast<long double>(tick)*60*project.sample_rate/(project.time.tempos.front().bpm*ppq);
+                    else try{sample=static_cast<long double>(time.to_samples(std::min(tick,max_tick)));}
+                    catch(const std::out_of_range&){sample=static_cast<long double>(max_sample);}
+                }else sample=static_cast<long double>(clip.start)+
+                    static_cast<long double>(coordinate-clip.source_offset)*audio_time_ratio(clip)-
+                    (clip.stretch?audio_output_offset(clip):0);
+                return static_cast<Tick>(std::llround(std::clamp(sample-rendered.start,-static_cast<long double>(max_sample),static_cast<long double>(max_sample))));
+            };
+            const auto begin=clip_start(clip,time)-rendered.start,end=clip_end(clip,time)-rendered.start;
+            for(const auto& lane:clip.automation){
+                if(std::ranges::find(track->inserts,lane.target.instance,&NativeInsert::id)==track->inserts.end())continue;
+                auto at=std::ranges::find(rendered.automation,lane.target,&TrackAutomationLane::target);
+                if(at==rendered.automation.end()){
+                    auto fresh=lane;fresh.points.clear();fresh.clip_regions.clear();fresh.read=false;
+                    rendered.automation.push_back(std::move(fresh));at=std::prev(rendered.automation.end());
+                }
+                at->read|=lane.read&&!clip.muted;
+                const auto append=[&](Tick lo,Tick hi,bool read,const std::vector<TrackAutomationPoint>& points){
+                    lo=std::max<Tick>({0,begin,lo});hi=std::min<Tick>({rendered.length,end,hi});
+                    if(lo>=hi||points.empty())return;
+                    ClipAutomationRegion region{lo,hi,read&&lane.read&&!clip.muted,{}};
+                    for(auto point:points){
+                        point.tick=mapped(point.tick);
+                        if(!region.points.empty()&&region.points.back().tick==point.tick)region.points.back()=point;
+                        else region.points.push_back(point);
+                    }
+                    at->clip_regions.push_back(std::move(region));
+                };
+                if(lane.clip_regions.empty())append(begin,end,true,lane.points);
+                else for(const auto& region:lane.clip_regions)append(mapped(region.begin),mapped(region.end),region.read,region.points);
+            }
+        }
+    }
     project.clips.push_back(std::move(rendered));
     project.instrument_freezes.push_back(std::move(freeze));
 }

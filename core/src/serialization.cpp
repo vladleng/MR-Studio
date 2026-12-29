@@ -469,7 +469,10 @@ std::string serialize(const Project& p) {
     const auto has_relative_tessitura=[](const Clip& c){const auto set=[](const MidiNote& n){return n.tessitura_percent!=0||n.tessitura_chord_steps||n.tessitura_original_pitch>=0||n.tessitura_group!=0||n.tessitura_rank_percent!=0;};return c.midi&&(std::ranges::any_of(c.midi->notes,set)||(c.midi->bass_degree_source&&std::ranges::any_of(*c.midi->bass_degree_source,set)));};
     const auto has_source_tempo=[](const Clip& c){return c.midi&&c.midi->source_bpm>0;};
     const auto shaped=[](const Clip& c){return c.midi&&std::ranges::any_of(c.midi->events,[](const auto& e){return e.control_x!=0;});};
-    const bool binding_wire=std::ranges::any_of(p.tracks,[](const auto& t){
+    const auto has_clip_automation=[](const Clip& c){return !c.automation.empty();};
+    const bool clip_automation_wire=std::ranges::any_of(p.clips,has_clip_automation)||
+        std::ranges::any_of(p.instrument_freezes,[&](const auto& f){return std::ranges::any_of(f.originals,has_clip_automation);});
+    const bool binding_wire=clip_automation_wire||std::ranges::any_of(p.tracks,[](const auto& t){
         return std::ranges::any_of(t.automation,[](const auto& lane){return !lane.target.instance.value.empty();});
     });
     const bool bezier_wire=binding_wire||std::ranges::any_of(p.clips,shaped)||
@@ -540,7 +543,7 @@ std::string serialize(const Project& p) {
     const bool pitch_wire=full_wire||std::any_of(p.clips.begin(),p.clips.end(),has_pitch)||
         std::any_of(p.instrument_freezes.begin(),p.instrument_freezes.end(),[&](const auto& f){return std::any_of(f.originals.begin(),f.originals.end(),has_pitch);});
     const bool wire40=fade_curves||has_freeze||pitch_wire;
-    out << "MRS_CORE_SNAPSHOT " << (binding_wire ? 77 : bezier_wire ? 76 : automation_curve_wire ? 75 : automation_wire ? 74 : source_tempo_wire ? 73 : relative_tessitura_wire ? 72 : tessitura_wire ? 71 : riff_wire ? 70 : key_wire ? 69 : lane_wire ? 67 : root_wire ? 66 : velocity_wire ? 65 : multi ? 64 : art_wire ? 63 : bass_source_wire ? 62 : bass_options_wire ? 61 : bass_range_wire ? 60 : arranger_clip_wire ? 59 : curve_wire ? 58 : arranger_wire ? 57 : transition_wire ? 56 : timing_wire ? 55 : override_wire ? 54 : shift_wire ? 53 : segment_wire ? 52 : drawn_wire ? 51 : contour_wire ? 50 : strength_wire ? 49 : guided_wire ? 48 : drift_wire ? 47 : harmony_wire ? 46 : full_wire ? 45 : pitch_wire ? 44 : has_freeze ? (audio_freeze ? 43 : freeze_chain ? 42 : 41) : fade_curves ? 40 : clip_mute ? 39 : note_color_views ? 38 : drum_views ? 37 : drum_maps ? 36 : !p.transcription_results.empty()?35:p.separation_results.empty()?32:std::all_of(p.separation_results.begin(),p.separation_results.end(),legacy_separation)?33:34) << '\n';
+    out << "MRS_CORE_SNAPSHOT " << (clip_automation_wire ? 78 : binding_wire ? 77 : bezier_wire ? 76 : automation_curve_wire ? 75 : automation_wire ? 74 : source_tempo_wire ? 73 : relative_tessitura_wire ? 72 : tessitura_wire ? 71 : riff_wire ? 70 : key_wire ? 69 : lane_wire ? 67 : root_wire ? 66 : velocity_wire ? 65 : multi ? 64 : art_wire ? 63 : bass_source_wire ? 62 : bass_options_wire ? 61 : bass_range_wire ? 60 : arranger_clip_wire ? 59 : curve_wire ? 58 : arranger_wire ? 57 : transition_wire ? 56 : timing_wire ? 55 : override_wire ? 54 : shift_wire ? 53 : segment_wire ? 52 : drawn_wire ? 51 : contour_wire ? 50 : strength_wire ? 49 : guided_wire ? 48 : drift_wire ? 47 : harmony_wire ? 46 : full_wire ? 45 : pitch_wire ? 44 : has_freeze ? (audio_freeze ? 43 : freeze_chain ? 42 : 41) : fade_curves ? 40 : clip_mute ? 39 : note_color_views ? 38 : drum_views ? 37 : drum_maps ? 36 : !p.transcription_results.empty()?35:p.separation_results.empty()?32:std::all_of(p.separation_results.begin(),p.separation_results.end(),legacy_separation)?33:34) << '\n';
     out << "PROJECT " << std::quoted(p.id.value) << ' ' << std::quoted(p.title) << ' '
         << std::quoted(p.artist) << ' ' << p.sample_rate << '\n';
     section(out, "TEMPOS", p.time.tempos);
@@ -691,6 +694,30 @@ std::string serialize(const Project& p) {
                 if(binding_wire)out<<' '<<std::quoted(lane.target.instance.value)<<' '<<lane.target.parameter<<' '<<lane.steps;
                 out<<'\n';
                 for(const auto& point:lane.points){out<<point.tick<<' '<<std::setprecision(9)<<point.value;if(automation_curve_wire)out<<' '<<point.bend;if(bezier_wire)out<<' '<<std::setprecision(9)<<point.control_x;out<<'\n';}
+            }
+        }
+    }
+    if(clip_automation_wire){
+        std::vector<const Clip*> clips;
+        for(const auto& c:p.clips)if(has_clip_automation(c))clips.push_back(&c);
+        for(const auto& f:p.instrument_freezes)
+            for(const auto& c:f.originals)if(has_clip_automation(c))clips.push_back(&c);
+        section(out,"CLIP_AUTOMATION",clips);
+        for(const auto* clip:clips){
+            out<<std::quoted(clip->id.value)<<' '<<clip->automation.size()<<'\n';
+            for(const auto& lane:clip->automation){
+                out<<std::quoted(lane.target.instance.value)<<' '<<lane.target.parameter<<' '
+                   <<int(lane.read)<<' '<<lane.color<<' '<<int(lane.visible)<<' '<<lane.height<<' '
+                   <<lane.steps<<' '<<lane.points.size()<<' '<<lane.clip_regions.size()<<'\n';
+                const auto write_points=[&](const auto& points){
+                    for(const auto& point:points)
+                        out<<point.tick<<' '<<std::setprecision(9)<<point.value<<' '<<point.bend<<' '<<point.control_x<<'\n';
+                };
+                write_points(lane.points);
+                for(const auto& region:lane.clip_regions){
+                    out<<region.begin<<' '<<region.end<<' '<<int(region.read)<<' '<<region.points.size()<<'\n';
+                    write_points(region.points);
+                }
             }
         }
     }
@@ -1058,6 +1085,51 @@ Project deserialize(std::string_view bytes) {
                 if(input_version>=77){lane.target.instance={quoted(in)};in>>lane.target.parameter>>lane.steps;check_stream(in);}
                 for(std::size_t k=0;k<points;++k){TrackAutomationPoint point;in>>point.tick>>point.value;if(input_version>=75)in>>point.bend;if(input_version>=76)in>>point.control_x;check_stream(in);lane.points.push_back(point);}
                 it->automation.push_back(std::move(lane));
+            }
+        }
+        in>>ending;check_stream(in);
+    }
+    if(input_version>=78){
+        if(ending!="CLIP_AUTOMATION")throw std::invalid_argument("missing clip automation");
+        const auto size=count(in);
+        std::size_t available=p.clips.size();
+        for(const auto& f:p.instrument_freezes)available+=f.originals.size();
+        if(!size||size>available)throw std::invalid_argument("invalid clip automation count");
+        for(std::size_t i=0;i<size;++i){
+            const auto id=Id{quoted(in)};
+            Clip* clip=nullptr;
+            const auto locate=[&](auto& list){
+                const auto at=std::ranges::find(list,id,&Clip::id);
+                if(at!=list.end())clip=&*at;
+            };
+            locate(p.clips);
+            for(auto& f:p.instrument_freezes)if(!clip)locate(f.originals);
+            const auto lanes=count(in);
+            if(!clip||!clip->automation.empty()||!lanes||lanes>max_automation_lanes)
+                throw std::invalid_argument("invalid clip automation owner");
+            for(std::size_t j=0;j<lanes;++j){
+                TrackAutomationLane lane;
+                lane.target={TrackAutomationTarget::plugin,Id{quoted(in)}};
+                int read{},visible{};
+                in>>lane.target.parameter>>read>>lane.color>>visible>>lane.height>>lane.steps;
+                const auto points=count(in),regions=count(in);
+                if(read<0||read>1||visible<0||visible>1||points>8192||regions>8192)
+                    throw std::invalid_argument("invalid clip automation lane");
+                lane.read=read!=0;lane.visible=visible!=0;
+                const auto read_points=[&](std::size_t n,auto& target){
+                    for(std::size_t k=0;k<n;++k){TrackAutomationPoint point;
+                        in>>point.tick>>point.value>>point.bend>>point.control_x;check_stream(in);target.push_back(point);
+                    }
+                };
+                read_points(points,lane.points);
+                std::size_t total{};
+                for(std::size_t k=0;k<regions;++k){
+                    ClipAutomationRegion region;int on{};in>>region.begin>>region.end>>on;
+                    const auto region_points=count(in);total+=region_points;
+                    if(on<0||on>1||region_points>8192||total>65536)throw std::invalid_argument("invalid region automation");
+                    region.read=on!=0;read_points(region_points,region.points);lane.clip_regions.push_back(std::move(region));
+                }
+                clip->automation.push_back(std::move(lane));
             }
         }
         in>>ending;check_stream(in);

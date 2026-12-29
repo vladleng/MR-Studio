@@ -17,6 +17,8 @@
 #include "MusicalGrid.h"
 #include "MusicalEdit.h"
 #include "ControllerEditor.h"
+#include "LastTouchedControl.h"
+#include "ClipPluginAutomationPanel.h"
 #include "WaveformView.h"
 #include "ChordTrack.h"
 #include "SectionTrack.h"
@@ -79,6 +81,20 @@ public:
         velocityHeight=owner.view.midiVelocityHeight;laneHeight=owner.view.midiControllerHeight;
         for(auto* b:{&drumMode,&drumMap,&expand,&collapse})b->setVisible(false);
         addAndMakeVisible(controllerLane);controllerLane.setComponentID("embedded-controllers");controllerLane.setEmbedded();controllerLane.setVisible(owner.view.controllersOpen);
+        if(!owner.standaloneLive){
+            pluginAutomation=std::make_unique<ClipPluginAutomationPanel>(owner);
+            addChildComponent(*pluginAutomation);
+            lastTouch=std::make_unique<LastTouchedControl>(owner,[this]()->std::optional<mrs::Id>{
+                const auto p=owner.project();const auto c=std::ranges::find(p->clips,id,&mrs::Clip::id);
+                return c==p->clips.end()?std::optional<mrs::Id>{}:c->track;
+            });
+            lastTouch->onAdd=[this](auto key,auto steps){selectPluginAutomation(key,steps);};
+            addAndMakeVisible(*lastTouch);
+            divider.addAndMakeVisible(automationCatalogue);
+            automationCatalogue.setComponentID("piano-automation-catalogue");
+            automationCatalogue.setTooltip("Choose MIDI or plugin automation");
+            automationCatalogue.onClick=[this]{chooseAutomation();};
+        }
         addAndMakeVisible(artLane);
         if(!owner.standaloneLive)artLane.install(sideBody);
         viewport.changed=[this]{alignControllers();velocity.repaint();};roll.selectionChanged=[this]{velocity.repaint();artLane.update();syncTessitura();};roll.viewChanged=[this]{
@@ -108,6 +124,7 @@ public:
             const auto anchored=translated.withNewPosition(juce::Point<float>{translated.position.x,viewport.getViewPositionY()+viewport.getViewHeight()*.5f});
             roll.mouseWheelMove(anchored,w);
         };
+        if(pluginAutomation)pluginAutomation->wheel=controllerLane.wheel;
         addAndMakeVisible(sideViewport);sideViewport.setViewedComponent(&sideBody,false);sideViewport.setScrollBarsShown(true,false);
         if(!owner.standaloneLive){
             addChildComponent(musicalLanes);musicalLanes.setComponentID("midi-musical-lanes");musicalLanes.setInterceptsMouseClicks(true,false);
@@ -198,9 +215,9 @@ public:
         }
         addAndMakeVisible(viewport);viewport.setViewedComponent(&roll,false);viewport.setScrollBarsShown(true,true);
         controllerLane.toFront(false);addAndMakeVisible(divider);addAndMakeVisible(blockDivider);
-        for(std::size_t i=0;i<quickCC.size();++i){auto& b=quickCC[i];divider.addChildComponent(b);b.setComponentID("controller-lane-"+juce::String(static_cast<int>(i)+1));b.getProperties().set("channelFont",true);b.onClick=[this,i]{if(i<controllerKeys.size()){roll.cancel();controllerLane.selectLane(controllerKeys[i]);}};}
+        for(std::size_t i=0;i<quickCC.size();++i){auto& b=quickCC[i];divider.addChildComponent(b);b.setComponentID("controller-lane-"+juce::String(static_cast<int>(i)+1));b.getProperties().set("channelFont",true);b.onClick=[this,i]{if(i<controllerKeys.size()){roll.cancel();if(pluginAutomation)pluginAutomation->clear();controllerLane.selectLane(controllerKeys[i]);resized();}};}
         divider.addChildComponent(controllerMenu);controllerMenu.setComponentID("controller-populated-lanes");controllerMenu.setTitle("Select a controller in this MIDI clip");controllerMenu.setTextWhenNothingSelected("Controllers");
-        controllerMenu.getProperties().set("channelFont",true);controllerMenu.onChange=[this]{const int at=controllerMenu.getSelectedId()-1;if(at>=0&&at<static_cast<int>(controllerKeys.size())){roll.cancel();controllerLane.selectLane(controllerKeys[static_cast<std::size_t>(at)]);}};
+        controllerMenu.getProperties().set("channelFont",true);controllerMenu.onChange=[this]{const int at=controllerMenu.getSelectedId()-1;if(at>=0&&at<static_cast<int>(controllerKeys.size())){roll.cancel();if(pluginAutomation)pluginAutomation->clear();controllerLane.selectLane(controllerKeys[static_cast<std::size_t>(at)]);resized();}};
         controllerLane.laneChanged=[this]{updateQuickCC();};updateQuickCC();
         addAndMakeVisible(noteGrid);noteGrid.setState(noteGridFromView(),gridSnapEnabled());roll.setNoteGrid(noteGrid.spec(),noteGrid.snapEnabled());noteGrid.onClick=[this]{chooseNoteGrid();};
         for(auto* b:{&zoomIn,&zoomOut,&copy,&paste,&selectAll,&musical,&controllers,&attach,&details,&fullScreen})addAndMakeVisible(b);
@@ -268,7 +285,7 @@ public:
             if(dynamic_cast<juce::TextEditor*>(c)||dynamic_cast<juce::ComboBox*>(c))return false;
         return roll.keyStateChanged(isKeyDown);
     }
-    void activate(mrs::Id next){closeGrooveWindow();velocity.cancel();id=next;hostClip=next;roll.activate(next);controllerLane.activate(next);showDetails=false;controllerLane.setVisible(owner.view.controllersOpen);restoreDrumMode();syncToolbarPreferences();reload();resized();}
+    void activate(mrs::Id next){closeGrooveWindow();velocity.cancel();if(pluginAutomation)pluginAutomation->clear();id=next;hostClip=next;roll.activate(next);controllerLane.activate(next);showDetails=false;controllerLane.setVisible(owner.view.controllersOpen);restoreDrumMode();syncToolbarPreferences();reload();resized();}
     void focusClip(){
         if(roll.drums||!roll.contextualSelection())return;
         int y=viewport.getViewPositionY();
@@ -331,12 +348,16 @@ public:
         add.setBounds(6,y,w,24);apply.setBounds(6,y+28,half,24);remove.setBounds(10+half,y+28,half,24);
         hint.setBounds(6,y+56,w,58);hint.setTooltip(hint.getText());
         if(!showDetails)y=178+drumTools+musicalTools;else y+=118;
-        auto& form=controllerLane.controlsContent();form.setVisible(controllerLane.isVisible());
+        auto& form=controllerLane.controlsContent();form.setVisible(controllerLane.isVisible()&&(!pluginAutomation||!pluginAutomation->selected()));
         controllerLane.layoutControls(width);form.setTopLeftPosition(0,y);
         sideBody.setSize(width,juce::jmax(sideViewport.getHeight(),y+(form.isVisible()?form.getHeight():0)));
         pointer.setBounds(sideWidth+4,2,32,28);split.setBounds(sideWidth+38,2,32,28);
         const int toolbarLeft=sideWidth+74;
         auto toolbarArea=juce::Rectangle<int>{toolbarLeft,2,std::max(0,getWidth()-toolbarLeft-8),28};
+        if(lastTouch){
+            auto tail=toolbarArea.removeFromRight(std::min(154,std::max(28,toolbarArea.getWidth()/3)));
+            lastTouch->setBounds(tail);
+        }
         const int available=toolbarArea.getWidth();
         const auto take=[&](int requested){auto cell=toolbarArea.removeFromLeft(std::min(requested,toolbarArea.getWidth()));toolbarArea.removeFromLeft(std::min(4,toolbarArea.getWidth()));return cell;};
         if(!owner.standaloneLive){quantizeButton.setBounds(take(32));grooveButton.setBounds(take(32));}
@@ -1025,6 +1046,54 @@ private:
     } velocity{*this};
     struct RollViewport : juce::Viewport {std::function<void()> changed;void visibleAreaChanged(const juce::Rectangle<int>&) override{if(changed)changed();}};
     PianoRoll roll;ControllerPanel controllerLane;RollViewport viewport;bool showDetails{};bool firstLayout{true};
+    std::unique_ptr<LastTouchedControl> lastTouch;
+    std::unique_ptr<ClipPluginAutomationPanel> pluginAutomation;
+    juce::TextButton automationCatalogue{"Automation"};
+    void selectPluginAutomation(mrs::AutomationKey key,std::uint32_t steps){
+        if(!pluginAutomation)return;
+        roll.cancel();controllerLane.cancelGesture();
+        pluginAutomation->select(id,key,steps);
+        controllerLane.setVisible(true);pluginAutomation->setVisible(true);
+        owner.view.controllersOpen=true;owner.saveSettings();owner.refresh();resized();
+    }
+    void chooseAutomation(){
+        if(!pluginAutomation)return;
+        juce::PopupMenu menu;menu.setLookAndFeel(&owner.theme);
+        const auto choices=clipParameterChoices(owner,id);const auto p=owner.project();
+        const auto c=std::ranges::find(p->clips,id,&mrs::Clip::id);if(c==p->clips.end()||!c->midi)return;
+        const auto used=mrs::midi_automation_lanes(c->midi->events);
+        std::vector<mrs::MidiAutomationKey> midiChoices=used;
+        const auto channel=controllerLane.currentLane().channel;
+        const auto addChoice=[&](mrs::MidiAutomationKey key){if(std::ranges::find(midiChoices,key)==midiChoices.end())midiChoices.push_back(key);};
+        for(int cc=0;cc<128;++cc)addChoice({2,channel,cc});
+        addChoice({5,channel,0});addChoice({4,channel,0});addChoice({3,channel,0});
+        juce::PopupMenu populated,allMidi;
+        for(std::size_t n=0;n<midiChoices.size();++n){
+            allMidi.addItem(int(n)+1,midi_automation::laneLabel(midiChoices[n]));
+            if(n<used.size())populated.addItem(int(n)+1,midi_automation::laneLabel(midiChoices[n]));
+        }
+        constexpr int pluginBase=10000;
+        std::map<juce::String,juce::PopupMenu> groups;
+        for(std::size_t n=0;n<choices.size();++n){
+            const auto& item=choices[n];groups[item.group].addItem(pluginBase+int(n),item.name);
+            if(std::ranges::find(c->automation,item.key,&mrs::TrackAutomationLane::target)!=c->automation.end())
+                populated.addItem(pluginBase+int(n),item.group+" / "+item.name);
+        }
+        menu.addSubMenu("Used in Clip",populated);menu.addSubMenu("MIDI controllers",allMidi);
+        for(auto& [group,sub]:groups)menu.addSubMenu(group,sub);
+        juce::Component::SafePointer<MidiClipPanel> safe(this);const auto clip=id;const auto store=owner.app.services().projects;
+        menu.showMenuAsync(studioPopupOptions(&automationCatalogue),[safe,clip,store,choices,midiChoices](int result){
+            if(!safe||!result||safe->id!=clip||safe->owner.app.services().projects!=store)return;
+            safe->owner.run([&]{
+                if(result>=pluginBase&&std::size_t(result-pluginBase)<choices.size()){
+                    const auto& choice=choices[std::size_t(result-pluginBase)];safe->selectPluginAutomation(choice.key,choice.steps);
+                }else if(result>0&&std::size_t(result)<=midiChoices.size()){
+                    safe->pluginAutomation->clear();safe->controllerLane.selectLane(midiChoices[std::size_t(result-1)]);
+                    safe->controllerLane.setVisible(true);safe->resized();
+                }
+            });
+        });
+    }
     ArticulationLane artLane{owner,roll,viewport,id};
     bool fullScreenActive{},returnAttached{};
     juce::TextButton pointer{""},split{""},follow{"Follow playhead"},gridSnap{""},playheadMode{"Resume"};juce::ComboBox noteColors;NoteGridButton noteGrid;
@@ -1065,7 +1134,7 @@ private:
         // Leave the central resize grip and its hit region free even at narrow widths.
         const int right=std::max(0,(divider.getWidth()+160)/2-24);
         const int menuWidth=std::min(172,std::max(0,right-8));
-        int x=4;
+        int x=4;if(pluginAutomation){automationCatalogue.setBounds(x,2,86,18);x+=90;}
         std::size_t shown=0;
         for(std::size_t i=0;i<quickCC.size();++i){
             if(i>=controllerKeys.size())break;
@@ -1385,9 +1454,10 @@ private:
         const int ccHeight=showLane?(showVelocity?std::min(laneHeight,std::max(0,capacity-minVelocityHeight)):clampLaneHeight(laneHeight)):0;
         if(showLane){
             controllerLane.setBounds(rollArea.removeFromBottom(ccHeight));
+            if(pluginAutomation){pluginAutomation->setBounds(controllerLane.getBounds());pluginAutomation->setVisible(pluginAutomation->selected());if(pluginAutomation->selected())pluginAutomation->toFront(false);}
             divider.setBounds(rollArea.removeFromBottom(dividerHeight));
             layoutControllerSelectors();
-        }
+        }else if(pluginAutomation)pluginAutomation->setVisible(false);
         if(showVelocity){
             const int scrollbar=roll.getWidth()>width?viewport.getScrollBarThickness():0;
             const int gridExtent=roll.getHeight()+scrollbar;
@@ -1414,7 +1484,7 @@ private:
     juce::TextButton fullScreen{"Full screen"},zoomIn{"Zoom +"},zoomOut{"Zoom -"},copy{"Copy"},paste{"Paste"},selectAll{"Select all"},musical{"Musical edit..."},controllers{"Controllers"},attach{"Attach"},details{"Note details"};
     void deferFullScreen(){juce::Component::SafePointer<MidiClipPanel> safe(this);juce::MessageManager::callAsync([safe]{if(!safe)return;safe->roll.cancel();safe->controllerLane.cancelGesture();if(!safe->fullScreenActive){safe->returnAttached=static_cast<bool>(safe->getProperties()["mrs-attached"]);if(safe->returnAttached){safe->owner.attachClipEditor(safe,safe->hostClip,false,false);safe->owner.view.editorAttached=true;}if(auto* w=safe->findParentComponentOfClass<EditorWindow>()){safe->fullScreenActive=true;w->onClose=[safe]{if(!safe)return;if(safe->fullScreenActive){if(auto* host=safe->findParentComponentOfClass<EditorWindow>())host->setFullScreen(false);safe->fullScreenActive=false;if(safe->returnAttached){safe->owner.attachClipEditor(safe,safe->hostClip,true,false);safe->setVisible(false);}safe->resized();}safe->owner.setWorkspace(mrs::desktop::Workspace::arrange);};w->setFullScreen(true);safe->resized();}}else{if(auto* w=safe->findParentComponentOfClass<EditorWindow>())w->setFullScreen(false);safe->fullScreenActive=false;if(safe->returnAttached)safe->owner.attachClipEditor(safe,safe->hostClip,true,false);safe->resized();}});}
     void deferAttach(){juce::Component::SafePointer<MidiClipPanel> safe(this);juce::MessageManager::callAsync([safe]{if(safe){safe->roll.cancel();safe->controllerLane.cancelGesture();if(safe->fullScreenActive){if(auto* w=safe->findParentComponentOfClass<EditorWindow>())w->setFullScreen(false);safe->fullScreenActive=false;}safe->owner.attachClipEditor(safe,safe->hostClip,!static_cast<bool>(safe->getProperties()["mrs-attached"]));}});}
-    void alignControllers(){artLane.update();if(musicalLanes.isVisible())musicalLanes.repaint();if(viewport.getWidth()<=0)return;if(!owner.standaloneLive)controllerLane.setSharedGrid(roll.visibleGridSpec(),roll.snapGrid);controllerLane.setTimeView(roll.clip.source_offset-roll.clip.start+static_cast<double>(viewport.getViewPositionX())/roll.beatWidth*mrs::ppq,juce::jmax(1,viewport.getWidth()-roll.railWidth()-ControllerPanel::timeViewRightInset)/roll.beatWidth*mrs::ppq,roll.railWidth());}
+    void alignControllers(){artLane.update();if(musicalLanes.isVisible())musicalLanes.repaint();if(viewport.getWidth()<=0)return;if(!owner.standaloneLive)controllerLane.setSharedGrid(roll.visibleGridSpec(),roll.snapGrid);controllerLane.setTimeView(roll.clip.source_offset-roll.clip.start+static_cast<double>(viewport.getViewPositionX())/roll.beatWidth*mrs::ppq,juce::jmax(1,viewport.getWidth()-roll.railWidth()-ControllerPanel::timeViewRightInset)/roll.beatWidth*mrs::ppq,roll.railWidth());if(pluginAutomation){pluginAutomation->setGrid(roll.visibleGridSpec(),roll.snapGrid);pluginAutomation->setTimeView(roll.clip.source_offset-roll.clip.start+static_cast<double>(viewport.getViewPositionX())/roll.beatWidth*mrs::ppq,juce::jmax(1,viewport.getWidth()-roll.railWidth()-ControllerPanel::timeViewRightInset)/roll.beatWidth*mrs::ppq,roll.railWidth());}}
     void wheel(float delta,juce::ModifierKeys mods,float x,float y){roll.cancel();const auto vx=viewport.getViewPositionX(),vy=viewport.getViewPositionY();if(mods.isCtrlDown()){if(mods.isShiftDown()){const float before=roll.beatWidth;roll.beatWidth=juce::jlimit(24.f,384.f,before*std::pow(1.25f,delta*4));roll.sync();viewport.setViewPosition(juce::jmax(0,static_cast<int>((x-roll.railWidth())*roll.beatWidth/before-(x-vx-roll.railWidth()))),vy);}else{const float before=roll.rowHeight;roll.rowHeight=juce::jlimit(8.f,static_cast<float>(maxRowHeight),before+std::round(delta*24));roll.sync();viewport.setViewPosition(vx,juce::jmax(0,static_cast<int>((y-PianoRoll::ruler)*roll.rowHeight/before-(y-vy-PianoRoll::ruler))));}}else if(mods.isShiftDown())viewport.setViewPosition(juce::jmax(0,vx-static_cast<int>(delta*160)),vy);else viewport.setViewPosition(vx,juce::jmax(0,vy-static_cast<int>(delta*128)));alignControllers();}
     void zoom(float factor){const auto x=viewport.getViewPositionX();roll.cancel();roll.beatWidth=juce::jlimit(24.f,384.f,roll.beatWidth*factor);roll.sync();viewport.setViewPosition(static_cast<int>(x*factor),viewport.getViewPositionY());alignControllers();}
     juce::ComboBox selector;
@@ -3632,6 +3702,12 @@ public:
         pitch.setTitle("Open native MR Pitch editor");pitch.setComponentID("pitch-editor-open");
         pitch.onClick=[this]{owner.run([this]{owner.openPitchEditor(id);});};
 #endif
+        if(!owner.standaloneLive){
+            automation=std::make_unique<ClipPluginAutomationPanel>(owner);
+            addChildComponent(*automation);addAndMakeVisible(chooseAutomation);
+            chooseAutomation.setComponentID("audio-clip-automation-menu");
+            chooseAutomation.onClick=[this]{choosePlugin();};
+        }
         start.setTitle("Clip start (seconds)");start.setComponentID("audio-trim-start");end.setComponentID("audio-trim-end");end.setTitle("Clip end (seconds)");apply.setTitle("Apply audio trim");attach.setComponentID("editor-attach");apply.setComponentID("audio-trim-apply");attach.onClick=[this]{juce::Component::SafePointer<AudioClipPanel> safe(this);juce::MessageManager::callAsync([safe]{if(safe)safe->owner.attachClipEditor(safe,safe->id,!static_cast<bool>(safe->getProperties()["mrs-attached"]));});};apply.onClick=[this]{owner.run([&]{const auto p=owner.project();const auto parse=[](const juce::TextEditor& f){std::istringstream in(f.getText().toStdString());in.imbue(std::locale::classic());double n{};if(!(in>>n)||!std::isfinite(n)||n<0||n>static_cast<double>(mrs::max_sample)/192000)throw std::runtime_error("Enter valid trim seconds");in>>std::ws;if(!in.eof())throw std::runtime_error("Unexpected trim characters");return n;};owner.app.trim_clip(id,static_cast<mrs::Sample>(std::llround(parse(start)*p->sample_rate)),static_cast<mrs::Sample>(std::llround(parse(end)*p->sample_rate)));reload();});};setSize(1000,600);reload();startTimer(150);}
     bool keyPressed(const juce::KeyPress& key) override{return owner.workspaceShortcut(key);}
     ~AudioClipPanel() override{setLookAndFeel(nullptr);}
@@ -3639,17 +3715,44 @@ public:
 #if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
         pitch.setBounds(getWidth()-236,8,106,26);pitch.setVisible(!owner.standaloneLive);
 #endif
-        attach.setButtonText(static_cast<bool>(getProperties()["mrs-attached"])?"Detach":"Attach");wave.setBounds(16,44,getWidth()-32,getHeight()-132);start.setBounds(16,getHeight()-76,150,26);end.setBounds(174,getHeight()-76,150,26);apply.setBounds(332,getHeight()-76,160,26);hint.setBounds(16,getHeight()-40,getWidth()-32,28);}
+        attach.setButtonText(static_cast<bool>(getProperties()["mrs-attached"])?"Detach":"Attach");
+        auto waveArea=juce::Rectangle<int>{16,44,getWidth()-32,std::max(0,getHeight()-132)};
+        if(automation){
+            chooseAutomation.setBounds(std::max(16,getWidth()-368),8,124,26);
+            if(automation->isVisible()){
+                const auto lane=waveArea.removeFromBottom(waveArea.getHeight()/2);
+                automation->setBounds(lane);
+                const auto source=clip.source_offset+(clip.stretch?clip.stretch->window_begin:0.);
+                const auto duration=clip.stretch?clip.stretch->window_end-clip.stretch->window_begin:double(clip.length);
+                automation->setTimeView(source,duration,36,16);
+            }
+        }
+        wave.setBounds(waveArea);start.setBounds(16,getHeight()-76,150,26);end.setBounds(174,getHeight()-76,150,26);apply.setBounds(332,getHeight()-76,160,26);hint.setBounds(16,getHeight()-40,getWidth()-32,28);}
     void paint(juce::Graphics& g) override{g.fillAll(juce::Colour(background));g.setColour(juce::Colour(primaryText));g.drawText("Audio editor - "+juce::String::fromUTF8(clip.name.c_str()),16,8,getWidth()-250,26,juce::Justification::left);}
 private:
     struct Wave final:juce::Component {AudioClipPanel& owner;explicit Wave(AudioClipPanel& p):owner(p){}void paint(juce::Graphics& g) override{g.fillAll(juce::Colour(surface));if(const auto* waveform=owner.owner.app.waveform(owner.clip.source)){g.setColour(juce::Colours::skyblue);drawWaveform(g,*waveform,getLocalBounds().toFloat(),static_cast<double>(owner.clip.source_offset),static_cast<double>(owner.clip.length)/juce::jmax(1,getWidth()));}else{g.setColour(juce::Colours::lightgrey);g.drawText("Waveform unavailable",getLocalBounds(),juce::Justification::centred);}}};
     Desktop& owner;mrs::Id id;mrs::Clip clip;Wave wave;juce::TextButton attach{"Attach"},apply{"Apply trim"};
+    std::unique_ptr<ClipPluginAutomationPanel> automation;
+    juce::TextButton chooseAutomation{"Automation"};
+    void choosePlugin(){
+        if(!automation)return;const auto choices=clipParameterChoices(owner,id);
+        juce::PopupMenu menu;menu.setLookAndFeel(&owner.theme);
+        std::map<juce::String,juce::PopupMenu> groups;
+        for(std::size_t i=0;i<choices.size();++i)groups[choices[i].group].addItem(int(i)+1,choices[i].name);
+        for(auto& [group,sub]:groups)menu.addSubMenu(group,sub);
+        juce::Component::SafePointer<AudioClipPanel> safe(this);const auto store=owner.app.services().projects;
+        menu.showMenuAsync(studioPopupOptions(&chooseAutomation),[safe,store,choices](int result){
+            if(!safe||result<1||std::size_t(result)>choices.size()||safe->owner.app.services().projects!=store)return;
+            safe->owner.run([&]{const auto& item=choices[std::size_t(result-1)];safe->automation->select(safe->id,item.key,item.steps);
+                safe->automation->setVisible(true);safe->owner.refresh();safe->resized();});
+        });
+    }
 #if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
     juce::TextButton pitch{"MR Pitch"};
 #endif
     juce::TextEditor start,end;juce::Label hint;
     void reload(){const auto p=owner.project();const auto it=std::find_if(p->clips.begin(),p->clips.end(),[&](const auto& c){return c.id==id;});if(it==p->clips.end()||it->midi){setEnabled(false);return;}clip=*it;start.setText(juce::String(static_cast<double>(clip.start)/p->sample_rate,6));end.setText(juce::String(static_cast<double>(clip.start+clip.length)/p->sample_rate,6));hint.setText("Start / end in project seconds. Apply trim: one Undo. Ctrl+Z/Y in main window.",juce::dontSendNotification);wave.repaint();}
-    void timerCallback() override{const auto p=owner.project();const auto it=std::find_if(p->clips.begin(),p->clips.end(),[&](const auto& c){return c.id==id;});if(it==p->clips.end()){setEnabled(false);return;}if(it->start!=clip.start||it->length!=clip.length||it->source_offset!=clip.source_offset)reload();wave.repaint();}
+    void timerCallback() override{const auto p=owner.project();const auto it=std::find_if(p->clips.begin(),p->clips.end(),[&](const auto& c){return c.id==id;});if(it==p->clips.end()){setEnabled(false);return;}if(it->start!=clip.start||it->length!=clip.length||it->source_offset!=clip.source_offset){reload();resized();}wave.repaint();}
 };
 #if defined(MRS_HAS_PITCHNET) && MRS_HAS_PITCHNET
 class PitchClipPanel final : public juce::Component, private juce::Timer {

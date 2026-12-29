@@ -1,4 +1,5 @@
 #include "Desktop.h"
+#include "LastTouchedControl.h"
 #include "ReverbKit.h"
 #include "PluginPreset.h"
 #include "NativeEditorSpace.h"
@@ -106,6 +107,10 @@ static void syncEditorPower(juce::TextButton& button,const mrs::NativeInsert& fx
 class FxPanel final : public juce::Component,private juce::Timer {
 public:
     FxPanel(Desktop& d,std::optional<mrs::Id> t,mrs::Id id):owner(d),target(t),slot(id),library(d,t,id){
+        if(!owner.standaloneLive&&target){
+            lastTouch=std::make_unique<LastTouchedControl>(owner,[this]{return target;},slot);
+            lastTouch->onAdd=[this](auto key,auto steps){owner.app.set_track_automation_view(*target,key,true,mrs::TrackAutomationLane::default_height,steps);owner.app.set_track_automation_expanded(*target,true);owner.refresh();};
+        }
         projectIdentity=owner.app.services().projects;originalKind=current().kind;
         const auto view=owner.view.nativeEditor(label(slot.value));band=static_cast<std::size_t>(view.band);optionsVisible=view.options;
         addAndMakeVisible(library);
@@ -174,7 +179,9 @@ public:
             }
             setSize(reverbKit?1040:900,reverbKit?720:450);startTimerHz(20);
         }else if(!cabBrowser&&!rigPanel)setSize(720,550);
-        addAndMakeVisible(pin);bypass.setVisible(true);bypass.toFront(false);pin.toFront(false);setWantsKeyboardFocus(true);startTimerHz(10);sync();
+        addAndMakeVisible(pin);bypass.setVisible(true);bypass.toFront(false);pin.toFront(false);
+        if(lastTouch)addAndMakeVisible(*lastTouch);
+        setWantsKeyboardFocus(true);startTimerHz(10);sync();
     }
     ~FxPanel() override {if(drag)owner.app.cancel_insert_preview();setLookAndFeel(nullptr);}
     void attachSpace(EditorWindow& window){
@@ -206,9 +213,12 @@ public:
         q.setText(juce::String(cab?n.ir.high_cut:eq?n.bands[band].q:n.q,4),false);mix.setText(juce::String(n.ir.mix,3),false);
         enabled.setButtonText(eq&&n.bands[band].enabled?"Band on":"Band off");invert.setButtonText(n.ir.invert?"Polarity -":"Polarity +");bypass.setButtonText(n.bypass?"Enable":"Bypass");repaint();
     }
-    void resized() override {pin.setBounds(getWidth()-40,8,28,28);if(rigPanel){rigPanel->setBounds(getLocalBounds().withTrimmedTop(40));bypass.setBounds(12,8,28,28);return;}library.setBounds(20,514,300,24);bypass.setBounds(12,14,28,28);remove.setBounds(118,14,90,28);up.setBounds(216,14,70,28);down.setBounds(294,14,70,28);savePreset.setBounds(380,14,150,28);loadPreset.setBounds(540,14,150,28);
-        if(cabBrowser){auto r=getLocalBounds().reduced(12);auto top=r.removeFromTop(28);top.removeFromRight(32);bypass.setBounds(top.removeFromLeft(32));remove.setBounds(top.removeFromLeft(80));savePreset.setBounds(top.removeFromLeft(120));loadPreset.setBounds(top.removeFromLeft(120));library.setBounds(top.removeFromLeft(260));invert.setBounds(top.removeFromLeft(100));modelsButton.setBounds(top.removeFromLeft(90));r.removeFromTop(8);auto row=r.removeFromBottom(65);for(std::size_t i=0;i<cabControls.size();++i){auto cell=row.removeFromLeft(juce::jmax(1,getWidth()/4-9)).reduced(4);cabLabels[i].setBounds(cell.removeFromTop(22));cabControls[i].setBounds(cell);}cabBrowser->setBounds(r);if(toneBrowser)toneBrowser->setBounds(r);return;}
+    void resized() override {pin.setBounds(getWidth()-40,8,28,28);
+        if(lastTouch)lastTouch->setBounds(48,46,juce::jmin(320,getWidth()-60),26);
+        if(rigPanel){if(lastTouch)lastTouch->setBounds(48,8,juce::jmin(340,getWidth()-100),28);rigPanel->setBounds(getLocalBounds().withTrimmedTop(40));bypass.setBounds(12,8,28,28);return;}library.setBounds(20,514,300,24);bypass.setBounds(12,14,28,28);remove.setBounds(118,14,90,28);up.setBounds(216,14,70,28);down.setBounds(294,14,70,28);savePreset.setBounds(380,14,150,28);loadPreset.setBounds(540,14,150,28);
+        if(cabBrowser){auto r=getLocalBounds().reduced(12);auto top=r.removeFromTop(28);top.removeFromRight(32);bypass.setBounds(top.removeFromLeft(32));remove.setBounds(top.removeFromLeft(80));savePreset.setBounds(top.removeFromLeft(120));loadPreset.setBounds(top.removeFromLeft(120));library.setBounds(top.removeFromLeft(260));invert.setBounds(top.removeFromLeft(100));modelsButton.setBounds(top.removeFromLeft(90));if(lastTouch)lastTouch->setBounds(r.removeFromTop(28).withWidth(juce::jmin(340,r.getWidth())));r.removeFromTop(8);auto row=r.removeFromBottom(65);for(std::size_t i=0;i<cabControls.size();++i){auto cell=row.removeFromLeft(juce::jmax(1,getWidth()/4-9)).reduced(4);cabLabels[i].setBounds(cell.removeFromTop(22));cabControls[i].setBounds(cell);}cabBrowser->setBounds(r);if(toneBrowser)toneBrowser->setBounds(r);return;}
         if(reverbBrowser){auto area=getLocalBounds().reduced(12);auto shell=area.removeFromTop(28);shell.removeFromRight(32);bypass.setBounds(shell.removeFromLeft(32));shell.removeFromLeft(8);remove.setBounds(shell.removeFromLeft(80));shell.removeFromLeft(8);savePreset.setBounds(shell.removeFromLeft(120));shell.removeFromLeft(8);loadPreset.setBounds(shell.removeFromLeft(120));shell.removeFromLeft(8);options.setBounds(shell.removeFromRight(88));shell.removeFromRight(8);library.setBounds(shell);
+            if(lastTouch)lastTouch->setBounds(area.removeFromTop(28).withWidth(juce::jmin(340,area.getWidth())));
             if(reverbKit){area.removeFromTop(8);reverbKit->setBounds(area.removeFromBottom(212));if(optionsVisible){auto row=area.removeFromBottom(32).reduced(8,0);gate.setBounds(row.removeFromLeft(150));}reverbBrowser->setBounds(area);return;}
             area.removeFromTop(8);auto controls=area.removeFromBottom(70);int width=controls.getWidth()/3;for(std::size_t i=0;i<3;++i){auto part=controls.removeFromLeft(width).reduced(8,0);reverbLabels[i].setBounds(part.removeFromTop(22));reverbControls[i].setBounds(part.removeFromTop(34));}
             if(optionsVisible){auto row=area.removeFromBottom(44).reduced(8,6);gate.setBounds(row.removeFromLeft(130));reverbLabels[3].setBounds(row.removeFromLeft(80));reverbControls[3].setBounds(row.removeFromLeft(juce::jmin(380,row.getWidth())));}
@@ -269,6 +279,7 @@ private:
     juce::TextButton pin{"Pin"},savePreset{"Save preset..."},loadPreset{"Load preset..."};
     juce::TextButton apply{"Apply parameters"},bypass{"Bypass"},remove{"Remove"},up{"Up"},down{"Down"},enabled{"Band on"},load{"Load IR WAV"},invert{"Polarity +"};
     PresetSelector library;
+    std::unique_ptr<LastTouchedControl> lastTouch;
     juce::ComboBox bands,parameters,presets;
     juce::TextEditor gain,frequency,q,mix;
 };
@@ -345,6 +356,11 @@ class PluginPanel final : public juce::Component,private juce::Timer {
 public:
     PluginPanel(Desktop& d,std::optional<mrs::Id> t,mrs::Id id):owner(d),target(t),slot(id),library(d,t,id){
         addAndMakeVisible(library);
+        if(!owner.standaloneLive&&target){
+            lastTouch=std::make_unique<LastTouchedControl>(owner,[this]{return target;},slot);
+            lastTouch->onAdd=[this](auto key,auto steps){owner.app.set_track_automation_view(*target,key,true,mrs::TrackAutomationLane::default_height,steps);owner.app.set_track_automation_expanded(*target,true);owner.refresh();};
+            addAndMakeVisible(*lastTouch);
+        }
         setTitle("Plugin editor and insert controls");setSize(760,520);
         for(auto* button:{&save,&load,&bypass,&remove,&up,&down,&parameters,&pin}){addAndMakeVisible(button);button->setTitle(button->getButtonText());}
         if(owner.assetSkin()){
@@ -376,7 +392,7 @@ public:
     }
     void reconnect(EditorWindow& w){try{if(!attach(w))throw std::runtime_error("Cannot reopen native plugin editor");sync();}catch(...){owner.app.close_plugin_editor(target,slot);retire();throw;}}
     void resizeWindow(){const auto scale=window->getPeer()->getPlatformScaleFactor();window->fitNativeEditor(juce::jmax(nativeWidth,juce::roundToInt(850*scale)),nativeHeight+juce::roundToInt(toolbar*scale));resized();}
-    void resized() override {bypass.setBounds(8,8,28,30);pin.setBounds(getWidth()-40,8,28,30);library.setBounds(8,46,juce::jmin(300,getWidth()-16),24);int x=44;for(auto* button:{&save,&load,&up,&down,&remove,&parameters}){int width=button==&save||button==&load?124:button==&parameters?112:button==&up||button==&down?48:80;button->setBounds(x,8,width,30);x+=width+6;}
+    void resized() override {bypass.setBounds(8,8,28,30);pin.setBounds(getWidth()-40,8,28,30);library.setBounds(8,46,juce::jmin(300,getWidth()-16),24);if(lastTouch)lastTouch->setBounds(480,46,juce::jmax(0,getWidth()-488),24);int x=44;for(auto* button:{&save,&load,&up,&down,&remove,&parameters}){int width=button==&save||button==&load?124:button==&parameters?112:button==&up||button==&down?48:80;button->setBounds(x,8,width,30);x+=width+6;}
         if(host&&window&&window->getPeer()){auto scale=window->getPeer()->getPlatformScaleFactor();SetWindowPos(host,nullptr,0,juce::roundToInt(toolbar*scale),nativeWidth,nativeHeight,SWP_NOZORDER|SWP_NOACTIVATE);}
     }
     void paint(juce::Graphics& g) override {
@@ -391,6 +407,7 @@ private:
     std::uint64_t spaceGeneration{};
     Theme chromeTheme;
     PresetSelector library;
+    std::unique_ptr<LastTouchedControl> lastTouch;
     juce::TextButton save{"Save preset..."},load{"Load preset..."},bypass{"Bypass"},up{"Up"},down{"Down"},remove{"Remove"},parameters{"Parameters"},pin{"Pin"};
 };
 // Exercise the real host toolbar against an owned gain fixture, without a vendor

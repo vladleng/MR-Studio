@@ -59,7 +59,7 @@ struct PreparedGraph::Impl {
             const auto writeValue=[&](std::uint32_t id){return std::find_if(writes.begin(),writes.begin()+writeCount,[&](const auto& v){return v.id==id;});};
             if(lanes.empty()&&!manual_count&&!writeCount)return;
             const auto overrides=[&](std::uint32_t id)->const audio::PluginEnvelope*{
-                for(const auto& lane:lanes)if(lane.target.instance==slot&&lane.target.parameter==id&&!lane.points.empty())return &lane;
+                for(const auto& lane:lanes)if(lane.target.instance==slot&&lane.target.parameter==id&&lane.active(position,position+frames))return &lane;
                 return nullptr;
             };
             for(std::size_t i=0;i<manual_count;){
@@ -74,14 +74,28 @@ struct PreparedGraph::Impl {
                 saved=manual[--manual_count];
             }
             const auto active=std::count_if(lanes.begin(),lanes.end(),[&](const auto& lane){
-                return lane.target.instance==slot&&!lane.points.empty();
+                return lane.target.instance==slot&&lane.active(position,position+frames);
             });
             if(!active&&!writeCount)return;
+            // Suppress only the exact mapped parameter in this node, at this
+            // sample. The original source CC and other channels remain intact.
+            std::size_t keptMidi{};
+            for(const auto& event:midi.view()){
+                const auto param=processor->mapped_midi_parameter(event);
+                const auto it=param?std::lower_bound(automation_index.begin(),automation_index.end(),*param,
+                    [](const auto& entry,auto key){return entry.first<key;}):automation_index.end();
+                if(it!=automation_index.end()&&it->first==*param){
+                    const auto* lane=overrides(*param);
+                    if(writeValue(*param)!=writes.begin()+writeCount||(lane&&!lane->at(position+event.offset).empty()))continue;
+                }
+                midi.events[keptMidi++]=event;
+            }
+            midi.size=keptMidi;
             // Keep space for every other lane and MIDI-related VST3 changes.
             const auto capacity=static_cast<unsigned>(event_capacity/std::max<std::size_t>(1,static_cast<std::size_t>(active)+writeCount));
             const auto budget=vst?std::min(8u,capacity):capacity;
             for(const auto& lane:lanes){
-                if(lane.target.instance!=slot||lane.points.empty())continue;
+                if(lane.target.instance!=slot||!lane.active(position,position+frames))continue;
                 const auto id=lane.target.parameter;if(writeValue(id)!=writes.begin()+writeCount)continue;
                 const auto at=std::lower_bound(automation_index.begin(),automation_index.end(),id,
                     [](const auto& entry,auto key){return entry.first<key;});
@@ -101,6 +115,63 @@ struct PreparedGraph::Impl {
                 parameter_count=kept;
                 audio::AutomationCursor curve(lane.points,position,TrackAutomationTarget::plugin);
                 const auto steps=info.steps?info.steps:lane.steps;
+                if(!lane.intervals.empty()){
+                    // Include exact clip transitions before using the remaining event budget
+                    // for continuous samples. No allocation, locks, or unbounded scan.
+                    std::array<std::uint32_t,event_capacity> offsets{};
+                    unsigned count{};
+                    const auto add=[&](Sample sample,bool required){
+                        if(sample<position||sample>=position+frames)return;
+                        const auto offset=static_cast<std::uint32_t>(sample-position);
+                        if(std::find(offsets.begin(),offsets.begin()+count,offset)!=offsets.begin()+count)return;
+                        if(count>=budget){if(required)++dropped;return;}
+                        offsets[count++]=offset;
+                    };
+                    add(position,true);
+                    const auto global_end=position+frames;
+                    unsigned inspected{};
+                    for(auto interval=lane.first_interval(position);
+                        interval!=lane.intervals.end()&&interval->begin<global_end;++interval){
+                        if(inspected++>=event_capacity){++dropped;break;}
+                        add(interval->begin,true);add(interval->end,true);
+                        if(steps){
+                            const auto& points=lane.clips[interval->curve].points;
+                            const auto lower=std::max(position,interval->begin),upper=std::min(global_end,interval->end);
+                            auto knot=std::upper_bound(points.begin(),points.end(),lower,
+                                [](Sample s,const auto& p){return s<p.sample;});
+                            for(;knot!=points.end()&&knot->sample<upper;++knot){
+                                if(inspected++>=event_capacity){++dropped;break;}
+                                add(knot->sample,true);
+                            }
+                        }
+                    }
+                    if(steps){
+                        auto knot=std::upper_bound(lane.points.begin(),lane.points.end(),position,
+                            [](Sample s,const auto& p){return s<p.sample;});
+                        for(;knot!=lane.points.end()&&knot->sample<global_end;++knot){
+                            if(inspected++>=event_capacity){++dropped;break;}
+                            if(lane.at(knot->sample).data()==lane.points.data())add(knot->sample,true);
+                        }
+                    }else{
+                        const auto n=std::min(budget,frames);
+                        for(unsigned j=1;j<n;++j)add(position+j*(frames-1)/(n-1),false);
+                    }
+                    std::sort(offsets.begin(),offsets.begin()+count);
+                    for(unsigned j=0;j<count;++j){
+                        if(parameter_count==event_capacity){++dropped;break;}
+                        const auto offset=offsets[j];const auto sample=position+offset;
+                        const auto points=lane.at(sample);
+                        float value=saved->value;
+                        if(!points.empty()){
+                            audio::AutomationCursor scoped(points,sample,TrackAutomationTarget::plugin);
+                            auto normalized=double(scoped.value(sample,steps!=0));
+                            if(steps)normalized=std::round(normalized*steps)/steps;
+                            value=static_cast<float>(std::lerp(double(info.minimum),double(info.maximum),normalized));
+                        }
+                        parameters[parameter_count++]={offset,id,value,true};
+                    }
+                    continue;
+                }
                 const auto emit=[&](std::uint32_t offset){
                     if(parameter_count==event_capacity){++dropped;return;}
                     double v=curve.value(position+offset,steps!=0);
@@ -121,7 +192,8 @@ struct PreparedGraph::Impl {
             }
             for(std::size_t i=0;i<writeCount;++i){
                 const auto [id,value]=writes[i];const auto at=std::lower_bound(automation_index.begin(),automation_index.end(),id,[](const auto& e,auto key){return e.first<key;});
-                if(at==automation_index.end()||at->first!=id)continue;const auto& info=infos[at->second];
+                if(at==automation_index.end()||at->first!=id)continue;
+                const auto& info=infos[at->second];
                 auto saved=std::find_if(manual.begin(),manual.begin()+manual_count,[&](const auto& v){return v.id==id;});
                 if(saved==manual.begin()+manual_count){if(manual_count==manual.size()){++dropped;continue;}manual[manual_count++]={id,processor->parameter_value(id).value_or(info.initial)};}
                 std::size_t kept=0;for(std::size_t k=0;k<parameter_count;++k)if(parameters[k].id!=id)parameters[kept++]=parameters[k];parameter_count=kept;
@@ -732,7 +804,9 @@ bool PreparedGraph::set_automation_write(const Id& id,std::uint32_t parameter,st
     for(auto& slot:slots.values){const auto current=slot.load(std::memory_order_relaxed);if(!current){if(!empty)empty=&slot;continue;}
         if(static_cast<std::uint32_t>(current>>32)!=parameter)continue;
         slot.store(packed,std::memory_order_release);if(!value)slots.count.fetch_sub(1,std::memory_order_release);return true;}
-    if(!value)return true;if(!empty)return false;empty->store(packed,std::memory_order_release);slots.count.fetch_add(1,std::memory_order_release);return true;
+    if(!value)return true;
+    if(!empty)return false;
+    empty->store(packed,std::memory_order_release);slots.count.fetch_add(1,std::memory_order_release);return true;
 }
 std::vector<ParameterInfo> PreparedGraph::parameter_infos(const Id& id) const{auto it=impl_->index.find(id.value);return it==impl_->index.end()?std::vector<ParameterInfo>{}:[&]{auto infos=impl_->nodes[it->second].infos;if(impl_->snapshot.graph->nodes[it->second].format==ProcessorFormat::vst3)for(auto& p:infos)if(auto v=impl_->nodes[it->second].processor->parameter_value(p.id))p.initial=*v;return infos;}();}
 std::uint64_t PreparedGraph::instance_identity() const noexcept {return impl_->identity;}

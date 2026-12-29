@@ -207,6 +207,17 @@ void clip_render_plan() {
     ProjectStore invalid(project);
     rejects([&]{invalid.execute(CommitClipRender{selection,rendered,a.source});});
     CHECK(*invalid.state().project==project);
+    auto automated=project;
+    TrackAutomationLane fx;fx.target={TrackAutomationTarget::plugin,Id{"missing-slot"},42};fx.points={{7,.1f},{87,.9f}};
+    automated.clips[0].automation={fx};fx.points={{3,.7f},{63,.4f}};automated.clips[1].automation={fx};
+    ProjectStore renderedStore(automated);
+    renderedStore.execute(CommitClipRender{plan_clip_render(automated,{first,second}),new_id(),"automated.wav"});
+    const auto combined=renderedStore.state().project;
+    const auto& scoped=combined->clips.back().automation.front().clip_regions;
+    CHECK(scoped.size()==2&&scoped[0].begin==0&&scoped[0].end==80&&scoped[0].points.front().tick==0);
+    CHECK(scoped[1].begin==100&&scoped[1].end==160&&scoped[1].points.front().tick==100);
+    CHECK(deserialize(serialize(*combined))==*combined);
+    CHECK(renderedStore.undo()&&*renderedStore.state().project==automated);
 }
 #ifdef MRS_HAS_VST3
 // Opt-in local probe. No vendor files or presets required by CTest.
@@ -2461,6 +2472,14 @@ void automation_export(){
     app.save_project(dir.path/"auto.mrsproject");app.open_project(dir.path/"auto.mrsproject");
     CHECK(app.services().projects->state().project->tracks.front().automation==std::vector<TrackAutomationLane>({send,fx}));
     render(3,1.5);
+    const auto clip=app.services().projects->state().project->clips.front().id;
+    auto scoped=fx;scoped.points={{0,.25f}};
+    app.set_clip_plugin_automation(clip,scoped);render(10,.75);
+    CHECK(app.undo());render(11,1.5);CHECK(app.redo());render(12,.75);
+    app.save_project(dir.path/"auto-clip.mrsproject");app.open_project(dir.path/"auto-clip.mrsproject");
+    CHECK(app.services().projects->state().project->clips.front().automation==std::vector<TrackAutomationLane>{scoped});
+    render(13,.75);
+    scoped.read=false;app.set_clip_plugin_automation(clip,scoped);render(14,1.5);
     fx.read=false;app.set_track_automation(track,fx);render(4,.75);
     CHECK(app.undo());render(5,1.5);CHECK(app.redo());render(6,.75);
     send.read=false;app.set_track_automation(track,send);render(7,.625);
@@ -2752,6 +2771,23 @@ void automation_write(){
     app.set_automation_mode(track,volume,AutomationMode::write);
     app.play();process();CHECK(app.automation_write_value(track,volume));process();
     app.stop();process();CHECK(app.automation_mode(track,volume)==AutomationMode::read);
+    // Record a direct plugin parameter into the clip, never into its track lane.
+    const auto clipId=app.services().projects->state().project->clips.front().id;
+    const auto trackBeforeClipWrite=lanes();
+    TrackAutomationLane clipLane;clipLane.target=plugin;clipLane.points={{0,.25f},{48000*4,.25f}};
+    app.set_clip_plugin_automation(clipId,clipLane);
+    app.set_clip_plugin_automation_mode(clipId,plugin,AutomationMode::touch);
+    CHECK(app.clip_plugin_automation_mode(clipId,plugin)==AutomationMode::touch);
+    CHECK(app.automation_mode(track,plugin)==AutomationMode::read);
+    app.seek(0);app.play();process();const auto onset=app.engine()->state().sample;
+    CHECK(app.write_automation_value(track,plugin,.65f,false));process();
+    CHECK(app.clip_plugin_automation_preview(clipId,plugin).has_value());
+    CHECK(lanes()==trackBeforeClipWrite);
+    CHECK(app.write_automation_value(track,plugin,.7f,true));app.stop();process();
+    const auto recorded=app.services().projects->state().project->clips.front().automation.front();
+    CHECK(std::abs(envelope_value(recorded,onset,0)-.65f)<1e-5f&&lanes()==trackBeforeClipWrite);
+    CHECK(app.undo()&&app.services().projects->state().project->clips.front().automation.front()==clipLane);
+    CHECK(app.redo()&&app.services().projects->state().project->clips.front().automation.front()==recorded);
     // Seek/punch and loop use disjoint segments rather than connecting across a gap.
     AutomationWriteEntry w;w.lane=before.front();w.target=volume;w.base=.4f;
     w.write_at(100,.8f);w.write_at(200,.8f);w.write_at(50,.2f);w.write_at(60,.2f);w.close_segment();

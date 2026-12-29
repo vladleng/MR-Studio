@@ -24,7 +24,7 @@ inline constexpr Tick ppq = 960;
 inline constexpr std::size_t max_project_midi_notes = 32768;
 inline constexpr Tick max_tick = 1'000'000'000'000;
 inline constexpr Sample max_sample = 4'503'599'627'370'496;
-inline constexpr std::uint32_t schema_version = 77;
+inline constexpr std::uint32_t schema_version = 78;
 struct Id {
     std::string value;
     bool operator==(const Id&) const = default;
@@ -303,6 +303,13 @@ struct TrackAutomationPoint {
     float control_x{}; // zero selects legacy interpolation
     bool operator==(const TrackAutomationPoint&) const = default;
 };
+// A merged clip can contain disjoint, independently shaped source windows.
+struct ClipAutomationRegion {
+    Tick begin{},end{};
+    bool read{true};
+    std::vector<TrackAutomationPoint> points{};
+    bool operator==(const ClipAutomationRegion&) const=default;
+};
 struct TrackAutomationLane {
     AutomationKey target{};
     bool read{true};
@@ -312,6 +319,8 @@ struct TrackAutomationLane {
     static constexpr int default_height=58,minimum_height=42,maximum_height=320;
     int height{default_height};
     std::uint32_t steps{}; // 0 continuous, otherwise normalized intervals
+    // Empty for track lanes and ordinary clips; merged clip windows are independent.
+    std::vector<ClipAutomationRegion> clip_regions{};
     bool operator==(const TrackAutomationLane&) const = default;
 };
 struct Track {
@@ -571,6 +580,9 @@ struct Clip {
     bool smart_arranger_enabled{true}; // Legacy clips retain existing arranger playback.
     FadeCurves fade_curves{};
     std::optional<PitchInstance> pitch{};
+    // Direct plugin parameters in the source domain: MIDI ticks / audio source samples.
+    // Keep latent points outside an edited clip window so trims remain reversible.
+    std::vector<TrackAutomationLane> automation{};
     bool operator==(const Clip&) const = default;
 };
 struct Marker {

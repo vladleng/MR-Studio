@@ -3,6 +3,7 @@
 #include <set>
 #include <algorithm>
 #include <tuple>
+#include <ranges>
 namespace mrs::desktop {
 // Clip automation is stored on the track, in project ticks. Work on an
 // immutable pre-edit project so an overlapping move or group cannot read
@@ -113,9 +114,20 @@ inline void fromClips(Project& p,const Project& before,std::span<const Id> sourc
     }
     apply(p,before,std::move(transfers),moved);
 }
+inline bool scoped_changed(const Project& a,const Project& b){
+    const auto scoped=[](const Clip& c){return !c.automation.empty();};
+    const auto same=[](const Clip& l,const Clip& r){
+        if(std::tie(l.id,l.track,l.start,l.length,l.source_offset,l.stretch,l.muted,l.automation)!=
+           std::tie(r.id,r.track,r.start,r.length,r.source_offset,r.stretch,r.muted,r.automation))return false;
+        if(l.midi.has_value()!=r.midi.has_value())return false;
+        return !l.midi||std::tie(l.midi->start,l.midi->length,l.midi->source_offset)==
+                        std::tie(r.midi->start,r.midi->length,r.midi->source_offset);
+    };
+    return !std::ranges::equal(a.clips|std::views::filter(scoped),b.clips|std::views::filter(scoped),same);
+}
 inline bool changed(const Project& a,const Project& b){
     if(!std::ranges::equal(a.tracks,b.tracks,[](const auto& l,const auto& r){return l.id==r.id;}))return false;
-    return !std::ranges::equal(a.tracks,b.tracks,[](const auto& l,const auto& r){return l.automation==r.automation;});
+    return scoped_changed(a,b)||!std::ranges::equal(a.tracks,b.tracks,[](const auto& l,const auto& r){return l.automation==r.automation;});
 }
 inline bool clips_and_envelopes_only(Project a,const Project& b){
     if(!changed(a,b)||a.clips==b.clips)return false;

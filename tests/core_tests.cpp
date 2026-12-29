@@ -1,6 +1,7 @@
 #include "legacy_midi_snapshot.hpp"
 #include <mrs/core.hpp>
 #include <mrs/arrangement.hpp>
+#include <mrs/midi_clips.hpp>
 #include <mrs/pitch.hpp>
 #include <mrs/musical.hpp>
 #include <algorithm>
@@ -1134,7 +1135,68 @@ void track_folders(){
     auto oldFolder=p;oldFolder.folders.front().name.clear();oldFolder.validate();auto oldBytes=serialize(oldFolder);oldBytes.replace(0,std::string("MRS_CORE_SNAPSHOT 30").size(),"MRS_CORE_SNAPSHOT 29");CHECK(deserialize(without_stretch_modes(oldBytes))==oldFolder);UpdateTrackFolder{oldFolder.folders.front().id,"",true}.apply(oldFolder);CHECK(oldFolder.folders.front().collapsed);
     Folder unnamed;unnamed.id=new_id();rejects([&]{store.execute(CreateTrackFolder{unnamed,{drums}});});
 }
+void clip_automation_model(){
+    using namespace mrs;
+    auto project=demo_project();
+    const auto legacy=serialize(project);
+    CHECK(legacy.starts_with("MRS_CORE_SNAPSHOT 32\n"));
+    Track instrument{new_id(),"Instrument",TrackKind::instrument,{}};
+    project.tracks.push_back(instrument);
+    Clip midi; midi.id=new_id(); midi.track=instrument.id; midi.name="MIDI";
+    midi.midi=MidiClip{ppq,4*ppq,ppq,{},{}};
+    TrackAutomationLane lane;
+    lane.target={TrackAutomationTarget::plugin,Id{"fx-unavailable"},23};
+    lane.color=0x456789; lane.visible=false; lane.height=90;
+    lane.points={{0,.2f,.15f,.4f},{300,.8f,0,0},{480,.3f,0,0}};
+    midi.automation={lane};
+    project.clips.push_back(midi);
+    auto audioLane=lane; audioLane.target.parameter=47;audioLane.read=false;
+    audioLane.points={{512,.12f,0,0},{2500,.9f,.2f,.7f}};
+    project.clips.front().automation={audioLane};
+    project.validate();
+    const auto bytes=serialize(project);
+    CHECK(bytes.starts_with("MRS_CORE_SNAPSHOT 78\n"));
+    CHECK(deserialize(bytes)==project);
+    CHECK(serialize(deserialize(bytes))==bytes);
+    auto old=project;for(auto& c:old.clips)c.automation.clear();
+    CHECK(serialize(old).find("CLIP_AUTOMATION")==std::string::npos);
+    CHECK(!serialize(old).starts_with("MRS_CORE_SNAPSHOT 78\n"));
+    auto invalid=project;invalid.clips.front().automation.push_back(audioLane);
+    rejects([&]{invalid.validate();});
+    invalid=project;invalid.clips.front().automation.front().points.front().value=1.1f;
+    rejects([&]{invalid.validate();});
+    invalid=project;invalid.clips.back().automation.front().target.instance.value.clear();
+    rejects([&]{invalid.validate();});
+    invalid=project;invalid.clips.back().automation.front().points[1].tick=-1;
+    rejects([&]{invalid.validate();});
+    auto bad=bytes;bad.replace(bad.find("CLIP_AUTOMATION"),15,"INVALID_SECTION");
+    rejects([&]{(void)deserialize(bad);});
+    ProjectStore store(project);
+    const auto audio=project.clips.front();
+    const auto right=new_id();
+    store.execute(SplitAudioClip{audio.id,1000,right});
+    const auto split=store.state().project;
+    CHECK(split->clips.front().automation==audio.automation);
+    const auto at=std::ranges::find(split->clips,right,&Clip::id);
+    CHECK(at!=split->clips.end()&&at->automation==audio.automation&&at->source_offset==1000);
+    CHECK(store.undo()&&*store.state().project==project);
+    CHECK(store.redo()&&*store.state().project==*split);
+    auto disjoint=project;auto second=midi;second.id=new_id();second.midi->start=7*ppq;
+    disjoint.clips.push_back(second);
+    ProjectStore merging(disjoint);const auto mergedId=new_id();
+    merging.execute(MergeMidiClips{{midi.id,second.id},mergedId});
+    const auto combined=merging.state().project;
+    const auto merged=std::ranges::find(combined->clips,mergedId,&Clip::id);
+    CHECK(merged!=combined->clips.end()&&merged->automation.size()==1);
+    const auto& regions=merged->automation.front().clip_regions;
+    CHECK(regions.size()==2&&regions[0].begin==0&&regions[0].end==4*ppq);
+    CHECK(regions[1].begin==6*ppq&&regions[1].end==10*ppq);
+    CHECK(regions[0].points.front().tick==-ppq&&regions[1].points.front().tick==5*ppq);
+    CHECK(deserialize(serialize(*combined))==*combined);
+    CHECK(merging.undo()&&*merging.state().project==disjoint);
+}
 void serialization() {
+    clip_automation_model();
     {
         using namespace mrs;
         auto project = demo_project();

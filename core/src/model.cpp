@@ -269,7 +269,7 @@ void Project::validate() const {
                 (target==3||(!lane.target.parameter&&!lane.steps))&&lane.steps<=2147483647u,"invalid automation target");
             if(target==3&&lane.read&&!lane.points.empty())
                 require(++automated[lane.target.instance.value]<=max_automated_parameters,"too many automated parameters on one insert");
-            require(std::ranges::count(track.automation,lane.target,&TrackAutomationLane::target)==1&&lane.color<=0xffffff&&lane.points.size()<=8192&&lane.height>=TrackAutomationLane::minimum_height&&lane.height<=TrackAutomationLane::maximum_height,"invalid automation lane");
+            require(lane.clip_regions.empty()&&std::ranges::count(track.automation,lane.target,&TrackAutomationLane::target)==1&&lane.color<=0xffffff&&lane.points.size()<=8192&&lane.height>=TrackAutomationLane::minimum_height&&lane.height<=TrackAutomationLane::maximum_height,"invalid automation lane");
             Tick previous=-1;
             for(const auto& point:lane.points){
                 require(point.control_x>=0&&point.control_x<1&&point.tick>previous&&point.tick<=max_tick&&std::isfinite(point.value)&&std::isfinite(point.bend)&&point.bend>=-1.f&&point.bend<=1.f&&point.value>=(target==1?-1.f:0.f)&&point.value<=((target==0||target==2)?16.f:1.f),"invalid automation point");previous=point.tick;
@@ -403,11 +403,63 @@ void Project::validate() const {
         }
     }
     std::size_t midi_notes{},saved_bass_notes{},midi_events{},riff_markers{},pitch_notes{},pitch_curve_points{},pitch_segments{},pitch_shift_spans{},pitch_overrides{},pitch_timing_anchors{};
+    // Bound the already existing prepared-graph parameter capacity for future
+    // scoped lanes as well; unavailable targets remain stored but are not scheduled.
+    std::map<std::pair<std::string,std::string>,std::set<std::uint32_t>> scoped_targets;
+    const auto count_target=[&](const Track& track,const TrackAutomationLane& lane){
+        if(!lane.read||lane.target.kind!=TrackAutomationTarget::plugin||
+           (lane.points.empty()&&lane.clip_regions.empty())||
+           std::ranges::find(track.inserts,lane.target.instance,&NativeInsert::id)==track.inserts.end())return;
+        auto& parameters=scoped_targets[{track.id.value,lane.target.instance.value}];
+        parameters.insert(lane.target.parameter);
+        require(parameters.size()<=max_automated_parameters,"too many prepared automation parameters on one insert");
+    };
+    for(const auto& track:tracks)for(const auto& lane:track.automation)count_target(track,lane);
+    for(const auto& clip:clips)if(!clip.muted){
+        const auto track=channels.find(clip.track.value);
+        if(track!=channels.end())for(const auto& lane:clip.automation)count_target(*track->second,lane);
+    }
     const auto validate_clip=[&](const Clip& clip) {
         add_id(clip.id);
         require(!clip.color||*clip.color<=0xFFFFFF,"invalid clip color");
         require(track_ids.contains(clip.track.value), "missing clip track");
         require(channels.at(clip.track.value)->kind != TrackKind::bus, "bus cannot contain clips");
+        require(clip.automation.size()<=max_automation_lanes,"too many clip automation lanes");
+        std::map<std::string,std::size_t> clip_automated;
+        for(const auto& lane:clip.automation){
+            // Missing or moved plugin instances remain dormant; do not guess a new target.
+            require(lane.target.kind==TrackAutomationTarget::plugin&&
+                    !lane.target.instance.value.empty()&&text(lane.target.instance.value,128)&&
+                    lane.steps<=2147483647u&&lane.color<=0xffffff&&
+                    lane.points.size()<=8192&&lane.clip_regions.size()<=8192&&(lane.clip_regions.empty()||lane.points.empty())&&lane.height>=TrackAutomationLane::minimum_height&&
+                    lane.height<=TrackAutomationLane::maximum_height&&
+                    std::ranges::count(clip.automation,lane.target,&TrackAutomationLane::target)==1,
+                    "invalid clip automation lane");
+            if(lane.read&&(!lane.points.empty()||!lane.clip_regions.empty()))
+                require(++clip_automated[lane.target.instance.value]<=max_automated_parameters,
+                        "too many clip automated parameters on one insert");
+            const auto maximum=clip.midi?max_tick:max_sample;
+            const auto valid_points=[&](const auto& points,Tick minimum){
+                Tick previous=minimum-1;
+                for(const auto& point:points){
+                    require(point.tick>previous&&point.tick<=maximum&&std::isfinite(point.value)&&
+                            point.value>=0&&point.value<=1&&std::isfinite(point.bend)&&
+                            point.bend>=-1&&point.bend<=1&&point.control_x>=0&&point.control_x<1,
+                            "invalid clip automation point");
+                    previous=point.tick;
+                }
+            };
+            valid_points(lane.points,0);
+            std::size_t total{};
+            for(const auto& region:lane.clip_regions){
+                total+=region.points.size();
+                require(region.begin>=0&&region.end>region.begin&&region.end<=maximum&&
+                        region.points.size()<=8192&&total<=65536,"invalid clip automation region");
+                // Merging a trimmed source may leave its original shape's latent
+                // control points just before the new source origin.
+                valid_points(region.points,-maximum);
+            }
+        }
         if (clip.midi) {
             const auto& m=*clip.midi;
             require(channels.at(clip.track.value)->kind==TrackKind::instrument,"MIDI clip requires an instrument track");

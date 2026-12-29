@@ -11,11 +11,21 @@ namespace mrs::desktop {
 enum class AutomationMode { off, read, touch, latch, write };
 inline bool writing_mode(AutomationMode mode) noexcept {return mode>=AutomationMode::touch;}
 
+inline const ClipAutomationRegion* clip_region_at(const TrackAutomationLane& lane,Tick t,bool include_off=false) noexcept {
+    const ClipAutomationRegion* selected=nullptr;
+    for(const auto& region:lane.clip_regions)
+        if((region.read||include_off)&&region.begin<=t&&t<region.end&&
+           (!selected||region.begin>=selected->begin))selected=&region;
+    return selected;
+}
 inline float envelope_value(const TrackAutomationLane& lane,Tick t,float fallback) noexcept {
-    if(lane.points.empty())return fallback;
-    const auto at=std::upper_bound(lane.points.begin(),lane.points.end(),t,[](Tick tick,const auto& p){return tick<p.tick;});
-    if(at==lane.points.begin())return at->value;
-    const auto& left=*std::prev(at);if(at==lane.points.end()||lane.steps)return left.value;
+    const auto* region=lane.clip_regions.empty()?nullptr:clip_region_at(lane,t);
+    if(!lane.clip_regions.empty()&&!region)return fallback;
+    const auto& points=region?region->points:lane.points;
+    if(points.empty())return fallback;
+    const auto at=std::upper_bound(points.begin(),points.end(),t,[](Tick tick,const auto& p){return tick<p.tick;});
+    if(at==points.begin())return at->value;
+    const auto& left=*std::prev(at);if(at==points.end()||lane.steps)return left.value;
     return static_cast<float>(track_automation_curve(lane.target.kind,left.value,at->value,left.bend,
         double(t-left.tick)/double(at->tick-left.tick),left.control_x));
 }
@@ -23,6 +33,8 @@ inline float envelope_value(const TrackAutomationLane& lane,Tick t,float fallbac
 // transport stops; each continuous punch replaces only its recorded range.
 struct AutomationWriteEntry {
     Id track;
+    std::optional<Id> clip{};
+    Tick coordinate_limit{max_tick};
     AutomationKey target;
     AutomationMode mode{AutomationMode::touch};
     TrackAutomationLane lane;
@@ -60,6 +72,19 @@ struct AutomationWriteEntry {
     TrackAutomationLane projected() const {
         if(segment.empty())return lane;
         auto out=lane;const auto first=segment.front().tick;
+        if(clip&&!lane.clip_regions.empty()){
+            const auto last=std::min(coordinate_limit,tail+1);
+            if(last<=first)return out;
+            out.clip_regions.clear();
+            for(auto region:lane.clip_regions){
+                if(region.end<=first||region.begin>=last){out.clip_regions.push_back(std::move(region));continue;}
+                if(region.begin<first){auto left=region;left.end=first;out.clip_regions.push_back(std::move(left));}
+                if(region.end>last){region.begin=last;out.clip_regions.push_back(std::move(region));}
+            }
+            auto points=segment;if(tail>points.back().tick)put(points,{tail,points.back().value});
+            out.clip_regions.push_back({first,last,true,std::move(points)});out.points.clear();out.read=true;
+            return out;
+        }
         std::vector<TrackAutomationPoint> points;points.reserve(lane.points.size()+segment.size()+3);
         for(const auto& p:lane.points)if(p.tick<first)points.push_back(p);
         if(first>0&&(!points.empty()||!lane.points.empty())){
@@ -75,7 +100,7 @@ struct AutomationWriteEntry {
         }else if(first>0)put(points,{first-1,base});
         for(const auto& p:segment)put(points,p);
         if(tail>points.back().tick)put(points,{tail,segment.back().value});
-        if(tail<max_tick){
+        if(tail<coordinate_limit){
             TrackAutomationPoint restore{tail+1,envelope_value(lane,tail+1,base)};
             const auto next=std::upper_bound(lane.points.begin(),lane.points.end(),restore.tick,[](Tick t,const auto& p){return t<p.tick;});
             if(!lane.steps&&next!=lane.points.begin()&&next!=lane.points.end())split_shape(restore,*std::prev(next),*next,restore.tick,lane.target.kind,true);
@@ -88,7 +113,7 @@ struct AutomationWriteEntry {
     void close_segment(){
         if(segment.empty())return;
         auto projectedLane=projected();
-        if(projectedLane.points.size()>8192)throw std::runtime_error("Automation take exceeds 8192 points; stop and continue with a shorter pass");
+        if(projectedLane.points.size()>8192||projectedLane.clip_regions.size()>8192)throw std::runtime_error("Automation take exceeds 8192 points; stop and continue with a shorter pass");
         lane=std::move(projectedLane);segment.clear();changed=true;
     }
     void write_at(Tick t,float v){

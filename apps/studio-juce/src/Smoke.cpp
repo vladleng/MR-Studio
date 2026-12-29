@@ -11,6 +11,8 @@
 #include "TempoTrack.h"
 #include "MarkerTrack.h"
 #include "ControllerEditor.h"
+#include "LastTouchedControl.h"
+#include "ClipPluginAutomationPanel.h"
 #include "../../../tests/audio_state_test_access.hpp"
 #include "J1Smoke.h"
 #include "PluginPreset.h"
@@ -1644,6 +1646,44 @@ void pianoAuditionSmoke(const juce::File& fixture){
     check(!d.windows.back()->isCurrentlyBlockedByAnotherModalComponent()&&window->isShowing()&&window->isAlwaysOnTop()
           &&side->getText()=="F#3"&&d.app.services().projects->state().revision==revision,"VSTi accessible with intact unsaved map");
     window->setVisible(false);d.closeEditors();
+    const auto infos=d.app.plugin_parameters(track,synth.id);
+    const auto param=std::ranges::find_if(infos,[](const auto& i){return i.automatable&&!i.hidden&&i.maximum>i.minimum;});
+    check(param!=infos.end(),"fixture automatable parameter");
+    float next=std::lerp(param->minimum,param->maximum,.37f);
+    if(next==param->initial)next=std::lerp(param->minimum,param->maximum,.71f);
+    d.app.set_plugin_parameter(track,synth.id,param->id,next);
+    const mrs::AutomationKey target{mrs::TrackAutomationTarget::plugin,synth.id,param->id};
+    check(d.app.last_touched(track)==target,"Last Touched identifies VST parameter");
+    const auto findControl=[](juce::Component& root,const juce::String& search){
+        const auto find=[&](auto&& self,juce::Component& component)->juce::Component*{
+            if(component.getComponentID()==search)return &component;
+            for(auto* child:component.getChildren())if(auto* found=self(self,*child))return found;
+            return nullptr;};
+        return find(find,root);
+    };
+    d.openInsert(track,synth.id);
+    auto* trackButton=dynamic_cast<juce::TextButton*>(findControl(*d.windows.back()->getContentComponent(),"last-touched-add-automation"));
+    check(trackButton!=nullptr,"host Last Touched button");
+    auto* hostControl=dynamic_cast<LastTouchedControl*>(trackButton->getParentComponent());
+    check(hostControl!=nullptr,"shared Last Touched component");
+    hostControl->sync();check(trackButton->isEnabled(),"host parameter displayed");
+    trackButton->onClick();
+    check(std::ranges::any_of(d.project()->tracks.front().automation,[&](const auto& lane){return lane.target==target;}),"host creates track automation");
+    d.closeEditors();d.openMidiClip(clip);
+    juce::Component* editor=nullptr;
+    for(auto& w:d.windows)if(w->isVisible()&&findControl(*w->getContentComponent(),"piano-automation-catalogue"))editor=w->getContentComponent();
+    if(!editor&&d.dockedEditor&&findControl(*d.dockedEditor,"piano-automation-catalogue"))editor=d.dockedEditor.get();
+    check(editor!=nullptr,"MIDI editor FX catalogue");
+    auto* clipButton=dynamic_cast<juce::TextButton*>(findControl(*editor,"last-touched-add-automation"));
+    check(clipButton!=nullptr,"MIDI editor Last Touched button");
+    auto* clipControl=dynamic_cast<LastTouchedControl*>(clipButton->getParentComponent());check(clipControl!=nullptr,"shared MIDI control");
+    clipControl->sync();check(clipButton->isEnabled(),"MIDI parameter displayed");clipButton->onClick();
+    const auto lanes=d.project()->clips.front().automation;
+    check(lanes.size()==1&&lanes.front().target==target,"MIDI Last Touched creates clip parameter");
+    auto* graph=dynamic_cast<ClipPluginAutomationPanel*>(findControl(*editor,"clip-plugin-automation"));
+    check(graph&&graph->isVisible(),"clip FX automation editor opened");
+    clipButton->onClick();check(d.project()->clips.front().automation.size()==1,"repeated Last Touched does not duplicate lanes");
+    d.closeEditors();
 }
 void midi4bSmoke(Desktop& d,const juce::File& fixture){
     auto check=[](bool b,const char* text){if(!b)throw std::runtime_error(text);};

@@ -1,4 +1,5 @@
 #include <mrs/audio.hpp>
+#include <mrs/track_automation.hpp>
 #include <mrs/processing.hpp>
 #include <mrs/no_denormals.hpp>
 #include "latency_fixture.hpp"
@@ -1260,6 +1261,75 @@ void mixer() {
         allocation_check::enabled=false;CHECK(allocation_check::count==0);
         for(int i=0;i<128;++i)CHECK(std::abs(out[i*2]-automation_bezier(.1,.75,.35,.2,i/128.))<1e-6);
         CHECK(fx->capture().nodes.front().parameters.front().value==.5f);
+        // Clip scope overrides only inside its half-open interval.
+        volume.points={{0,.25f}};
+        volume.clips={{32,96,{{32,.75f},{95,.75f}}}};
+        volume.intervals={{32,96,0}};
+        out.fill(.25f);allocation_check::count=0;allocation_check::enabled=true;
+        fx->process(out.data(),128,0,true,120,0,{}, {},lanes);
+        allocation_check::enabled=false;CHECK(allocation_check::count==0);
+        CHECK(std::abs(out[0]-.25f)<1e-6&&std::abs(out[62]-.25f)<1e-6);
+        CHECK(std::abs(out[64]-.75f)<1e-6&&std::abs(out[190]-.75f)<1e-6);
+        CHECK(std::abs(out[192]-.25f)<1e-6&&std::abs(out[254]-.25f)<1e-6);
+        volume.points.clear();out.fill(.25f);
+        fx->process(out.data(),128,0,true,120,0,{}, {},lanes);
+        CHECK(std::abs(out[0]-.125f)<1e-6&&std::abs(out[64]-.75f)<1e-6&&std::abs(out[192]-.125f)<1e-6);
+        out.fill(.25f);fx->process(out.data(),128,96,true,120,0,{}, {},lanes);
+        CHECK(std::abs(out[0]-.125f)<1e-6);
+        // Prepare overlapping clips off the callback; newest onset wins, then restore.
+        auto project=demo_project();
+        const auto track=project.tracks.front().id;
+        NativeInsert insert;insert.id=state->nodes.front().id;
+        project.tracks.front().inserts={insert};
+        auto& first=project.clips.front();
+        first.start=100;first.length=100;first.source_offset=20;
+        TrackAutomationLane lane;lane.target=volume.target;lane.points={{20,.2f},{120,.8f}};
+        first.automation={lane};
+        auto second=first;second.id=new_id();second.start=140;second.length=20;second.automation.front().points={{20,.6f}};
+        project.clips.push_back(second);
+        auto muted=second;muted.id=new_id();muted.start=150;muted.muted=true;
+        project.clips.push_back(muted);
+        const auto prepared=compile_track_automation(project,std::span<const Id>(&track,1));
+        const auto& scoped=prepared.front().plugins.front();
+        CHECK(scoped.clips.size()==2&&scoped.intervals.size()==3);
+        CHECK(scoped.at(99).empty()&&scoped.at(100).front().sample==100&&scoped.at(139).size()==2);
+        CHECK(scoped.at(140).front().value==.6f&&scoped.at(159).front().value==.6f);
+        CHECK(scoped.at(160).size()==2&&scoped.at(200).empty());
+    }
+    {
+        using namespace mrs::processing;
+        struct MappingProbe final:IProcessor {
+            MidiBuffer& seen;explicit MappingProbe(MidiBuffer& events):seen(events){}
+            std::vector<ParameterInfo> parameters() const override{return {{0,0,1,.5f,true,"Gain"}};}
+            void prepare(ProcessConfig) override{}
+            void restore(const PluginState&) override{}
+            PluginState capture() const override{return {};}
+            bool set_parameter(std::uint32_t,float) noexcept override{return true;}
+            std::optional<float> parameter_value(std::uint32_t) const noexcept override{return .5f;}
+            std::optional<std::uint32_t> mapped_midi_parameter(const MidiEvent& m) const noexcept override {
+                if(m.kind==MidiKind::cc&&m.channel==0&&m.data1==1)return 0;
+                return std::nullopt;
+            }
+            std::uint32_t latency() const noexcept override{return 0;}
+            bool live_safe() const noexcept override{return true;}
+            void warm() override{}
+            void reset() noexcept override{}
+            void process(ProcessBlock b) noexcept override{seen.clear();for(const auto& e:b.midi)(void)seen.push(e);}
+        };
+        MidiBuffer seen;
+        const auto state=std::make_shared<const GraphState>(demo_graph());
+        ProcessConfig config{48000,2,512};config.instrument=true;
+        auto synth=std::make_shared<PreparedGraph>(GraphSnapshot{state,0,false,false},config,[&](const auto&){return std::make_unique<MappingProbe>(seen);});
+        PluginEnvelope volume{{TrackAutomationTarget::plugin,state->nodes.front().id,0},0,{}};
+        volume.clips={{32,96,{{32,.75f},{95,.75f}}}};volume.intervals={{32,96,0}};
+        const std::array<MidiEvent,6> incoming{{{16,MidiKind::cc,0,1,100},{32,MidiKind::cc,0,1,100},
+            {48,MidiKind::cc,1,1,100},{64,MidiKind::cc,0,11,100},{72,MidiKind::cc,0,123,0},{96,MidiKind::cc,0,1,100}}};
+        allocation_check::count=0;allocation_check::enabled=true;
+        synth->process(out.data(),128,0,true,120,0,incoming,{},std::span<const PluginEnvelope>(&volume,1));
+        allocation_check::enabled=false;CHECK(allocation_check::count==0);
+        CHECK(seen.size==5&&seen.events[0]==incoming[0]&&seen.events[1]==incoming[2]&&seen.events[4]==incoming[5]);
+        synth->process(out.data(),128,0,false,120,0,incoming);
+        CHECK(seen.size==incoming.size());
     }
     // The existing mixer queue carries a bounded temporary Write override.
     automated.track_automation[0].volume={{0,.5f}};automated.track_automation[0].pan={{0,0.f}};

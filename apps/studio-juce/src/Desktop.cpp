@@ -7,6 +7,7 @@
 #include "MeterTrack.h"
 #include "KeyTrack.h"
 #include "Desktop.h"
+#include "ClipPluginAutomationPanel.h"
 #include "AutomationSweep.h"
 #include "ArticulationEditor.h"
 #include "ExportAudio.h"
@@ -3517,7 +3518,7 @@ void Arrangement::resized(){if(layoutTrackHeight!=trackHeight)rebuildFolderLayou
         folderHeader->setBounds(x,y,rowsBody.getWidth()-x,row.height-(typed?2:1));
         folderHeader->setVisible(y+row.height>0&&y<rowsBody.getHeight());
     }
-    playhead.update();}
+    updateClipPluginOverlay();playhead.update();playhead.toFront(false);}
 int Arrangement::trackAt(float y) const{const float local=y-headerHeight()+vertical;if(local<0)return -1;for(std::size_t i=0;i<trackPositions.size();++i)if(trackPositions[i]>=0&&local>=trackPositions[i]&&local<trackPositions[i]+trackHeight)return static_cast<int>(i);return local>=contentHeight?static_cast<int>(trackPositions.size()):-1;}
 namespace {
 juce::MouseCursor bracketCursor(bool right,bool stretch=false){
@@ -3547,7 +3548,7 @@ juce::Rectangle<float> Arrangement::riffAdaptBadge(const mrs::Project& p,const m
 }
 juce::Rectangle<float> Arrangement::automationBadge(const mrs::Project& p,const mrs::Clip& c,juce::Rectangle<float> r) const{
     if(owner.standaloneLive||owner.app.workspace()==mrs::desktop::Workspace::live||clipInCollapsedFolder(c)||
-       !c.midi||r.getHeight()<38.f)return {};
+       r.getHeight()<38.f)return {};
     const auto x=r.getX()+(riffAdaptBadge(p,c,r).isEmpty()?8.f:25.f);
     if(x+21.f>r.getRight())return {};
     return {x,r.getY()+22.f,14.f,14.f};
@@ -3557,52 +3558,157 @@ mrs::desktop::ClipAutomationPreferences automationPrefs(const mrs::desktop::Clip
     const auto at=all.find(id.value);return at!=all.end()?at->second:mrs::desktop::ClipAutomationPreferences{};
 }
 std::optional<mrs::MidiAutomationKey> resolvedAutomation(const mrs::MidiClip& midi,const mrs::desktop::ClipAutomationPreferences& prefs){
+    if(prefs.plugin_selected)return {};
     auto lanes=mrs::midi_automation_lanes(midi.events);
-    if(prefs.selected&&prefs.selected->valid())return prefs.selected;
-    if(lanes.empty())return mrs::MidiAutomationKey{2,midi.notes.empty()?0:midi.notes.front().channel,1};
+    if(prefs.selected&&std::ranges::find(lanes,*prefs.selected)!=lanes.end())return prefs.selected;
+    if(lanes.empty())return {};
     return lanes.front();
 }
+const mrs::TrackAutomationLane* resolvedPluginAutomation(const mrs::Clip& c,const mrs::desktop::ClipAutomationPreferences& prefs){
+    if(!prefs.plugin_selected)return nullptr;
+    const auto at=std::ranges::find(c.automation,*prefs.plugin_selected,&mrs::TrackAutomationLane::target);
+    return at==c.automation.end()?nullptr:&*at;
+}
+void paintPluginClipAutomation(juce::Graphics& g,const mrs::Clip& c,const mrs::TrackAutomationLane& lane,
+                               const mrs::Timeline& time,juce::Rectangle<float> r){
+    const auto area=r.withTrimmedTop(23.f).withTrimmedBottom(3.f).reduced(2.f,3.f);
+    if((lane.points.empty()&&lane.clip_regions.empty())||area.getWidth()<=1||area.getHeight()<=1)return;
+    const auto begin=c.midi?c.midi->source_offset:c.source_offset+(c.stretch?mrs::Sample(std::llround(c.stretch->window_begin)):0);
+    const auto end=c.midi?begin+c.midi->length:c.source_offset+(c.stretch?mrs::Sample(std::llround(c.stretch->window_end)):c.length);
+    const auto start=mrs::clip_start(c,time),duration=std::max<mrs::Sample>(1,mrs::clip_end(c,time)-start);
+    const auto xAt=[&](mrs::Tick t){
+        if(c.midi)return r.getX()+float(double(time.to_samples(c.midi->start+t-begin)-start)/duration*r.getWidth());
+        return r.getX()+float(double(t-begin)*mrs::audio_time_ratio(c)/duration*r.getWidth());
+    };
+    const auto yAt=[&](double v){return area.getBottom()-static_cast<float>(std::clamp(v,0.,1.))*area.getHeight();};
+    juce::Graphics::ScopedSaveState save(g);g.reduceClipRegion(area.expanded(3).getIntersection(r).toNearestInt());
+    const auto ink=juce::Colour(0xff000000u|lane.color).withAlpha(c.muted||!lane.read?.45f:.98f);
+    g.setColour(ink);
+    const auto draw=[&](mrs::Tick lo,mrs::Tick hi,const auto& points,bool read){
+        if(points.empty()||lo>=hi)return;
+        g.setColour(ink.withAlpha(read?ink.getFloatAlpha():.35f));
+        for(const auto& item:points)if(item.tick>=lo&&item.tick<=hi)g.fillEllipse(xAt(item.tick)-3.f,yAt(item.value)-3.f,6,6);
+        mrs::TrackAutomationLane shaped;shaped.target=lane.target;shaped.steps=lane.steps;shaped.points=points;
+        const int count=std::clamp(int(std::ceil(std::abs(xAt(hi)-xAt(lo))/3.f)),2,512);
+        juce::Path path;
+        for(int i=0;i<=count;++i){
+            const auto t=lo+static_cast<mrs::Tick>(std::llround(double(hi-lo)*i/count));
+            const auto value=mrs::desktop::envelope_value(shaped,t,points.front().value);
+            const auto x=xAt(t),y=yAt(value);
+            if(i==0)path.startNewSubPath(x,y);else path.lineTo(x,y);
+        }
+        g.strokePath(path,juce::PathStrokeType(1.5f));
+    };
+    if(lane.clip_regions.empty())draw(begin,end,lane.points,lane.read);
+    else for(const auto& region:lane.clip_regions)draw(std::max(begin,region.begin),std::min(end,region.end),region.points,lane.read&&region.read);
+}
+}
+void Arrangement::updateClipPluginOverlay(){
+    if(owner.standaloneLive||owner.app.workspace()==mrs::desktop::Workspace::live||!owner.selectedClip){if(clipPluginOverlay)clipPluginOverlay->clear();return;}
+    if(!clipPluginOverlay){
+        clipPluginOverlay=std::make_unique<ClipPluginAutomationPanel>(owner);
+        clipPluginOverlay->setOverlay(true);addChildComponent(*clipPluginOverlay);
+        clipPluginOverlay->wheel=[this](const auto& e,const auto& w){mouseWheelMove(e.getEventRelativeTo(this),w);};
+    }
+    const auto p=owner.project();const auto c=std::ranges::find(p->clips,*owner.selectedClip,&mrs::Clip::id);
+    if(c==p->clips.end()||clipInCollapsedFolder(*c)){clipPluginOverlay->clear();return;}
+    const auto prefs=automationPrefs(owner.app.clip_automation_preferences(),c->id);
+    const auto plug=resolvedPluginAutomation(*c,prefs);
+    if(!prefs.visible||!plug){clipPluginOverlay->clear();return;}
+    const auto rect=clipRect(*c);
+    const auto area=rect.withTrimmedTop(23.f).withTrimmedBottom(3.f).reduced(2.f,3.f);
+    const auto bounds=area.toNearestInt().getIntersection({left,headerHeight(),getWidth()-left,getHeight()-headerHeight()});
+    // Reserve the clip badge strip and title; the shared editor uses the remaining curve area.
+    if(bounds.getWidth()<8||bounds.getHeight()<8){clipPluginOverlay->setVisible(false);return;}
+    clipPluginOverlay->displayExisting(c->id,plug->target);
+    clipPluginOverlay->setBounds(bounds);
+    auto blocked=automationBadge(*p,*c,rect).toNearestInt();
+    if(const auto riff=riffAdaptBadge(*p,*c,rect).toNearestInt();!riff.isEmpty())blocked=blocked.getUnion(riff);
+    clipPluginOverlay->setBlocked(blocked.translated(-bounds.getX(),-bounds.getY()));
+    const auto id=c->id;const mrs::Timeline time(p->time,p->sample_rate);
+    const auto start=mrs::clip_start(*c,time),duration=std::max<mrs::Sample>(1,mrs::clip_end(*c,time)-start);
+    const auto source=c->midi?c->midi->source_offset:c->source_offset+(c->stretch?mrs::Sample(std::llround(c->stretch->window_begin)):0);
+    const auto ratio=mrs::audio_time_ratio(*c);
+    const auto isMidi=c->midi.has_value();const auto midiStart=isMidi?c->midi->start:0;
+    clipPluginOverlay->setMapping([time,source,ratio,start,duration,isMidi,midiStart,rect,bounds](mrs::Tick t){
+        if(isMidi){const auto tick=std::clamp<mrs::Tick>(midiStart+t-source,0,mrs::max_tick);return rect.getX()-bounds.getX()+float(double(time.to_samples(tick)-start)/duration*rect.getWidth());}
+        return rect.getX()-bounds.getX()+float(double(t-source)*ratio/duration*rect.getWidth());
+    },[this,time,source,ratio,start,isMidi,midiStart,bounds](float x){
+        const auto sample=sampleAt(x+bounds.getX(),owner.snap);
+        return isMidi?source+time.to_ticks(sample)-midiStart:source+static_cast<mrs::Sample>(std::llround(double(sample-start)/ratio));
+    });
+    clipPluginOverlay->onMenu=[this,id](auto point){automationMenu(id,point);};
+    clipPluginOverlay->setVisible(true);clipPluginOverlay->toFront(false);playhead.toFront(false);
 }
 void Arrangement::toggleClipAutomation(const mrs::Id& id){
     const auto p=owner.project();const auto c=std::ranges::find(p->clips,id,&mrs::Clip::id);
-    if(c==p->clips.end()||!c->midi)return;
+    if(c==p->clips.end())return;
     auto prefs=automationPrefs(owner.app.clip_automation_preferences(),id);
-    prefs.selected=resolvedAutomation(*c->midi,prefs);if(!prefs.selected)return;
-    prefs.visible=!prefs.visible;owner.app.set_clip_automation_preferences(id,std::move(prefs));owner.refresh();
+    if(!resolvedPluginAutomation(*c,prefs)){
+        prefs.plugin_selected.reset();
+        if(c->midi)prefs.selected=resolvedAutomation(*c->midi,prefs);
+        else prefs.selected.reset();
+        if(!prefs.selected&&!c->automation.empty())prefs.plugin_selected=c->automation.front().target;
+        if(!prefs.selected&&!prefs.plugin_selected){owner.openClipEditor(id,false,true);return;}
+    }
+    prefs.visible=!prefs.visible;owner.app.set_clip_automation_preferences(id,std::move(prefs));owner.activateClip(id);owner.refresh();updateClipPluginOverlay();
 }
 void Arrangement::automationMenu(const mrs::Id& id,juce::Point<int> point){
     const auto p=owner.project();const auto c=std::ranges::find(p->clips,id,&mrs::Clip::id);
-    if(c==p->clips.end()||!c->midi)return;
-    auto lanes=mrs::midi_automation_lanes(c->midi->events);
+    if(c==p->clips.end())return;
+    const auto lanes=c->midi?mrs::midi_automation_lanes(c->midi->events):std::vector<mrs::MidiAutomationKey>{};
     const auto prefs=automationPrefs(owner.app.clip_automation_preferences(),id);
-    const auto active=resolvedAutomation(*c->midi,prefs);
-    if(active&&std::ranges::find(lanes,*active)==lanes.end())lanes.push_back(*active);
-    const int channel=active?active->channel:0;
-    const auto addLane=[&](mrs::MidiAutomationKey key){if(std::ranges::find(lanes,key)==lanes.end())lanes.push_back(key);};
-    const auto existing=lanes.size();for(int cc=0;cc<128;++cc)addLane({2,channel,cc});addLane({5,channel,0});addLane({4,channel,0});addLane({3,channel,0});
+    const auto active=c->midi?resolvedAutomation(*c->midi,prefs):std::optional<mrs::MidiAutomationKey>{};
+    const auto plugin=resolvedPluginAutomation(*c,prefs);
+    const auto choices=clipParameterChoices(owner,id);
+    std::vector<mrs::AutomationKey> usedPlugins;
     juce::PopupMenu menu;menu.setLookAndFeel(&owner.theme);
-    for(std::size_t i=0;i<existing;++i)menu.addItem(int(i)+1,midi_automation::menuLabel(lanes[i]),true,active==lanes[i]);
-    juce::PopupMenu extra;for(std::size_t i=existing;i<lanes.size();++i)extra.addItem(static_cast<int>(i)+1,midi_automation::menuLabel(lanes[i]));menu.addSubMenu("Add controller",extra);
+    for(std::size_t i=0;i<lanes.size();++i)menu.addItem(int(i)+1,midi_automation::menuLabel(lanes[i]),true,active==lanes[i]);
+    constexpr int pluginBase=10000;
+    for(const auto& lane:c->automation){
+        const auto choice=std::ranges::find(choices,lane.target,&ClipParameterChoice::key);
+        auto title=choice==choices.end()?"Unavailable parameter":choice->group+" / "+choice->name;
+        menu.addItem(pluginBase+int(usedPlugins.size()),title,true,prefs.plugin_selected==lane.target);
+        usedPlugins.push_back(lane.target);
+    }
+    if(lanes.empty()&&usedPlugins.empty())menu.addItem(49000,"Open clip automation editor");
     constexpr int modeBase=51000;constexpr const char* modeNames[]{"Off","Read","Touch","Latch","Write"};
     if(active){menu.addSeparator();const auto mode=owner.app.midi_automation_mode(id,*active);for(int i=0;i<5;++i)menu.addItem(modeBase+i,modeNames[i],true,static_cast<int>(mode)==i);
         const auto mapping=owner.app.temporary_cc_label(id,*active);menu.addItem(52000,mapping.empty()?juce::String("Temporary MIDI Learn"):("MIDI Learn: "+label(mapping)));menu.addItem(52001,"Remove temporary MIDI assignment",!mapping.empty());}
-    auto color=std::make_shared<std::uint32_t>(active?prefs.color(*active):0x91bbee);
-    menu.addSeparator();auto palette=std::make_unique<MenuColourPalette>(owner.theme,*color,color,true,owner.assetSkin()!=nullptr);
+    if(plugin){menu.addSeparator();const auto mode=owner.app.clip_plugin_automation_mode(id,plugin->target);
+        for(int i=0;i<5;++i)menu.addItem(modeBase+i,modeNames[i],true,static_cast<int>(mode)==i);
+        const auto mapping=owner.app.temporary_clip_plugin_cc_label(id,plugin->target);menu.addItem(52000,mapping.empty()?juce::String("Temporary MIDI Learn"):"MIDI Learn: "+label(mapping));menu.addItem(52001,"Remove temporary MIDI assignment",!mapping.empty());menu.addItem(49000,"Open clip automation editor");}
+    auto color=std::make_shared<std::uint32_t>(active?prefs.color(*active):plugin?plugin->color:0x91bbee);
     constexpr int paletteId=50000;
-    menu.addCustomItem(paletteId,std::move(palette),nullptr,"Automation color");
+    if(active||plugin){menu.addSeparator();auto palette=std::make_unique<MenuColourPalette>(owner.theme,*color,color,true,owner.assetSkin()!=nullptr);
+        menu.addCustomItem(paletteId,std::move(palette),nullptr,"Automation color");}
     const auto store=owner.app.services().projects;juce::Component::SafePointer<Arrangement> safe(this);
-    menu.showMenuAsync(studioPopupOptions(nullptr,point),[safe,store,id,lanes,active,color](int result){
+    const auto activePlugin=plugin?std::optional<mrs::AutomationKey>{plugin->target}:std::nullopt;
+    menu.showMenuAsync(studioPopupOptions(nullptr,point),[safe,store,id,lanes,active,activePlugin,usedPlugins,color](int result){
         if(!safe||!result)return;
         safe->owner.run([&]{
             if(store!=safe->owner.app.services().projects)throw std::runtime_error("Project changed; reopen automation menu");
             auto prefs=automationPrefs(safe->owner.app.clip_automation_preferences(),id);
+            if(result==49000){safe->owner.openClipEditor(id,false,true);return;}
             if(result==52000&&active){safe->owner.app.learn_midi_automation(id,*active);safe->owner.message="Move MIDI controller...";safe->repaint();return;}
+            if(result==52000&&activePlugin){safe->owner.app.learn_clip_plugin_automation(id,*activePlugin);safe->owner.message="Move MIDI controller...";safe->repaint();return;}
             if(result==52001){safe->owner.app.clear_temporary_cc();safe->repaint();return;}
             if(result>=modeBase&&result<modeBase+5&&active){safe->owner.app.set_midi_automation_mode(id,*active,static_cast<mrs::desktop::AutomationMode>(result-modeBase));prefs=automationPrefs(safe->owner.app.clip_automation_preferences(),id);}
+            else if(activePlugin&&result>=modeBase&&result<modeBase+5){safe->owner.app.set_clip_plugin_automation_mode(id,*activePlugin,static_cast<mrs::desktop::AutomationMode>(result-modeBase));}
+            else if(activePlugin&&result==paletteId){
+                const auto p=safe->owner.project();const auto c=std::ranges::find(p->clips,id,&mrs::Clip::id);if(c==p->clips.end())return;
+                const auto at=std::ranges::find(c->automation,*activePlugin,&mrs::TrackAutomationLane::target);if(at==c->automation.end())return;
+                auto lane=*at;if(result==paletteId)lane.color=*color;else lane.read=result==modeBase+1;
+                safe->owner.app.set_clip_plugin_automation(id,std::move(lane));
+            }
             else if(result==paletteId&&active){prefs.selected=active;prefs.colors[*active]=*color;}
-            else if(result>=1&&static_cast<std::size_t>(result)<=lanes.size()){safe->clearAutomationSelection();prefs.selected=lanes[static_cast<std::size_t>(result-1)];}
+            else if(result>=pluginBase&&static_cast<std::size_t>(result-pluginBase)<usedPlugins.size()){
+                safe->clearAutomationSelection();prefs.plugin_selected=usedPlugins[static_cast<std::size_t>(result-pluginBase)];
+            }
+            else if(result>=1&&static_cast<std::size_t>(result)<=lanes.size()){
+                safe->clearAutomationSelection();prefs.plugin_selected.reset();prefs.selected=lanes[static_cast<std::size_t>(result-1)];}
             else return;
-            prefs.visible=true;safe->owner.app.set_clip_automation_preferences(id,std::move(prefs));safe->owner.refresh();
+            prefs.visible=true;safe->owner.app.set_clip_automation_preferences(id,std::move(prefs));safe->owner.activateClip(id);safe->owner.refresh();safe->updateClipPluginOverlay();
         });
     });
 }
@@ -4313,6 +4419,7 @@ void Arrangement::paint(juce::Graphics& g){g.fillAll(juce::Colour(arrangementCan
             }
             if(!owner.standaloneLive&&owner.app.workspace()!=mrs::desktop::Workspace::live&&!clipInCollapsedFolder(c)){
                 const auto prefs=automationPrefs(automationViews,c.id);
+                if(prefs.visible)if(const auto plugin=resolvedPluginAutomation(c,prefs))paintPluginClipAutomation(g,c,*plugin,time,r);
                 if(prefs.visible)if(const auto key=resolvedAutomation(*midi,prefs)){
                     const auto area=r.withTrimmedTop(23.f).withTrimmedBottom(3.f).reduced(2.f,3.f);
                     if(area.getWidth()>1&&area.getHeight()>1){
@@ -4356,7 +4463,9 @@ void Arrangement::paint(juce::Graphics& g){g.fillAll(juce::Colour(arrangementCan
                 }
                 if(const auto badge=automationBadge(*p,c,r);!badge.isEmpty()){
                     g.setColour(juce::Colour(surface).withAlpha(.94f));g.fillRoundedRectangle(badge,2.f);
-                    if(const auto key=resolvedAutomation(*midi,prefs))owner.theme.drawAutomationModeGlyph(g,badge.reduced(1.f),static_cast<int>(owner.app.midi_automation_mode(c.id,*key,prefs.disabled.contains(*key))));
+                    if(const auto plugin=resolvedPluginAutomation(c,prefs))owner.theme.drawAutomationModeGlyph(g,badge.reduced(1.f),static_cast<int>(owner.app.clip_plugin_automation_mode(c.id,plugin->target)));
+                    else if(const auto key=resolvedAutomation(*midi,prefs))owner.theme.drawAutomationModeGlyph(g,badge.reduced(1.f),static_cast<int>(owner.app.midi_automation_mode(c.id,*key,prefs.disabled.contains(*key))));
+                    else owner.theme.drawAutomationModeGlyph(g,badge.reduced(1.f),0);
                     if(prefs.visible){g.setColour(juce::Colour(ConceptSkin::selection));g.drawRoundedRectangle(badge,2.f,1.f);}
                     if(const auto key=resolvedAutomation(*midi,prefs);key&&!owner.app.temporary_cc_label(c.id,*key).empty()){g.setColour(juce::Colour(ConceptSkin::selection));g.fillEllipse(badge.getRight()-4.f,badge.getY(),4.f,4.f);}
                 }
@@ -4387,6 +4496,15 @@ void Arrangement::paint(juce::Graphics& g){g.fillAll(juce::Colour(arrangementCan
             const auto status=owner.app.stretch_status();
             g.setColour(clipInk.withAlpha(.9f));
             g.drawText(status.busy?label(status.message):juce::String(pendingPitch?"MR Pitch PCM not ready":"Time / pitch not ready"),r.toNearestInt().reduced(4).removeFromBottom(16),juce::Justification::centredLeft,true);
+        }
+        if(!owner.standaloneLive&&owner.app.workspace()!=mrs::desktop::Workspace::live&&!clipInCollapsedFolder(c)){
+            const auto prefs=automationPrefs(automationViews,c.id);
+            if(prefs.visible)if(const auto plugin=resolvedPluginAutomation(c,prefs))paintPluginClipAutomation(g,c,*plugin,time,r);
+            if(const auto badge=automationBadge(*p,c,r);!badge.isEmpty()){
+                g.setColour(juce::Colour(surface).withAlpha(.94f));g.fillRoundedRectangle(badge,2.f);
+                const auto plugin=resolvedPluginAutomation(c,prefs);owner.theme.drawAutomationModeGlyph(g,badge.reduced(1.f),plugin?static_cast<int>(owner.app.clip_plugin_automation_mode(c.id,plugin->target)):0);
+                if(prefs.visible){g.setColour(juce::Colour(ConceptSkin::selection));g.drawRoundedRectangle(badge,2.f,1.f);}
+            }
         }
         if(araDropClip&&c.id==*araDropClip){g.setColour(owner.selectionColour());g.drawRoundedRectangle(r.reduced(2.f),cornerRadius,2.f);g.drawText("ARA 2",r.toNearestInt().reduced(6).removeFromBottom(20),juce::Justification::centredRight);}
         if(r.getWidth()>=24){
@@ -4995,7 +5113,7 @@ void Arrangement::wheel(float delta,juce::ModifierKeys mods,float x,float y){
     }
     resized();repaint();
 }
-void Arrangement::mouseWheelMove(const juce::MouseEvent& e,const juce::MouseWheelDetails& w){const bool horizontalWheel=std::abs(w.deltaX)>std::abs(w.deltaY);wheel(horizontalWheel?w.deltaX:w.deltaY,horizontalWheel?juce::ModifierKeys(e.mods.getRawFlags()|juce::ModifierKeys::shiftModifier):e.mods,e.position.x,e.position.y);}
+void Arrangement::mouseWheelMove(const juce::MouseEvent& e,const juce::MouseWheelDetails& w){const bool horizontalWheel=std::abs(w.deltaX)>std::abs(w.deltaY);wheel(horizontalWheel?w.deltaX:w.deltaY,horizontalWheel?juce::ModifierKeys(e.mods.getRawFlags()|juce::ModifierKeys::shiftModifier):e.mods,e.position.x,e.position.y);updateClipPluginOverlay();}
 void Arrangement::mouseDoubleClick(const juce::MouseEvent& e){
     if(clipEnvelopeDown(e,true))return;
     if(automationRowAt(e.position)){automationDoubleClick(e);return;}

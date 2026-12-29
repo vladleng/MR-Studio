@@ -415,6 +415,13 @@ public:
         return kResultOk;
     }
     tresult PLUGIN_API resizeView(IPlugView* view,ViewRect* rect) override{if(!parent_||!rect||rect->getWidth()<1||rect->getHeight()<1||rect->getWidth()>4096||rect->getHeight()>4096)return kInvalidArgument;RECT r{0,0,rect->getWidth(),rect->getHeight()};AdjustWindowRect(&r,static_cast<DWORD>(GetWindowLongPtrW(parent_,GWL_STYLE)),FALSE);SetWindowPos(parent_,nullptr,0,0,r.right-r.left,r.bottom-r.top,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);return view->onSize(rect);}
+    std::optional<std::uint32_t> mapped_midi_parameter(const MidiEvent& m) const noexcept override {
+        // Channel-mode/reset and pedal release must never be swallowed by automation.
+        if(m.kind!=MidiKind::cc||m.channel>=16||m.data1>=120||m.data1==64||m.data1==66||m.data1==67)return std::nullopt;
+        const auto id=midi_mapping_[m.channel][m.data1];
+        if(id==kNoParamId)return std::nullopt;
+        return id;
+    }
     void process(ProcessBlock block) noexcept override{
         if(fault_)return;
         if(borrowed_render_&&data_.processMode==kOffline&&offline_invalidated_){fault_=true;return;}
