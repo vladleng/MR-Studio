@@ -603,13 +603,18 @@ void clipAutomationSmoke(){
         check(d.project()->clips.front().midi->events.front().control_x>0&&d.project()->clips.front().midi->events.size()==4,"clip bend edits same events");
         referencePreview(a,"clip-envelope-edit");
         check(d.app.undo()&&*d.project()==before,"undo clip bend");d.refresh();
-        // The entire unoccupied upper half must be a move surface, not range selection.
+        // The unoccupied upper half is a cut/range surface, but the curve and badges keep priority.
         const juce::Point<float> away(rect.getCentreX(),rect.getY()+10.f);
-        a.mouseMove(mouse(away,0));check(a.getMouseCursor()==juce::MouseCursor::NormalCursor,"automation clip upper area uses normal cursor");
+        a.mouseMove(mouse(away,0));check(a.getMouseCursor()==juce::MouseCursor::CrosshairCursor,"automation MIDI upper area has range cursor");
         a.mouseMove(mouse(onLine,0));check(a.getMouseCursor()==juce::MouseCursor::NormalCursor,"automation clip curve hover uses normal cursor");
-        const auto movedClip=away.translated(24,0);
-        a.mouseDown(mouse(away,leftClick));a.mouseDrag(mouse(movedClip,leftClick));a.mouseUp(mouse(movedClip,0));
-        check(!a.clipEnvelope&&d.project()->clips.front().midi->start>0&&d.project()->clips.front().midi->events==events,"off-curve drag moves clip");
+        a.mouseDoubleClick(mouse(onLine,leftClick));check(*d.project()==before,"double-click on curve cannot split clip");
+        a.mouseDoubleClick(mouse(badge.getCentre(),leftClick));check(*d.project()==before,"badge cannot split clip");
+        a.mouseDoubleClick(mouse(away,leftClick));check(d.project()->clips.size()==3,"double-click free upper half splits automation MIDI");
+        check(d.app.undo()&&*d.project()==before,"undo automation MIDI split");d.refresh();d.activateClip(clip);
+        const auto bottom=juce::Point<float>(rect.getCentreX(),rect.getBottom()-5.f);
+        const auto movedClip=bottom.translated(24,0);
+        a.mouseDown(mouse(bottom,leftClick));a.mouseDrag(mouse(movedClip,leftClick));a.mouseUp(mouse(movedClip,0));
+        check(!a.clipEnvelope&&d.project()->clips.front().midi->start>0&&d.project()->clips.front().midi->events==events,"off-curve lower drag moves clip");
         check(d.app.undo()&&*d.project()==before,"undo off-curve drag");d.refresh();d.activateClip(clip);
         d.knifeMode=true;a.mouseMove(mouse(onLine,0));check(a.getMouseCursor()==juce::MouseCursor::CrosshairCursor,"knife cursor still works");
         a.mouseDown(mouse(onLine,leftClick));a.mouseUp(mouse(onLine,0));d.knifeMode=false;
@@ -795,7 +800,11 @@ void clipAutomationSmoke(){
     check(a.automationKnob&&std::abs(a.automationHeaderValue(sendRow,sendLane,.5f)-.5f)>.001f,
           "empty automation baseline follows uncommitted knob preview");
     check(d.app.services().projects->state().revision==revision,"knob preview does not edit history");
-    a.finishAutomationKnob(false);
+    const auto knobFinal=a.automationHeaderValue(sendRow,sendLane,.5f);
+    a.finishAutomationKnob();
+    check(std::abs(a.automationHeaderValue(sendRow,sendLane,.5f)-knobFinal)<.0001f,
+          "empty Send baseline keeps committed height immediately after mouse-up");
+    check(d.app.undo(),"empty knob release is one Undo");d.refresh();
     const mrs::Timeline time(d.project()->time,d.project()->sample_rate);
     d.app.seek(time.to_samples(mrs::ppq));std::array<float,256> feedbackAudio{};d.app.engine()->process(nullptr,feedbackAudio.data(),128);d.app.poll();d.refresh();
     check(d.displayState().playback!=mrs::PlaybackState::playing&&a.automationHeaderValue(discrete,gate,0)==1.f,

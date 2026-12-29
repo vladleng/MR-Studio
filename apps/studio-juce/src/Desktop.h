@@ -946,7 +946,7 @@ public:
     std::optional<int> midiAutomationClipboardKind;
     std::optional<AutomationRow> selectedAutomationRow;std::set<mrs::Tick> selectedAutomationTicks;
     bool deleteSelectedAutomation();bool automationClipboardAction(int action);void clearAutomationSelection(){selectedEnvelopeClip.reset();selectedEnvelopePoints.clear();selectedAutomationRow.reset();selectedAutomationTicks.clear();}
-    bool clipEnvelopeDown(const juce::MouseEvent&,bool remove=false);
+    bool clipEnvelopeDown(const juce::MouseEvent&,bool remove=false,bool hitOnly=false);
     void updateClipEnvelope(const juce::MouseEvent&);
     std::vector<AutomationRow> automationRows;
     struct AutomationDrag { AutomationRow row; mrs::TrackAutomationLane lane,original; std::size_t point{}; float fraction{}; juce::Point<float> origin; bool curve{},created{};std::optional<mrs::TrackAutomationPoint> anchor;std::vector<mrs::TrackAutomationPoint> group{}; };

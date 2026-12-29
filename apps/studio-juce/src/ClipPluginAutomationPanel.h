@@ -60,12 +60,15 @@ public:
     }
     void setOverlay(bool value){overlay=value;repaint();}
     void setBlocked(juce::Rectangle<int> r){blocked=r;repaint();}
+    void setCutBoundary(float y){cutBoundary=y;}
     void setMapping(std::function<float(mrs::Tick)> toX,std::function<mrs::Tick(float)> toTick){
         mapX=std::move(toX);mapTick=std::move(toTick);
     }
     std::function<void(juce::Point<int>)> onMenu;
     bool hitTest(int x,int y) override {
         if(overlay&&(owner.knifeMode||blocked.contains(x,y)||!area().contains(float(x),float(y))))return false;
+        if(overlay&&float(y)<cutBoundary&&!juce::ModifierKeys::getCurrentModifiers().isAnyModifierKeyDown()
+           &&!curveHit({float(x),float(y)}))return false;
         return juce::Component::hitTest(x,y);
     }
     void clear(){cancel();selectedKey.reset();activeRegion.reset();selection.clear();setVisible(false);}
@@ -236,6 +239,27 @@ public:
         return owner.workspaceShortcut(k);
     }
 private:
+    bool curveHit(juce::Point<float> pos)const{
+        const auto hit=[&](const auto& points,mrs::Tick lo,mrs::Tick hi){
+            if(points.empty()||lo>=hi||pos.x<point({lo,0}).x-7||pos.x>point({hi,0}).x+7)return false;
+            for(const auto& item:points)if(item.tick>=lo&&item.tick<=hi&&point(item).getDistanceFrom(pos)<8.f)return true;
+            const auto right=std::upper_bound(points.begin(),points.end(),pos.x,[&](float x,const auto& item){return x<point(item).x;});
+            float value{};
+            if(right==points.begin())value=right->value;
+            else if(right==points.end())value=points.back().value;
+            else{
+                const auto& a=*(right-1);const auto& b=*right;const auto pa=point(a),pb=point(b);
+                if(lane.steps&&std::abs(pos.x-pb.x)<7.f&&pos.y>=std::min(pa.y,pb.y)-7.f&&pos.y<=std::max(pa.y,pb.y)+7.f)return true;
+                const auto fraction=pb.x>pa.x?std::clamp((pos.x-pa.x)/(pb.x-pa.x),0.f,1.f):0.f;
+                value=lane.steps?a.value:static_cast<float>(mrs::track_automation_curve(lane.target.kind,a.value,b.value,a.bend,fraction,a.control_x));
+            }
+            return std::abs(pos.y-(area().getBottom()-value*area().getHeight()))<7.f;
+        };
+        if(lane.clip_regions.empty())return hit(lane.points,visibleBegin,visibleEnd);
+        for(std::size_t i=0;i<lane.clip_regions.size();++i){const auto& region=lane.clip_regions[i];
+            if(hit(activeRegion==i?lane.points:region.points,std::max(clipBegin,region.begin),std::min(clipEnd,region.end)))return true;}
+        return false;
+    }
     juce::Rectangle<float> area() const{if(overlay)return getLocalBounds().toFloat();return getLocalBounds().toFloat().withTrimmedTop(22).withTrimmedBottom(8).withTrimmedLeft(float(std::max(36,rail))).withTrimmedRight(float(inset));}
     juce::Point<float> point(const mrs::TrackAutomationPoint& p)const{
         auto r=area();return {mapX?mapX(p.tick):r.getX()+float((p.tick-first)/std::max(1.,length))*r.getWidth(),r.getBottom()-p.value*r.getHeight()};}
@@ -311,7 +335,7 @@ private:
     mrs::TrackAutomationLane lane,baseline;std::optional<mrs::TrackAutomationPoint> anchor;std::optional<std::size_t> curve,activeRegion;
     std::set<mrs::Tick> selection,initial,dragSelection;std::vector<mrs::TrackAutomationPoint> clipboard;juce::Rectangle<float> selectionBox;juce::Point<float> origin;
     juce::String title;double first{},length{1};int rail{},inset{16};mrs::Tick visibleBegin{},visibleEnd{},offset{},clipBegin{},clipEnd{};NoteGridSpec grid{};
-    bool snapping{},midi{},gesture{},box{},changed{},overlay{};juce::Rectangle<int> blocked;
+    bool snapping{},midi{},gesture{},box{},changed{},overlay{};juce::Rectangle<int> blocked;float cutBoundary{};
     std::function<float(mrs::Tick)> mapX;std::function<mrs::Tick(float)> mapTick;
 };
 }
