@@ -159,6 +159,32 @@ juce::String insertName(const mrs::NativeInsert& n){
     if(n.kind==mrs::InsertKind::lowpass)return "Low pass";
     return n.kind==mrs::InsertKind::eq ? "EQ" : "Gain";
 }
+// ABJ exposes hidden MIDI inputs separately from its automatable controls.
+// Match the tested CC configuration only. A reassignment invalidates this table.
+static bool verifiedAbjMap(const mrs::NativeInsert& fx,const std::vector<mrs::processing::VstPlugin>& catalog){
+    if(fx.class_id!="56535441626A74616D706C6520626173")return false;
+    const auto match=std::ranges::find_if(catalog,[&](const auto& item){
+        return item.class_id==fx.class_id&&item.path==fx.plugin_path&&item.version=="4.0.1"&&item.instrument==true;
+    });
+    if(match==catalog.end())return false;
+    const auto file=juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
+        .getChildFile("Ample Sound/ABJ/Configs/ABJ_user.xml");
+    if(!file.existsAsFile()||file.getSize()>65536)return false;
+    const auto xml=juce::XmlDocument::parse(file);
+    if(!xml||!xml->hasTagName("PROPERTIES"))return false;
+    const auto* cc=xml->getChildByAttribute("name","CC");
+    return cc&&static_cast<juce::uint64>(cc->getStringAttribute("val").hashCode64())==0x9fb220629245072aULL;
+}
+static int abjController(const mrs::processing::ParameterInfo& info){
+    // Confirmed by alternating CC 0/127 on an isolated instance, not inferred from parameter IDs.
+    struct Binding {std::uint32_t id;const char* name;int cc;};
+    static constexpr Binding bindings[]{
+        {1598,"M-Vibrato",1},{1571,"M-FA Gain",2},{50,"M-Master Vol",7},
+        {51,"M-Pan",10},{49774,"Hold Pedal Tog",64}
+    };
+    for(const auto& item:bindings)if(info.id==item.id&&info.name==item.name)return item.cc;
+    return -1;
+}
 struct LaneChoice {
     mrs::AutomationKey key;juce::String group,name;float base{},low{},high{1};std::uint32_t steps{};
     juce::String title()const{return group.isEmpty()?name:group+" / "+name;}
@@ -178,6 +204,8 @@ std::vector<LaneChoice> automationChoices(Desktop& owner,const mrs::Track& track
         if(!menu&&std::ranges::none_of(track.automation,[&](const auto& lane){return lane.target.instance==fx.id;}))continue;
         const auto group=juce::String(number)+". "+insertName(fx);
         auto infos=owner.app.plugin_parameters(track.id,fx.id);
+        const bool abj=menu&&!owner.standaloneLive&&owner.app.workspace()!=mrs::desktop::Workspace::live&&
+            track.kind==mrs::TrackKind::instrument&&number==1&&fx.kind==K::vst3&&verifiedAbjMap(fx,owner.catalog);
         const auto native=fx.kind!=K::vst3?mrs::processing::insert_graph(std::span<const mrs::NativeInsert>(&fx,1)).nodes.front().parameters:std::vector<mrs::processing::ParameterValue>{};
         for(auto& info:infos){
             if(info.hidden||!info.automatable||info.maximum<=info.minimum)continue;
@@ -193,7 +221,7 @@ std::vector<LaneChoice> automationChoices(Desktop& owner,const mrs::Track& track
                 if((fx.kind==K::reverb&&info.id==3)||(fx.kind!=K::reverb&&info.id==4))info.steps=1;
             }
             if(name.isEmpty())name="Parameter "+juce::String(juce::int64(info.id));
-            if(menu)name=midi_automation::numberedName(info.midi_cc,name);
+            if(menu)name=midi_automation::numberedName(abj&&info.midi_cc==-1?abjController(info):info.midi_cc,name);
             const auto v=std::ranges::find(native,info.id,&mrs::processing::ParameterValue::id);
             const auto base=((v==native.end()?info.initial:v->value)-info.minimum)/(info.maximum-info.minimum);
             choices.push_back({key,group,name,base,info.minimum,info.maximum,info.steps});
@@ -2615,6 +2643,40 @@ void Desktop::pollTrackHeaderLayout(){
     repaint();
 }
 
+static void addTrackAutomationItems(juce::PopupMenu& menu,const mrs::Track& track,const std::vector<LaneChoice>& choices){
+    for(std::size_t i=0;i<choices.size();){
+        const auto group=choices[i].group;juce::PopupMenu sub;
+        do{
+            const auto& item=choices[i];const auto lane=std::ranges::find(track.automation,item.key,&mrs::TrackAutomationLane::target);
+            const bool shown=lane==track.automation.end()?item.key.instance.value.empty():lane->visible;
+            (group.isEmpty()?menu:sub).addItem(int(i)+1,item.name,true,shown);++i;
+        }while(i<choices.size()&&choices[i].group==group);
+        if(group.isNotEmpty())menu.addSubMenu(group,sub);
+    }
+}
+
+void trackAutomationMenuSmoke(Desktop& desktop,const mrs::Track& track,bool abj){
+    juce::PopupMenu menu;
+    addTrackAutomationItems(menu,track,automationChoices(desktop,track,true));
+    juce::PopupMenu::MenuItemIterator groups(menu);
+    while(groups.next()){
+        const auto& group=groups.getItem();
+        if(!group.subMenu||group.text!="1. "+insertName(track.inserts.front()))continue;
+        juce::PopupMenu::MenuItemIterator items(*group.subMenu);
+        std::set<juce::String> numbered;
+        while(items.next())if(items.getItem().text.startsWith("CC"))numbered.insert(items.getItem().text);
+        const auto dash=juce::String::fromUTF8(" \xe2\x80\x94 ");
+        if(abj){
+            if(numbered!=std::set<juce::String>{"CC1"+dash+"M-Vibrato","CC2"+dash+"M-FA Gain",
+                "CC7"+dash+"M-Master Vol","CC10"+dash+"M-Pan","CC64"+dash+"Hold Pedal Tog"})
+                throw std::runtime_error("Unexpected Ample Bass J Track Header CC assignments");
+        }else if(numbered!=std::set<juce::String>{"CC64"+dash+"Sustain"})
+            throw std::runtime_error("Unexpected fixture Track Header CC assignments");
+        return;
+    }
+    throw std::runtime_error("Missing Track Header instrument submenu");
+}
+
 Strip::ColorField::ColorField(){onClick=[this]{stopTimer();if(chooseColor)chooseColor();};}
 void Strip::ColorField::mouseDown(const juce::MouseEvent& e){
     if(rename){if(!e.mods.isLeftButtonDown()||e.mods.isPopupMenu())return;if(e.getNumberOfClicks()>1)stopTimer();}
@@ -2699,29 +2761,9 @@ Strip::Strip(Desktop& d,std::optional<mrs::Id> id,bool small,std::optional<mrs::
         menu.addSeparator();
         for(const auto& lane:t->automation)if(std::ranges::find(choices,lane.target,&LaneChoice::key)==choices.end())
             choices.push_back({lane.target,"Unavailable",label(lane.target.instance.value)+" #"+juce::String(juce::int64(lane.target.parameter))});
-        for(std::size_t i=0;i<choices.size();){
-            const auto group=choices[i].group;juce::PopupMenu sub;
-            do{
-                const auto& item=choices[i];const auto lane=std::ranges::find(t->automation,item.key,&mrs::TrackAutomationLane::target);
-                const bool shown=lane==t->automation.end()?item.key.instance.value.empty():lane->visible;
-                (group.isEmpty()?menu:sub).addItem(int(i)+1,item.name,true,shown);++i;
-            }while(i<choices.size()&&choices[i].group==group);
-            if(group.isNotEmpty())menu.addSubMenu(group,sub);
-        }
-        const auto used=Arrangement::usedAutomation(*snapshot,id);
-        const auto usedBase=int(choices.size())+1;
-        if(t->kind==mrs::TrackKind::instrument||!used.empty()){
-            juce::PopupMenu sub;
-            for(std::size_t i=0;i<used.size();++i)sub.addItem(usedBase+int(i),midi_automation::menuLabel(used[i]));
-            menu.addSubMenu("Used in Piano Roll",sub,!used.empty());
-        }
+        addTrackAutomationItems(menu,*t,choices);
         const auto store=owner.app.services().projects;juce::Component::SafePointer<Strip> safe(this);
-        menu.showMenuAsync(studioPopupOptions(nullptr,position),[safe,store,id,recentId,choices=std::move(choices),used,usedBase](int result){
-            if(safe&&result>=usedBase&&result<usedBase+int(used.size())){
-                if(store==safe->owner.app.services().projects)
-                    safe->owner.run([&]{safe->owner.arrangement->showUsedAutomation(id,used[result-usedBase]);});
-                return;
-            }
+        menu.showMenuAsync(studioPopupOptions(nullptr,position),[safe,store,id,recentId,choices=std::move(choices)](int result){
             const bool last=result==100001;if(last)result=recentId;
             if(!safe||result<1||result>int(choices.size()))return;
             safe->owner.run([&]{
@@ -3528,27 +3570,10 @@ void Arrangement::toggleClipAutomation(const mrs::Id& id){
     prefs.selected=resolvedAutomation(*c->midi,prefs);if(!prefs.selected)return;
     prefs.visible=!prefs.visible;owner.app.set_clip_automation_preferences(id,std::move(prefs));owner.refresh();
 }
-std::vector<mrs::MidiAutomationKey> Arrangement::usedAutomation(const mrs::Project& project,const mrs::Id& track){
-    std::set<mrs::MidiAutomationKey> keys;
-    for(const auto& clip:project.clips)if(clip.track==track&&clip.midi)
-        for(const auto& event:clip.midi->events)keys.insert(mrs::midi_automation_key(event));
-    return {keys.begin(),keys.end()};
-}
-void Arrangement::showUsedAutomation(const mrs::Id& track,mrs::MidiAutomationKey key){
-    const auto project=owner.project();
-    for(const auto& clip:project->clips){
-        if(clip.track!=track||!clip.midi||std::ranges::none_of(clip.midi->events,[&](const auto& event){return mrs::midi_automation_key(event)==key;}))continue;
-        auto prefs=automationPrefs(owner.app.clip_automation_preferences(),clip.id);
-        prefs.selected=key;prefs.visible=true;
-        owner.app.set_clip_automation_preferences(clip.id,std::move(prefs));
-    }
-    clearAutomationSelection();owner.refresh();
-}
 void Arrangement::automationMenu(const mrs::Id& id,juce::Point<int> point){
     const auto p=owner.project();const auto c=std::ranges::find(p->clips,id,&mrs::Clip::id);
     if(c==p->clips.end()||!c->midi)return;
     auto lanes=mrs::midi_automation_lanes(c->midi->events);
-    const auto usedCount=lanes.size();
     const auto prefs=automationPrefs(owner.app.clip_automation_preferences(),id);
     const auto active=resolvedAutomation(*c->midi,prefs);
     if(active&&std::ranges::find(lanes,*active)==lanes.end())lanes.push_back(*active);
@@ -3556,10 +3581,7 @@ void Arrangement::automationMenu(const mrs::Id& id,juce::Point<int> point){
     const auto addLane=[&](mrs::MidiAutomationKey key){if(std::ranges::find(lanes,key)==lanes.end())lanes.push_back(key);};
     const auto existing=lanes.size();for(int cc=0;cc<128;++cc)addLane({2,channel,cc});addLane({5,channel,0});addLane({4,channel,0});addLane({3,channel,0});
     juce::PopupMenu menu;menu.setLookAndFeel(&owner.theme);
-    juce::PopupMenu used;
-    for(std::size_t i=0;i<usedCount;++i)used.addItem(int(i)+1,midi_automation::menuLabel(lanes[i]),true,active==lanes[i]);
-    menu.addSubMenu("Used in Piano Roll",used,usedCount!=0);
-    if(existing>usedCount)menu.addItem(int(existing),midi_automation::menuLabel(lanes[usedCount]),true,true);
+    for(std::size_t i=0;i<existing;++i)menu.addItem(int(i)+1,midi_automation::menuLabel(lanes[i]),true,active==lanes[i]);
     juce::PopupMenu extra;for(std::size_t i=existing;i<lanes.size();++i)extra.addItem(static_cast<int>(i)+1,midi_automation::menuLabel(lanes[i]));menu.addSubMenu("Add controller",extra);
     constexpr int modeBase=51000;constexpr const char* modeNames[]{"Off","Read","Touch","Latch","Write"};
     if(active){menu.addSeparator();const auto mode=owner.app.midi_automation_mode(id,*active);for(int i=0;i<5;++i)menu.addItem(modeBase+i,modeNames[i],true,static_cast<int>(mode)==i);

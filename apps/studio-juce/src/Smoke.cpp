@@ -533,9 +533,11 @@ void clipAutomationSmoke(){
     check(midi_automation::menuLabel({2,0,1})==juce::String::fromUTF8("CC1 \xe2\x80\x94 Modulation / Ch 1")&&
           midi_automation::menuLabel({2,0,11}).startsWith("CC11 ")&&midi_automation::menuLabel({2,0,105})=="CC105 / Ch 1"&&
           midi_automation::menuLabel({5,0,0})=="Pitch Bend / Ch 1"&&!midi_automation::menuLabel({4,0,0}).contains("CC"),"CC menu numbering");
-    check(a.usedAutomation(before,track)==std::vector<mrs::MidiAutomationKey>{{2,0,11},{2,0,64}},"used lanes omit empty defaults and duplicates");
     const juce::Rectangle<int> valueArea{0,0,320,100};
     const auto valueBox=automationValueBox(valueArea,{120,60});
+    juce::Image overlay(juce::Image::ARGB,320,100,true);
+    {juce::Graphics graphics(overlay);drawAutomationValue(graphics,valueArea,{120,60},"99");}
+    check(overlay.getPixelAt(valueBox.getX()+6,valueBox.getCentreY()).isTransparent(),"no panel behind automation values");
     check(valueBox.getCentreX()==120&&valueBox.getBottom()<56&&valueArea.contains(automationValueBox(valueArea,{1,2}))&&
           automationValueBox(valueArea,{1,2}).getY()>5,"point label sits above point or clears top edge");
     check(!a.automationBadge(before,before.clips.back(),a.clipRect(before.clips.back())).isEmpty(),"empty MIDI can arm a new controller");
@@ -547,11 +549,6 @@ void clipAutomationSmoke(){
     const auto shown=d.app.clip_automation_preferences().at(clip.value);
     check(shown.visible&&shown.selected==mrs::MidiAutomationKey{2,0,11},"badge click shows real first controller");
     check(*d.project()==before,"display does not modify MIDI source");
-    a.showUsedAutomation(track,{2,0,64});
-    const auto views=d.app.clip_automation_preferences();
-    check(views.at(clip.value).visible&&views.at(clip.value).selected==mrs::MidiAutomationKey{2,0,64}&&
-          !views.contains(empty.value)&&*d.project()==before,"open used lane without creating events or arming empty clips");
-    a.showUsedAutomation(track,{2,0,11});
     {
         const auto area=rect.withTrimmedTop(23.f).withTrimmedBottom(3.f).reduced(2.f,3.f);
         const auto first=juce::Point<float>(rect.getX(),area.getBottom()-12.f/127*area.getHeight());
@@ -1571,6 +1568,19 @@ void controllerCurveSmoke(){
     graph.mouseDown(mouse(mid,left|juce::ModifierKeys::ctrlModifier));graph.mouseDrag(mouse(bent,left));graph.mouseUp(mouse(bent,0));
     check(lane.events.size()==2&&lane.events[0].bend>127,"14-bit pitch curve");
 }
+void trackAutomationMenuSmoke(Desktop&,const mrs::Track&,bool);
+void abjAutomationSmoke(const juce::File& plugin){
+    const auto descriptors=mrs::processing::probe_vst3(plugin.getFullPathName().toStdString());
+    if(descriptors.empty()||descriptors.front().name!="Ample Bass J")throw std::runtime_error("Expected Ample Bass J");
+    const auto& info=descriptors.front();
+    Desktop d(true);d.catalog=descriptors;d.app.new_project(48000);
+    const auto track=d.app.add_instrument_track("ABJ automation");
+    mrs::NativeInsert synth;synth.id=mrs::new_id();synth.kind=mrs::InsertKind::vst3;
+    synth.plugin_path=info.path;synth.class_id=info.class_id;synth.plugin_name=info.name;
+    d.app.set_inserts(track,{synth});
+    d.app.connect(std::make_unique<ManualDevice>(),{0,48000,128,{}, {0,1},2});
+    trackAutomationMenuSmoke(d,d.project()->tracks.front(),true);
+}
 void pianoAuditionSmoke(const juce::File& fixture){
     controllerCurveSmoke();
     auto check=[](bool ok,const char* why){if(!ok)throw std::runtime_error(why);};
@@ -1592,6 +1602,7 @@ void pianoAuditionSmoke(const juce::File& fixture){
     const std::vector<mrs::MidiNote> notes{{mrs::new_id(),0,mrs::ppq,67,100,0}};
     d.app.set_midi_notes(clip,notes);
     d.app.connect(std::make_unique<ManualDevice>(),{0,48000,128,{}, {0,1},2});
+    trackAutomationMenuSmoke(d,d.project()->tracks.front(),false);
     PianoRoll roll(d,clip);d.addAndMakeVisible(roll);
     auto mouse=[&](juce::Point<float> p,int mods,int heldMs=0){const auto now=juce::Time::getCurrentTime();return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),p,juce::ModifierKeys(mods),1,0,0,0,0,&roll,&roll,now,p,now-juce::RelativeTime::milliseconds(heldMs),1,false);};
     std::array<float,256> audio{};

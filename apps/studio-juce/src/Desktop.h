@@ -49,7 +49,6 @@ inline juce::Rectangle<int> automationValueBox(juce::Rectangle<int> area,juce::P
 }
 inline void drawAutomationValue(juce::Graphics& g,juce::Rectangle<int> area,juce::Point<float> point,const juce::String& value){
     const auto box=automationValueBox(area,point);
-    g.setColour(juce::Colour(panel));g.fillRoundedRectangle(box.toFloat(),3.f);
     g.setColour(juce::Colours::white);g.setFont(Theme::detailFont());
     g.drawText(value,box,juce::Justification::centred);
 }
@@ -897,8 +896,6 @@ public:
     juce::Rectangle<float> riffAdaptBadge(const mrs::Project&,const mrs::Clip&,juce::Rectangle<float>) const;
     juce::Rectangle<float> automationBadge(const mrs::Project&,const mrs::Clip&,juce::Rectangle<float>) const;
     void automationMenu(const mrs::Id&,juce::Point<int>);
-    void showUsedAutomation(const mrs::Id& track,mrs::MidiAutomationKey key);
-    static std::vector<mrs::MidiAutomationKey> usedAutomation(const mrs::Project&,const mrs::Id& track);
     void toggleClipAutomation(const mrs::Id&);
     bool clipInCollapsedFolder(const mrs::Clip&) const;
     mrs::Tick displaySpacing() const;

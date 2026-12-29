@@ -3,7 +3,7 @@
 #ifdef MRS_VIDEO
 namespace ui { void videoSmoke(std::function<void(juce::String)>); }
 #endif
-namespace ui { void clipAutomationSmoke(); void tempo83Smoke(); void clipCopySmoke(); void clipRangeSmoke(); void noteGridSmoke(); void exportAudioSmoke(); void chordTrackSmoke(); void musicalContextSmoke(bool checkArrangeGeometry); }
+namespace ui { void abjAutomationSmoke(const juce::File&); void clipAutomationSmoke(); void tempo83Smoke(); void clipCopySmoke(); void clipRangeSmoke(); void noteGridSmoke(); void exportAudioSmoke(); void chordTrackSmoke(); void musicalContextSmoke(bool checkArrangeGeometry); }
 #if defined(MRS_DRUM_MAP_UI)
 #include "DrumMapEditor.h"
 namespace ui { void drumGridSmoke(); void articulationSmoke(); }
@@ -91,6 +91,16 @@ public:
 #endif
         if(args.contains("--separation-project-smoke")){try{ui::separationProjectSmoke();setApplicationReturnValue(0);}catch(const std::exception& e){juce::File::getCurrentWorkingDirectory().getChildFile("separation-project-failure.txt").replaceWithText(juce::String::fromUTF8(e.what()));setApplicationReturnValue(1);}quit();return;}
         if(args.contains("--separation-models-smoke")){try{ui::separationModelsSmoke();setApplicationReturnValue(0);}catch(const std::exception& e){juce::File::getCurrentWorkingDirectory().getChildFile("separation-models-failure.txt").replaceWithText(juce::String::fromUTF8(e.what()));setApplicationReturnValue(1);}quit();return;}
+        if(args.contains("--abj-automation-smoke")){
+            try{
+                const auto tokens=juce::StringArray::fromTokens(args,true);
+                const int at=tokens.indexOf("--abj-automation-smoke");
+                if(at<0||at+1>=tokens.size())throw std::runtime_error("Missing ABJ fixture");
+                ui::abjAutomationSmoke(juce::File(tokens[at+1].unquoted()));
+                setApplicationReturnValue(0);
+            }catch(const std::exception& e){juce::File::getCurrentWorkingDirectory().getChildFile("abj-automation-failure.txt").replaceWithText(juce::String::fromUTF8(e.what()));setApplicationReturnValue(1);}
+            quit();return;
+        }
         if(args.contains("--piano-audition-smoke")){
             try{
                 const auto tokens=juce::StringArray::fromTokens(args,true);
