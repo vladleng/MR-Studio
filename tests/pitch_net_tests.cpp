@@ -1,4 +1,5 @@
 #include <mrs/pitch_net.hpp>
+#include <mrs/pitch_tone.hpp>
 #include <Audio/GAMEDetector.h>
 #include <mrs_pitchnet_note_edges.hpp>
 #include <Audio/SwiftF0PitchDetector.h>
@@ -566,12 +567,43 @@ void real_vocal_persistence_contract(const std::filesystem::path& wav) {
     const auto clip=app.snapshot().project.clips.front();
     app.prepare_pitch(clip.id);
     wait_for(app,[&]{return static_cast<bool>(app.pitch_analysis(clip.id));});
-    const auto analysis=app.pitch_analysis(clip.id);
+    auto analysis=app.pitch_analysis(clip.id);
     require(analysis&&!analysis->notes.empty(),"Real vocal analysis is empty");
-    const auto note=std::find_if(analysis->notes.begin(),analysis->notes.end(),[&](const auto& n){
+    auto note=std::find_if(analysis->notes.begin(),analysis->notes.end(),[&](const auto& n){
         return n.end-n.begin>=44100/4;
     });
     require(note!=analysis->notes.end(),"Real vocal persistence fixture lacks a usable note");
+    {
+        const auto dry=export_clip(app,clip.length);
+        const auto index=static_cast<std::size_t>(note-analysis->notes.begin());
+        const auto session=app.pitch_session();
+        const auto original=*session->find(clip.id);
+        mrs::pitch::PitchCorrection change;
+        change.formant=2;change.level_db=-4;change.balance=-.5;
+        app.edit_pitch_notes(session,{clip.id},{{original,analysis,{index}}},std::nullopt,change);
+        const auto wet=export_clip(app,clip.length);
+        require(dry!=wet,"Real tone edits missed export");
+        const auto adjusted=*session->find(clip.id);
+        require(app.undo(),"Tone Undo failed");
+        same_pcm(dry,export_clip(app,clip.length),"Tone Undo exported stale PCM");
+        require(app.redo(),"Tone Redo failed");
+        same_pcm(wet,export_clip(app,clip.length),"Tone Redo changed PCM");
+        app.resegment_pitch_note(session,{clip.id},adjusted,analysis,index,note->begin+(note->end-note->begin)/2);
+        same_pcm(wet,export_clip(app,clip.length),"Split changed tone output");
+        require(app.undo(),"Tone split Undo failed");
+        app.save_project(projectFile);
+        app.open_project(projectFile);
+        app.connect(std::make_unique<ManualDevice>(),{0,44100,128,{}, {0,1}});
+        wait_for(app,[&]{return app.stretch_status().message=="MR Pitch ready";});
+        same_pcm(wet,export_clip(app,clip.length),"Reopened tone changed output");
+        require(app.pitch_session()->find(clip.id)->pitch==adjusted.pitch,"Tone state lost on reopen");
+        app.set_pitch_instance(clip.id,original.pitch);
+        same_pcm(dry,export_clip(app,clip.length),"Restoring tone left wet samples");
+        analysis=app.pitch_analysis(clip.id);
+        require(analysis&&index<analysis->notes.size(),"Missing restored analysis");
+        note=analysis->notes.begin()+static_cast<std::ptrdiff_t>(index);
+        std::cout<<"Real vocal tone worker, export, Undo/Redo, Split and Save/Open PASS\n";
+    }
     auto instance=*app.pitch_session()->find(clip.id)->pitch;
     instance.edits={{note->begin,note->end,note->midi_pitch,3.0}};
     app.set_pitch_instance(clip.id,instance);
@@ -1233,6 +1265,187 @@ void octave_repair_contract() {
             "Changed held octave, unvoiced gap, glide or short fifth");
 }
 
+namespace tone = mrs::desktop::tone;
+
+void tone_contracts() {
+    constexpr int hop=512, count=128*hop;
+    tone::Map map;
+    map.key.sample_rate=44100;
+    map.key.source_frames=count;
+    map.hop=hop;
+    map.labels.resize(128);
+    map.target_hz.assign(128,220.f);
+    map.notes={{hop*8,hop*60},{hop*92,hop*120}};
+    map.outside={{{hop*64,hop*80},std::nullopt},{{hop*88,hop*92},map.notes.back()}};
+    std::fill_n(map.labels.begin()+16,8,std::uint8_t{1});
+    auto dry=make_synthetic_voice(44100,count);
+    tone::Edit first{map.notes.front()},second{map.notes.back()},breath{map.outside.front().range,0,-12,0,true};
+    require(tone::render(dry,map,{},{first,second})==dry,"Neutral tone edits changed samples");
+    const auto gainAt=[&](const auto& wet,int frame,float gain){
+        for(int i=frame*hop;i<frame*hop+128;++i)
+            require(std::abs(wet[i]-dry[i]*gain)<1.e-6f,"Unexpected tone gain");
+    };
+    first.level_db=-6;
+    second.level_db=-6;
+    auto wet=tone::render(dry,map,{},{first,second});
+    gainAt(wet,32,std::pow(10.f,-.3f));gainAt(wet,100,std::pow(10.f,-.3f));
+    gainAt(wet,90,std::pow(10.f,-.3f));gainAt(wet,70,1);
+    auto split=map;
+    split.notes={{8*hop,32*hop},{32*hop,60*hop}};
+    tone::Edit left{split.notes[0],0,-6,0},right{split.notes[1],0,-6,0};
+    const auto joined=tone::render(dry,map,{},{first});
+    const auto divided=tone::render(dry,split,{},{left,right});
+    require(joined==divided,"Adjacent notes reset group level at the split");
+    first.formant=left.formant=right.formant=3;
+    require(tone::render(dry,map,{},{first})==tone::render(dry,split,{},{left,right}),
+            "Split introduced a formant crossfade inside the note");
+    first.formant=0;
+    first.level_db=0;
+    first.balance=-.5f;
+    wet=tone::render(dry,map,{},{first});
+    gainAt(wet,20,.5f);gainAt(wet,32,1);gainAt(wet,100,1);
+    first.balance=.5f;
+    wet=tone::render(dry,map,{},{first});
+    gainAt(wet,20,1);gainAt(wet,32,.5f);
+    wet=tone::render(dry,map,{},{breath});
+    gainAt(wet,70,std::pow(10.f,-.6f));
+    for(int i=0;i<count;++i)if(i<breath.range.begin||i>=breath.range.end)
+        require(wet[i]==dry[i],"Breath gain escaped its interval");
+    tone::restore(breath,tone::Restore::level);
+    require(tone::render(dry,map,{},{breath})==dry,"Breath restore is not exact");
+    first.formant=3;first.level_db=-6;
+    tone::restore(first,tone::Restore::balance);
+    require(first.formant==3&&first.level_db==-6&&!first.balance,"Balance reset leaked");
+    tone::restore(first,tone::Restore::level);
+    require(first.formant==3&&!first.level_db,"Level reset leaked");
+    wet=tone::render(dry,map,{},{first});
+    require(wet!=dry,"Formant shift was bypassed");
+    for(int i=0;i<count;++i)if(i<first.range.begin||i>=first.range.end)
+        require(wet[i]==dry[i],"FFT leaked into an adjacent note");
+    tone::restore(first,tone::Restore::formant);
+    require(tone::render(dry,map,{},{first})==dry,"Formant reset changed samples");
+    first={map.notes[0],3,-6,.3f};
+    const auto before=second;
+    tone::restore(first,tone::Restore::all);
+    require(!first.balance&&!first.formant&&!first.level_db&&first.range==map.notes.front()&&second==before,
+            "Reset all changed another note");
+    first.level_db=24;
+    rejects([&]{(void)tone::render(dry,map,{},{first});},"Clipping edit accepted");
+    first.level_db=-6;
+    const std::vector<mrs::PitchTimingAnchor> timing{{0,0},{hop*60,hop*70},{count,count}};
+    wet=tone::render(dry,map,timing,{first});
+    gainAt(wet,66,std::pow(10.f,-.3f));gainAt(wet,74,1);
+    std::stop_source stop;stop.request_stop();
+    rejects([&]{(void)tone::render(dry,map,{},{first},stop.get_token());},"Cancelled tone render accepted");
+    std::cout<<"Tone formant, group level, breath, balance, stray, timing, clipping, reset and cancellation PASS\n";
+}
+
+void tone_ab(const std::filesystem::path& models,const std::filesystem::path& wav,
+             const std::filesystem::path& dir){
+    std::filesystem::create_directories(dir);
+    auto source=std::make_shared<mrs::audio::AudioData>(mrs::audio::load_wav(wav));
+    source->validate();
+    const auto rate=source->sample_rate;
+    const auto count=static_cast<std::size_t>(source->frames());
+    std::vector<float> mono(count);
+    for(std::size_t i=0;i<count;++i)
+        for(std::uint32_t c=0;c<source->channels;++c)mono[i]+=source->samples[i*source->channels+c]/static_cast<float>(source->channels);
+    mrs::desktop::PitchNetProcessor processor(models);
+    const auto analyze=[&](const auto& audio){
+        const mrs::PitchAnalysisKey key{mrs::audio::fingerprint_stretch_source(*audio).digest,
+            processor.analysis_recipe(),rate,audio->frames()};
+        return processor.analyze(audio,key);
+    };
+    const auto analysis=analyze(source);
+    const auto map=tone::analyse(mono,analysis,mrs::PitchInstance{analysis.key,{},false});
+    require(!map.notes.empty(),"Tone fixture has no notes");
+    std::cout<<"Tone notes="<<map.notes.size()<<" breath frames="<<std::count(map.labels.begin(),map.labels.end(),2)
+             <<" sibilant frames="<<std::count(map.labels.begin(),map.labels.end(),1)<<"\n";
+    std::vector<tone::Edit> breaths;
+    for(const auto& e:map.outside)if(!e.owner){
+        breaths.push_back({e.range,0,-9,0,true});
+        std::cout<<"Breath "<<double(e.range.begin)/rate<<".."<<double(e.range.end)/rate<<" s\n";
+    }
+    const auto uiBreaths=tone::independent_breaths(*source,analysis,mrs::PitchInstance{analysis.key,{},false});
+    std::vector<tone::Span> expectedBreaths;
+    for(const auto& edit:breaths)expectedBreaths.push_back(edit.range);
+    require(uiBreaths==expectedBreaths,"Editor breath map differs from render classification");
+    const auto render=[&](std::string name,const std::vector<tone::Edit>& edits,bool measure){
+        auto wet=std::make_shared<mrs::audio::AudioData>(*source);
+        for(std::uint32_t c=0;c<source->channels;++c){
+            std::vector<float> channel(count);
+            for(std::size_t i=0;i<count;++i)channel[i]=source->samples[i*source->channels+c];
+            const auto pcm=tone::render(channel,map,{},edits);
+            for(std::size_t i=0;i<count;++i)wet->samples[i*source->channels+c]=pcm[i];
+        }
+        if(!edits.empty()){
+            mrs::PitchInstance instance{analysis.key,{},false};
+            instance.tone=edits;
+            const auto prepared=processor.prepare_cache(source,instance,analysis);
+            require(prepared&&prepared->data->samples==wet->samples,"Worker tone PCM differs from direct A/B");
+            require(processor.render_cache_key(instance,source->channels)!=
+                processor.render_cache_key(mrs::PitchInstance{analysis.key,{},false},source->channels),
+                "Tone missing from PCM cache identity");
+        }
+        double energy=0,delta=0,peak=0;
+        for(std::size_t i=0;i<wet->samples.size();++i){
+            const auto value=double(wet->samples[i]);
+            energy+=value*value;delta+=std::pow(value-source->samples[i],2);
+            peak=std::max(peak,std::abs(value));
+        }
+        require(energy>0&&std::isfinite(delta)&&peak<=1,"Invalid tone output");
+        std::cout<<name<<" peak="<<peak<<" difference_energy="<<delta;
+        if(measure){
+            const auto after=analyze(wet);
+            std::vector<double> cents;
+            require(analysis.frames.size()==after.frames.size(),"Changed formant duration");
+            for(std::size_t i=0;i<analysis.frames.size();++i){
+                const auto& a=analysis.frames[i];const auto& b=after.frames[i];
+                if(a.hz>0&&b.hz>0&&a.confidence>.8f&&b.confidence>.8f)
+                    cents.push_back(std::abs(1200.*std::log2(double(b.hz)/a.hz)));
+            }
+            require(cents.size()>20,"Insufficient voiced frames");
+            std::sort(cents.begin(),cents.end());
+            std::cout<<" F0 cents median="<<cents[cents.size()/2]<<" p95="<<cents[cents.size()*95/100]<<" frames="<<cents.size();
+            require(cents[cents.size()/2]<10,"Formant-only edit displaced F0");
+        }
+        std::cout<<"\n";
+        if(name=="original")require(wet->samples==source->samples,"Non-neutral reference");
+        else require(delta>0,"Tone edit made no audible-data change");
+        if(source->channels==1)write_source(dir/(name+".wav"),*wet);
+        else {
+            const auto result=mrs::audio::export_native_float_wav(dir/(name+".wav"),rate,wet->frames(),
+                [&](const mrs::audio::OfflineRenderCallbacks& callbacks){
+                    if(callbacks.write_stereo)callbacks.write_stereo(wet->samples);
+                    return mrs::audio::OfflineRenderResult{true,wet->frames(),static_cast<float>(peak)};
+                },{},2);
+            require(result.completed,"Tone WAV export failed");
+        }
+    };
+    render("original",{},false);
+    std::vector<tone::Edit> group;
+    for(auto note:map.notes)group.push_back({note,3,0,0});
+    render("formant-plus3",group,true);
+    for(auto& edit:group)edit.formant=-3;
+    render("formant-minus3",group,true);
+    for(auto& edit:group)edit={edit.range,0,-6,0};
+    render("level-minus6",group,true);
+    if(group.size()>1){
+        const auto selected=std::max_element(group.begin(),group.end(),[](const auto& a,const auto& b){
+            return a.range.end-a.range.begin<b.range.end-b.range.begin;
+        });
+        std::cout<<"Selected note "<<double(selected->range.begin)/rate<<".."<<double(selected->range.end)/rate<<" s\n";
+        render("note-minus6",{*selected},false);
+    }
+    if(!breaths.empty())render("breaths-minus9",breaths,false);
+    if(std::count(map.labels.begin(),map.labels.end(),1)){
+        for(auto& edit:group)edit={edit.range,0,0,-.5f};
+        render("sibilants-minus50",group,false);
+        for(auto& edit:group)edit.balance=.5f;
+        render("sibilants-plus50",group,false);
+    }
+}
+
 void legacy_project_contract(const mrs::audio::AudioData& source) {
     Directory dir;
     const auto file = dir.path / "legacy.mrsproject";
@@ -1606,6 +1819,11 @@ void real_instrument_separation_contract(const std::filesystem::path& models,
 int main(int argc, char** argv) {
     juce::ScopedJuceInitialiser_GUI juce_initialiser;
     try {
+        if(argc==5 && std::string_view(argv[2])=="--tone-ab"){
+            tone_contracts();
+            tone_ab(argv[1],argv[3],argv[4]);
+            return 0;
+        }
         if(argc==3){
             real_instrument_separation_contract(std::filesystem::path(argv[1]),std::filesystem::path(argv[2]));
             return 0;
@@ -2155,6 +2373,7 @@ int main(int argc, char** argv) {
         require(std::filesystem::is_empty(dir.path),"Cancelled PitchNet render published a WAV");
         std::cout << "PitchNet cache, bypass, source identity and cancellation contracts PASS\n";
         octave_repair_contract();
+        tone_contracts();
         legacy_project_contract(*source);
         desktop_contracts(*source);
         desktop_contracts(*source,true);

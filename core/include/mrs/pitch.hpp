@@ -22,7 +22,7 @@ inline bool segment_override_affects_audio(const PitchSegmentOverride& n) noexce
     }
 }
 inline bool has_audio_edits(const PitchInstance& instance) noexcept {
-    return !instance.bypass&&(!instance.timing.empty()||!instance.segment_shifts.empty()||
+    return !instance.bypass&&(!instance.tone.empty()||!instance.timing.empty()||!instance.segment_shifts.empty()||
         std::any_of(instance.edits.begin(),instance.edits.end(),affects_audio)||
         std::any_of(instance.segment_overrides.begin(),instance.segment_overrides.end(),segment_override_affects_audio));
 }
@@ -201,6 +201,9 @@ struct PitchCorrection {
     std::optional<double> center, drift; // Strengths in [0, 1]; absent retains the prior setting.
     TargetMode mode{TargetMode::chromatic};
     std::optional<double> modulation{},left_slope{},right_slope{};
+    // Zero restores only the supplied control. Nullopt preserves its value.
+    std::optional<double> formant{},level_db{},balance{};
+    bool restore_timing{},restore_all{};
 };
 double chromatic_center_offset(double original_pitch,double manual_shift,double strength) noexcept;
 double guided_center_offset(double original_pitch,double manual_shift,double strength,int target) noexcept;

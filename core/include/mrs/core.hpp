@@ -24,7 +24,7 @@ inline constexpr Tick ppq = 960;
 inline constexpr std::size_t max_project_midi_notes = 32768;
 inline constexpr Tick max_tick = 1'000'000'000'000;
 inline constexpr Sample max_sample = 4'503'599'627'370'496;
-inline constexpr std::uint32_t schema_version = 78;
+inline constexpr std::uint32_t schema_version = 79;
 struct Id {
     std::string value;
     bool operator==(const Id&) const = default;
@@ -551,6 +551,17 @@ struct PitchTimingAnchor {
 };
 inline constexpr std::size_t max_pitch_timing_anchors = 2 * max_pitch_notes_per_clip + 2;
 bool valid_pitch_timing(const std::vector<PitchTimingAnchor>&, Sample source_frames) noexcept;
+struct PitchToneSpan {
+    Sample begin{}, end{};
+    bool operator==(const PitchToneSpan&) const = default;
+};
+// Independent source-domain supports survive changes to note boundaries.
+struct PitchToneEdit {
+    PitchToneSpan range;
+    float formant{}, level_db{}, balance{};
+    bool breath{};
+    bool operator==(const PitchToneEdit&) const = default;
+};
 struct PitchInstance {
     PitchAnalysisKey analysis;
     std::vector<PitchNoteEdit> edits;
@@ -559,6 +570,7 @@ struct PitchInstance {
     std::vector<PitchShiftSpan> segment_shifts{};
     std::vector<PitchSegmentOverride> segment_overrides{};
     std::vector<PitchTimingAnchor> timing{};
+    std::vector<PitchToneEdit> tone{};
     bool operator==(const PitchInstance&) const = default;
 };
 // Original analysis notes are supplied by the editor; persistence can still

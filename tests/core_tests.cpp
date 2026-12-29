@@ -79,6 +79,63 @@ void pitch_model(){
     store.execute(SetInstance{second,instance});
     store.execute(SetInstance{third,instance});
     const auto prepared=store.state().project;
+    {
+        auto analysis=std::make_shared<Analysis>();
+        analysis->key=key;
+        analysis->notes={{100,500,60.25},{600,1000,64}};
+        auto seed=*prepared;
+        seed.clips.front().pitch->timing={{0,0},{100,100},{500,510},{600,600},{1000,990},{2000,2000}};
+        ProjectStore toneStore(seed);
+        const auto commit=[&](PitchCorrection value){
+            const auto snapshot=toneStore.state().project;
+            toneStore.execute(EditSelectedNotes{{{snapshot->clips.front(),analysis,{0}},
+                {snapshot->clips[1],analysis,{1}}},std::nullopt,value});
+        };
+        PitchCorrection settings;
+        settings.formant=3;settings.balance=-.5;settings.level_db=-6;
+        commit(settings);
+        const auto changed=toneStore.state().project;
+        CHECK(changed->clips[0].pitch->tone.front().range.begin==100);
+        CHECK(changed->clips[1].pitch->tone.front().range.begin==600);
+        CHECK(changed->clips[2]==seed.clips[2]);
+        const auto encoded=serialize(*changed);
+        CHECK(encoded.starts_with("MRS_CORE_SNAPSHOT 79\n")&&deserialize(encoded)==*changed);
+        CHECK(toneStore.undo()&&*toneStore.state().project==seed);
+        CHECK(toneStore.redo()&&*toneStore.state().project==*changed);
+        PitchCorrection reset;reset.level_db=0;commit(reset);
+        const auto quiet=toneStore.state().project;
+        const auto& kept=quiet->clips[0].pitch->tone.front();
+        CHECK(kept.formant==3&&kept.level_db==0&&kept.balance==-.5f);
+        reset={};reset.restore_timing=true;commit(reset);
+        const auto retimed=toneStore.state().project;
+        CHECK(retimed->clips[0].pitch->timing.at(2).output==500);
+        CHECK(retimed->clips[0].pitch->timing.at(4).output==990);
+        CHECK(retimed->clips[0].pitch->tone==quiet->clips[0].pitch->tone);
+        reset={};reset.restore_all=true;commit(reset);
+        const auto restored=toneStore.state().project;
+        CHECK(restored->clips[0].pitch->tone.empty()&&restored->clips[0].pitch->edits.size()==1);
+        CHECK(restored->clips[0].pitch->edits.front()==instance.edits.back());
+        CHECK(restored->clips[2]==seed.clips[2]);
+        CHECK(!serialize(*restored).starts_with("MRS_CORE_SNAPSHOT 79\n"));
+        {
+            auto split=*prepared;
+            auto& target=split.clips.front();
+            target.pitch->segments={{100,550,60.25},{550,1000,64}};
+            const PitchToneEdit breath{{500,600},0,-9,0,true};
+            target.pitch->tone={breath};
+            ProjectStore breathsStore(split);
+            NoteSelection group{breathsStore.state().project->clips.front(),analysis,{0,1}};
+            group.effective_segment_indices=true;
+            PitchCorrection adjust;adjust.level_db=-3;
+            breathsStore.execute(EditSelectedNotes{{group},std::nullopt,adjust});
+            const auto& edits=breathsStore.state().project->clips.front().pitch->tone;
+            CHECK(edits.size()==3&&edits[1]==breath&&edits[0].range.end==500&&edits[2].range.begin==600);
+            CHECK(breathsStore.undo()&&*breathsStore.state().project==split);
+        }
+        auto bad=*changed;
+        bad.clips.front().pitch->tone.front().balance=2;
+        rejects([&]{bad.validate();});
+    }
     Session session(prepared);const auto views=session.instances(lead.id);
     CHECK(views.size()==3&&views[0].editable&&views[1].editable&&!views[2].editable);
     CHECK(views[0].source_begin==100&&views[0].source_end==1100);

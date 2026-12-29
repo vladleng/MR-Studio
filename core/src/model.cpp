@@ -402,7 +402,7 @@ void Project::validate() const {
             if (color[bus->id.value] == 0) { color[bus->id.value] = 1; stack.emplace_back(bus,0); }
         }
     }
-    std::size_t midi_notes{},saved_bass_notes{},midi_events{},riff_markers{},pitch_notes{},pitch_curve_points{},pitch_segments{},pitch_shift_spans{},pitch_overrides{},pitch_timing_anchors{};
+    std::size_t midi_notes{},saved_bass_notes{},midi_events{},riff_markers{},pitch_notes{},pitch_curve_points{},pitch_segments{},pitch_shift_spans{},pitch_overrides{},pitch_timing_anchors{},pitch_tone_edits{};
     // Bound the already existing prepared-graph parameter capacity for future
     // scoped lanes as well; unavailable targets remain stored but are not scheduled.
     std::map<std::pair<std::string,std::string>,std::set<std::uint32_t>> scoped_targets;
@@ -539,6 +539,18 @@ void Project::validate() const {
             require(instance.timing.size()<=max_project_pitch_notes-pitch_timing_anchors&&
                     valid_pitch_timing(instance.timing,key.source_frames),"Invalid MR Pitch timing anchors");
             pitch_timing_anchors+=instance.timing.size();
+            require(instance.tone.size()<=max_pitch_notes_per_clip &&
+                    instance.tone.size()<=max_project_pitch_notes-pitch_tone_edits,"Too many MR Pitch tone edits");
+            pitch_tone_edits+=instance.tone.size();
+            Sample tone_end{};
+            for(const auto& edit:instance.tone){
+                require(edit.range.begin>=tone_end && edit.range.end>edit.range.begin &&
+                        edit.range.end<=key.source_frames && std::abs(edit.formant)<=12 &&
+                        edit.level_db>=-60 && edit.level_db<=24 && std::abs(edit.balance)<=1 &&
+                        (!edit.breath||(!edit.formant&&!edit.balance)) &&
+                        (edit.formant||edit.level_db||edit.balance),"Invalid MR Pitch tone edit");
+                tone_end=edit.range.end;
+            }
             require(std::none_of(ara_bindings.begin(),ara_bindings.end(),[&](const auto& b){return b.source==clip.source;}),"Detach ARA before enabling MR Pitch");
             require(instance.edits.size()<=max_pitch_notes_per_clip&&instance.edits.size()<=max_project_pitch_notes-pitch_notes,"Too many MR Pitch edits");
             pitch_notes+=instance.edits.size();

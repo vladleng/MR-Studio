@@ -651,6 +651,77 @@ void correct_segments(PitchInstance& instance,const NoteSelection& group,
     });
 }
 }
+namespace {
+void apply_tone(PitchInstance& next,const NoteSelection& group,const PitchCorrection& change){
+    const auto notes=effective_segments(*group.analysis,next);
+    std::set<std::size_t> selected;
+    for(const auto i:group.notes){
+        if(i>=notes.size()||!selected.insert(i).second||
+           timing_output_sample(next.timing,notes[i].end)<=group.expected.source_offset||
+           timing_output_sample(next.timing,notes[i].begin)>=group.expected.source_offset+group.expected.length)
+            throw std::invalid_argument("Invalid MR Pitch tone selection");
+    }
+    if(!next.timing.empty()&&(change.restore_timing||change.restore_all)){
+        // A shared boundary is a single timing anchor. Never move a neighbour
+        // implicitly when the adjacent note was not selected.
+        for(auto& anchor:next.timing){
+            if(anchor.output==anchor.source)continue;
+            const auto at=std::lower_bound(notes.begin(),notes.end(),anchor.source,
+                [](const auto& note,Sample s){return note.end<s;});
+            bool target=false,other=false;
+            for(auto it=at;it!=notes.end()&&it->begin<=anchor.source;++it){
+                if(selected.contains(static_cast<std::size_t>(it-notes.begin())))target=true;
+                else other=true;
+            }
+            if(target&&other)throw std::invalid_argument("Select both notes to restore their shared timing boundary");
+            if(target)anchor.output=anchor.source;
+        }
+        if(std::none_of(next.timing.begin(),next.timing.end(),[](auto a){return a.source!=a.output;}))
+            next.timing.clear();
+        if(!valid_pitch_timing(next.timing,next.analysis.source_frames))
+            throw std::invalid_argument("Restored timing would overlap another note");
+    }
+    if(!change.formant&&!change.level_db&&!change.balance&&!change.restore_all)return;
+    // Partition on both the old supports and the selected boundaries. This
+    // preserves independent gains after a split followed by a merge.
+    std::vector<Sample> edges;
+    for(const auto i:selected){edges.push_back(notes[i].begin);edges.push_back(notes[i].end);}
+    for(const auto& e:next.tone){edges.push_back(e.range.begin);edges.push_back(e.range.end);}
+    std::sort(edges.begin(),edges.end());
+    edges.erase(std::unique(edges.begin(),edges.end()),edges.end());
+    std::vector<PitchToneEdit> result;
+    auto old=next.tone.begin();
+    auto note=selected.begin();
+    for(std::size_t i=1;i<edges.size();++i){
+        const auto start=edges[i-1];
+        while(old!=next.tone.end()&&old->range.end<=start)++old;
+        while(note!=selected.end()&&notes[*note].end<=start)++note;
+        PitchToneEdit edit{};
+        if(old!=next.tone.end()&&old->range.begin<=start)edit=*old;
+        // Breath edits reference an exact independently detected source span.
+        // Changes to neighbouring note boundaries must not split that span:
+        // the renderer validates it against the immutable detector result.
+        if(edit.breath){
+            if(start==edit.range.begin)result.push_back(edit);
+            continue;
+        }
+        edit.range={start,edges[i]};
+        if(note!=selected.end()&&notes[*note].begin<=start){
+            if(change.restore_all)continue;
+            if(change.formant)edit.formant=static_cast<float>(*change.formant);
+            if(change.level_db)edit.level_db=static_cast<float>(*change.level_db);
+            if(change.balance)edit.balance=static_cast<float>(*change.balance);
+        }
+        if(!edit.formant&&!edit.level_db&&!edit.balance)continue;
+        if(!edit.breath&&!result.empty()&&!result.back().breath&&result.back().range.end==start&&
+           result.back().formant==edit.formant&&result.back().level_db==edit.level_db&&
+           result.back().balance==edit.balance)result.back().range.end=edit.range.end;
+        else result.push_back(edit);
+    }
+    next.tone=std::move(result);
+}
+}
+
 void EditSelectedNotes::apply(Project& project) const{
     if(selection_.empty()||(relative_semitones_&&!std::isfinite(*relative_semitones_)))
         throw std::invalid_argument("Invalid MR Pitch group selection or shift");
@@ -658,6 +729,7 @@ void EditSelectedNotes::apply(Project& project) const{
         return !value||(std::isfinite(*value)&&*value>=low&&*value<=high);
     };
     if(correction_&&(relative_semitones_||!valid(correction_->center,0,1)||!valid(correction_->drift,0,1)||
+        !valid(correction_->formant,-12,12)||!valid(correction_->level_db,-60,24)||!valid(correction_->balance,-1,1)||
         !valid(correction_->modulation,0,2)||!valid(correction_->left_slope,-12,12)||!valid(correction_->right_slope,-12,12)))
         throw std::invalid_argument("Invalid MR Pitch correction strength");
     const auto edges=correction_&&(correction_->left_slope||correction_->right_slope)?phrase_edges(selection_):PhraseEdges{};
@@ -668,6 +740,26 @@ void EditSelectedNotes::apply(Project& project) const{
            !group.analysis||group.analysis->key!=clip.pitch->analysis||group.notes.empty())
             throw std::invalid_argument("Invalid MR Pitch group target");
         auto next=*clip.pitch;
+        if(correction_&&(correction_->formant||correction_->level_db||correction_->balance||
+                         correction_->restore_timing||correction_->restore_all)){
+            if(!next.segments.empty()&&!group.effective_segment_indices)
+                throw std::invalid_argument("MR Pitch tone controls require current segments");
+            if(correction_->center||correction_->drift||correction_->modulation||correction_->left_slope||
+               correction_->right_slope||!group.drawn_curves.empty())
+                throw std::invalid_argument("Conflicting MR Pitch tone and pitch operations");
+            apply_tone(next,group,*correction_);
+            if(correction_->restore_all){
+                Project candidate;
+                candidate.clips.push_back(clip);
+                EditSelectedNotes{{group},std::nullopt}.apply(candidate);
+                const auto& restored=*candidate.clips.front().pitch;
+                next.edits=restored.edits;
+                next.segment_shifts=restored.segment_shifts;
+                next.segment_overrides=restored.segment_overrides;
+            }
+            SetInstance{clip,std::move(next)}.apply(project);
+            continue;
+        }
         if(!next.segments.empty()||!next.segment_shifts.empty()||!next.segment_overrides.empty()){
             // Until the tool controls are connected, require the caller to
             // explicitly address the effective segmentation. Do not silently

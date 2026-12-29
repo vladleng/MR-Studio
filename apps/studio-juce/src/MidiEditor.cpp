@@ -35,6 +35,7 @@
 #include <vector>
 #include <mrs/vst3.hpp>
 #include <mrs/pitch_net.hpp>
+#include <mrs/pitch_tone.hpp>
 namespace ui {
 namespace {
 class EditorDialLook final : public juce::LookAndFeel_V4 {
@@ -4240,10 +4241,41 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
                 g.drawLine(x,static_cast<float>(std::max(rulerHeight,visible.getY())),x,
                            static_cast<float>(visible.getBottom()),2.f);
             }
+            if(panel.breaths.getToggleState()){
+                const auto view=panel.viewport.getViewArea();
+                const auto y=static_cast<float>(view.getY()+rulerHeight);
+                const auto left=static_cast<float>(view.getX()+railWidth),right=static_cast<float>(view.getRight());
+                g.setColour(kit::colour(panel,ColourRole::raised).withAlpha(.94f));
+                g.fillRect(left,y,std::max(0.f,right-left),22.f);
+                g.setFont(panel.owner.theme.font(10));
+                for(const auto span:panel.breathRanges){
+                    const auto a=std::max({left,xForSource(panel.clip,static_cast<double>(span.begin)),
+                        xForOutput(panel.clip,static_cast<double>(panel.clip.source_offset))});
+                    const auto b=std::min({right,xForSource(panel.clip,static_cast<double>(span.end)),
+                        xForOutput(panel.clip,static_cast<double>(panel.clip.source_offset+panel.clip.length))});
+                    if(b<=a)continue;
+                    const bool selected=std::find(panel.breathSelection.begin(),panel.breathSelection.end(),span)!=panel.breathSelection.end();
+                    g.setColour(juce::Colour(accent).withAlpha(selected?.94f:.48f));
+                    g.fillRoundedRectangle(a,y+3.f,std::max(2.f,b-a),16.f,2.f);
+                    g.setColour(juce::Colour(primaryText));
+                    if(b-a>28.f)g.drawText(juce::String(panel.breathGain(span),1)+" dB",
+                        juce::Rectangle<float>{a,y+2.f,b-a,18.f}.toNearestInt(),juce::Justification::centred);
+                }
+                if(panel.breathRanges.empty()){
+                    g.setColour(juce::Colour(secondaryText));
+                    g.drawText(panel.breathJob.valid()?"Detecting breaths...":
+                        panel.breathFailed?"Could not analyze breaths":"No independent breaths in this clip",
+                        juce::Rectangle<float>{left+4.f,y,std::max(0.f,right-left-8.f),22.f}.toNearestInt(),juce::Justification::centredLeft);
+                }
+            }
             drawAxes(g);
         }
         void mouseMove(const juce::MouseEvent& e) override {
             panel.rememberZoomPointer(e.position.x);
+            if(panel.breaths.getToggleState()&&e.y>=panel.viewport.getViewPositionY()+rulerHeight&&
+               e.y<panel.viewport.getViewPositionY()+rulerHeight+22){
+                panel.hideSpeaker();return;
+            }
             if(panel.separationTool.getToggleState()){panel.hideSpeaker();panel.updateSeparationCursor(e.position);}
             else if(!panel.drawPitch.getToggleState()&&!panel.timingTool.getToggleState())panel.hoverNote(e.position);
         }
@@ -4259,6 +4291,13 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
                 e.y>=view.getY()&&e.y<view.getY()+rulerHeight;
             panel.stopAudition();panel.hideSpeaker();
             if(panel.seekingRuler){panel.seekRuler(e.position.x);return;}
+            if(panel.breaths.getToggleState()&&e.x>=view.getX()+railWidth&&
+               e.y>=view.getY()+rulerHeight&&e.y<view.getY()+rulerHeight+22){
+                panel.breathPointer=true;
+                panel.selectBreath(static_cast<mrs::Sample>(std::llround(sourceForX(panel.clip,e.position.x))),
+                    e.mods.isCtrlDown()||e.mods.isCommandDown());
+                return;
+            }
             if(panel.separationTool.getToggleState()){
                 panel.separationClickSplit=false;panel.separateAt(e.position,false);return;
             }
@@ -4271,6 +4310,8 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         }
         void mouseDoubleClick(const juce::MouseEvent& e) override {
             if(!e.mods.isLeftButtonDown())return;
+            if(panel.breaths.getToggleState()&&e.y>=panel.viewport.getViewPositionY()+rulerHeight&&
+               e.y<panel.viewport.getViewPositionY()+rulerHeight+22)return;
             if(panel.separationTool.getToggleState()){
                 if(!panel.separationClickSplit)panel.separateAt(e.position,true);
                 panel.separationClickSplit=false;return;
@@ -4278,6 +4319,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
             if(!panel.drawPitch.getToggleState()&&!panel.timingTool.getToggleState())panel.snapNotesAt(e.position);
         }
         void mouseDrag(const juce::MouseEvent& e) override {
+            if(panel.breathPointer)return;
             if(panel.seekingRuler){
                 if(e.mods.isLeftButtonDown())panel.seekRuler(e.position.x,true);
                 return;
@@ -4290,6 +4332,7 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
             panel.dragGesture(e.position,e.mods.isShiftDown());
         }
         void mouseUp(const juce::MouseEvent&) override {
+            if(panel.breathPointer){panel.breathPointer=false;return;}
             if(panel.seekingRuler){panel.seekingRuler=false;panel.stopAudition();return;}
             if(panel.separationTool.getToggleState())return;
             if(panel.drawPitch.getToggleState()){panel.endDrawing();return;}
@@ -4401,6 +4444,19 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         leftSlopeHandle{{"pitch-handle-left","Left Slope (st)",kit::Unit::none,-12,12,0,.01,kit::Mapping::linear,2},kit::KnobSize::mini},
         rightSlopeHandle{{"pitch-handle-right","Right Slope (st)",kit::Unit::none,-12,12,0,.01,kit::Mapping::linear,2},kit::KnobSize::mini};
     std::array<double,5> handleBaseline{0,0,100,0,0};
+    kit::MRKnob formantHandle{{"pitch-handle-formant","Formant (st)",kit::Unit::none,-12,12,0,.1,kit::Mapping::linear,1},kit::KnobSize::mini},
+        levelHandle{{"pitch-handle-level","Level (dB)",kit::Unit::none,-60,24,0,.5,kit::Mapping::linear,1},kit::KnobSize::mini},
+        balanceHandle{{"pitch-handle-balance","Sibilants",kit::Unit::percent,-100,100,0,1,kit::Mapping::linear,0},kit::KnobSize::mini},
+        breathLevelHandle{{"pitch-handle-breath-level","Breath (dB)",kit::Unit::none,-60,24,0,.5,kit::Mapping::linear,1},kit::KnobSize::mini};
+    kit::MRButton breaths{"Breaths"};
+    using BreathSpan=mrs::PitchToneSpan;
+    std::vector<BreathSpan> breathRanges,breathSelection;
+    std::optional<mrs::PitchAnalysisKey> breathKey,breathJobKey;
+    std::future<std::vector<BreathSpan>> breathJob;
+    std::stop_source breathStop;
+    std::uint64_t breathRevision{};
+    bool breathPointer{},breathFailed{};
+    std::array<double,3> toneBaseline{};
     std::vector<mrs::pitch::NoteSelection> correctionGroups;
     mrs::pitch::PhraseEdges correctionEdges;
     std::uint64_t correctionRevision{};
@@ -5465,9 +5521,11 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         timingTool.setEnabled(canSeparate);
         const bool valid=count>0&&!dragging&&!marquee&&!drawPitch.getToggleState()&&!separationTool.getToggleState()&&!timingTool.getToggleState();
         for(auto* handle:handleControls())handle->setEnabled(valid&&!correctionGroups.empty());
+        for(std::size_t i=0;i<3;++i)toneControls()[i]->setEnabled(valid&&!correctionGroups.empty());
+        updateBreathControls();
         const auto showHandles=noteHandles.getToggleState();
         if(fineHandle.isVisible()!=showHandles)resized();
-        pitchShift.setEnabled(valid);pitchCent.setEnabled(valid);restoreSelected.setEnabled(valid);
+        pitchShift.setEnabled(valid);pitchCent.setEnabled(valid);restoreSelected.setEnabled(valid||!breathSelection.empty());
         if(!pitchShift.hasKeyboardFocus(true)||!valid)pitchShift.setValue(0.0);
         if(!pitchCent.hasKeyboardFocus(true)||!valid)pitchCent.setValue(0.0);
         pitchShift.setTooltip("Relative shift in semitones");
@@ -5489,6 +5547,10 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
                 selectedLabel.setTooltip(text);found=true;
             });
             if(found)return;
+        }
+        if(!breathSelection.empty()){
+            const auto label=juce::String(static_cast<int>(breathSelection.size()))+" breaths";
+            selectedLabel.setText(label,juce::dontSendNotification);selectedLabel.setTooltip(label);return;
         }
         selectedLabel.setText(count?juce::String(static_cast<int>(count))+" notes"+
             (dragging?" | "+juce::String(dragDelta,2)+" st":"")+
@@ -5535,6 +5597,170 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
         recallCorrection();
         resetCorrection();
         recallNoteHandles();
+        recallToneHandles();
+    }
+    std::array<kit::MRKnob*,4> toneControls(){
+        return {&formantHandle,&levelHandle,&balanceHandle,&breathLevelHandle};
+    }
+    void recallToneHandles(){
+        std::array<double,3> sum{};
+        double total=0;
+        for(const auto& group:correctionGroups)for(const auto index:group.notes){
+            const auto note=editorNote(group.expected,*group.analysis,index);
+            total+=static_cast<double>(note.end-note.begin);
+            for(const auto& edit:group.expected.pitch->tone){
+                if(edit.breath)continue;
+                const auto duration=std::max<mrs::Sample>(0,std::min(edit.range.end,note.end)-std::max(edit.range.begin,note.begin));
+                sum[0]+=duration*static_cast<double>(edit.formant);
+                sum[1]+=duration*static_cast<double>(edit.level_db);
+                sum[2]+=duration*static_cast<double>(edit.balance)*100.;
+            }
+        }
+        const auto controls=toneControls();
+        for(std::size_t i=0;i<3;++i){
+            auto& handle=*controls[i];
+            handle.cancelGesture();
+            handle.setValue(total>0?sum[i]/total:0.);
+            toneBaseline[i]=handle.value();
+        }
+    }
+    void commitToneHandle(std::size_t index,double value){
+        if(index==3){commitBreathLevel(value);return;}
+        if(correctionGroups.empty()||correctionRevision!=owner.app.services().projects->state().revision||
+           value==toneBaseline[index])return;
+        stopAudition();
+        mrs::pitch::PitchCorrection edit;
+        if(index==0)edit.formant=value;
+        if(index==1)edit.level_db=value;
+        if(index==2)edit.balance=value/100.;
+        commitGroups(projectionSession,editableIds(),correctionGroups,std::nullopt,edit);
+        recallToneHandles();
+    }
+    double breathGain(BreathSpan span) const{
+        if(!clip.pitch)return 0.;
+        for(const auto& edit:clip.pitch->tone)if(edit.breath&&edit.range==span)return edit.level_db;
+        return 0.;
+    }
+    void updateBreathControls(){
+        const auto key=clip.pitch?std::optional<mrs::PitchAnalysisKey>{clip.pitch->analysis}:std::nullopt;
+        if(key!=breathKey){breathRanges.clear();breathSelection.clear();breathKey.reset();breathFailed=false;}
+        if(breathJob.valid()&&breathJobKey!=key)breathStop.request_stop();
+        breaths.setEnabled(clip.pitch&&analysis&&!clip.pitch->bypass);
+        const auto revision=owner.app.services().projects->state().revision;
+        if(breathRevision!=revision){
+            breathSelection.clear();breathRevision=revision;
+        }
+        breathLevelHandle.setEnabled(breaths.getToggleState()&&breaths.isEnabled()&&!breathSelection.empty());
+        if(!breathLevelHandle.gesturing()&&!breathLevelHandle.hasKeyboardFocus(true)){
+            double sum=0.;
+            for(const auto& span:breathSelection)sum+=breathGain(span);
+            breathLevelHandle.setValue(breathSelection.empty()?0.:sum/static_cast<double>(breathSelection.size()));
+        }
+    }
+    void pollBreaths(){
+        if(breathJob.valid()&&breathJob.wait_for(std::chrono::seconds(0))==std::future_status::ready){
+            try{
+                auto result=breathJob.get();
+                if(clip.pitch&&breathJobKey==clip.pitch->analysis){
+                    breathKey=breathJobKey;
+                    breathRanges=std::move(result);breathFailed=false;
+                }
+            }catch(const std::exception&){
+                if(clip.pitch&&breathJobKey==clip.pitch->analysis){
+                    breathRanges.clear();breathKey=breathJobKey;breathFailed=true;
+                }
+            }
+            breathJobKey.reset();canvas.repaint();
+        }
+        if(!breaths.getToggleState()||!clip.pitch||!analysis||breathJob.valid()||breathKey==clip.pitch->analysis)return;
+        auto source=owner.app.source_lifetime(clip.source);
+        std::filesystem::path sourcePath;
+        if(!source){
+            try{sourcePath=owner.app.pitch_source_file(clip.id);}
+            catch(const std::exception&){breathKey=clip.pitch->analysis;breathFailed=true;canvas.repaint();return;}
+        }
+        breathJobKey=clip.pitch->analysis;
+        breathStop=std::stop_source{};
+        auto instance=*clip.pitch;
+        auto captured=analysis;
+        auto stop=breathStop.get_token();
+        breathJob=std::async(std::launch::async,[source=std::move(source),sourcePath=std::move(sourcePath),captured=std::move(captured),instance=std::move(instance),stop]{
+            if(stop.stop_requested())return std::vector<BreathSpan>{};
+            if(source)return mrs::desktop::tone::independent_breaths(*source,*captured,instance,stop);
+            const auto wav=mrs::audio::load_wav(sourcePath);
+            return mrs::desktop::tone::independent_breaths(wav,*captured,instance,stop);
+        });
+    }
+    void selectBreath(mrs::Sample sample,bool toggle){
+        if(!clip.pitch||clip.pitch->bypass||breathKey!=clip.pitch->analysis||
+           sample<visualSource(clip,clip.source_offset)||sample>=visualSource(clip,clip.source_offset+clip.length))return;
+        grabKeyboardFocus();clearSelection();
+        const auto revision=owner.app.services().projects->state().revision;
+        if(breathRevision!=revision){breathSelection.clear();breathRevision=revision;}
+        if(!toggle)breathSelection.clear();
+        const auto hit=std::find_if(breathRanges.begin(),breathRanges.end(),[&](auto span){
+            return span.begin<=sample&&sample<span.end;
+        });
+        if(hit!=breathRanges.end()){
+            const auto at=std::find(breathSelection.begin(),breathSelection.end(),*hit);
+            if(at!=breathSelection.end())breathSelection.erase(at);else breathSelection.push_back(*hit);
+        }
+        updateSelectedControls();
+        if(!breathSelection.empty())selectedLabel.setText(juce::String(static_cast<int>(breathSelection.size()))+" breaths",juce::dontSendNotification);
+        canvas.repaint();
+    }
+    void commitBreathLevel(double value){
+        if(!clip.pitch||clip.pitch->bypass||breathSelection.empty()||
+           breathRevision!=owner.app.services().projects->state().revision||breathKey!=clip.pitch->analysis)return;
+        auto next=*clip.pitch;
+        const auto keep=breathSelection;
+        for(const auto span:keep){
+            if(std::any_of(next.tone.begin(),next.tone.end(),[&](const auto& edit){
+                return edit.range.begin<span.end&&edit.range.end>span.begin&&!(edit.breath&&edit.range==span);
+            })){
+                statusLabel.setText("Breath overlaps an existing note edit",juce::dontSendNotification);
+                return;
+            }
+            std::erase_if(next.tone,[&](const auto& edit){return edit.breath&&edit.range==span;});
+            if(value!=0.)next.tone.push_back({span,0.f,static_cast<float>(value),0.f,true});
+        }
+        std::sort(next.tone.begin(),next.tone.end(),[](const auto& a,const auto& b){return a.range.begin<b.range.begin;});
+        if(next==*clip.pitch)return;
+        stopAudition();
+        owner.run([&]{owner.app.set_pitch_instance(clip.id,std::move(next));});
+        reloadClip();projectionDirty=true;updateProjection(owner.app.stretch_status());
+        breathRevision=owner.app.services().projects->state().revision;
+        breathSelection=keep;
+        updateSelectedControls();canvas.repaint();
+    }
+    void showRestoreMenu(){
+        juce::PopupMenu menu;
+        menu.addItem(1,"Pitch and contour",!correctionGroups.empty());
+        menu.addItem(2,"Timing",!correctionGroups.empty());
+        menu.addItem(3,"Formant",!correctionGroups.empty());
+        menu.addItem(4,"Note level",!correctionGroups.empty());
+        menu.addItem(5,"Sibilant balance",!correctionGroups.empty());
+        menu.addItem(6,"All selected note edits",!correctionGroups.empty());
+        menu.addItem(7,"Breath level",!breathSelection.empty());
+        const auto revision=owner.app.services().projects->state().revision;
+        const auto session=owner.app.pitch_session();
+        const auto notes=selection;
+        const auto selectedBreaths=breathSelection;
+        juce::Component::SafePointer<PitchClipPanel> safe(this);
+        menu.showMenuAsync(studioPopupOptions(&restoreSelected),[safe,revision,session,notes,selectedBreaths](int choice){
+            if(!safe||!choice||safe->owner.app.pitch_session()!=session||
+               safe->selection!=notes||safe->breathSelection!=selectedBreaths||
+               safe->owner.app.services().projects->state().revision!=revision)return;
+            if(choice==7){safe->commitBreathLevel(0);return;}
+            if(choice==1){safe->commitShift(std::nullopt);return;}
+            mrs::pitch::PitchCorrection edit;
+            if(choice==2)edit.restore_timing=true;
+            if(choice==3)edit.formant=0.;
+            if(choice==4)edit.level_db=0.;
+            if(choice==5)edit.balance=0.;
+            if(choice==6)edit.restore_all=true;
+            safe->commitGroups(session,safe->editableIds(),safe->correctionGroups,std::nullopt,edit);
+        });
     }
     std::array<kit::MRKnob*,5> handleControls(){
         return {&fineHandle,&driftHandle,&vibratoHandle,&leftSlopeHandle,&rightSlopeHandle};
@@ -6135,6 +6361,8 @@ class PitchClipPanel final : public juce::Component, private juce::Timer {
     }
 
     void beginGesture(juce::Point<float> point,bool toggle=false){
+        breathSelection.clear();
+        updateBreathControls();
         cancelGesture();
         const auto revision=owner.app.services().projects->state().revision;
         if(selectionRevision!=revision){selection.clear();selectionRevision=revision;}
@@ -6585,8 +6813,8 @@ public:
         viewMenu.setTooltip("View mode, read-only references and additional editable tracks");
         viewMenu.onClick=[this]{showViewMenu();};
         restoreSelected.setComponentID("mr-pitch-restore-selected");pitchCent.setComponentID("mr-pitch-cent");
-        restoreSelected.setTooltip("Restore original pitch of selected notes only");
-        restoreSelected.onClick=[this]{commitShift(std::nullopt);};
+        restoreSelected.setTooltip("Restore original pitch, timing or individual tone parameters");
+        restoreSelected.onClick=[this]{showRestoreMenu();};
         correctionTarget.setComponentID("mr-pitch-correction-target");
         correctionTarget.setTooltip("Correction target, scale root and scale mode");
         correctionTarget.onClick=[this]{showPitchTargetMenu();};
@@ -6594,7 +6822,13 @@ public:
         noteHandles.setComponentID("mr-pitch-note-handles");
         noteHandles.setClickingTogglesState(true);
         noteHandles.setTooltip("Show pitch controls for the selected notes | Double-click a dial to reset it");
-        noteHandles.onClick=[this]{resized();};
+        noteHandles.onClick=[this]{
+            if(!noteHandles.getToggleState()){
+                breaths.setToggleState(false,juce::dontSendNotification);
+                breathSelection.clear();updateBreathControls();canvas.repaint();
+            }
+            resized();
+        };
         addAndMakeVisible(noteHandles);
         drawPitch.setComponentID("mr-pitch-draw-pitch");
         drawPitch.setClickingTogglesState(true);
@@ -6643,6 +6877,33 @@ public:
             };
             handle.setEnabled(false);addChildComponent(handle);
         }
+        const auto tones=toneControls();
+        for(std::size_t i=0;i<tones.size();++i){
+            auto& handle=*tones[i];
+            handle.setComponentID(handle.spec().id);
+            handle.slider.setLookAndFeel(&correctionDialLook);
+            handle.slider.setColour(juce::Slider::rotarySliderFillColourId,juce::Colour(0xff32aaff));
+            handle.slider.setColour(juce::Slider::rotarySliderOutlineColourId,kit::colour(*this,ColourRole::border));
+            handle.slider.setFocusOutlineVisible(false);
+            handle.onEvent=[this,i](const kit::ControlEvent& event){
+                if(event.phase==kit::Phase::commit)commitToneHandle(i,event.value);
+                canvas.repaint();
+            };
+            handle.setEnabled(false);addChildComponent(handle);
+        }
+        balanceHandle.slider.setTooltip("Negative reduces sibilants, positive reduces the voiced part");
+        breaths.setComponentID("mr-pitch-breath-notes");
+        breaths.setClickingTogglesState(true);
+        breaths.setTooltip("Show independent breath events on the active clip | Ctrl-click selects multiple breaths");
+        breaths.onClick=[this]{
+            if(!breaths.getToggleState())breathSelection.clear();
+            else{
+                if(breathFailed){breathKey.reset();breathFailed=false;}
+                pollBreaths();
+            }
+            updateSelectedControls();canvas.repaint();
+        };
+        addChildComponent(breaths);
         transitionHandle.setComponentID(transitionHandle.spec().id);
         transitionHandle.slider.setTooltip("Transition | Negative sharpens, positive smooths. Double-click to reset.");
         transitionHandle.slider.getProperties().set("mrPitchTransitionDial",true);
@@ -6744,6 +7005,8 @@ public:
         centerStrength.onEvent={};driftStrength.onEvent={};transitionHandle.onEvent={};
         centerStrength.slider.setLookAndFeel(nullptr);driftStrength.slider.setLookAndFeel(nullptr);transitionHandle.slider.setLookAndFeel(nullptr);
         for(auto* handle:handleControls()){handle->onEvent={};handle->slider.setLookAndFeel(nullptr);}
+        for(auto* handle:toneControls()){handle->onEvent={};handle->slider.setLookAndFeel(nullptr);}
+        breathStop.request_stop();if(breathJob.valid())breathJob.wait();
         stopAudition();rememberView();
         owner.saveSettings();
         if(extraLookup){extraLookup->stop.request_stop();if(extraLookup->result.valid())extraLookup->result.wait();}
@@ -6762,6 +7025,9 @@ public:
         if((mods.isCommandDown()||mods.isCtrlDown())&&!mods.isAltDown()){
             if((code=='Z'||code=='z')&&traverseDrawingHistory(mods.isShiftDown()))return true;
             if((code=='Y'||code=='y')&&traverseDrawingHistory(true))return true;
+        }
+        if(key==juce::KeyPress::escapeKey&&!breathSelection.empty()){
+            breathSelection.clear();updateSelectedControls();canvas.repaint();return true;
         }
         if(key==juce::KeyPress::escapeKey&&timingTool.getToggleState()){
             if(marquee){cancelGesture();updateSelectedControls();canvas.repaint();}
@@ -6832,7 +7098,21 @@ public:
             const auto fieldWidth=std::min(area.getWidth(),42);
             handle.field.setBounds(area.removeFromLeft(fieldWidth).withSizeKeepingCentre(fieldWidth,24));
         }
-        const int editorTop=showHandles?std::max(headerBottom,handlesTop+handlesHeight+2):headerBottom;
+        const auto tones=toneControls();
+        for(std::size_t i=0;i<tones.size();++i){
+            auto& handle=*tones[i];handle.setVisible(showHandles);
+            if(!showHandles)continue;
+            const auto column=i==3?4:static_cast<int>(i);
+            handle.setBounds(rightX+2+column*handleWidth,handlesTop+handlesHeight+3,std::max(0,handleWidth-4),handlesHeight);
+            auto area=handle.getLocalBounds();
+            handle.label.setBounds(area.removeFromTop(19));
+            handle.slider.setBounds(area.removeFromLeft(std::min(area.getWidth()/2,26)));
+            const auto fieldWidth=std::min(area.getWidth(),42);
+            handle.field.setBounds(area.removeFromLeft(fieldWidth).withSizeKeepingCentre(fieldWidth,24));
+        }
+        breaths.setVisible(showHandles);
+        if(showHandles)breaths.setBounds(rightX+3*handleWidth+2,handlesTop+handlesHeight+20,std::max(0,handleWidth-4),22);
+        const int editorTop=showHandles?std::max(headerBottom,handlesTop+2*handlesHeight+5):headerBottom;
         const int statusSpace=std::max(0,correctionDividerX-statusX-6);
         const int statusWidth=parametersVisible?statusSpace/2:statusSpace*3/5;
         statusLabel.setBounds(statusX,statusY,statusWidth,17);
@@ -6863,7 +7143,7 @@ public:
     void paint(juce::Graphics& g) override {
         g.fillAll(juce::Colour(background));
         g.setColour(owner.theme.role(ColourRole::border,outline));
-        g.drawVerticalLine(correctionDividerX,6.f,noteHandles.getToggleState()?static_cast<float>(fineHandle.getBottom()):58.f);
+        g.drawVerticalLine(correctionDividerX,6.f,noteHandles.getToggleState()?static_cast<float>(formantHandle.getBottom()):58.f);
     }
 private:
     void timerCallback() override {
@@ -6900,6 +7180,8 @@ private:
         markReady(clip);
         for(const auto& item:extraClips)if(item.clip.track==clip.track)markReady(item.clip);
         if(ready!=readyWaveforms){readyWaveforms=std::move(ready);canvas.repaint();}
+        pollBreaths();
+        updateBreathControls();
         canvas.refreshPlayhead();followPlayheadIfNeeded();
         progress.repaint();
     }
@@ -7403,6 +7685,22 @@ void pitchEditorSmoke(){
     check(editor.noteHandles.isEnabled()&&editor.fineHandle.isVisible()&&editor.driftHandle.isVisible()&&
         editor.vibratoHandle.value()==100&&editor.leftSlopeHandle.value()==0&&editor.rightSlopeHandle.value()==0,
         "Selected notes offer the five contextual intonation controls with neutral defaults");
+    check(editor.formantHandle.isVisible()&&editor.levelHandle.isVisible()&&editor.balanceHandle.isVisible()&&
+          editor.breaths.isVisible()&&editor.breathLevelHandle.isVisible()&&editor.formantHandle.isEnabled()&&
+          editor.levelHandle.isEnabled()&&editor.balanceHandle.isEnabled()&&!editor.breathLevelHandle.isEnabled()&&
+          editor.formantHandle.getY()>editor.fineHandle.getBottom()&&editor.viewport.getY()>editor.formantHandle.getBottom(),
+          "Tone controls use a separate compact row with independent breath selection");
+    check(editor.formantHandle.value()==0&&editor.levelHandle.value()==0&&editor.balanceHandle.value()==0,
+          "Unedited selected notes recall neutral tone controls");
+    {
+        const auto size=editor.getBounds();
+        editor.setSize(1100,700);editor.resized();
+        auto stream=juce::File::getCurrentWorkingDirectory().getChildFile("juce-mr-pitch-tone-preview.png").createOutputStream();
+        check(stream&&stream->setPosition(0)&&stream->truncate().wasOk()&&
+              juce::PNGImageFormat().writeImageToStream(editor.createComponentSnapshot(editor.getLocalBounds(),true,1.f,juce::SoftwareImageType{}),*stream),
+              "MR Pitch Tone Handles GUI preview");
+        editor.setBounds(size);editor.resized();
+    }
     editor.vibratoHandle.beginGesture();editor.vibratoHandle.change(40);
     check(editor.displayedContour(editor.clip,note,0).modulation==.4&&d.app.services().projects->state().revision==revision,
         "The Vibrato dial updates the selected contour before any history command");
@@ -7451,6 +7749,8 @@ void pitchEditorSmoke(){
     editor.clearSelection();editor.updateSelectedControls();
     check(editor.noteHandles.isEnabled()&&editor.noteHandles.getToggleState()&&editor.fineHandle.isVisible()&&
         !editor.fineHandle.isEnabled(),"Note Handles stay open with disabled controls when the selection is cleared");
+    check(!editor.formantHandle.isEnabled()&&!editor.levelHandle.isEnabled()&&!editor.balanceHandle.isEnabled(),
+          "Tone controls cannot edit without a valid note selection");
     editor.selection={bounds[0].first,bounds[1].first};editor.updateSelectedControls();
     editor.noteHandles.setToggleState(false,juce::dontSendNotification);editor.noteHandles.onClick();
     editor.centerStrength.change(0);

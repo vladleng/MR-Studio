@@ -1,4 +1,7 @@
 #include <mrs/pitch_net.hpp>
+#include <mrs/pitch_tone.hpp>
+#include <Audio/Synthesis/FormantShifter.h>
+#include <Utils/NoteGainCurve.h>
 #include <mrs/sha256.hpp>
 
 #include <Audio/SwiftF0PitchDetector.h>
@@ -914,7 +917,7 @@ std::vector<float> render_region(const audio::AudioData& source, const PitchGrid
 using Regions=std::vector<std::shared_ptr<const audio::PcmRegion>>;
 bool current_previous(const audio::AudioData& source,const PitchInstance& instance,
                       const PreviousPitchRender& previous){
-    return previous.instance.timing.empty()&&previous.cache&&previous.cache->source_current()&&
+    return previous.instance.timing.empty()&&previous.instance.tone.empty()&&previous.cache&&previous.cache->source_current()&&
         previous.instance.analysis==instance.analysis&&
         previous.cache->data->channels==source.channels&&
         previous.cache->data->sample_rate==source.sample_rate&&
@@ -1314,6 +1317,243 @@ std::shared_ptr<const audio::StretchCache> make_regional_cache(
 
 } // namespace
 
+namespace tone {
+void restore(Edit& edit, Restore field) {
+    if (field == Restore::formant || field == Restore::all) edit.formant = 0;
+    if (field == Restore::level || field == Restore::all) edit.level_db = 0;
+    if (field == Restore::balance || field == Restore::all) edit.balance = 0;
+}
+
+static Map from_grid(const pitch::Analysis& analysis, PitchGrid grid,
+                     std::vector<std::uint8_t> labels) {
+    const auto& key = analysis.key;
+    const auto hop = grid.hop;
+    const auto count = static_cast<int>(grid.voiced.size());
+    Map result;
+    result.key = key;
+    result.hop = hop;
+    result.labels = std::move(labels);
+    result.target_hz = std::move(grid.f0);
+    for (std::size_t i = 0; i < result.target_hz.size(); ++i)
+        result.target_hz[i] *= grid.ratios[i];
+
+    // Adapt PitchNet BreathNotes::place to native source intervals. Cluster
+    // adjacent noise only inside the same gap. Never invent a pitched note.
+    const auto& notes = analysis.notes;
+    for (const auto& note : notes) result.notes.push_back({note.begin,note.end});
+    const auto noise = [&](int i) {
+        return breathsibilance::isNoise(breathsibilance::labelAt(result.labels, i));
+    };
+    for (std::size_t n = 0; n <= notes.size() && !notes.empty(); ++n) {
+        const auto start = n ? notes[n-1].end : Sample{};
+        const auto end = n < notes.size() ? notes[n].begin : key.source_frames;
+        const int limit = std::min(count, static_cast<int>((end + hop - 1) / hop));
+        for (int i = static_cast<int>((start + hop - 1) / hop); i < limit;) {
+            if (!noise(i)) { ++i; continue; }
+            const auto first = i;
+            int last = i;
+            bool breath = false;
+            while (i < limit && i - last <= 5) {
+                if (noise(i)) {
+                    breath |= breathsibilance::labelAt(result.labels, i) == breathsibilance::Breath;
+                    last = i;
+                }
+                ++i;
+            }
+            if (last - first + 1 < 3) continue;
+            const Span span{std::max<Sample>(start, first * hop - hop / 2),
+                            std::min<Sample>(end, (last + 1) * hop - hop / 2)};
+            if (breath) result.outside.push_back({span, std::nullopt});
+            else {
+                const auto left = n ? first * hop - start : key.source_frames + hop * 5;
+                const auto right = n < notes.size() ? end - (last + 1) * hop : key.source_frames + hop * 5;
+                if (std::min(left, right) > 4 * hop) continue;
+                const auto& owner = notes[right <= left ? n : n-1];
+                result.outside.push_back({span, Span{owner.begin,owner.end}});
+            }
+        }
+    }
+    return result;
+}
+
+Map analyse(const std::vector<float>& mono, const pitch::Analysis& analysis,
+            const PitchInstance& instance, std::stop_token stop) {
+    const auto& key = analysis.key;
+    if (instance.analysis != key || key.source_frames != static_cast<Sample>(mono.size()) ||
+        mono.empty() || !key.sample_rate || mono.size() > static_cast<std::size_t>(INT_MAX / 2))
+        throw std::invalid_argument("Invalid MR Pitch tone analysis");
+    if (stop.stop_requested()) throw std::runtime_error("Tone analysis cancelled");
+    auto grid = make_pitch_grid(key.source_frames, key.sample_rate, analysis, instance);
+    const int hop = grid.hop;
+    const auto count = static_cast<int>(grid.voiced.size());
+    const std::vector<bool> voiced(grid.voiced.begin(), grid.voiced.end());
+    auto labels = breathsibilance::detect(mono.data(), static_cast<int>(mono.size()),
+        static_cast<int>(key.sample_rate), hop, count, voiced);
+    if (stop.stop_requested()) throw std::runtime_error("Tone analysis cancelled");
+    return from_grid(analysis,std::move(grid),std::move(labels));
+}
+
+std::vector<Span> independent_breaths(const audio::AudioData& source,const pitch::Analysis& analysis,
+                                      const PitchInstance& instance,std::stop_token stop) {
+    if(source.frames()!=analysis.key.source_frames||source.sample_rate!=analysis.key.sample_rate||!source.channels)
+        throw std::invalid_argument("Invalid MR Pitch breath source");
+    const auto map=analyse(read_mono(source,stop),analysis,instance,stop);
+    std::vector<Span> ranges;
+    for(const auto& event:map.outside)if(!event.owner)ranges.push_back(event.range);
+    return ranges;
+}
+
+static void coalesce(std::vector<Span>& spans) {
+        std::sort(spans.begin(),spans.end(),[](Span a, Span b){return a.begin<b.begin;});
+        std::size_t count = 0;
+        for (const auto span : spans) {
+            if (span.begin == span.end) continue;
+            if (count && span.begin <= spans[count-1].end)
+                spans[count-1].end = std::max(spans[count-1].end,span.end);
+            else spans[count++] = span;
+        }
+        spans.resize(count);
+}
+
+static std::vector<float> render_channel(const std::vector<float>& input, const Map& map,
+                          const std::vector<PitchTimingAnchor>& timing,
+                          const std::vector<Edit>& edits, std::stop_token stop, std::vector<Span>& affected) {
+    if (stop.stop_requested()) throw std::runtime_error("Tone render cancelled");
+    const auto hop = map.hop;
+    if (hop <= 0 || hop > 65536 || !map.key.sample_rate || input.empty() ||
+        static_cast<Sample>(input.size()) != map.key.source_frames ||
+        input.size() > static_cast<std::size_t>(INT_MAX / 2) ||
+        map.target_hz.size() != (input.size() + hop - 1) / hop ||
+        map.labels.size() != map.target_hz.size() || !valid_pitch_timing(timing,map.key.source_frames))
+        throw std::invalid_argument("Invalid MR Pitch tone map");
+    const int size = static_cast<int>(input.size());
+    const auto out = [&](Sample s) { return static_cast<int>(pitch::timing_output_sample(timing,s)); };
+    std::vector<NoteGainCurve::Region> gains;
+    std::vector<Span> shifted;
+    std::vector<float> shifts(map.target_hz.size());
+    auto add = [&](Span span, float db) {
+        if (db != 0 && span.end > span.begin)
+            gains.push_back({out(span.begin),out(span.end),db});
+    };
+    Sample previous = 0;
+    for (const auto& edit : edits) {
+        if (stop.stop_requested()) throw std::runtime_error("Tone render cancelled");
+        const auto [begin,end] = edit.range;
+        if (begin < previous || end <= begin || end > size ||
+            !(std::abs(edit.formant) <= 12 && std::abs(edit.balance) <= 1 &&
+              edit.level_db >= -60 && edit.level_db <= 24))
+            throw std::invalid_argument("Invalid MR Pitch tone edit");
+        previous = end;
+        if (edit.breath && (edit.formant || edit.balance ||
+            std::none_of(map.outside.begin(),map.outside.end(),[&](const Event& e) {
+                return !e.owner && e.range == edit.range;
+            }))) throw std::invalid_argument("Invalid breath edit");
+        if (!edit.level_db && !edit.formant && !edit.balance) continue;
+        affected.push_back({out(begin),out(end)});
+        if (edit.formant) {
+            shifted.push_back(affected.back());
+            for (int i = (out(begin)+hop-1)/hop; i*hop < out(end); ++i)
+                shifts[static_cast<std::size_t>(i)] = edit.formant;
+        }
+        // PitchNet ProjectGain: negative cuts noise, positive cuts the rest.
+        const float cut = 20.f * std::log10(std::max(.001f,1.f-std::abs(edit.balance)));
+        const auto rest = edit.balance > 0 ? cut : 0.f;
+        const auto noise = edit.balance < 0 ? cut : 0.f;
+        add(edit.range,edit.level_db+rest);
+        if (edit.breath) continue;
+        if (edit.balance) {
+            for (int i = static_cast<int>((begin+hop/2)/hop); i*hop-hop/2 < end; ++i) {
+                if (breathsibilance::isNoise(breathsibilance::labelAt(map.labels,i)))
+                    add({std::max<Sample>(begin,i*hop-hop/2),std::min<Sample>(end,(i+1)*hop-hop/2)},noise-rest);
+            }
+        }
+        // Source boundaries survive splits: only the half touching a stray
+        // consonant owns its gain. Never apply it twice after a merge.
+        for (const auto& e : map.outside) {
+            if (!e.owner || edit.level_db+noise == 0) continue;
+            const auto edge = e.range.end <= e.owner->begin ? e.owner->begin : e.owner->end-1;
+            if (edge < begin || edge >= end || (begin <= e.range.begin && end >= e.range.end)) continue;
+            affected.push_back({out(e.range.begin),out(e.range.end)});
+            add(e.range,edit.level_db+noise);
+        }
+    }
+    if (affected.empty()) return input;
+    // Smooth only the outer edges of contiguous selections. A new gain ramp
+    // or FFT crossfade at every internal split would make segmentation audible.
+    coalesce(affected);
+    coalesce(shifted);
+    auto output = input;
+    const auto fade = [&](Sample i, Span span) {
+        return std::min(1.f,static_cast<float>(std::min(i-span.begin,span.end-1-i)) /
+            static_cast<float>(std::max(1,hop/4)));
+    };
+    if (!shifted.empty()) {
+        auto hz = map.target_hz;
+        for (std::size_t i = 0; i < hz.size(); ++i) {
+            const auto src = pitch::timing_source_sample(timing,static_cast<Sample>(i)*hop);
+            hz[i] = map.target_hz[std::min(hz.size()-1,static_cast<std::size_t>((src+hop/2)/hop))];
+        }
+        std::atomic<bool> cancelled{false};
+        std::stop_callback cancel(stop,[&]{ cancelled.store(true); });
+        auto wet = input;
+        if (!formant::process(wet,shifts,hz,hop,static_cast<int>(map.key.sample_rate),&cancelled))
+            throw std::runtime_error("Formant render cancelled");
+        for (const auto span : shifted)
+            for (auto i=span.begin;i<span.end;++i) output[i]=std::lerp(input[i],wet[i],fade(i,span));
+    }
+    const auto gain = gains.empty() ? std::vector<float>{} : NoteGainCurve::build(gains,0,size,size,hop);
+    for (const auto span : affected) {
+        for (auto i=span.begin;i<span.end;++i) {
+            if ((i & 4095)==0 && stop.stop_requested()) throw std::runtime_error("Tone render cancelled");
+            if (!gain.empty()) output[i] *= std::lerp(1.f,gain[i],fade(i,span));
+            if (!std::isfinite(output[i]) || (std::abs(output[i])>1 && std::abs(output[i])>std::abs(input[i])))
+                throw std::runtime_error("MR Pitch would clip. Reduce Level or Formant Shift.");
+        }
+    }
+    return output;
+}
+
+std::vector<float> render(const std::vector<float>& input, const Map& map,
+                          const std::vector<PitchTimingAnchor>& timing,
+                          const std::vector<Edit>& edits, std::stop_token stop) {
+    std::vector<Span> affected;
+    return render_channel(input,map,timing,edits,stop,affected);
+}
+
+// Keep only the edited intervals in the existing virtual PCM overlay.
+// Never feed a previous gain/formant pass into the next synthesis.
+static Regions render_regions(const audio::AudioData& source,const pitch::Analysis& analysis,
+                              const PitchInstance& instance,const Regions& prepared,
+                              const std::vector<std::uint8_t>& labels,std::stop_token stop) {
+    const auto map = from_grid(analysis,make_pitch_grid(source.frames(),source.sample_rate,analysis,instance),labels);
+    std::vector<std::shared_ptr<audio::PcmRegion>> blocks;
+    for (std::uint32_t ch=0;ch<source.channels;++ch) {
+        auto input=read_channel(source,ch,stop);
+        std::vector<Span> touched;
+        for (const auto& region:prepared) {
+            const auto n=static_cast<Sample>(region->samples.size()/source.channels);
+            for (Sample i=0;i<n;++i) input[region->first+i]=region->samples[i*source.channels+ch];
+        }
+        const auto wet=render_channel(input,map,instance.timing,instance.tone,stop,touched);
+        if (!ch) {
+            for (const auto& region:prepared)
+                touched.push_back({region->first,region->first+static_cast<Sample>(region->samples.size()/source.channels)});
+            coalesce(touched);
+            for (const auto span:touched) {
+                auto block=std::make_shared<audio::PcmRegion>();
+                block->first=span.begin;
+                block->samples.resize(static_cast<std::size_t>(span.end-span.begin)*source.channels);
+                blocks.push_back(std::move(block));
+            }
+        }
+        for (auto& block:blocks)
+            for (std::size_t i=ch;i<block->samples.size();i+=source.channels)
+                block->samples[i]=wet[block->first+i/source.channels];
+    }
+    return Regions(blocks.begin(),blocks.end());
+}
+} // namespace tone
+
 struct PitchNetProcessor::Impl {
     explicit Impl(std::filesystem::path directory)
         : models_directory(directory.empty() ? default_model_directory() : std::move(directory)) {}
@@ -1454,6 +1694,11 @@ std::string PitchNetProcessor::render_cache_key(const PitchInstance& instance,
     }
     for (const auto& anchor : instance.timing)
         key << ":timing-psola-v1:" << anchor.source << ':' << anchor.output;
+    for (const auto& edit : instance.tone)
+        key << ":tone-v1:" << edit.range.begin << ':' << edit.range.end << ':' << edit.breath
+            << ':' << std::hex << std::bit_cast<std::uint32_t>(edit.formant)
+            << ':' << std::bit_cast<std::uint32_t>(edit.level_db)
+            << ':' << std::bit_cast<std::uint32_t>(edit.balance) << std::dec;
     return sha256(key.str());
 }
 
@@ -1574,6 +1819,8 @@ std::shared_ptr<const audio::StretchCache> PitchNetProcessor::prepare_cache(
         [&](float value){if(progress)progress(0.1f+value*0.75f);});
     if (!instance.timing.empty())
         regions=render_timing_regions(*source,analysis,instance,regions,*labels,stop);
+    if (!instance.tone.empty())
+        regions=tone::render_regions(*source,analysis,instance,regions,*labels,stop);
     if(stats)stats->pcm_build_ms+=diagnostic_elapsed_ms(pcmStart);
     const auto publishStart=stats?DiagnosticClock::now():DiagnosticClock::time_point{};
     auto entry=make_regional_cache(source,std::move(regions),previous,previousValid,fingerprint,stop,stats);
