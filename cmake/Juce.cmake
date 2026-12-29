@@ -61,6 +61,14 @@ list(APPEND concept_controls "${PROJECT_SOURCE_DIR}/assets/ui/mr-uds/svg/octicon
 juce_add_binary_data(mrs_concept_assets NAMESPACE MRConceptAssets HEADER_NAME MRConceptAssets.h SOURCES ${concept_icons} ${concept_controls})
 target_link_libraries(mrs_juce_assets PUBLIC mrs_concept_assets)
 juce_add_gui_app(MoonRiverStudioJuce VERSION ${PROJECT_VERSION} PRODUCT_NAME "Moon River Studio JUCE")
+# JUCE's rcfile command does not track the generated Info.txt as an input.
+# A numeric version bump must refresh the Windows resource without a clean build.
+if(WIN32 AND TARGET MoonRiverStudioJuce_rc_lib)
+  get_target_property(mrs_studio_juce_generated MoonRiverStudioJuce JUCE_GENERATED_SOURCES_DIRECTORY)
+  get_target_property(mrs_studio_juce_info MoonRiverStudioJuce JUCE_INFO_FILE)
+  add_custom_command(OUTPUT "${mrs_studio_juce_generated}/MoonRiverStudioJuce_resources.rc"
+    APPEND DEPENDS "${mrs_studio_juce_info}")
+endif()
 target_link_libraries(MoonRiverStudioJuce PRIVATE mrs_transcription_worker)
 target_include_directories(MoonRiverStudioJuce PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_sources(MoonRiverStudioJuce PRIVATE apps/studio-juce/src/TranscriptionView.cpp)
