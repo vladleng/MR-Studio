@@ -2,6 +2,7 @@
 #include <Audio/GAMEDetector.h>
 #include <mrs_pitchnet_note_edges.hpp>
 #include <Audio/SwiftF0PitchDetector.h>
+#include <Audio/OctaveErrorRepair.h>
 #include <mrs/desktop.hpp>
 #include <mrs/wav_resample.hpp>
 #include <mrs/sha256.hpp>
@@ -314,9 +315,14 @@ void game_real_voice(const std::filesystem::path& models,
     require(swift.loadModel(juce::File(juce::String::fromUTF8(
         reinterpret_cast<const char*>(swift_path.data()),static_cast<int>(swift_path.size())))),
         "Raw upstream SwiftF0 load failed");
-    const auto f0=swift.extractF0(source->samples.data(),static_cast<int>(source->frames()),
+    auto f0=swift.extractF0(source->samples.data(),static_cast<int>(source->frames()),
                                   static_cast<int>(source->sample_rate));
     require(swift.getLastError().isEmpty(),"Raw upstream SwiftF0 inference failed");
+    const auto moved = octaverepair::repairOctaveJumps(f0, SwiftF0PitchDetector::FRAME_TIME);
+    require(!analysis.frames.empty() && analysis.frames.size() <= f0.size(), "Invalid SwiftF0 frame count");
+    for (std::size_t i = 0; i < analysis.frames.size(); ++i)
+        require(std::abs(analysis.frames[i].hz - f0[i]) < 0.001f, "PitchNet repaired F0 differs from Studio");
+    std::cout << "PitchNet F0 comparison PASS frames=" << analysis.frames.size() << " moved=" << moved << "\n";
     const auto refined=upstream_refined_notes(raw_events,raw.getLastChunkRanges(),source->samples,f0);
     score("upstream refined steps1",refined);
     bool same=refined.size()==predicted.size();
@@ -1143,6 +1149,87 @@ void source_mutation_contract(const mrs::audio::AudioData& source) {
     rejects([&]{app.play();},"Studio allowed playback with stale PitchNet source/PCM");
     rejects([&]{(void)export_clip(app,source.frames());},"Studio exported stale PitchNet source/PCM");
     std::cout << "PitchNet source mutation during worker / stale publication rejection PASS\n";
+}
+
+void octave_repair_contract() {
+    constexpr double hop = SwiftF0PitchDetector::FRAME_TIME;
+    for (const float ratio : {2.f, 0.5f, 11.f, 1.f / 3.f}) {
+        std::vector<float> f0(60, 126.f);
+        for (std::size_t i = 25; i < 28; ++i)
+            f0[i] = (126.f + static_cast<float>(i - 25)) * ratio;
+        require(octaverepair::repairOctaveJumps(f0, hop) == 3, "Missed harmonic excursion");
+        for (std::size_t i = 25; i < 28; ++i)
+            require(std::abs(f0[i] - (126.f + static_cast<float>(i - 25))) < .001f,
+                    "Harmonic correction flattened the local contour");
+    }
+    std::vector<float> phrase(60, 220.f);
+    phrase.insert(phrase.end(), 60, 440.f);
+    phrase.insert(phrase.end(), 12, 0.f);
+    for (int i = 0; i < 70; ++i)
+        phrase.push_back(220.f * std::exp2(static_cast<float>(i) / 69.f));
+    phrase.insert(phrase.end(), 3, 660.f);
+    phrase.insert(phrase.end(), 30, 440.f);
+    const auto original = phrase;
+    require(octaverepair::repairOctaveJumps(phrase, hop) == 0 && phrase == original,
+            "Changed held octave, unvoiced gap, glide or short fifth");
+}
+
+void legacy_project_contract(const mrs::audio::AudioData& source) {
+    Directory dir;
+    const auto file = dir.path / "legacy.mrsproject";
+    write_source(dir.path / "voice.wav", source);
+    mrs::desktop::Application app;
+    app.new_project(44100);
+    app.import_wav(dir.path / "voice.wav");
+    app.save_project(file);
+    auto doc = app.snapshot();
+    auto& clip = doc.project.clips.front();
+    const auto key = mrs::desktop::make_pitch_analysis_key(app.pitch_source_file(clip.id),
+        "d439d97033cbb1027940ea6f4b860a7b5c89b105b91465d470298f9deb1c8dba");
+    require(key.recipe != mrs::desktop::PitchNetProcessor::analysis_recipe(), "Analysis recipe was not advanced");
+    require(!mrs::desktop::PitchNetProcessor::supports_analysis(std::string(64, '0')),
+            "Unexpected analysis version accepted");
+    mrs::pitch::Analysis saved;
+    saved.key = key;
+    saved.notes.push_back({0, key.source_frames, 57.0});
+    for (mrs::Sample i = 0; i < key.source_frames; i += 706)
+        saved.frames.push_back({i, 220.0f, 0.875f});
+    mrs::pitch::AnalysisCache cache;
+    require(static_cast<bool>(cache.publish(saved)), "Legacy fixture invalid");
+    clip.pitch = mrs::PitchInstance{key, {}, false};
+    clip.pitch->edits.push_back({8820, 79380, 57.0, 3.0});
+    mrs::persistence::capture_pitch_analyses(doc, cache);
+    mrs::persistence::save_project(file, doc);
+    app.open_project(file);
+    wait_for(app,[&]{return app.stretch_status().message=="MR Pitch ready";});
+    const auto restored = app.pitch_analysis(clip.id);
+    require(restored && *restored == saved && app.snapshot().project.clips.front().pitch == clip.pitch,
+            "Legacy analysis or edits changed on open");
+    auto changed = *clip.pitch;
+    changed.edits.front().semitones = 5.0;
+    app.set_pitch_instance(clip.id, changed);
+    wait_for(app,[&]{return app.stretch_status().message=="MR Pitch ready";});
+    app.save_project(file);
+    app.open_project(file);
+    wait_for(app,[&]{return app.stretch_status().message=="MR Pitch ready";});
+    const auto reopened = app.pitch_analysis(clip.id);
+    require(reopened && *reopened == saved && app.snapshot().project.clips.front().pitch == changed,
+            "Legacy edits did not survive save and reopen");
+    app.prepare_pitch(clip.id);
+    wait_for(app,[&]{const auto a = app.pitch_analysis(clip.id);
+        return a && a->key.recipe == mrs::desktop::PitchNetProcessor::analysis_recipe();});
+    mrs::pitch::AnalysisCache empty;
+    mrs::persistence::capture_pitch_analyses(doc, empty);
+    const auto missing = dir.path / "missing.mrsproject";
+    mrs::persistence::create_project(missing, doc);
+    app.open_project(missing);
+    app.poll();
+    require(!app.stretch_status().busy &&
+            app.stretch_status().message.find("Saved MR Pitch analysis missing") != std::string::npos,
+            "Missing legacy analysis did not request explicit preparation");
+    require(!app.pitch_analysis(clip.id) && app.snapshot().project.clips.front().pitch == clip.pitch,
+            "Missing legacy analysis triggered implicit reanalysis or lost edits");
+    std::cout << "Legacy PANA open, edit, save, reopen and explicit upgrade PASS\n";
 }
 
 void desktop_contracts(const mrs::audio::AudioData& source, bool persistent = false) {
@@ -2008,6 +2095,8 @@ int main(int argc, char** argv) {
             "PitchNet ignored cancellation during render");
         require(std::filesystem::is_empty(dir.path),"Cancelled PitchNet render published a WAV");
         std::cout << "PitchNet cache, bypass, source identity and cancellation contracts PASS\n";
+        octave_repair_contract();
+        legacy_project_contract(*source);
         desktop_contracts(*source);
         desktop_contracts(*source,true);
         project_replacement_contract(*source);

@@ -2,7 +2,9 @@
 #include <mrs/sha256.hpp>
 
 #include <Audio/SwiftF0PitchDetector.h>
+#include <Audio/OctaveErrorRepair.h>
 #include <Audio/GAMEDetector.h>
+#include <Utils/OnnxRuntime.h>
 #include <mrs_pitchnet_note_edges.hpp>
 #include <Utils/AudioResampler.h>
 #include <Audio/Synthesis/PsolaSynthesizer.h>
@@ -39,7 +41,10 @@
 
 namespace mrs::desktop {
 namespace {
-constexpr std::string_view pitchnet_commit = "bf41c3b81a2b7abd74813a0638db26d22682ac6c";
+constexpr std::string_view pitchnet_commit = "871e8dc675016552bdad9e48310a98fd2904df58";
+// Saved PANA data from 0.23.4-fix2 uses the same frame and PSOLA contracts.
+constexpr std::string_view legacy_commit = "bf41c3b81a2b7abd74813a0638db26d22682ac6c";
+constexpr std::string_view legacy_recipe = "d439d97033cbb1027940ea6f4b860a7b5c89b105b91465d470298f9deb1c8dba";
 constexpr std::string_view psola_revision = "pitchnet-psola-regional-v3";
 constexpr std::uint32_t swift_sample_rate = 16000;
 constexpr int swift_hop_size = 256;
@@ -147,6 +152,43 @@ std::filesystem::path default_model_directory() {
 // Adapt the pinned PitchNet EditorController::segmentIntoNotesImpl note-edge
 // path to MR Studio's sample coordinates. Use the actual upstream DSP/helpers,
 // not a new segmentation heuristic. All work happens on the analysis worker.
+// The detector can alternate between two octaves throughout an actual leap.
+// Check only proposed changes on the original PCM, outside the audio thread.
+// Measure coherent energy over integral cycles of the lower candidate.
+double tone_power(const std::vector<float>& mono, int rate, double hz,
+                  std::size_t start, std::size_t end) {
+    const double coefficient = 2.0 * std::cos(2.0 * juce::MathConstants<double>::pi * hz / rate);
+    double a = 0.0, b = 0.0;
+    for (auto i = start; i < end; ++i) {
+        const double next = mono[i] + coefficient * a - b;
+        b = a;
+        a = next;
+    }
+    return a * a + b * b - coefficient * a * b;
+}
+
+void repair_detector_frames(std::vector<float>& f0, const std::vector<float>& mono,
+                            int rate, std::stop_token stop) {
+    const auto raw = f0;
+    constexpr double hop = SwiftF0PitchDetector::FRAME_TIME;
+    if (!octaverepair::repairOctaveJumps(f0, hop)) return;
+    for (std::size_t i = 0; i < f0.size(); ++i) {
+        if (raw[i] == f0[i] || !(raw[i] > 0) || !(f0[i] > 0)) continue;
+        if (stop.stop_requested()) throw std::runtime_error("PitchNet analysis cancelled");
+        const auto low = std::min<double>(raw[i], f0[i]);
+        const auto cycles = std::max(3.0, std::round(low * 0.04));
+        const auto n = static_cast<std::size_t>(std::llround(cycles * rate / low));
+        const auto center = static_cast<std::size_t>(std::llround(static_cast<double>(i) * hop * rate));
+        if (center < n / 2 || center - n / 2 + n > mono.size()) continue;
+        const auto start = center - n / 2;
+        const auto original = tone_power(mono, rate, raw[i], start, start + n);
+        const auto proposed = tone_power(mono, rate, f0[i], start, start + n);
+        // Veto only with strong evidence (~12 dB) for the detected pitch.
+        constexpr double power_ratio = 16.0;
+        if (original > power_ratio * proposed) f0[i] = raw[i];
+    }
+}
+
 void refine_game_notes(std::vector<GAMEDetector::NoteEvent>& notes,
                        const std::vector<GAMEDetector::ChunkRange>& chunks,
                        const std::vector<float>& mono,
@@ -1278,6 +1320,9 @@ struct PitchNetProcessor::Impl {
 
     void ensure_loaded() {
         if (loaded) return;
+        juce::String runtime_error;
+        if (!OnnxRuntime::initialise(&runtime_error))
+            throw std::runtime_error(runtime_error.toStdString());
         const auto swift_file = models_directory / "swift_f0.onnx";
         const auto game_directory = models_directory / "GAME";
         if (!std::filesystem::is_regular_file(swift_file) || !std::filesystem::is_directory(game_directory))
@@ -1329,13 +1374,17 @@ PitchNetProcessor::PitchNetProcessor(std::filesystem::path models_directory)
     : impl_(std::make_unique<Impl>(std::move(models_directory))) {}
 PitchNetProcessor::~PitchNetProcessor() = default;
 
+bool PitchNetProcessor::supports_analysis(const std::string& recipe) {
+    return recipe == legacy_recipe || recipe == analysis_recipe();
+}
+
 std::string PitchNetProcessor::analysis_recipe() {
     static const auto digest = sha256(
-        "MR-Pitch-Analysis-v1|SessionLoops/PitchNet@" + std::string(pitchnet_commit) +
+        "MR-Pitch-Analysis-v2|SessionLoops/PitchNet@" + std::string(pitchnet_commit) +
         "|SwiftF0:swift_f0.onnx|SwiftF0:16000Hz/256hop/confidence0.5/fmin46.875/fmax2093.75"
         "|GAME:openvpi/GAME@v1.0.3-small-onnx:sha256=" +
         "00ba0c64115b6b874d9ea4afd3e6cf822abda2a04e52569233b0a044fd40e4e8"
-        "|GAME:44100Hz/512hop/D3PM-steps1|PitchNet:NoteEdges/BreathSibilance-v1");
+        "|GAME:44100Hz/512hop/D3PM-steps1|PitchNet:OctaveErrorRepair-1.1.0/PCM-veto-40ms-12dB-v1/NoteEdges/BreathSibilance-v1");
     return digest;
 }
 
@@ -1371,7 +1420,9 @@ std::string PitchNetProcessor::render_cache_key(const PitchInstance& instance,
                                                 std::uint32_t channels) {
     std::ostringstream key;
     key.imbue(std::locale::classic());
-    key << "MR-Pitch-Render-v1|" << pitchnet_commit << '|' << psola_revision << '|'
+    const bool legacy = instance.analysis.recipe == legacy_recipe;
+    key << (legacy ? "MR-Pitch-Render-v1|" : "MR-Pitch-Render-v2|")
+        << (legacy ? legacy_commit : pitchnet_commit) << '|' << psola_revision << '|'
         << instance.analysis.source_sha256 << '|' << instance.analysis.recipe << '|'
         << instance.analysis.sample_rate << '|' << instance.analysis.source_frames << '|'
         << channels << '|' << instance.bypass;
@@ -1444,6 +1495,8 @@ pitch::Analysis PitchNetProcessor::analyze(
     }
     if (stop.stop_requested()) throw std::runtime_error("PitchNet analysis cancelled");
 
+    // Keep the 16 ms detector grid: resampling first smears the jump edges.
+    repair_detector_frames(f0, mono, static_cast<int>(source->sample_rate), stop);
     refine_game_notes(notes, chunks, mono, f0, static_cast<int>(source->sample_rate), stop);
 
     pitch::Analysis result;
@@ -1487,7 +1540,7 @@ std::shared_ptr<const audio::StretchCache> PitchNetProcessor::prepare_cache(
     if (!source) throw std::invalid_argument("Missing PitchNet render source");
     validate_source(*source);
     if (!has_effective_edits(instance)) return {};
-    if (instance.analysis != analysis.key || analysis.key.recipe != analysis_recipe())
+    if (instance.analysis != analysis.key || !supports_analysis(analysis.key.recipe))
         throw std::invalid_argument("PitchNet render analysis does not match the clip instance");
 
     const auto fingerprint_source = [&] {

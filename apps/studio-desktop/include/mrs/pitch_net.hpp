@@ -50,6 +50,7 @@ public:
     // modulation and local overrides. No model or audio data is needed.
     static PitchNetShapeCurve shape_curve(const pitch::Analysis&, const PitchInstance&);
     static std::string analysis_recipe();
+    static bool supports_analysis(const std::string& recipe);
     static std::string render_cache_key(const PitchInstance&, std::uint32_t channels);
 
     pitch::Analysis analyze(

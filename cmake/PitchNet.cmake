@@ -4,7 +4,7 @@
 
 include(FetchContent)
 
-set(MRS_PITCHNET_UPSTREAM_COMMIT "bf41c3b81a2b7abd74813a0638db26d22682ac6c")
+set(MRS_PITCHNET_UPSTREAM_COMMIT "871e8dc675016552bdad9e48310a98fd2904df58")
 set(MRS_PITCHNET_ORT_VERSION "1.19.2")
 set(MRS_PITCHNET_GAME_VERSION "v1.0.3")
 set(MRS_PITCHNET_GAME_SHA256 "00ba0c64115b6b874d9ea4afd3e6cf822abda2a04e52569233b0a044fd40e4e8")
@@ -31,7 +31,16 @@ function(mrs_populate_pitchnet_source)
   set(MRS_PITCHNET_SOURCE_DIR "${mrs_pitchnet_upstream_SOURCE_DIR}" PARENT_SCOPE)
 endfunction()
 mrs_populate_pitchnet_source()
-if(NOT EXISTS "${MRS_PITCHNET_SOURCE_DIR}/Source/Audio/NoteEdges.h")
+if(EXISTS "${MRS_PITCHNET_SOURCE_DIR}/.git")
+  find_package(Git REQUIRED)
+  execute_process(COMMAND "${GIT_EXECUTABLE}" rev-parse HEAD
+    WORKING_DIRECTORY "${MRS_PITCHNET_SOURCE_DIR}"
+    OUTPUT_VARIABLE _mrs_pitch_head OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+  if(NOT _mrs_pitch_head STREQUAL MRS_PITCHNET_UPSTREAM_COMMIT)
+    message(FATAL_ERROR "PitchNet checkout ${_mrs_pitch_head} differs from pinned ${MRS_PITCHNET_UPSTREAM_COMMIT}")
+  endif()
+endif()
+if(NOT EXISTS "${MRS_PITCHNET_SOURCE_DIR}/Source/Audio/OctaveErrorRepair.h")
   message(FATAL_ERROR "Pinned PitchNet source is missing. Supply FETCHCONTENT_SOURCE_DIR_MRS_PITCHNET_UPSTREAM or explicitly allow its pinned fetch with MRS_PITCHNET_ALLOW_PINNED_FETCH.")
 endif()
 
@@ -148,6 +157,7 @@ foreach(_mrs_model IN LISTS MRS_PITCHNET_GAME_REQUIRED)
 endforeach()
 
 add_library(mrs_pitchnet_core STATIC
+  "${PROJECT_SOURCE_DIR}/apps/studio-desktop/src/pitch_net_ort.cpp"
   "${MRS_PITCHNET_SOURCE_DIR}/Source/Audio/SwiftF0PitchDetector.cpp"
   "${MRS_PITCHNET_SOURCE_DIR}/Source/Audio/GAMEDetector.cpp"
   "${MRS_PITCHNET_SOURCE_DIR}/Source/Audio/BreathSibilanceDetector.cpp"

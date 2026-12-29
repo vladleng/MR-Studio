@@ -440,7 +440,7 @@ bool Application::stretch_ready(bool check_source, const Id* track) {
             if (pitchEntry == stretch_cache_.end() || !pitchEntry->second->source_current()) return false;
             if (check_source) {
                 try {
-                    if (c.pitch->analysis.recipe != PitchNetProcessor::analysis_recipe() ||
+                    if (!PitchNetProcessor::supports_analysis(c.pitch->analysis.recipe) ||
                         !pitch_analysis_source_matches(pitch_source_file(c.id), c.pitch->analysis)) {
                         stretch_status_.message = "Source WAV or PitchNet recipe changed. Re-analyze the MR Pitch clip.";
                         ++stretch_status_.revision;
@@ -703,10 +703,12 @@ void Application::poll_stretch() {
             std::set<std::string> seen;
             for (const auto& c : state.project->clips) {
                 if (c.midi || !c.pitch) continue;
-                if (c.pitch->analysis.recipe != PitchNetProcessor::analysis_recipe())
+                if (!PitchNetProcessor::supports_analysis(c.pitch->analysis.recipe))
                     throw std::runtime_error("PitchNet recipe changed; prepare the MR Pitch clip again");
                 const auto source = asset(c.source);
                 const bool need_analysis = !analysisCache->find(c.pitch->analysis);
+                if (need_analysis && c.pitch->analysis.recipe != PitchNetProcessor::analysis_recipe())
+                    throw std::runtime_error("Saved MR Pitch analysis missing. Select Analyze to update the clip.");
                 const bool should_render = pitch_processed(c);
                 const auto renderKey = should_render ? pitch_key(c, source->channels) : std::string{};
                 bool need_render = false;

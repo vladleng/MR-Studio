@@ -72,7 +72,11 @@ void Application::set_pitch_instance(const Id& id, std::optional<PitchInstance> 
     if (next) {
         if (at->stretch)
             throw std::invalid_argument("Render in Place or reset native Time / Pitch before enabling MR Pitch");
-        const auto current = make_pitch_analysis_key(pitch_source_file(id), PitchNetProcessor::analysis_recipe());
+        if (!PitchNetProcessor::supports_analysis(next->analysis.recipe) ||
+            (next->analysis.recipe != PitchNetProcessor::analysis_recipe() &&
+             (!at->pitch || at->pitch->analysis != next->analysis)))
+            throw std::runtime_error("MR Pitch analysis changed; prepare the clip again");
+        const auto current = make_pitch_analysis_key(pitch_source_file(id), next->analysis.recipe);
         if (next->analysis != current)
             throw std::runtime_error("MR Pitch source or analysis recipe changed; prepare the clip again");
     }
