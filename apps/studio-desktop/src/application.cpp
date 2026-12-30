@@ -1233,7 +1233,30 @@ void Application::set_inserts(std::optional<Id> track, std::vector<NativeInsert>
 #endif
             );
             // This prepared graph becomes the actual runtime; no throwaway VST3 preflight.
-            edit(SetInserts{track,std::move(inserts)});
+            const auto channel=track?std::ranges::find(p->tracks,*track,&Track::id):p->tracks.end();
+            if(channel!=p->tracks.end()&&!channel->control.port.empty()&&workspace_!=Workspace::live&&!performance_plan_){
+                // Keep routing and the insert change in one undo transaction.
+                struct RoutedInserts final:ICommand {
+                    Id track;
+                    std::vector<NativeInsert> slots;
+                    std::vector<Id> effects;
+                    std::string_view name()const override{return "Set inserts";}
+                    void apply(Project& project)const override{
+                        SetInserts{track,slots}.apply(project);
+                        std::ranges::find(project.tracks,track,&Track::id)->control.effects=effects;
+                    }
+                } change;
+                change.track=*track;
+                for(const auto& fx:inserts){
+                    if(fx.kind!=InsertKind::vst3)continue;
+                    const auto& selected=channel->control.effects;
+                    if(std::ranges::find(selected,fx.id)!=selected.end()||
+                       (std::ranges::find(old,fx.id,&NativeInsert::id)==old.end()&&staged_insert_graph_&&
+                        staged_insert_graph_->accepts_control_cc(fx.id)))change.effects.push_back(fx.id);
+                }
+                change.slots=std::move(inserts);
+                edit(change);
+            }else edit(SetInserts{track,std::move(inserts)});
             staged_insert_target_.reset();staged_insert_graph_.reset();
         }catch(...){
             const auto error=std::current_exception();staged_insert_target_.reset();staged_insert_graph_.reset();
@@ -3030,18 +3053,30 @@ float Application::automation_control_value(const Id& id,const AutomationKey& ke
     if(lane==t->automation.end()||!lane->read)return base;
     const Timeline time(p->time,p->sample_rate);return envelope_value(*lane,time.to_ticks(engine_->state().sample),base);
 }
+namespace {
+bool has_read_envelope(const Track& track,const AutomationKey& key){
+    const auto lane=std::ranges::find(track.automation,key,&TrackAutomationLane::target);
+    return lane!=track.automation.end()&&lane->read&&!lane->points.empty();
+}
+}
 void Application::set_automation_control(const Id& id,const AutomationKey& key,float value,bool commit){
     if(write_automation_value(id,key,value,commit))return;
-    if(engine_->state().playback==PlaybackState::playing&&automation_mode(id,key)==AutomationMode::read)return;
     const auto p=services_.projects->state().project;const auto t=std::ranges::find(p->tracks,id,&Track::id);require(t!=p->tracks.end(),"Missing automation track");
+    if(engine_->state().playback==PlaybackState::playing&&has_read_envelope(*t,key)&&automation_mode(id,key)==AutomationMode::read)return;
     if(key.kind==TrackAutomationTarget::volume||key.kind==TrackAutomationTarget::pan){
         auto mix=t->mix;if(key.kind==TrackAutomationTarget::volume)mix.gain=value;else mix.pan=value;
         if(commit)set_track_mix(id,mix);else preview_mix(id,mix,p->master_gain);return;
     }
     if(key.kind==TrackAutomationTarget::send){const auto send=std::ranges::find(t->sends,key.instance,&Track::Send::bus);require(send!=t->sends.end(),"Missing automated Send");
         if(commit)set_send_gain(id,static_cast<std::size_t>(send-t->sends.begin()),value);else preview_send_gain(id,key.instance,value);return;}
-    // For stopped plugin controls commit only once; during a running write
-    // all previews use the existing bounded automation override above.
+    // A drag previews on the existing VST3 editor queue. Only mouse-up
+    // changes the project, retaining a single undo step.
+    if(!commit){
+        const auto runtime=insert_runtime_.find(id.value);
+        if(runtime!=insert_runtime_.end()&&runtime->second.graph)
+            runtime->second.graph->control_parameter(key.instance,key.parameter,value);
+        return;
+    }
     if(commit){const auto infos=plugin_parameters(id,key.instance);const auto info=std::ranges::find(infos,key.parameter,&processing::ParameterInfo::id);
         require(info!=infos.end()&&info->automatable,"Unavailable plugin parameter");
         set_plugin_parameter(id,key.instance,key.parameter,info->minimum+(info->maximum-info->minimum)*value);}
@@ -3057,6 +3092,12 @@ void Application::set_midi_control(const Id& id,MidiControl config){
             t->control=next;
         }
     } command;
+    const auto p=services_.projects->state().project;
+    const auto t=std::ranges::find(p->tracks,id,&Track::id);
+    if(t!=p->tracks.end()&&!config.port.empty()&&config.port!=t->control.port&&config.effects.empty()){
+        for(const auto& fx:t->inserts)
+            if(fx.kind==InsertKind::vst3&&accepts_control_cc(id,fx.id))config.effects.push_back(fx.id);
+    }
     command.track=id;command.next=std::move(config);
     finish_controls(true);
     services_.projects->execute(command);
@@ -3116,7 +3157,7 @@ void Application::receive_control(const ControlCc& cc){
                 for(auto& w:automation_writes_)if(w.matches(t.id,key))w.native_gesture=true;
             }
             if(!writing){
-                if(engine_->state().playback==PlaybackState::playing&&automation_mode(t.id,key)==AutomationMode::read)return;
+                if(engine_->state().playback==PlaybackState::playing&&has_read_envelope(t,key)&&automation_mode(t.id,key)==AutomationMode::read)return;
                 if(key.kind==TrackAutomationTarget::plugin){
                     if(graph->control_parameter(key.instance,key.parameter,value))unsaved_=true;
                     return;
@@ -3174,6 +3215,15 @@ void Application::clear_temporary_cc(){
     if(previous&&previous->target&&previous->touched)release_automation_touch(previous->track,*previous->target);
 }
 void Application::learn_track_automation(const Id& id,const AutomationKey& key){
+    const auto project=services_.projects->state().project;
+    const auto audio=std::ranges::find(project->tracks,id,&Track::id);
+    if(audio!=project->tracks.end()&&audio->kind==TrackKind::audio&&!audio->control.port.empty()&&
+       (key.kind!=TrackAutomationTarget::plugin||std::ranges::any_of(audio->inserts,[&](const auto& fx){
+           return fx.id==key.instance&&fx.kind==InsertKind::vst3;
+       }))){
+        learn_control(id,key);
+        return;
+    }
     require(workspace_!=Workspace::live&&!performance_plan_,"MIDI Learn is Studio-only");
     require(midi_inputs_!=nullptr,"Connect a MIDI input on an instrument track first");
     (void)automation_manual_value(id,key);const auto track=std::ranges::find(mixer_tracks_,id);require(track!=mixer_tracks_.end(),"Missing automation track");

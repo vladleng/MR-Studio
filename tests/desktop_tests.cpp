@@ -2723,7 +2723,8 @@ void midi_control_write(){
     const AutomationKey volume{TrackAutomationTarget::volume},pan{TrackAutomationTarget::pan},send{TrackAutomationTarget::send,bus};
     app.set_midi_control(track,{"pedal",-1,{},{{"pedal",0,7,volume},{"pedal",0,10,pan},{"pedal",0,12,send}}});
     for(const auto& key:{volume,pan,send}){
-        TrackAutomationLane lane;lane.target=key;lane.points={{0,.25f},{ppq*2,.25f}};
+        TrackAutomationLane lane;lane.target=key;
+        if(key!=pan)lane.points={{0,.25f},{ppq*2,.25f}};
         app.set_track_automation(track,lane);
     }
     app.connect(std::make_unique<ManualDevice>(),{0,48000,128,{}, {0,1}});
@@ -2732,6 +2733,11 @@ void midi_control_write(){
     app.play();process();
     app.receive_control({"pedal",0,7,0});process();
     CHECK(!app.automation_write_value(track,volume)&&app.automation_control_value(track,volume)==.25f);
+    CHECK(app.automation_mode(track,pan)==AutomationMode::read);
+    app.receive_control({"pedal",0,10,127});process();
+    CHECK(app.automation_write_value(track,pan)==1);
+    std::this_thread::sleep_for(std::chrono::milliseconds(170));process();
+    CHECK(app.services().projects->state().project->tracks.front().mix.pan==1);
     app.stop();process();
     app.set_automation_mode(track,volume,AutomationMode::touch);
     app.set_automation_mode(track,pan,AutomationMode::latch);

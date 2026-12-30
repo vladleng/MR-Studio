@@ -2621,15 +2621,19 @@ void mixerPanSmoke(){
     }
     d.setAssetDesign(false);d.refresh(true);
     for(float scale:{1.f,1.5f}){auto stream=juce::File::getCurrentWorkingDirectory().getChildFile("juce-mixer-pan-350-"+juce::String(static_cast<int>(scale*100))+".png").createOutputStream();check(stream!=nullptr,"Pan preview stream");check(juce::PNGImageFormat().writeImageToStream(strip.createComponentSnapshot(strip.getLocalBounds(),true,scale),*stream),"Pan preview image");}
-    d.app.set_midi_control(track,{"test-pedal",-1,{},{}});
-    d.app.learn_control(track,mrs::TrackAutomationTarget::pan);
-    d.app.receive_control({"test-pedal",3,10,127});
+    d.app.set_midi_control(track,{"winmm:1:2:MIDI Captain:0",-1,{},{}});
+    d.refresh(true);
+    auto* inputButton=dynamic_cast<juce::TextButton*>(d.arrangement->rows.front()->findChildWithID("audio-midi-input"));
+    check(inputButton&&inputButton->getButtonText().contains("MIDI Captain")&&
+          inputButton->getButtonText().contains("Default"),"MIDI and audio inputs share the visible label");
+    d.app.learn_track_automation(track,mrs::TrackAutomationTarget::pan);
+    d.app.receive_control({"winmm:1:2:MIDI Captain:0",3,10,127});
     d.mixer[0]->refreshMixAutomation(*d.project(),nullptr,0);
     check(d.mixer[0]->pan.value==1.,"MIDI Control moves mixer pan on Stop");
-    d.app.receive_control({"test-pedal",4,10,0});
+    d.app.receive_control({"winmm:1:2:MIDI Captain:0",4,10,0});
     d.mixer[0]->refreshMixAutomation(*d.project(),nullptr,0);
     check(d.mixer[0]->pan.value==1.,"Learned channel is isolated");
-    d.app.receive_control({"test-pedal",3,10,0});
+    d.app.receive_control({"winmm:1:2:MIDI Captain:0",3,10,0});
     d.mixer[0]->refreshMixAutomation(*d.project(),nullptr,0);
     check(d.mixer[0]->pan.value==0.,"MIDI Control reaches the left endpoint");
     d.removeFromDesktop();

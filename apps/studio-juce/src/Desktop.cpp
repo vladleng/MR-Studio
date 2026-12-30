@@ -2982,7 +2982,21 @@ void Strip::sync(){
     setTooltip(label(t.name)+" — "+(t.fx_channel?"FX return":t.kind==mrs::TrackKind::bus?"Bus":t.kind==mrs::TrackKind::audio?"Audio":t.kind==mrs::TrackKind::instrument?"Instrument":"MIDI"));
     input.setButtonText(t.input==-2?"Input: default":t.input==-1?"Input: off":juce::String(t.input_stereo?"Stereo ":"Mono ")+juce::String(t.input+1));
     if(t.kind!=mrs::TrackKind::instrument)input.setTooltip(input.getButtonText()+" — select audio input");
-    input.setComponentID(t.kind==mrs::TrackKind::instrument?"midi-input-status":"");
+    const bool audioControl=t.kind==mrs::TrackKind::audio&&!t.control.port.empty()&&!owner.standaloneLive&&
+        owner.app.workspace()!=mrs::desktop::Workspace::live;
+    input.setComponentID(t.kind==mrs::TrackKind::instrument?"midi-input-status":audioControl?"audio-midi-input":"");
+    if(audioControl){
+        auto name=label(t.control.port);
+        if(name.startsWith("winmm:")){
+            for(int i=0;i<3;++i)name=name.fromFirstOccurrenceOf(":",false,false);
+            name=name.upToLastOccurrenceOf(":",false,false);
+        }
+        const auto channel=t.control.channel<0?juce::String("All"):"Ch "+juce::String(t.control.channel+1);
+        const auto physical=input.getButtonText();
+        const auto audioName=t.input==-2?juce::String("Default"):t.input==-1?juce::String("Off"):physical;
+        input.setButtonText(name+" / "+audioName);
+        input.setTooltip(physical+"\nMIDI Control: "+name+" / "+channel+" - "+label(owner.app.midi_status(t.id)));
+    }
     if(t.kind==mrs::TrackKind::instrument){input.setButtonText(label(owner.app.midi_status(t.id)));input.setTooltip("MIDI input / channel; instrument button below Sends in Mix");}
     juce::String out=t.output?"Out: Missing":"Out: Master";if(t.output)for(const auto& x:owner.project()->tracks)if(x.id==t.output)out="Out: "+label(x.name);
     const auto& physical=target?t.hardware_outputs:owner.project()->master_outputs;
@@ -3268,7 +3282,12 @@ juce::PopupMenu m;m.addItem(1,"Default");m.addItem(2,"Off");const auto names=own
             else{
                 auto next=safe->track().control;
                 if(n==10000){next.port.clear();next.channel=-1;}
-                else if(n>=11000)next.port=ports.at(std::size_t(n-11000)).id;
+                else if(n>=11000){
+                    next.port=ports.at(std::size_t(n-11000)).id;
+                    if(next.effects.empty())for(const auto& fx:safe->track().inserts)
+                        if(fx.kind==mrs::InsertKind::vst3&&safe->owner.app.accepts_control_cc(current.id,fx.id))
+                            next.effects.push_back(fx.id);
+                }
                 else if(n>=10200){
                     const auto fx=current.inserts.at(std::size_t(n-10200)).id;
                     if(!std::erase(next.effects,fx))next.effects.push_back(fx);
@@ -3870,7 +3889,7 @@ float Arrangement::automationHeaderValue(const AutomationRow& row,const mrs::Tra
     if(const auto active=owner.app.automation_write_value(row.track,row.target))return *active;
     // The row catalogue is rebuilt on layout refresh, not on every knob commit.
     // An empty envelope must read the committed control rather than that stale base.
-    if(lane.points.empty())try{return owner.app.automation_control_value(row.track,row.target);}
+    if(lane.points.empty()||(!lane.read&&row.target.kind==mrs::TrackAutomationTarget::plugin))try{return owner.app.automation_control_value(row.track,row.target);}
     catch(const std::exception&){return base;}
     // The edit preview is the same envelope as the curve being painted. The
     // stopped playhead is a valid read position; no playback is needed.
@@ -3946,7 +3965,12 @@ void Arrangement::paintTrackAutomation(juce::Graphics& g){
         const auto headerValue=automationHeaderValue(row,lane,base);
         const auto fraction=automationFraction(row.target,headerValue);
         ConceptSkin::pan(g,automationKnobRect(row).reduced(2),fraction,!row.missing,captured);
-        const auto learned=owner.app.temporary_cc_label(row.track,row.target);
+        auto learned=owner.app.temporary_cc_label(row.track,row.target);
+        if(owner.app.learning_control(row.track,row.target))learned="Move CC...";
+        else if(const auto b=std::ranges::find(t->control.bindings,row.target,&mrs::MidiBinding::target);b!=t->control.bindings.end()){
+            const bool active=t->control.port==b->port&&(t->control.channel<0||t->control.channel==b->channel);
+            learned=(active?"CC":"Off CC")+std::to_string(b->cc)+" / ch "+std::to_string(b->channel+1);
+        }
         if(captured&&automationKnob->captured){g.setColour(juce::Colour(ConceptSkin::selection));g.drawText("Captured · Esc / Stop",75,int(y+25),left-149,16,juce::Justification::centredLeft);}
         else if(!learned.empty()){g.setColour(juce::Colour(ConceptSkin::selection));g.drawText(label(learned),75,int(y+25),left-149,16,juce::Justification::centredLeft);}
         // Small close glyph: hides the view only. Restore from the track's automation menu.
@@ -4067,11 +4091,37 @@ void Arrangement::trackAutomationMenu(AutomationRow row,juce::Point<int> positio
     const bool stopped=owner.displayState().playback!=mrs::PlaybackState::playing&&!owner.app.recording();
     for(std::size_t i=0;i<modeNames.size();++i)menu.addItem(10+static_cast<int>(i),modeNames[i],stopped&&(!row.missing||i<2),static_cast<std::size_t>(mode)==i);
     const auto learned=owner.app.temporary_cc_label(row.track,row.target);
-    menu.addSeparator();menu.addItem(20,"Capture pointer",!row.missing&&!owner.app.recording());menu.addItem(21,learned.empty()?juce::String("Temporary MIDI Learn"):("MIDI Learn: "+label(learned)),!row.missing);menu.addItem(22,"Remove temporary MIDI assignment",!learned.empty());
+    menu.addSeparator();menu.addItem(20,"Capture pointer",!row.missing&&!owner.app.recording());
+    const auto project=owner.project();
+    const auto t=std::ranges::find(project->tracks,row.track,&mrs::Track::id);
+    const bool persistent=t!=project->tracks.end()&&t->kind==mrs::TrackKind::audio&&!t->control.port.empty()&&
+        (row.target.kind!=mrs::TrackAutomationTarget::plugin||std::ranges::any_of(t->inserts,[&](const auto& fx){
+            return fx.id==row.target.instance&&fx.kind==mrs::InsertKind::vst3;
+        }));
+    if(persistent){
+        const bool assigned=std::ranges::find(t->control.bindings,row.target,&mrs::MidiBinding::target)!=t->control.bindings.end();
+        menu.addItem(21,owner.app.learning_control(row.track,row.target)?"Cancel MIDI Learn":
+                        assigned?"Reassign MIDI CC":"MIDI Learn",!row.missing);
+        if(assigned)menu.addItem(23,"Remove MIDI assignment");
+    }else menu.addItem(21,learned.empty()?juce::String("Temporary MIDI Learn"):("Temporary MIDI Learn: "+label(learned)),!row.missing);
+    if(!learned.empty())menu.addItem(22,"Remove temporary MIDI assignment");
     menu.addSeparator();menu.addItem(2,"Delete point",point.has_value()&&stopped);menu.addItem(3,"Clear envelope",!lane.points.empty()&&stopped);
     auto color=std::make_shared<std::uint32_t>(lane.color);menu.addSeparator();menu.addCustomItem(4,std::make_unique<MenuColourPalette>(owner.theme,*color,color,true,owner.assetSkin()!=nullptr),nullptr,"Automation color");
     const auto store=owner.app.services().projects;juce::Component::SafePointer<Arrangement> safe(this);
-    menu.showMenuAsync(studioPopupOptions(nullptr,position),[safe,store,row,lane,point,color](int result){if(!safe||!result)return;safe->owner.run([&]{if(store!=safe->owner.app.services().projects||safe->automationLane(row)!=lane)throw std::runtime_error("Automation changed; reopen menu");auto next=lane;if(result==20){safe->beginAutomationKnob(row,true,safe->localPointToGlobal(safe->automationKnobRect(row).getCentre()));return;}else if(result==21){safe->owner.app.learn_track_automation(row.track,row.target);safe->owner.message="Move MIDI controller...";safe->repaint();return;}else if(result==22){safe->owner.app.clear_temporary_cc();safe->repaint();return;}else if(result>=10&&result<=14){safe->owner.app.set_automation_mode(row.track,row.target,static_cast<mrs::desktop::AutomationMode>(result-10));safe->owner.refresh(true);return;}else if(result==2&&point&&*point<next.points.size())next.points.erase(next.points.begin()+*point);else if(result==3)next.points.clear();else if(result==4)next.color=*color;else return;safe->owner.app.set_track_automation(row.track,std::move(next));});});
+    menu.showMenuAsync(studioPopupOptions(nullptr,position),[safe,store,row,lane,point,color](int result){if(!safe||!result)return;safe->owner.run([&]{if(store!=safe->owner.app.services().projects||safe->automationLane(row)!=lane)throw std::runtime_error("Automation changed; reopen menu");auto next=lane;if(result==20){safe->beginAutomationKnob(row,true,safe->localPointToGlobal(safe->automationKnobRect(row).getCentre()));return;}else if(result==21){
+            const auto cancel=safe->owner.app.learning_control(row.track,row.target);
+            safe->owner.app.learn_track_automation(row.track,row.target);
+            safe->owner.message=cancel?"MIDI Learn cancelled":"Move MIDI controller...";
+            safe->repaint();return;
+        }else if(result==23){
+            const auto p=safe->owner.project();
+            const auto track=std::ranges::find(p->tracks,row.track,&mrs::Track::id);
+            if(track==p->tracks.end())return;
+            auto config=track->control;
+            std::erase_if(config.bindings,[&](const auto& b){return b.target==row.target;});
+            safe->owner.app.set_midi_control(row.track,std::move(config));
+            safe->repaint();return;
+        }else if(result==22){safe->owner.app.clear_temporary_cc();safe->repaint();return;}else if(result>=10&&result<=14){safe->owner.app.set_automation_mode(row.track,row.target,static_cast<mrs::desktop::AutomationMode>(result-10));safe->owner.refresh(true);return;}else if(result==2&&point&&*point<next.points.size())next.points.erase(next.points.begin()+*point);else if(result==3)next.points.clear();else if(result==4)next.color=*color;else return;safe->owner.app.set_track_automation(row.track,std::move(next));});});
 }
 int Arrangement::edgeAt(const mrs::Clip& c,juce::Point<float> point) const{
     const auto r=clipRect(c);if(clipInCollapsedFolder(c)||!r.contains(point))return 0;

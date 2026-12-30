@@ -61,8 +61,14 @@ void audio_control(const std::filesystem::path& fixture){
     CHECK(app.accepts_control_cc(id,fx.id)&&!app.accepts_control_cc(id,plain.id));
     const AutomationKey wah{TrackAutomationTarget::plugin,plain.id,100},native{TrackAutomationTarget::plugin,fx.id,100};
     const AutomationKey volume{TrackAutomationTarget::volume};
-    app.set_midi_control(id,{"captain",2,{fx.id},{}});
-    app.learn_control(id,wah);
+    TrackAutomationLane lane;lane.target=wah;lane.read=true;app.set_track_automation(id,lane);
+    const auto dragRevision=app.services().projects->state().revision;
+    app.set_automation_control(id,wah,.75f,false);
+    CHECK(app.plugin_parameters(id,plain.id).front().initial==.75f);
+    CHECK(app.services().projects->state().revision==dragRevision);
+    app.set_automation_control(id,wah,.5f,true);
+    app.set_midi_control(id,{"captain",2,{},{}});
+    app.learn_track_automation(id,wah);
     app.receive_control({"wrong",2,11,127});app.receive_control({"captain",1,11,127});
     CHECK(app.learning_control(id,wah));
     app.receive_control({"captain",2,11,127});
@@ -106,6 +112,10 @@ void audio_control(const std::filesystem::path& fixture){
     CHECK(std::abs(app.automation_control_value(id,wah)-64.f/127)<1e-6f);
     app.set_inserts(id,{fx});app.receive_control({"captain",2,11,127});
     CHECK(app.automation_control_value(id,native)==1);
+    app.set_inserts(id,{});
+    CHECK(track().control.effects.empty());
+    app.set_inserts(id,{fx});
+    CHECK(track().control.effects==std::vector<Id>{fx.id});
     app.rename_track(id,"Renamed guitar");
     const auto saved=track().control;
     const auto file=dir.path/"control.mrsproject";
