@@ -2,6 +2,7 @@
 #include <mrs/desktop.hpp>
 #include <mrs/vst3.hpp>
 #include <mrs/ahead_renderer.hpp>
+#include <mrs/wav_resample.hpp>
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
@@ -39,6 +40,62 @@ void decode(){
     MidiEvent e;CHECK(decode_midi_short(0x643C92,e)&&e.kind==MidiKind::note_on&&e.channel==2&&e.data1==60&&e.data2==100);CHECK(decode_midi_short(0x003C92,e)&&e.kind==MidiKind::note_off);CHECK(decode_midi_short(0x0040B0,e)&&e.kind==MidiKind::cc);CHECK(decode_midi_short(0x407FE0,e)&&e.kind==MidiKind::pitch_bend);CHECK(!decode_midi_short(0xF8,e));}
 void model(){auto p=demo_project();Track t{new_id(),"Keys",TrackKind::instrument,{}};p.tracks.push_back(t);ProjectStore store{p};store.execute(SetMidiInput{t.id,"missing-port",3,true});CHECK(store.state().project->tracks.back().midi_channel==3);CHECK(store.undo()&&store.state().project->tracks.back().midi_input.empty());CHECK(store.redo());CHECK(deserialize(serialize(*store.state().project))==*store.state().project);
     auto old=without_midi_outputs(serialize(demo_project()));const std::string clipMidi="MIDI 0\nMIDIEVENTS 0\n";for(auto at=old.find(clipMidi);at!=std::string::npos;at=old.find(clipMidi))old.erase(at,clipMidi.size());const std::string line="\"\" -1 1\n";for(auto at=old.find(line);at!=std::string::npos;at=old.find(line))old.erase(at,line.size());old.replace(0,std::string("MRS_CORE_SNAPSHOT 14").size(),"MRS_CORE_SNAPSHOT 10");CHECK(deserialize(old)==demo_project());}
+// A pedal on a device-owned insert must not flush another track's queued PCM.
+void recorded_guitar_cc(const std::filesystem::path& fixture){
+    Directory dir;
+    const auto guitar=dir.path/"guitar.wav",backing=dir.path/"backing.wav";
+    for(const auto& file:{guitar,backing}){
+        CHECK(export_native_float_wav(file,48000,48000,[&](const auto& sink){
+            std::vector<float> signal(96000);
+            for(int i=0;i<48000;++i)signal[2*i+(file==backing)]=.25f;
+            sink.write_stereo(signal);
+            return OfflineRenderResult{true,48000,.25f};
+        }).completed);
+    }
+    Application app;app.new_project(48000);app.import_wavs({guitar,backing});
+    const auto tracks=app.services().projects->state().project->tracks;
+    CHECK(tracks.size()==2);
+    const auto id=tracks.front().id;
+    const auto info=probe_vst3(utf8(fixture)).front();
+    NativeInsert fx;fx.id=new_id();fx.kind=InsertKind::vst3;fx.plugin_path=info.path;
+    fx.class_id=info.class_id;fx.plugin_name=info.name;
+    app.set_inserts(id,{fx});
+    const AutomationKey wah{TrackAutomationTarget::plugin,fx.id,100};
+    TrackAutomationLane lane;lane.target=wah;lane.read=true;app.set_track_automation(id,lane);
+    app.set_midi_control(id,{"captain",-1,{},{{"captain",0,13,wah}}});
+    app.connect(std::make_unique<ManualDevice>(),{0,48000,256,{}, {0,1},8,512});
+    app.play();
+    const auto engine=app.engine();
+    AheadRenderer renderer(engine,256,512);renderer.start();
+    CHECK(engine->metrics().mixed_anticipation);
+    std::array<float,512> out{};
+    auto block=[&]{
+        std::this_thread::sleep_for(std::chrono::milliseconds(6));
+        probe=true;renderer.process(nullptr,out.data(),256);probe=false;
+    };
+    for(int i=0;i<4;++i)block();
+    CHECK(out.back()>0&&out[510]>0);
+    const auto reference=out.back();
+    const auto initial=engine->metrics();
+    const auto revision=engine->control_revision();
+    allocations=0;
+    int gaps=0;
+    for(int i=0;i<32;++i){
+        app.receive_control({"captain",0,13,16+3*i});
+        block();
+        for(int f=0;f<256;++f)if(std::abs(out[f*2+1]-reference)>1e-5f)++gaps;
+    }
+    const auto end=engine->metrics();
+    const auto changes=engine->control_revision()-revision;
+    renderer.stop();
+    std::cout<<"Play CC13: damaged backing samples="<<gaps<<" revisions="<<changes
+             <<" underruns="<<end.ahead_underruns-initial.ahead_underruns
+             <<" invalidations="<<end.ahead_invalidations-initial.ahead_invalidations
+             <<" allocations="<<allocations<<"\n";
+    CHECK(!gaps&&!changes&&!allocations&&!end.processing_fault);
+    CHECK(end.ahead_underruns==initial.ahead_underruns&&end.ahead_invalidations==initial.ahead_invalidations);
+    CHECK(out[510]>reference*.8f);
+}
 void audio_control(const std::filesystem::path& fixture){
     Directory dir;
     const auto path=dir.path/"control-fx.vst3";
@@ -263,4 +320,4 @@ void create_instrument(const std::filesystem::path& fixture){
 }
 }
 void* operator new(std::size_t n){if(probe)++allocations;if(auto p=std::malloc(n?n:1))return p;throw std::bad_alloc{};}void operator delete(void* p)noexcept{std::free(p);}void operator delete(void* p,std::size_t)noexcept{std::free(p);}
-int main(int argc,char** argv){try{CHECK(argc==2);decode();model();audio_control(std::filesystem::path(argv[1]));create_instrument(std::filesystem::path(argv[1]));engine(std::filesystem::path(argv[1]));std::cout<<"PASS MIDI live\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(int argc,char** argv){try{CHECK(argc==2);decode();model();recorded_guitar_cc(std::filesystem::path(argv[1]));audio_control(std::filesystem::path(argv[1]));create_instrument(std::filesystem::path(argv[1]));engine(std::filesystem::path(argv[1]));std::cout<<"PASS MIDI live\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

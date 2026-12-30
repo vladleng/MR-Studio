@@ -824,8 +824,10 @@ bool PreparedGraph::control_parameter(const Id& id,std::uint32_t param,float val
     const auto info=std::ranges::find(node.infos,param,&ParameterInfo::id);
     if(info==node.infos.end())return false;
     if(info->steps)value=static_cast<float>(std::round(double(value)*info->steps)/info->steps);
+    // Same queue as a live editor gesture. Device-owned VST3 changes
+    // cannot affect prerendered PCM from independent playback channels.
     if(!node.processor->control_parameter(param,value))return false;
-    ++impl_->control_revision;
+    if(node.processor->anticipation_safe())++impl_->control_revision;
     return true;
 }
 std::vector<ParameterInfo> PreparedGraph::parameter_infos(const Id& id) const{auto it=impl_->index.find(id.value);return it==impl_->index.end()?std::vector<ParameterInfo>{}:[&]{auto infos=impl_->nodes[it->second].infos;if(impl_->snapshot.graph->nodes[it->second].format==ProcessorFormat::vst3)for(auto& p:infos)if(auto v=impl_->nodes[it->second].processor->parameter_value(p.id))p.initial=*v;return infos;}();}
