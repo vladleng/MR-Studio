@@ -857,6 +857,17 @@ void nativeEditorSmoke(){
             check(strip->beginPoint(20,{400,100}),"Strip graph starts second gesture");
             strip->movePoint({450,60});strip->cancel();
             check(owner.chain(track).front()==moved,"Strip graph cancellation restores values");
+            auto* spectrumMode=dynamic_cast<juce::ComboBox*>(eqModule->findChildWithID("strip-eq-analyzer"));
+            auto* freqReadout=dynamic_cast<kit::MRKnob*>(eqModule->findChildWithID("strip-eq-knob-15"));
+            auto* qReadout=dynamic_cast<kit::MRKnob*>(eqModule->findChildWithID("strip-eq-knob-17"));
+            check(spectrumMode&&spectrumMode->getNumItems()==4&&freqReadout&&qReadout,"Compact Strip analyzer and numeric readouts");
+            check(!freqReadout->field.isVisible()&&!qReadout->field.isVisible()&&freqReadout->slider.getHeight()==15&&qReadout->slider.getHeight()==13,"Freq/Q compact draggable numeric sliders");
+            spectrumMode->setSelectedId(4,juce::sendNotificationSync);
+            spectrumMode->setSelectedId(1,juce::sendNotificationSync);
+            revision=owner.app.services().projects->state().revision;
+            freqReadout->beginGesture();freqReadout->change(800);freqReadout->change(900);freqReadout->endGesture();
+            check(mrs::strip::value(owner.chain(track).front(),15)==900&&owner.app.services().projects->state().revision==revision+1,"Numeric frequency gesture commits once");
+            check(owner.app.undo()&&owner.chain(track).front()==moved,"Numeric frequency Undo");
             for(int i=0;i<20;++i)pump();
             auto image=content->createComponentSnapshot(content->getLocalBounds(),true,1.f,juce::SoftwareImageType{});
             auto stream=juce::File::getCurrentWorkingDirectory().getChildFile("mr-strip-eq.png").createOutputStream();

@@ -1,4 +1,6 @@
 #include <mrs/processing.hpp>
+#include <mrs/strip_spectrum.hpp>
+#include <mutex>
 #include <mrs/reverb.hpp>
 #include <mrs/audio.hpp>
 #include <mrs/delay.hpp>
@@ -29,12 +31,27 @@ struct ParamBatch {std::array<ParamCommand,1024> changes{};std::size_t size{};};
 #pragma warning(push)
 #pragma warning(disable: 4324) // intentional SPSC alignment propagated into Impl
 #endif
-namespace { std::atomic<std::uint64_t> nextInstanceIdentity{1}; }
+namespace {
+std::atomic<std::uint64_t> nextInstanceIdentity{1};
+std::mutex spectrumRegistryMutex;
+std::map<std::pair<std::uint64_t,std::string>,std::weak_ptr<StripSpectrumTap>> spectrumRegistry;
+void register_spectrum(std::uint64_t graph,const Id& slot,const std::shared_ptr<StripSpectrumTap>& tap) {
+    const std::lock_guard lock(spectrumRegistryMutex);
+    for(auto at=spectrumRegistry.begin();at!=spectrumRegistry.end();)if(at->second.expired())at=spectrumRegistry.erase(at);else ++at;
+    spectrumRegistry[{graph,slot.value}]=tap;
+}
+}
+std::shared_ptr<StripSpectrumTap> find_strip_spectrum(std::uint64_t graph,const Id& slot) {
+    const std::lock_guard lock(spectrumRegistryMutex);
+    const auto at=spectrumRegistry.find({graph,slot.value});
+    return at==spectrumRegistry.end()?nullptr:at->second.lock();
+}
 struct PreparedGraph::Impl {
     const std::uint64_t identity{nextInstanceIdentity.fetch_add(1)};
     struct Edge { std::optional<std::size_t> from; float gain; CompensationDelay delay; };
     struct Node {
         std::shared_ptr<IProcessor> processor;
+        std::shared_ptr<StripSpectrumTap> spectrum;
         std::vector<ParameterInfo> infos;
         std::vector<float> audio;
         std::vector<Edge> inputs;
@@ -389,6 +406,13 @@ PreparedGraph::PreparedGraph(GraphSnapshot snapshot, ProcessConfig config, Proce
     for(std::size_t i=0;i<p.outputs.size();++i)p.output_delays[i].prepare(p.report.output-paths[p.outputs[i]],config.channels,delay_budget);
     p.report.compensation_applied=p.report.parallel_paths_need_compensation;
     p.report.parallel_paths_need_compensation=false;
+    // Allocate and register only the live MR Strip observation endpoints.
+    if(!config.offline)for(std::size_t i=0;i<state.nodes.size();++i)
+        if(state.nodes[i].format==ProcessorFormat::native&&state.nodes[i].processor_id=="mrs.strip"){
+            auto tap=std::make_shared<StripSpectrumTap>(config.sample_rate);
+            register_spectrum(p.identity,state.nodes[i].id,tap);
+            p.nodes[i].spectrum=std::move(tap);
+        }
     if (p.report.output > config.live_latency_budget)
         p.report.live_safe = false;
 }
@@ -701,6 +725,7 @@ void PreparedGraph::process(float* audio, std::uint32_t frames,Sample position,b
         // Keep the dry compensation history warm even while processing wet.
         // Only latency-preserving bypass substitutes the delayed dry signal.
         for(std::uint32_t f=0;f<frames;++f)for(std::uint32_t ch=0;ch<p.config.channels;++ch){const auto at=static_cast<std::size_t>(f)*p.config.channels+ch;const auto dry=node.bypass_delay.sample(node.audio[at],ch);if(node.bypass&&!node.full_bypass)node.audio[at]=dry;}
+        if(node.spectrum)node.spectrum->begin(std::span<const float>{node.audio.data(),count},frames,p.config.channels);
         if (node.bypass) {
             for (std::size_t i = 0; i < node.parameter_count; ++i)
                 (void)node.processor->set_parameter(node.parameters[i].id,node.parameters[i].value);
@@ -712,6 +737,7 @@ void PreparedGraph::process(float* audio, std::uint32_t frames,Sample position,b
                 node.midi.view(),{node.parameters.data(),node.parameter_count},node.output,position,playing,tempo,quarter,meter});
             if(profiling)p.timings[index].record(elapsed_ns(start),frames);
         }
+        if(node.spectrum)node.spectrum->end(std::span<const float>{node.audio.data(),count},p.config.channels);
         if(p.config.instrument&&index==0) {
             const auto target=instrumentBypassed?0.f:instrumentOutput;
             const auto previous=p.previous_instrument_gain;

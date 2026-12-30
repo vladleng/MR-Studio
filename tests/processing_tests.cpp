@@ -1,5 +1,6 @@
 #include <mrs/processing.hpp>
 #include <mrs/mr_strip.hpp>
+#include <mrs/strip_spectrum.hpp>
 #include "latency_fixture.hpp"
 #include <mrs/audio.hpp>
 #include <algorithm>
@@ -357,6 +358,25 @@ void mr_strip(){
     for(int n=0;n<128;++n){for(unsigned f=0;f<128;++f){buffer[f*2]=float(.1*std::sin(2*3.141592653589793*1000*(n*128+f)/48000));buffer[f*2+1]=0;if(n>32)in+=buffer[f*2]*buffer[f*2];}
         runtime.process(buffer.data(),128);for(unsigned f=0;f<128;++f){if(!std::isfinite(buffer[2*f])||buffer[2*f+1]!=0)std::abort();if(n>32)out+=buffer[f*2]*buffer[f*2];}}
     probing=false;CHECK(allocations==0);CHECK(std::abs(10*std::log10(out/in)-6.)<.02);
+    // Real pre/post audio from the live graph (not a synthetic display estimate).
+    auto tap=find_strip_spectrum(runtime.instance_identity(),fx.id);CHECK(tap&&tap->sample_rate()==48000);
+    StripSpectrumFrame frame;CHECK(!tap->latest(frame));tap->set_enabled(true);
+    allocations=0;probing=true;
+    for(int n=0;n<64;++n){for(unsigned f=0;f<128;++f){const auto v=float(.1*std::sin(2*std::numbers::pi*1000*(n*128+f)/48000));buffer[f*2]=v;buffer[f*2+1]=-v;}runtime.process(buffer.data(),128);}
+    probing=false;CHECK(allocations==0);CHECK(tap->latest(frame));
+    const auto spectrum=analyse_strip_spectrum(frame);
+    const auto peak=std::max_element(spectrum.pre.begin(),spectrum.pre.end());
+    const auto bin=static_cast<std::size_t>(std::distance(spectrum.pre.begin(),peak));
+    CHECK(std::abs(double(bin)*48000/strip_fft_size-1000)<15);
+    CHECK(*peak>-22&&*peak<-19);CHECK(std::abs(spectrum.post[bin]-spectrum.pre[bin]-6)<.15f);
+    tap->set_enabled(false);CHECK(!tap->latest(frame));
+    for(int n=0;n<36;++n){buffer.fill(.1f);runtime.process(buffer.data(),128);}
+    CHECK(!tap->latest(frame));
+    // Insert-level bypass must expose identical pre/post samples.
+    fx.bypass=true;CHECK(runtime.enqueue_parameters(insert_graph(std::array{fx})));tap->set_enabled(true);
+    for(int n=0;n<36;++n){buffer.fill(.2f);runtime.process(buffer.data(),128);}
+    CHECK(tap->latest(frame));CHECK(frame.preLeft==frame.postLeft&&frame.preRight==frame.postRight);
+    tap->set_enabled(false);fx.bypass=false;
     // EQ section bypass is independent of the host insert bypass.
     strip::set(fx,1,0);CHECK(runtime.enqueue_parameters(insert_graph(std::array{fx})));
     for(int n=0;n<32;++n){buffer.fill(.1f);runtime.process(buffer.data(),128);}
