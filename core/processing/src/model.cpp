@@ -1,4 +1,5 @@
 #include <mrs/processing.hpp>
+#include <mrs/mr_strip.hpp>
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -134,6 +135,7 @@ GraphState insert_graph(std::span<const NativeInsert> inserts) {
         else if(fx.kind==InsertKind::cab_collection){node.processor_id="mrs.cab-v2";node.plugin.class_id="mrs.cab-v2";node.parameters={{0,fx.gain},{1,fx.ir.mix},{2,fx.ir.low_cut},{3,fx.ir.high_cut},{4,fx.ir.invert?1.f:0.f}};}
         else if(fx.kind==InsertKind::reverb){node.processor_id="mr_reverb";node.plugin.class_id="mr_reverb";node.parameters={{0,fx.reverb.pre_delay},{1,fx.reverb.tone},{2,fx.reverb.mix},{3,fx.reverb.gate_enabled?1.f:0.f},{4,fx.reverb.gate_threshold}};}
         else if(fx.kind==InsertKind::channel_eq) {node.processor_id="mrs.channel-eq";for(std::uint32_t i=0;i<5;++i){const auto& b=fx.bands[i];node.parameters.push_back({i*4,b.frequency});node.parameters.push_back({i*4+1,b.q});node.parameters.push_back({i*4+2,b.gain});node.parameters.push_back({i*4+3,b.enabled ? 1.f : 0.f});}}
+        else if(fx.kind==InsertKind::mr_strip){node.processor_id="mrs.strip";node.plugin.class_id="mrs.strip";for(const auto& p:strip::parameters)node.parameters.push_back({p.id,strip::value(fx,p.id)});}
         else if (fx.kind == InsertKind::gain) { node.processor_id="mrs.gain"; node.parameters={{0,fx.gain}}; }
         else { node.processor_id=fx.kind == InsertKind::highpass ? "mrs.highpass" : fx.kind == InsertKind::lowpass ? "mrs.lowpass" : "mrs.eq";
             node.parameters={{0,fx.frequency},{1,fx.q}}; if (fx.kind == InsertKind::eq) node.parameters.push_back({2,fx.gain}); }

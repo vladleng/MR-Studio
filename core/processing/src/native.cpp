@@ -6,6 +6,7 @@
 #include <cstring>
 #include <stdexcept>
 #include "rig_pedals.hpp"
+#include "strip_processor.hpp"
 
 namespace mrs::processing {
 namespace {
@@ -178,6 +179,7 @@ std::unique_ptr<IProcessor> native_factory(const NodeState& state) {
     if(state.format==ProcessorFormat::native && state.processor_id=="mrs.cab-v2")return std::make_unique<ReverbProcessor>(true);
     if(state.format==ProcessorFormat::native && state.processor_id=="mr_reverb")return reverb_factory();
     if(state.format==ProcessorFormat::native && state.processor_id=="mrs.cab-ir")return cab_ir_factory();
+    if (state.format==ProcessorFormat::native && state.processor_id=="mrs.strip") return std::make_unique<StripProcessor>();
     if (state.format==ProcessorFormat::native && state.processor_id=="mrs.channel-eq") return std::make_unique<ChannelEq>();
     if (state.format == ProcessorFormat::native && (state.processor_id=="mrs.highpass" || state.processor_id=="mrs.lowpass" || state.processor_id=="mrs.eq")) return std::make_unique<Biquad>(state.processor_id);
     if (state.format != ProcessorFormat::native || state.processor_id != "mrs.gain")

@@ -98,6 +98,18 @@ with tempfile.TemporaryDirectory(dir=Path.cwd(), prefix="Lab test ") as temp:
         else:
             assert 1.9 < result["maxAbsDb"] < 2 and result["maxAbsDegrees"] > 6
 
+    # The first native channel-strip EQ profile must remain identical to itself;
+    # independent models must have distinct responses at identical settings.
+    rows = run(root/"console-eq", scenario("console-eq"))
+    assert len(rows) == 18
+    for row in rows:
+        result = row["result"]
+        model = row["conditions"]["name"]
+        if model == "classic":
+            assert result["maxError"] == 0 and result["maxAbsDb"] == 0
+        else:
+            assert result["maxAbsDb"] > .2
+        assert result["native"]["processMs"] > 0
     cfg = scenario("fixture")
     cfg.update(plugin=str(gain), rates=[48000], blocks=[127], samples=4096,
                signals=filters["signals"], cases=cfg["cases"][:2])

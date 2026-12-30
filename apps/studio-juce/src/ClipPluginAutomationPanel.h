@@ -21,7 +21,7 @@ inline std::vector<ClipParameterChoice> clipParameterChoices(Desktop& owner,cons
     int index=0;
     for(const auto& fx:t->inserts){
         ++index;
-        const auto label=fx.plugin_name.empty()?std::string(fx.kind==mrs::InsertKind::gain?"Gain":fx.kind==mrs::InsertKind::reverb?"MR Reverb":fx.kind==mrs::InsertKind::channel_eq?"Channel EQ":fx.kind==mrs::InsertKind::rig?"MR Rig":"Effect"):fx.plugin_name;
+        const auto label=fx.plugin_name.empty()?std::string(fx.kind==mrs::InsertKind::gain?"Gain":fx.kind==mrs::InsertKind::reverb?"MR Reverb":fx.kind==mrs::InsertKind::channel_eq?"Channel EQ":fx.kind==mrs::InsertKind::mr_strip?"MR Strip":fx.kind==mrs::InsertKind::rig?"MR Rig":"Effect"):fx.plugin_name;
         const auto group=juce::String(index)+". "+juce::String::fromUTF8(label.c_str());
         // The host catalogue supplies stable parameter IDs and real display names.
         for(const auto& info:owner.app.plugin_parameters(t->id,fx.id)){

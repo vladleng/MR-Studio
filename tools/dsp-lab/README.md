@@ -123,3 +123,28 @@ processMs — суммарное время вызовов обработки, r
 гармоники, THD, IMD, алиасинг, уровень и передискретизация. Spatial — реверберация,
 задержка и стерео. Performance — нагрузка, задержка и стабильность множества
 экземпляров. Regression — контроль звучания нативных эффектов после обновлений.
+
+## MR Strip EQ
+
+The original EQ engine is shared by the standalone lab and the native MR Strip
+processor. The model registry has stable IDs: Classic (constant-Q), Focus
+(gain-dependent narrower bandwidth), Smooth (broader bandwidth). The same
+frequency and gain values are kept when selecting a different model. LF/HF
+offer shelf or bell; 12 dB/oct HP and LP can be enabled independently.
+The old Channel EQ is unchanged. No proprietary plugin code or fitted curves
+are embedded in these profiles.
+
+Run the included comparison from the repository root:
+
+```powershell
+& build/dsp-lab/tools/dsp-lab/Release/mr_dsp_lab.exe run tools/dsp-lab/console-eq.json build/my-mr-strip
+```
+
+Open `build/my-mr-strip/index.html`. This compares each original model to
+Classic in identical settings, with three sample rates and two block sizes.
+The new native EQ parameter IDs reserve 0..99 for the EQ section. Later MR
+Strip modules can add separate stable ID ranges without changing existing
+project parameter IDs.
+
+Projects containing MR Strip use a new native insert kind. Existing projects
+remain readable; older MR Studio builds do not recognize this new insert kind.

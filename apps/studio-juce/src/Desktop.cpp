@@ -151,6 +151,7 @@ public:
 std::filesystem::path path(const juce::File& f){return std::filesystem::path(f.getFullPathName().toWideCharPointer());}
 juce::String insertName(const mrs::NativeInsert& n){
     if(n.kind==mrs::InsertKind::vst3)return label(n.plugin_name);
+    if(n.kind==mrs::InsertKind::mr_strip)return "MR Strip";
     if(n.kind==mrs::InsertKind::channel_eq)return "Channel EQ";
     if(n.kind==mrs::InsertKind::cab_ir)return "Cab IR";
     if(n.kind==mrs::InsertKind::rig)return "MR Rig";

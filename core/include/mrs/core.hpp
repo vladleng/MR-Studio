@@ -64,7 +64,7 @@ struct Folder {
     bool collapsed{};
     bool operator==(const Folder&) const = default;
 };
-enum class InsertKind { gain, highpass, lowpass, eq, channel_eq, vst3, cab_ir, reverb, cab_collection, rig };
+enum class InsertKind { gain, highpass, lowpass, eq, channel_eq, vst3, cab_ir, reverb, cab_collection, rig, mr_strip };
 struct ReverbReference {
     std::string relative, absolute, digest;
     std::uint64_t bytes{};

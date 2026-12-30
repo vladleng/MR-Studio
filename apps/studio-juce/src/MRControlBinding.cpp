@@ -1,4 +1,5 @@
 #include "MRControlBinding.h"
+#include <mrs/mr_strip.hpp>
 namespace ui::kit {
 namespace {
 using namespace mrs;
@@ -11,6 +12,7 @@ float read(const NativeInsert& fx,const NativeParameterKey& k){const auto id=k.p
     switch(fx.kind){case InsertKind::gain:require(id==0,"Unknown gain parameter");return fx.gain;
     case InsertKind::highpass:case InsertKind::lowpass:require(id<2,"Unknown filter parameter");return id==0?fx.frequency:fx.q;
     case InsertKind::eq:require(id<3,"Unknown EQ parameter");return id==0?fx.frequency:id==1?fx.q:fx.gain;
+    case InsertKind::mr_strip:return strip::value(fx,id);
     case InsertKind::channel_eq:{require(id<20,"Unknown channel EQ parameter");const auto& b=fx.bands[id/4];return id%4==0?b.frequency:id%4==1?b.q:id%4==2?b.gain:b.enabled?1.f:0.f;}
     case InsertKind::reverb:require(id<5,"Unknown Reverb parameter");return id==0?fx.reverb.pre_delay:id==1?fx.reverb.tone:id==2?fx.reverb.mix:id==3?(fx.reverb.gate_enabled?1.f:0.f):fx.reverb.gate_threshold;
     default:require(fx.kind==InsertKind::cab_ir||wav_core(fx.kind),"Unsupported native parameter target");require(id<(fx.kind==InsertKind::rig?7u:5u),"Unknown WAV core parameter");return id==0?fx.gain:id==1?fx.ir.mix:id==2?fx.ir.low_cut:id==3?fx.ir.high_cut:id==4?(fx.ir.invert?1.f:0.f):id==5?fx.rig.input_gain:fx.rig.output_gain;}
@@ -18,6 +20,7 @@ float read(const NativeInsert& fx,const NativeParameterKey& k){const auto id=k.p
 void write(NativeInsert& fx,const NativeParameterKey& k,float v){const auto id=k.parameter;if(k.module){module(fx,k);for(auto* lane:{&fx.rig.pre_fx,&fx.rig.post_fx})for(auto& m:*lane)if(m.id==*k.module)for(auto& p:m.parameters)if(p.id==id){p.value=v;return;}throw std::runtime_error("Unknown module parameter");}
     switch(fx.kind){case InsertKind::gain:fx.gain=v;break;case InsertKind::highpass:case InsertKind::lowpass:if(id==0)fx.frequency=v;else fx.q=v;break;
     case InsertKind::eq:if(id==0)fx.frequency=v;else if(id==1)fx.q=v;else fx.gain=v;break;
+    case InsertKind::mr_strip:strip::set(fx,id,v);break;
     case InsertKind::channel_eq:{auto& b=fx.bands[id/4];if(id%4==0)b.frequency=v;else if(id%4==1)b.q=v;else if(id%4==2)b.gain=v;else b.enabled=v==1;break;}
     case InsertKind::reverb:if(id==0)fx.reverb.pre_delay=v;else if(id==1)fx.reverb.tone=v;else if(id==2)fx.reverb.mix=v;else if(id==3)fx.reverb.gate_enabled=v==1;else fx.reverb.gate_threshold=v;break;
     default:if(id==0)fx.gain=v;else if(id==1)fx.ir.mix=v;else if(id==2)fx.ir.low_cut=v;else if(id==3)fx.ir.high_cut=v;else if(id==4)fx.ir.invert=v==1;else if(id==5)fx.rig.input_gain=v;else fx.rig.output_gain=v;break;}
@@ -40,15 +43,17 @@ MRNativeParameterHost::~MRNativeParameterHost(){if(state)try{state->cancelOwner(
 NativeParameterMetadata MRNativeParameterHost::describe(const NativeParameterKey& key)const{
     auto& app=state->app();const auto p=app.services().projects->state().project;if(key.domain!=ParameterDomain::nativeInsert){require(key.insert.value.empty()&&!key.module&&key.parameter==0,"Mixer binding uses only domain and track identity");require(key.domain==ParameterDomain::trackGain||key.domain==ParameterDomain::trackPan||key.domain==ParameterDomain::masterGain,"Unknown mixer domain");if(key.domain!=ParameterDomain::masterGain)mixTrack(*p,key);else require(!key.track,"Master gain has no track identity");const bool pan=key.domain==ParameterDomain::trackPan;const auto id=(key.track?text(key.track->value.c_str()):juce::String("master"))+(pan?"/mix-pan":"/mix-gain");ParameterSpec spec{id,pan?"Pan":key.domain==ParameterDomain::masterGain?"Master gain":"Track gain",Unit::none,pan?Track::Mix::minimum_pan:key.domain==ParameterDomain::masterGain?Project::minimum_master_gain:Track::Mix::minimum_gain,pan?Track::Mix::maximum_pan:key.domain==ParameterDomain::masterGain?Project::maximum_master_gain:Track::Mix::maximum_gain,pan?Track::Mix::initial_pan:key.domain==ParameterDomain::masterGain?Project::initial_master_gain:Track::Mix::initial_gain,.001,pan?Mapping::bipolar:Mapping::linear,3,true};spec.validate();return {spec,false,false,1};}const auto& fx=effect(*p,key);processing::ParameterInfo info;juce::String name;Unit unit=Unit::none;bool boolean=false;double scale=1;
     if(key.module){const auto& m=module(fx,key);const auto* d=rig_module_descriptor(m);const auto it=std::find_if(d->parameters.begin(),d->parameters.end(),[&](const auto& v){return v.id==key.parameter;});require(it!=d->parameters.end(),"Unknown module metadata");info={it->id,it->minimum,it->maximum,it->initial,false,std::string(it->name)};if(it->unit=="dB")unit=Unit::db;else if(it->unit=="Hz")unit=Unit::hz;else if(it->unit=="ms")unit=Unit::ms;else if(it->unit==":1")unit=Unit::ratio;}
-    else {const auto infos=app.plugin_parameters(key.track,key.insert);const auto it=std::find_if(infos.begin(),infos.end(),[&](const auto& i){return i.id==key.parameter&&!i.hidden;});require(it!=infos.end(),"Native insert must be prepared; unknown/hidden parameter");info=*it;const auto id=key.parameter;
+    else {const auto id=key.parameter;if(fx.kind==InsertKind::mr_strip){const auto* d=strip::descriptor(id);require(d!=nullptr,"Unknown MR Strip metadata");info={d->id,d->minimum,d->maximum,d->initial,true,d->name,false,d->steps};}else{const auto infos=app.plugin_parameters(key.track,key.insert);const auto it=std::find_if(infos.begin(),infos.end(),[&](const auto& i){return i.id==key.parameter&&!i.hidden;});require(it!=infos.end(),"Native insert must be prepared; unknown/hidden parameter");info=*it;}
         if(fx.kind==InsertKind::highpass||fx.kind==InsertKind::lowpass||fx.kind==InsertKind::eq){if(id==0){unit=Unit::hz;name="Frequency";}else if(id==1)name="Q";else{unit=Unit::db;name="Gain";}}
         else if(fx.kind==InsertKind::channel_eq){const auto field=id%4;unit=field==0?Unit::hz:field==2?Unit::db:Unit::none;boolean=field==3;name="Band "+juce::String(static_cast<int>(id/4+1))+" "+(field==0?"Frequency":field==1?"Q":field==2?"Gain":"Enabled");}
+        else if(fx.kind==InsertKind::mr_strip){const auto* d=strip::descriptor(id);require(d!=nullptr,"Unknown MR Strip metadata");unit=d->unit==strip::Unit::hz?Unit::hz:d->unit==strip::Unit::db?Unit::db:Unit::none;boolean=d->steps!=0;}
         else if(fx.kind==InsertKind::reverb){unit=id==0?Unit::ms:id==1||id==4?Unit::db:id==2?Unit::percent:Unit::none;boolean=id==3;}
         else if(fx.kind==InsertKind::cab_ir||wav_core(fx.kind)){unit=id==1?Unit::percent:id==2||id==3?Unit::hz:Unit::none;boolean=id==4;}
         if(unit==Unit::percent)scale=100;
     }
     if(name.isEmpty())name=info.name.empty()?juce::String("Gain"):text(info.name.c_str());const auto id=juce::String((key.track?key.track->value:"master").c_str())+"/"+text(key.insert.value.c_str())+"/"+(key.module?text(key.module->value.c_str())+"/":juce::String{})+juce::String(static_cast<int>(key.parameter));
-    const auto step=boolean?1.:unit==Unit::hz?1.:unit==Unit::none?.000001:.1;const int decimals=boolean||unit==Unit::hz?0:unit==Unit::none?6:1;
+    const bool stripQ=fx.kind==InsertKind::mr_strip&&strip::descriptor(key.parameter)&&strip::descriptor(key.parameter)->unit==strip::Unit::ratio;
+    const auto step=boolean?1.:unit==Unit::hz?1.:stripQ?.01:unit==Unit::none?.000001:.1;const int decimals=boolean||unit==Unit::hz?0:stripQ?2:unit==Unit::none?6:1;
     ParameterSpec spec{id,name,unit,info.minimum*scale,info.maximum*scale,info.initial*scale,step,unit==Unit::hz?Mapping::logarithmic:info.minimum<0&&info.maximum>0?Mapping::bipolar:Mapping::linear,decimals,true};spec.validate();return {spec,info.automatable,false,scale};
 }
 struct MRControlBinding::Impl : std::enable_shared_from_this<MRControlBinding::Impl> {

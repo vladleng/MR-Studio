@@ -63,7 +63,7 @@ std::vector<NativeInsert> read_inserts(std::istream& in, std::uint32_t version) 
     for (std::size_t i=0;i<n;++i) {
         NativeInsert fx; fx.id={quoted(in)}; int kind{},bypass{};
         in >> kind >> fx.gain >> fx.frequency >> fx.q >> bypass; check_stream(in);
-        if (kind<0 || kind>(version>=24 ? 9 : version>=23 ? 8 : version>=16 ? 7 : version>=10 ? 6 : version>=9 ? 5 : 3) || (bypass<0 || bypass>(version>=45?2:1))) throw std::invalid_argument("invalid insert kind/bypass");
+        if (kind<0 || kind>(version>=24 ? 10 : version>=23 ? 8 : version>=16 ? 7 : version>=10 ? 6 : version>=9 ? 5 : 3) || (bypass<0 || bypass>(version>=45?2:1))) throw std::invalid_argument("invalid insert kind/bypass");
         fx.kind=static_cast<InsertKind>(kind); fx.bypass=bypass!=0; fx.full_bypass=bypass==2;
         if(version>=9) {
             for(auto& b:fx.bands) {int enabled{};in>>b.frequency>>b.gain>>b.q>>enabled;check_stream(in);if(enabled!=0 && enabled!=1) throw std::invalid_argument("invalid EQ enable");b.enabled=enabled!=0;}

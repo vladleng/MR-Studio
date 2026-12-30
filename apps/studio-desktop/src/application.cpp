@@ -1,4 +1,5 @@
 #include <mrs/desktop.hpp>
+#include <mrs/mr_strip.hpp>
 #include <mrs/automation_clip_ops.hpp>
 #include "tempo_edit.hpp"
 #include <mrs/playback_preflight.hpp>
@@ -1039,7 +1040,7 @@ bool parameter_only(const std::vector<NativeInsert>& before,const std::vector<Na
         a.reverb.pre_delay=b.reverb.pre_delay;a.reverb.tone=b.reverb.tone;a.reverb.mix=b.reverb.mix;
         a.reverb.gate_enabled=b.reverb.gate_enabled;a.reverb.gate_threshold=b.reverb.gate_threshold;
         // Native EQ/gain/filter parameters and bypass may change without rebuilding.
-        a.bypass=b.bypass;if(a.kind==InsertKind::vst3)a.parameters=b.parameters;
+        a.bypass=b.bypass;if(a.kind==InsertKind::vst3||a.kind==InsertKind::mr_strip)a.parameters=b.parameters;
         if(a!=b)return false;
     }return true;
 }
@@ -1345,7 +1346,15 @@ void Application::close_plugin_editor(std::optional<Id> track,const Id& slot){au
 std::uint32_t Application::plugin_latency(std::optional<Id> track,const Id& slot) const{auto it=insert_runtime_.find(track?track->value:std::string{});return it==insert_runtime_.end()||!it->second.graph?0:it->second.graph->node_latency(slot);}
 bool Application::plugin_failed() const{for(const auto& [key,r]:insert_runtime_){(void)key;if(r.graph && r.graph->failed())return true;}return false;}
 std::vector<processing::ParameterInfo> Application::plugin_parameters(std::optional<Id> track,const Id& slot) const{
-    auto it=insert_runtime_.find(track?track->value:std::string{});if(it==insert_runtime_.end()||!it->second.graph)return {};
+    auto it=insert_runtime_.find(track?track->value:std::string{});if(it==insert_runtime_.end()||!it->second.graph){
+        // Native MR Strip has static parameter metadata, including in disconnected projects.
+        const auto project=services_.projects->state().project;const std::vector<NativeInsert>* chain=&project->master_inserts;
+        if(track){const auto at=std::ranges::find(project->tracks,*track,&Track::id);if(at==project->tracks.end())return {};chain=&at->inserts;}
+        const auto fx=std::ranges::find(*chain,slot,&NativeInsert::id);if(fx==chain->end()||fx->kind!=InsertKind::mr_strip)return {};
+        std::vector<processing::ParameterInfo> out;out.reserve(strip::parameters.size());
+        for(const auto& d:strip::parameters)out.push_back({d.id,d.minimum,d.maximum,strip::value(*fx,d.id),true,d.name,false,d.steps});
+        return out;
+    }
     // Metadata belongs to the prepared instance; no processing-thread calls.
     return it->second.graph->parameter_infos(slot);
 }
@@ -1639,7 +1648,7 @@ void Application::apply_insert_settings(std::optional<Id> track,const std::vecto
         std::rethrow_exception(failure);
     }
 }
-void Application::set_plugin_parameter(std::optional<Id> track,const Id& slot,std::uint32_t id,float value){auto chain=insert_chain(*services_.projects->state().project,track);auto it=std::find_if(chain.begin(),chain.end(),[&](const auto& fx){return fx.id==slot;});if(it!=chain.end()&&wav_core(it->kind)){require(id<(it->kind==InsertKind::rig?7u:5u),"unknown WAV core parameter");if(id==5)it->rig.input_gain=value;else if(id==6)it->rig.output_gain=value;else if(id==0)it->gain=value;else if(id==1)it->ir.mix=value;else if(id==2)it->ir.low_cut=value;else if(id==3)it->ir.high_cut=value;else {require(value==0||value==1,"invalid Cab polarity");it->ir.invert=value==1;}set_inserts(track,std::move(chain));return;}if(it!=chain.end()&&it->kind==InsertKind::reverb){require(id<5,"unknown MR Reverb parameter");if(id==0)it->reverb.pre_delay=value;else if(id==1)it->reverb.tone=value;else if(id==2)it->reverb.mix=value;else if(id==3){require(value==0||value==1,"invalid MR Reverb gate enable");it->reverb.gate_enabled=value==1;}else it->reverb.gate_threshold=value;set_inserts(track,std::move(chain));return;}require(it!=chain.end() && it->kind==InsertKind::vst3,"unknown VST3 insert");auto p=std::find_if(it->parameters.begin(),it->parameters.end(),[&](const auto& p){return p.id==id;});if(p==it->parameters.end())it->parameters.push_back({id,value});else p->value=value;set_inserts(track,std::move(chain));}
+void Application::set_plugin_parameter(std::optional<Id> track,const Id& slot,std::uint32_t id,float value){auto chain=insert_chain(*services_.projects->state().project,track);auto it=std::find_if(chain.begin(),chain.end(),[&](const auto& fx){return fx.id==slot;});if(it!=chain.end()&&wav_core(it->kind)){require(id<(it->kind==InsertKind::rig?7u:5u),"unknown WAV core parameter");if(id==5)it->rig.input_gain=value;else if(id==6)it->rig.output_gain=value;else if(id==0)it->gain=value;else if(id==1)it->ir.mix=value;else if(id==2)it->ir.low_cut=value;else if(id==3)it->ir.high_cut=value;else {require(value==0||value==1,"invalid Cab polarity");it->ir.invert=value==1;}set_inserts(track,std::move(chain));return;}if(it!=chain.end()&&it->kind==InsertKind::reverb){require(id<5,"unknown MR Reverb parameter");if(id==0)it->reverb.pre_delay=value;else if(id==1)it->reverb.tone=value;else if(id==2)it->reverb.mix=value;else if(id==3){require(value==0||value==1,"invalid MR Reverb gate enable");it->reverb.gate_enabled=value==1;}else it->reverb.gate_threshold=value;set_inserts(track,std::move(chain));return;}if(it!=chain.end()&&it->kind==InsertKind::mr_strip){strip::set(*it,id,value);set_inserts(track,std::move(chain));return;}require(it!=chain.end() && it->kind==InsertKind::vst3,"unknown VST3 insert");auto p=std::find_if(it->parameters.begin(),it->parameters.end(),[&](const auto& p){return p.id==id;});if(p==it->parameters.end())it->parameters.push_back({id,value});else p->value=value;set_inserts(track,std::move(chain));}
 NativeInsert Application::capture_insert(std::optional<Id> track,const Id& slot){
     poll_reverbs();
     auto candidate=*services_.projects->state().project;capture_insert_state(candidate);

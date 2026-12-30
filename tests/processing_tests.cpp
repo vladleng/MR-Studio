@@ -1,4 +1,5 @@
 #include <mrs/processing.hpp>
+#include <mrs/mr_strip.hpp>
 #include "latency_fixture.hpp"
 #include <mrs/audio.hpp>
 #include <algorithm>
@@ -337,6 +338,33 @@ void channel_eq(){
     CHECK(runtime.enqueue_parameters(changed));for(int n=0;n<62;++n)CHECK(runtime.enqueue_parameters(changed));CHECK(!runtime.enqueue_parameters(changed));runtime.process(buffer.data(),128);CHECK(runtime.enqueue_parameters(changed));
 }
 
+void mr_strip(){
+    using namespace mrs;
+    NativeInsert fx;fx.id={"mr-strip"};fx.kind=InsertKind::mr_strip;strip::defaults(fx);
+    auto project=demo_project();project.tracks.front().inserts={fx};
+    CHECK(deserialize(serialize(project))==project);
+    auto g=insert_graph(std::array{fx});PreparedGraph runtime{snapshot(g),{48000,2,128}};
+    CHECK(runtime.latency().output==0);
+    std::array<float,256> buffer{};buffer[0]=1;runtime.process(buffer.data(),128);
+    CHECK(buffer[0]==1&&buffer[1]==0);
+    // Verify that the production processor, not just the lab-only implementation,
+    // responds to the same parameters using the same DSP kernel.
+    strip::set(fx,15,1000);strip::set(fx,16,6);strip::set(fx,17,1.5f);
+    strip::set(fx,0,1);project.tracks.front().inserts={fx};
+    CHECK(deserialize(serialize(project))==project);
+    auto updated=insert_graph(std::array{fx});CHECK(runtime.enqueue_parameters(updated));
+    double in=0,out=0;allocations=0;probing=true;
+    for(int n=0;n<128;++n){for(unsigned f=0;f<128;++f){buffer[f*2]=float(.1*std::sin(2*3.141592653589793*1000*(n*128+f)/48000));buffer[f*2+1]=0;if(n>32)in+=buffer[f*2]*buffer[f*2];}
+        runtime.process(buffer.data(),128);for(unsigned f=0;f<128;++f){if(!std::isfinite(buffer[2*f])||buffer[2*f+1]!=0)std::abort();if(n>32)out+=buffer[f*2]*buffer[f*2];}}
+    probing=false;CHECK(allocations==0);CHECK(std::abs(10*std::log10(out/in)-6.)<.02);
+    // EQ section bypass is independent of the host insert bypass.
+    strip::set(fx,1,0);CHECK(runtime.enqueue_parameters(insert_graph(std::array{fx})));
+    for(int n=0;n<32;++n){buffer.fill(.1f);runtime.process(buffer.data(),128);}
+    for(float sample:buffer)CHECK(std::abs(sample-.1f)<.00001f);
+    auto invalid=fx;invalid.parameters.push_back({0,0});rejects([&]{invalid.validate();});
+    invalid=fx;invalid.parameters[0].value=3;rejects([&]{invalid.validate();});
+}
+
 void cab_ir(){
     using namespace mrs;NativeInsert fx;fx.id={"cab"};fx.kind=InsertKind::cab_ir;fx.ir.name="Known stereo kernel";fx.ir.channels=2;fx.ir.samples.assign(1400,0.f);
     fx.ir.samples[0]=.5f;fx.ir.samples[1]=-.25f;fx.ir.samples[2*127]=.125f;fx.ir.samples[2*128]=.25f;fx.ir.samples[2*255+1]=.5f;fx.ir.samples[2*256]=-.125f;fx.ir.samples[2*699]=.1f;
@@ -366,7 +394,7 @@ int main(int argc, char** argv) {
     try {
         if (argc != 2) throw std::runtime_error("expected suite");
         const std::string suite = argv[1];
-        if(suite=="cab_ir")cab_ir();else if (suite == "channel_eq") channel_eq(); else if (suite == "filters") filters(); else if (suite == "midi") midi(); else if (suite == "model") model();
+        if(suite=="mr_strip")mr_strip();else if(suite=="cab_ir")cab_ir();else if (suite == "channel_eq") channel_eq(); else if (suite == "filters") filters(); else if (suite == "midi") midi(); else if (suite == "model") model();
         else if (suite == "graph") graph(); else if (suite == "parameters") parameters();
         else if (suite == "state") state(); else if (suite == "latency") latency();
         else if (suite == "engine") engine(); else if (suite == "realtime") realtime();

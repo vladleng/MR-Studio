@@ -9,6 +9,11 @@ add_executable(mr_dsp_lab main.cpp)
 target_compile_definitions(mr_dsp_lab PRIVATE JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0 NOMINMAX)
 target_link_libraries(mr_dsp_lab PRIVATE mrs_processing juce::juce_dsp ole32)
 if(BUILD_TESTING)
+  add_executable(mr_console_eq_test test_console_eq.cpp)
+  target_include_directories(mr_console_eq_test PRIVATE "${PROJECT_SOURCE_DIR}/core/include")
+  target_compile_features(mr_console_eq_test PRIVATE cxx_std_20)
+  add_test(NAME mr_console_eq_core COMMAND $<TARGET_FILE:mr_console_eq_test>)
+
   add_library(lab_peak MODULE test_peak.cpp
     "${MRS_VST3_SDK_ROOT}/public.sdk/source/main/dllmain.cpp"
     "${MRS_VST3_SDK_ROOT}/public.sdk/source/vst/vstsinglecomponenteffect.cpp")

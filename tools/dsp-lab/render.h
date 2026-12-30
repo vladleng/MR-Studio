@@ -1,6 +1,7 @@
 #pragma once
 #include <juce_dsp/juce_dsp.h>
 #include <mrs/vst3.hpp>
+#include <mrs/console_eq.hpp>
 #include <windows.h>
 #include <chrono>
 #include <future>
@@ -65,8 +66,39 @@ struct Run {
 struct Native {
     double b0=1, b1=0, b2=0, a1=0, a2=0;
     double z1[2]{}, z2[2]{};
+    std::unique_ptr<mrs::dsp::ConsoleEq> console;
     Native(const var& spec, int rate) {
         auto type = spec["type"].toString();
+        if (type == "console-eq") {
+            using EQ = mrs::dsp::ConsoleEq;
+            EQ::Settings cfg;
+            auto character=spec.getProperty("model", "classic").toString();
+            const auto key=character.toStdString();
+            auto model=std::find_if(EQ::models.begin(),EQ::models.end(),[&](const auto& m){return m.key==key;});
+            check(model!=EQ::models.end(),"Unknown EQ model");
+            cfg.character=model->id;
+            cfg.hpOn=static_cast<bool>(spec.getProperty("hpOn",false));
+            cfg.lpOn=static_cast<bool>(spec.getProperty("lpOn",false));
+            cfg.hp=number(spec.getProperty("hpHz",cfg.hp),20,20000,"hpHz");
+            cfg.lp=number(spec.getProperty("lpHz",cfg.lp),20,20000,"lpHz");
+            if(spec.hasProperty("bands")) {
+                auto bands=spec["bands"].getArray();
+                check(bands && bands->size()==4,"Expected four EQ bands");
+                for(unsigned i=0;i<4;++i) {
+                    const auto& b=(*bands)[static_cast<int>(i)];
+                    check(b.isObject(),"Band must be an object");
+                    auto& d=cfg.bands[i];
+                    d.hz=number(b.getProperty("hz",d.hz),20,20000,"band hz");
+                    d.gain=number(b.getProperty("gainDb",d.gain),-18,18,"band gain");
+                    d.q=number(b.getProperty("q",d.q),.25,8,"band q");
+                    d.bell=static_cast<bool>(b.getProperty("bell",d.bell));
+                    d.enabled=static_cast<bool>(b.getProperty("enabled",true));
+                }
+            }
+            console=std::make_unique<EQ>();
+            check(console->prepare(rate,cfg),"Invalid console EQ settings");
+            return;
+        }
         double gain = number(spec.getProperty("gainDb", 0), -120, 48, "gainDb");
         if (type == "gain") {
             b0 = std::pow(10., gain/20);
@@ -92,6 +124,7 @@ struct Native {
         }
     }
     void process(std::span<float> audio, int) {
+        if (console) { console->process(audio,2); return; }
         int ch = 0;
         for (auto& sample : audio) {
             double x = sample, y = x*b0 + z1[ch];

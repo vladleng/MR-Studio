@@ -1,4 +1,5 @@
 #include <mrs/core.hpp>
+#include <mrs/mr_strip.hpp>
 #include <mrs/arrangement.hpp>
 #include <algorithm>
 #include <filesystem>
@@ -142,7 +143,14 @@ void NativeInsert::validate() const {
         require(!plugin_path.empty() && plugin_path.size()<=32768 && plugin_name.size()<=4096 && class_id.size()==32 && class_id.find_first_not_of("0123456789abcdefABCDEF")==std::string::npos,"invalid VST3 identity");
         for (std::size_t i=0;i<parameters.size();++i) { const auto& p=parameters[i]; require(std::isfinite(p.value) && p.value>=0 && p.value<=1,"invalid VST3 parameter"); for(std::size_t j=0;j<i;++j) require(p.id!=parameters[j].id,"duplicate VST3 parameter"); }
     }
-    require(kind >= InsertKind::gain && kind <= InsertKind::rig,"invalid insert kind");
+    if(kind==InsertKind::mr_strip){
+        require(plugin_path.empty()&&class_id.empty()&&component_state.empty()&&controller_state.empty(),"MR Strip stores native parameters only");
+        for(std::size_t i=0;i<parameters.size();++i){
+            require(strip::valid(parameters[i].id,parameters[i].value),"Invalid MR Strip parameter");
+            for(std::size_t j=0;j<i;++j)require(parameters[i].id!=parameters[j].id,"Duplicate MR Strip parameter");
+        }
+    }
+    require(kind >= InsertKind::gain && kind <= InsertKind::mr_strip,"invalid insert kind");
     require(std::isfinite(gain) && (kind == InsertKind::eq ? gain >= -24 && gain <= 24 : gain >= 0 && gain <= 4),"invalid insert gain");
     require(std::isfinite(frequency) && frequency >= 20 && frequency <= 20000 && std::isfinite(q) && q >= 0.1f && q <= 10,"invalid filter frequency/Q");
 }

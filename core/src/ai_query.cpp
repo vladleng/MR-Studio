@@ -1,4 +1,5 @@
 #include <mrs/ai_query.hpp>
+#include <mrs/mr_strip.hpp>
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -234,6 +235,7 @@ Page ReadView::query(const Query& input,ReadPolicy policy) const {
             case InsertKind::cab_collection:add("mix",f.ir.mix,"ratio");add("low_cut",f.ir.low_cut,"hz");add("high_cut",f.ir.high_cut,"hz");break;
             case InsertKind::reverb:add("pre_delay",f.reverb.pre_delay,"ms");add("tone",f.reverb.tone,"db");add("mix",f.reverb.mix,"ratio");add("gate_enabled",f.reverb.gate_enabled?1.f:0.f,"boolean");add("gate_threshold",f.reverb.gate_threshold,"db");break;
             case InsertKind::vst3:break;
+            case InsertKind::mr_strip:for(const auto& meta:strip::parameters){auto unit=meta.unit==strip::Unit::hz?"hz":meta.unit==strip::Unit::db?"db":meta.unit==strip::Unit::boolean?"boolean":meta.unit==strip::Unit::ratio?"ratio":"model";native_values.push_back({meta.id,meta.name,strip::value(f,meta.id),unit});}break;
             case InsertKind::rig:break; // Module parameters are not part of the scalar native projection.
             }
         }

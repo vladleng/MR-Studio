@@ -1,0 +1,194 @@
+{
+  "rates": [
+    44100,
+    48000,
+    96000
+  ],
+  "blocks": [
+    64,
+    512
+  ],
+  "signals": [
+    "impulse"
+  ],
+  "samples": 32768,
+  "cases": [
+    {
+      "name": "classic",
+      "native": {
+        "type": "console-eq",
+        "model": "classic",
+        "bands": [
+          {
+            "hz": 100,
+            "gainDb": 3
+          },
+          {
+            "hz": 1000,
+            "gainDb": 6,
+            "q": 1.5
+          },
+          {
+            "hz": 3000,
+            "gainDb": -3,
+            "q": 1.2
+          },
+          {
+            "hz": 8000,
+            "gainDb": 2
+          }
+        ],
+        "hpOn": true,
+        "hpHz": 40,
+        "lpOn": true,
+        "lpHz": 18000
+      },
+      "reference": {
+        "type": "console-eq",
+        "model": "classic",
+        "bands": [
+          {
+            "hz": 100,
+            "gainDb": 3
+          },
+          {
+            "hz": 1000,
+            "gainDb": 6,
+            "q": 1.5
+          },
+          {
+            "hz": 3000,
+            "gainDb": -3,
+            "q": 1.2
+          },
+          {
+            "hz": 8000,
+            "gainDb": 2
+          }
+        ],
+        "hpOn": true,
+        "hpHz": 40,
+        "lpOn": true,
+        "lpHz": 18000
+      }
+    },
+    {
+      "name": "focus",
+      "native": {
+        "type": "console-eq",
+        "model": "focus",
+        "bands": [
+          {
+            "hz": 100,
+            "gainDb": 3
+          },
+          {
+            "hz": 1000,
+            "gainDb": 6,
+            "q": 1.5
+          },
+          {
+            "hz": 3000,
+            "gainDb": -3,
+            "q": 1.2
+          },
+          {
+            "hz": 8000,
+            "gainDb": 2
+          }
+        ],
+        "hpOn": true,
+        "hpHz": 40,
+        "lpOn": true,
+        "lpHz": 18000
+      },
+      "reference": {
+        "type": "console-eq",
+        "model": "classic",
+        "bands": [
+          {
+            "hz": 100,
+            "gainDb": 3
+          },
+          {
+            "hz": 1000,
+            "gainDb": 6,
+            "q": 1.5
+          },
+          {
+            "hz": 3000,
+            "gainDb": -3,
+            "q": 1.2
+          },
+          {
+            "hz": 8000,
+            "gainDb": 2
+          }
+        ],
+        "hpOn": true,
+        "hpHz": 40,
+        "lpOn": true,
+        "lpHz": 18000
+      }
+    },
+    {
+      "name": "smooth",
+      "native": {
+        "type": "console-eq",
+        "model": "smooth",
+        "bands": [
+          {
+            "hz": 100,
+            "gainDb": 3
+          },
+          {
+            "hz": 1000,
+            "gainDb": 6,
+            "q": 1.5
+          },
+          {
+            "hz": 3000,
+            "gainDb": -3,
+            "q": 1.2
+          },
+          {
+            "hz": 8000,
+            "gainDb": 2
+          }
+        ],
+        "hpOn": true,
+        "hpHz": 40,
+        "lpOn": true,
+        "lpHz": 18000
+      },
+      "reference": {
+        "type": "console-eq",
+        "model": "classic",
+        "bands": [
+          {
+            "hz": 100,
+            "gainDb": 3
+          },
+          {
+            "hz": 1000,
+            "gainDb": 6,
+            "q": 1.5
+          },
+          {
+            "hz": 3000,
+            "gainDb": -3,
+            "q": 1.2
+          },
+          {
+            "hz": 8000,
+            "gainDb": 2
+          }
+        ],
+        "hpOn": true,
+        "hpHz": 40,
+        "lpOn": true,
+        "lpHz": 18000
+      }
+    }
+  ]
+}

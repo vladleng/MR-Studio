@@ -7,6 +7,7 @@
 #include "CabBrowser.h"
 #include "ToneBrowser.h"
 #include "RigPanel.h"
+#include "StripEqPanel.h"
 #include "GraphiteWindow.h"
 #include "LiveTheme.h"
 #if defined(MRS_TRANSCRIPTION_UI)
@@ -138,7 +139,12 @@ public:
             else if((direction<0&&i>0)||(direction>0&&i+1<effects.size()))std::swap(effects[i],effects[direction<0?i-1:i+1]);
             if(direction==0)owner.closeEditors();owner.applyChain(target,effects);});};
         remove.onClick=[structure]{structure(0);};up.onClick=[structure]{structure(-1);};down.onClick=[structure]{structure(1);};
-        if(current().kind==mrs::InsertKind::rig){
+        if(current().kind==mrs::InsertKind::mr_strip){
+            for(int i=0;i<getNumChildComponents();++i)getChildComponent(i)->setVisible(false);
+            for(auto* c:std::array<juce::Component*,6>{&bypass,&remove,&savePreset,&loadPreset,&library,&pin})c->setVisible(true);
+            stripPanel=std::make_unique<StripEqPanel>(owner,target,slot);
+            addAndMakeVisible(*stripPanel);setSize(960,650);
+        }else if(current().kind==mrs::InsertKind::rig){
             (void)owner.app.reverb_loader(target,slot,true);for(int i=0;i<getNumChildComponents();++i)getChildComponent(i)->setVisible(false);
             rigPanel=std::make_unique<RigPanel>(owner,target,slot);addAndMakeVisible(*rigPanel);setSize(1060,760);startTimerHz(20);
         }else if(current().kind==mrs::InsertKind::cab_collection){
@@ -189,12 +195,12 @@ public:
         juce::Component::SafePointer<FxPanel> safe(this);juce::Component::SafePointer<EditorWindow> view(&window);const auto generation=spaceGeneration;
         spaceBridge=std::make_unique<NativeEditorSpace>(window,[safe,view,generation]{juce::MessageManager::callAsync([safe,view,generation]{if(safe&&view&&view->isVisible()&&safe->spaceGeneration==generation){safe->owner.spaceKey(false);safe->owner.spaceKey(true);safe->owner.spaceKey(false);}});});
     }
-    void retireSpace(){if(!retired){cancel();auto& view=owner.view.nativeEditor(label(slot.value));view.band=static_cast<int>(band);view.options=optionsVisible;try{owner.saveSettings();}catch(const std::exception& e){owner.message=label(e.what());}retired=true;}++spaceGeneration;spaceBridge.reset();stopTimer();rigPanel.reset();toneBrowser.reset();cabBrowser.reset();reverbKit.reset();reverbBrowser.reset();bands.onChange=nullptr;parameters.onChange=nullptr;presets.onChange=nullptr;}
+    void retireSpace(){if(!retired){cancel();auto& view=owner.view.nativeEditor(label(slot.value));view.band=static_cast<int>(band);view.options=optionsVisible;try{owner.saveSettings();}catch(const std::exception& e){owner.message=label(e.what());}retired=true;}++spaceGeneration;spaceBridge.reset();stopTimer();stripPanel.reset();rigPanel.reset();toneBrowser.reset();cabBrowser.reset();reverbKit.reset();reverbBrowser.reset();bands.onChange=nullptr;parameters.onChange=nullptr;presets.onChange=nullptr;}
     std::size_t index(const std::vector<mrs::NativeInsert>& effects) const{for(std::size_t i=0;i<effects.size();++i)if(effects[i].id==slot)return i;throw std::runtime_error("Insert no longer exists");}
     mrs::NativeInsert current() const{auto effects=owner.chain(target);return effects[index(effects)];}
     bool compatible()const{if(retired||originalKind==mrs::InsertKind::vst3||projectIdentity!=owner.app.services().projects)return false;try{return current().kind==originalKind;}catch(const std::exception&){return false;}}
     void commit(const mrs::NativeInsert& n){auto effects=owner.chain(target);effects[index(effects)]=n;owner.applyChain(target,effects);sync();}
-    void sync(){if(retired)return;auto n=current();syncEditorPower(bypass,n,studioFxSlot(owner,target,slot));if(rigPanel){rigPanel->refresh();return;}const bool eq=n.kind==mrs::InsertKind::channel_eq,cab=n.kind==mrs::InsertKind::cab_ir,vst=n.kind==mrs::InsertKind::vst3;
+    void sync(){if(retired)return;auto n=current();syncEditorPower(bypass,n,studioFxSlot(owner,target,slot));if(stripPanel){stripPanel->sync();return;}if(rigPanel){rigPanel->refresh();return;}const bool eq=n.kind==mrs::InsertKind::channel_eq,cab=n.kind==mrs::InsertKind::cab_ir,vst=n.kind==mrs::InsertKind::vst3;
         if(n.kind==mrs::InsertKind::cab_collection){for(auto* c:std::array<juce::Component*,12>{&apply,&enabled,&load,&bands,&parameters,&presets,&gain,&frequency,&q,&mix,&up,&down})c->setVisible(false);if(!drag){cabControls[0].setValue(20*std::log10(juce::jmax(.001f,n.gain)),juce::dontSendNotification);cabControls[1].setValue(n.ir.mix*100,juce::dontSendNotification);cabControls[2].setValue(n.ir.low_cut,juce::dontSendNotification);cabControls[3].setValue(n.ir.high_cut,juce::dontSendNotification);}invert.setButtonText(n.ir.invert?"Polarity -":"Polarity +");bypass.setButtonText(n.bypass?"Enable":"Bypass");return;}
         if(n.kind==mrs::InsertKind::reverb){for(auto* c:std::array<juce::Component*,13>{&apply,&enabled,&load,&invert,&bands,&parameters,&presets,&gain,&frequency,&q,&mix,&up,&down})c->setVisible(false);
             if(!drag){reverbControls[0].setValue(n.reverb.pre_delay,juce::dontSendNotification);reverbControls[1].setValue(n.reverb.tone,juce::dontSendNotification);reverbControls[2].setValue(n.reverb.mix*100,juce::dontSendNotification);reverbControls[3].setValue(n.reverb.gate_threshold,juce::dontSendNotification);gate.setToggleState(n.reverb.gate_enabled,juce::dontSendNotification);}
@@ -215,6 +221,7 @@ public:
     }
     void resized() override {pin.setBounds(getWidth()-40,8,28,28);
         if(lastTouch)lastTouch->setBounds(48,46,juce::jmin(320,getWidth()-60),26);
+        if(stripPanel){auto r=getLocalBounds().reduced(12);auto top=r.removeFromTop(30);top.removeFromRight(32);bypass.setBounds(top.removeFromLeft(32));remove.setBounds(top.removeFromLeft(90));savePreset.setBounds(top.removeFromLeft(130));loadPreset.setBounds(top.removeFromLeft(130));library.setBounds(top.removeFromLeft(260));if(lastTouch)lastTouch->setBounds(r.removeFromTop(26).withWidth(340));stripPanel->setBounds(r);return;}
         if(rigPanel){if(lastTouch)lastTouch->setBounds(48,8,juce::jmin(340,getWidth()-100),28);rigPanel->setBounds(getLocalBounds().withTrimmedTop(40));bypass.setBounds(12,8,28,28);return;}library.setBounds(20,514,300,24);bypass.setBounds(12,14,28,28);remove.setBounds(118,14,90,28);up.setBounds(216,14,70,28);down.setBounds(294,14,70,28);savePreset.setBounds(380,14,150,28);loadPreset.setBounds(540,14,150,28);
         if(cabBrowser){auto r=getLocalBounds().reduced(12);auto top=r.removeFromTop(28);top.removeFromRight(32);bypass.setBounds(top.removeFromLeft(32));remove.setBounds(top.removeFromLeft(80));savePreset.setBounds(top.removeFromLeft(120));loadPreset.setBounds(top.removeFromLeft(120));library.setBounds(top.removeFromLeft(260));invert.setBounds(top.removeFromLeft(100));modelsButton.setBounds(top.removeFromLeft(90));if(lastTouch)lastTouch->setBounds(r.removeFromTop(28).withWidth(juce::jmin(340,r.getWidth())));r.removeFromTop(8);auto row=r.removeFromBottom(65);for(std::size_t i=0;i<cabControls.size();++i){auto cell=row.removeFromLeft(juce::jmax(1,getWidth()/4-9)).reduced(4);cabLabels[i].setBounds(cell.removeFromTop(22));cabControls[i].setBounds(cell);}cabBrowser->setBounds(r);if(toneBrowser)toneBrowser->setBounds(r);return;}
         if(reverbBrowser){auto area=getLocalBounds().reduced(12);auto shell=area.removeFromTop(28);shell.removeFromRight(32);bypass.setBounds(shell.removeFromLeft(32));shell.removeFromLeft(8);remove.setBounds(shell.removeFromLeft(80));shell.removeFromLeft(8);savePreset.setBounds(shell.removeFromLeft(120));shell.removeFromLeft(8);loadPreset.setBounds(shell.removeFromLeft(120));shell.removeFromLeft(8);options.setBounds(shell.removeFromRight(88));shell.removeFromRight(8);library.setBounds(shell);
@@ -229,7 +236,7 @@ public:
     juce::Rectangle<float> curve() const{return {24,76,660,234};}
     juce::Point<float> point(const mrs::EqBand& b) const {auto r=curve();return {r.getX()+static_cast<float>(std::log(b.frequency/20.)/std::log(1000.))*r.getWidth(),r.getCentreY()-b.gain/48.f*r.getHeight()};}
     void paint(juce::Graphics& g) override{drawCard(g,getLocalBounds().toFloat(),reverbTheme?DesignTokens::target().colour(ColourRole::window):juce::Colour(panel));g.setColour(juce::Colours::lightgrey);g.setFont(Theme::detailFont());
-        if(retired||reverbBrowser||cabBrowser||rigPanel)return;
+        if(retired||reverbBrowser||cabBrowser||rigPanel||stripPanel)return;
         // A queued paint can outlive insert removal and the next editor-generation tick.
         std::optional<mrs::NativeInsert> visible;try{visible=current();}catch(const std::exception&){return;}
         const auto& shown=*visible;g.drawText(shown.kind==mrs::InsertKind::vst3?"Parameter (0..1)":shown.kind==mrs::InsertKind::cab_ir?"Wet output gain (dB)":shown.kind==mrs::InsertKind::channel_eq||shown.kind==mrs::InsertKind::eq?"Band gain (dB)":shown.kind==mrs::InsertKind::highpass||shown.kind==mrs::InsertKind::lowpass?"Gain: not applicable":"Gain (dB)",20,374,180,24,juce::Justification::left);g.drawText(shown.kind==mrs::InsertKind::cab_ir?"Low cut (Hz)":"Frequency (Hz)",215,374,180,24,juce::Justification::left);g.drawText(shown.kind==mrs::InsertKind::cab_ir?"High cut (Hz)":"Q",410,374,180,24,juce::Justification::left);
@@ -249,7 +256,7 @@ public:
     void mouseWheelMove(const juce::MouseEvent& e,const juce::MouseWheelDetails& w) override{owner.run([&]{auto n=current();if(n.kind!=mrs::InsertKind::channel_eq)return;for(std::size_t i=0;i<5;++i)if(point(n.bands[i]).getDistanceFrom(e.position)<14){band=i;n.bands[i].q=juce::jlimit(.1f,10.f,n.bands[i].q*std::pow(1.2f,w.deltaY*4));commit(n);break;}});}
     bool keyPressed(const juce::KeyPress& k) override {if(k==juce::KeyPress::escapeKey&&drag){cancel();return true;}return false;}
     void focusLost(FocusChangeType) override {cancel();}
-    void cancel(){if(reverbKit)reverbKit->cancel();if(rigPanel)rigPanel->cancelGesture();if(drag){drag.reset();owner.app.cancel_insert_preview();repaint();}}
+    void cancel(){if(stripPanel)stripPanel->cancel();if(reverbKit)reverbKit->cancel();if(rigPanel)rigPanel->cancelGesture();if(drag){drag.reset();owner.app.cancel_insert_preview();repaint();}}
 private:
     void timerCallback() override {
         try{
@@ -264,6 +271,7 @@ private:
     }
     std::unique_ptr<Theme> reverbTheme;
     std::unique_ptr<RigPanel> rigPanel;
+    std::unique_ptr<StripEqPanel> stripPanel;
     std::unique_ptr<CabBrowser> cabBrowser;std::unique_ptr<ToneBrowser> toneBrowser;juce::TextButton modelsButton{"Models"};bool showFiles{};std::array<juce::Slider,4> cabControls;std::array<juce::Label,4> cabLabels;
     std::unique_ptr<ReverbBrowser> reverbBrowser;
     std::unique_ptr<ReverbKitControls> reverbKit;
@@ -344,13 +352,13 @@ void Desktop::insertContextMenu(std::optional<mrs::Id> target,mrs::Id slot,juce:
         safe->run([&]{safe->applyInsertChoice(target,slot,choice);});
     });
 }
-void Desktop::insertMenu(std::optional<mrs::Id> target,juce::Component* anchor){juce::PopupMenu m;m.setLookAndFeel(&theme);m.addItem(1,"Add Gain");m.addItem(2,"Add Channel EQ");m.addItem(3,"Add MR Rig");m.addItem(4,"Add MR Reverb");
+void Desktop::insertMenu(std::optional<mrs::Id> target,juce::Component* anchor){juce::PopupMenu m;m.setLookAndFeel(&theme);m.addItem(1,"Add Gain");m.addItem(2,"Add Channel EQ");m.addItem(3,"Add MR Rig");m.addItem(4,"Add MR Reverb");if(!standaloneLive)m.addItem(5,"Add MR Strip");
     const auto existing=chain(target);for(std::size_t i=0;i<existing.size();++i)m.addItem(1000+static_cast<int>(i),"Edit insert "+juce::String(static_cast<int>(i)+1));
     m.addSeparator();auto vendors=pluginMenu();for(juce::PopupMenu::MenuItemIterator it(vendors);it.next();)m.addItem(it.getItem());
     juce::Component::SafePointer<Desktop> safe(this);m.showMenuAsync(standaloneLive?juce::PopupMenu::Options().withTargetComponent(this):studioPopupOptions(anchor),[safe,target](int n){if(!safe||!n)return;safe->run([&]{
         if(n>=10000){safe->addPlugin(target,static_cast<std::size_t>(n-10000));return;}if(n>=1000){auto effects=safe->chain(target);safe->openInsert(target,effects.at(static_cast<std::size_t>(n-1000)).id);return;}
 
-        auto effects=safe->chain(target);mrs::NativeInsert effect;effect.id=mrs::new_id();effect.kind=n==3?mrs::InsertKind::rig:n==1?mrs::InsertKind::gain:n==4?mrs::InsertKind::reverb:mrs::InsertKind::channel_eq;effects.push_back(effect);safe->closeEditors();safe->applyChain(target,effects);safe->openInsert(target,effect.id);
+        auto effects=safe->chain(target);mrs::NativeInsert effect;effect.id=mrs::new_id();effect.kind=n==5?mrs::InsertKind::mr_strip:n==3?mrs::InsertKind::rig:n==1?mrs::InsertKind::gain:n==4?mrs::InsertKind::reverb:mrs::InsertKind::channel_eq;if(effect.kind==mrs::InsertKind::mr_strip)mrs::strip::defaults(effect);effects.push_back(effect);safe->closeEditors();safe->applyChain(target,effects);safe->openInsert(target,effect.id);
     });});}
 class PluginPanel final : public juce::Component,private juce::Timer {
 public:
@@ -777,7 +785,7 @@ void Desktop::openInsert(std::optional<mrs::Id> target,mrs::Id slot){run([&]{aut
         if(attached){window->setOwner(*this);
             if(instrument)placeInstrumentEditor(*window,*this,label(slot.value));
             window->setVisible(true);window->getProperties().set("mrs-slot",key);window->getProperties().set("mrs-native-editor",true);window->onClose=[this,content,target,slot]{app.close_plugin_editor(target,slot);content->retire();};windows.push_back(std::move(window));editorGeneration=app.insert_generation();return;}}
-    const auto title=found->kind==mrs::InsertKind::rig?"MR Rig":found->kind==mrs::InsertKind::cab_collection?"MR Rig Models":found->kind==mrs::InsertKind::reverb?"MR Reverb":found->kind==mrs::InsertKind::channel_eq?"Channel EQ":found->kind==mrs::InsertKind::gain?"Gain":found->kind==mrs::InsertKind::highpass?"High pass":found->kind==mrs::InsertKind::lowpass?"Low pass":found->kind==mrs::InsertKind::eq?"EQ":found->kind==mrs::InsertKind::cab_ir?"Legacy Cab IR":"Plugin parameters";
+    const auto title=found->kind==mrs::InsertKind::mr_strip?"MR Strip":found->kind==mrs::InsertKind::rig?"MR Rig":found->kind==mrs::InsertKind::cab_collection?"MR Rig Models":found->kind==mrs::InsertKind::reverb?"MR Reverb":found->kind==mrs::InsertKind::channel_eq?"Channel EQ":found->kind==mrs::InsertKind::gain?"Gain":found->kind==mrs::InsertKind::highpass?"High pass":found->kind==mrs::InsertKind::lowpass?"Low pass":found->kind==mrs::InsertKind::eq?"EQ":found->kind==mrs::InsertKind::cab_ir?"Legacy Cab IR":"Plugin parameters";
     auto* content=new FxPanel(*this,target,slot);auto fx=std::make_unique<EditorWindow>(title,content,false);fx->setLookAndFeel(&theme);fx->onClose=[content]{content->retireSpace();};fx->getProperties().set("mrs-slot",key);windows.push_back(std::move(fx));editorGeneration=app.insert_generation();
     if(found->kind==mrs::InsertKind::rig){auto& window=*windows.back();window.setResizable(true,false);window.setResizeLimits(940,640,1800,1200);if(const auto* display=juce::Desktop::getInstance().getDisplays().getDisplayForRect(getScreenBounds())){const auto area=display->userArea.reduced(12);auto bounds=window.getBounds();bounds.setSize(juce::jmin(bounds.getWidth(),area.getWidth()),juce::jmin(bounds.getHeight(),area.getHeight()));window.setBounds(bounds.constrainedWithin(area));}}
     if(found->kind==mrs::InsertKind::cab_collection){auto& window=*windows.back();window.setName("MR Rig Models");window.setResizable(true,false);window.setResizeLimits(1000,500,1600,1100);}
@@ -820,10 +828,26 @@ void nativeEditorSmoke(){
     }
     const auto temporary=juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("mrs-native-editors-"+label(mrs::new_id().value));check(!temporary.exists()&&temporary.createDirectory().wasOk(),"native editor fixtures");struct Cleanup{juce::File folder;~Cleanup(){folder.deleteRecursively();}}cleanup{temporary};
     auto pump=[](){MSG msg{};int limit{};while(limit++<200&&PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){TranslateMessage(&msg);DispatchMessageW(&msg);}std::this_thread::sleep_for(std::chrono::milliseconds(1));};
-    for(auto kind:{mrs::InsertKind::gain,mrs::InsertKind::highpass,mrs::InsertKind::lowpass,mrs::InsertKind::eq,mrs::InsertKind::channel_eq,mrs::InsertKind::cab_ir,mrs::InsertKind::reverb,mrs::InsertKind::cab_collection}){
+    for(auto kind:{mrs::InsertKind::gain,mrs::InsertKind::highpass,mrs::InsertKind::lowpass,mrs::InsertKind::eq,mrs::InsertKind::channel_eq,mrs::InsertKind::cab_ir,mrs::InsertKind::reverb,mrs::InsertKind::cab_collection,mrs::InsertKind::mr_strip}){
         const auto stage=[&](const juce::String& step){juce::File::getCurrentWorkingDirectory().getChildFile("native-editor-stage.txt").replaceWithText(juce::String(static_cast<int>(kind))+": "+step);};stage("opening");
-        owner.closeEditors();mrs::NativeInsert effect;effect.id=mrs::new_id();effect.kind=kind;if(kind==mrs::InsertKind::cab_ir){effect.ir.name="Synthetic";effect.ir.sample_rate=48000;effect.ir.samples={1};}
+        owner.closeEditors();mrs::NativeInsert effect;effect.id=mrs::new_id();effect.kind=kind;if(kind==mrs::InsertKind::mr_strip)mrs::strip::defaults(effect);if(kind==mrs::InsertKind::cab_ir){effect.ir.name="Synthetic";effect.ir.sample_rate=48000;effect.ir.samples={1};}
         owner.applyChain(track,{effect});owner.openInsert(track,effect.id);check(owner.message.isEmpty(),"native editor opens");auto* window=owner.windows.back().get();auto* content=window->getContentComponent();const auto hwnd=static_cast<HWND>(window->getPeer()->getNativeHandle());
+        if(kind==mrs::InsertKind::mr_strip){
+            auto* eqModule=content->findChildWithID("mr-strip-eq");check(eqModule!=nullptr,"Strip EQ module opens"); auto* model=dynamic_cast<juce::ComboBox*>(eqModule->findChildWithID("strip-eq-model"));
+            auto* gain=dynamic_cast<kit::MRKnob*>(eqModule->findChildWithID("strip-eq-knob-16"));
+            check(model&&gain,"Strip model selector and band knob");
+            model->setSelectedId(2,juce::sendNotificationSync);
+            check(mrs::strip::value(owner.chain(track).front(),0)==1,"Strip model selector commits");
+            auto revision=owner.app.services().projects->state().revision;
+            gain->beginGesture();gain->change(5);gain->change(6);gain->endGesture();
+            check(mrs::strip::value(owner.chain(track).front(),16)==6&&owner.app.services().projects->state().revision==revision+1,"Strip gain gesture commits once");
+            check(owner.app.undo()&&mrs::strip::value(owner.chain(track).front(),16)==0,"Strip gain Undo");
+            check(owner.app.redo()&&mrs::strip::value(owner.chain(track).front(),16)==6,"Strip gain Redo");
+            for(int i=0;i<20;++i)pump();
+            auto image=content->createComponentSnapshot(content->getLocalBounds(),true,1.f,juce::SoftwareImageType{});
+            auto stream=juce::File::getCurrentWorkingDirectory().getChildFile("mr-strip-eq.png").createOutputStream();
+            check(stream!=nullptr,"Strip snapshot stream");stream->setPosition(0);stream->truncate();check(juce::PNGImageFormat().writeImageToStream(image,*stream),"Strip snapshot");
+        }
         if(kind==mrs::InsertKind::highpass||kind==mrs::InsertKind::lowpass)check(!content->findChildWithID("native-gain")->isEnabled(),"filter exposes only DSP-backed controls");
         auto* editorPin=dynamic_cast<juce::TextButton*>(content->findChildWithID("plugin-pin"));auto* editorPower=content->findChildWithID("plugin-bypass");check(editorPin&&editorPower,"#210 native host exposes power and pin");
         editorPin->setToggleState(true,juce::dontSendNotification);editorPin->onClick();check(ViewSettings::decode(owner.view.encode()).nativeEditorViews.at(label(effect.id.value)).pinned,"#210 native pin preference roundtrip");
@@ -835,10 +859,10 @@ void nativeEditorSmoke(){
         for(bool alternate:{true,false,true}){
             stage(alternate?"preset A":"preset B");
             auto preset=owner.chain(track).front();const auto oldBypass=preset.bypass;preset.bypass=alternate;
-            if(kind==mrs::InsertKind::reverb)preset.reverb.mix=alternate?.35f:.65f;else if(kind==mrs::InsertKind::cab_ir||kind==mrs::InsertKind::cab_collection)preset.ir.mix=alternate?.35f:.65f;else if(kind==mrs::InsertKind::channel_eq)preset.bands[1].gain=alternate?-6.f:3.f;else if(kind==mrs::InsertKind::highpass||kind==mrs::InsertKind::lowpass)preset.frequency=alternate?500.f:4000.f;else preset.gain=kind==mrs::InsertKind::eq?(alternate?-6.f:3.f):(alternate?.25f:.75f);
+            if(kind==mrs::InsertKind::reverb)preset.reverb.mix=alternate?.35f:.65f;else if(kind==mrs::InsertKind::cab_ir||kind==mrs::InsertKind::cab_collection)preset.ir.mix=alternate?.35f:.65f;else if(kind==mrs::InsertKind::channel_eq)preset.bands[1].gain=alternate?-6.f:3.f;else if(kind==mrs::InsertKind::mr_strip){mrs::strip::set(preset,16,alternate?-6.f:3.f);mrs::strip::set(preset,0,alternate?2.f:0.f);}else if(kind==mrs::InsertKind::highpass||kind==mrs::InsertKind::lowpass)preset.frequency=alternate?500.f:4000.f;else preset.gain=kind==mrs::InsertKind::eq?(alternate?-6.f:3.f):(alternate?.25f:.75f);
             const auto file=temporary.getChildFile("native.mrspreset");check(file.replaceWithText(encodePreset(preset)),"native preset fixture");owner.loadPresetFile(track,effect.id,file);for(int i=0;i<40;++i)pump();
             const auto active=owner.chain(track).front();const auto expectedBypass=kind==mrs::InsertKind::reverb||kind==mrs::InsertKind::cab_collection?alternate:oldBypass;
-            const auto parameterValue=[](const mrs::NativeInsert& n){if(n.kind==mrs::InsertKind::reverb)return n.reverb.mix;if(n.kind==mrs::InsertKind::cab_ir||n.kind==mrs::InsertKind::cab_collection)return n.ir.mix;if(n.kind==mrs::InsertKind::channel_eq)return n.bands[1].gain;if(n.kind==mrs::InsertKind::highpass||n.kind==mrs::InsertKind::lowpass)return n.frequency;return n.gain;};
+            const auto parameterValue=[](const mrs::NativeInsert& n){if(n.kind==mrs::InsertKind::reverb)return n.reverb.mix;if(n.kind==mrs::InsertKind::cab_ir||n.kind==mrs::InsertKind::cab_collection)return n.ir.mix;if(n.kind==mrs::InsertKind::channel_eq)return n.bands[1].gain;if(n.kind==mrs::InsertKind::mr_strip)return mrs::strip::value(n,16);if(n.kind==mrs::InsertKind::highpass||n.kind==mrs::InsertKind::lowpass)return n.frequency;return n.gain;};
             if(owner.message.isNotEmpty()||active.bypass!=expectedBypass||std::abs(parameterValue(active)-parameterValue(preset))>.0001f)throw std::runtime_error("native preset kind="+std::to_string(static_cast<int>(kind))+" error="+owner.message.toStdString());
             check(window->isVisible()&&window->getContentComponent()==content&&window->getPeer()->getNativeHandle()==hwnd&&window->getBounds()==bounds&&probe.changes==0,"native preset retains window/content/HWND/bounds without hide/show after timer");
             if(kind==mrs::InsertKind::gain||kind==mrs::InsertKind::eq||kind==mrs::InsertKind::channel_eq){const auto value=dynamic_cast<juce::TextEditor*>(content->findChildWithID("native-gain"))->getText().getFloatValue();const auto wanted=kind==mrs::InsertKind::gain?20*std::log10(active.gain):kind==mrs::InsertKind::eq?active.gain:active.bands[1].gain;check(std::abs(value-wanted)<.001f,"preset updates native parameter controls in place");}
