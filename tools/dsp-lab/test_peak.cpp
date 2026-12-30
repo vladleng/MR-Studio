@@ -5,6 +5,7 @@
 #include "pluginterfaces/vst/ivstparameterchanges.h"
 #include <cmath>
 #include <numbers>
+#include <thread>
 
 bool InitModule() { return true; }
 bool DeinitModule() { return true; }
@@ -17,6 +18,7 @@ class Peak final : public SingleComponentEffect {
         double s1{}, s2{};
         float ring[delay]{};
     } channels[2];
+    const std::thread::id owner = std::this_thread::get_id();
     int cursor{};
     double gain = .5;
 public:
@@ -33,6 +35,8 @@ public:
     tresult PLUGIN_API setProcessing(TBool) override { return kResultOk; }
     uint32 PLUGIN_API getLatencySamples() override { return delay; }
     tresult PLUGIN_API process(ProcessData& data) override {
+        // Some VST3 effects ignore automation when called on the UI thread.
+        if (std::this_thread::get_id() == owner) return kResultFalse;
         if (auto* changes = data.inputParameterChanges) {
             for (int32 i=0; i<changes->getParameterCount(); ++i) {
                 auto* queue = changes->getParameterData(i);

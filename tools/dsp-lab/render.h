@@ -3,6 +3,7 @@
 #include <mrs/vst3.hpp>
 #include <windows.h>
 #include <chrono>
+#include <future>
 #include <random>
 #include <numbers>
 
@@ -154,10 +155,10 @@ struct Host {
 };
 
 template<class Processor>
-Samples render(Processor& processor, const Run& run, var& info, int overrideDelay = -1) {
+Samples render(Processor& processor, const Run& run, var& info, int overrideDelay = -1, int warmupBlocks = 4) {
     Samples buf(2*run.block), out(run.n);
     int position = 0;
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < warmupBlocks; ++i) {
         std::fill(buf.begin(), buf.end(), 0.f);
         processor.process(buf, position);
         position += run.block;
@@ -191,5 +192,24 @@ Samples render(Processor& processor, const Run& run, var& info, int overrideDela
     put(info, "processMs", seconds*1000);
     put(info, "realtimePercent", seconds*100*run.rate/(run.n+skip));
     return out;
+}
+
+// Keep VST3 processing off the controller thread. The owner services Windows
+// messages while waiting and regains exclusive access before inspecting state.
+inline Samples renderPlugin(Host& host, const Run& run, var& info, int shift, int warmup) {
+    using namespace std::chrono_literals;
+    auto task = std::async(std::launch::async, [&] {
+        auto hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        juce::ScopeGuard guard([hr]{ if (SUCCEEDED(hr)) CoUninitialize(); });
+        return render(host, run, info, shift, warmup);
+    });
+    while (task.wait_for(2ms) != std::future_status::ready) {
+        MSG msg{};
+        for (int i=0; i<64 && PeekMessageW(&msg,nullptr,0,0,PM_REMOVE); ++i) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    return task.get();
 }
 }

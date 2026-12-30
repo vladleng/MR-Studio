@@ -80,10 +80,12 @@ with tempfile.TemporaryDirectory(dir=Path.cwd(), prefix="Lab test ") as temp:
         assert -12.2 < eq["slopeDbPerOctaveOutward"] < -11.5
     cfg = scenario("peak")
     cfg["plugin"] = str(peak)
+    cfg["warmupBlocks"] = 32
     rows = run(root/"peak", cfg)
     assert len(rows) == 18
     for i, row in enumerate(rows):
         result = row["result"]
+        assert result["warmupBlocks"] == 32
         ref = result["reference"]
         assert ref["reportedLatency"] == ref["alignedBy"] == 17
         assert ref["processMs"] > 0 and ref["renderCyclesPerFrame"] > 0

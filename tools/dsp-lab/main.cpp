@@ -44,24 +44,25 @@ var execute(File dir, const var& job) {
         return report;
     }
     Run run(job);
-    put(report, "warmupBlocks", 4);
+    int warmup = integer(job.getProperty("warmupBlocks",4), 1, 8192, "warmupBlocks");
+    put(report, "warmupBlocks", warmup);
     put(report, "state", "fresh instance");
     put(report, "measuredChannel", "left");
     auto a = object(), b = object();
     Native native(job["native"], run.rate);
-    auto left = render(native,run,a);
+    auto left = render(native,run,a,-1,warmup);
     Samples right;
     if (path.isEmpty()) {
         check(job["reference"].isObject(), "Set plugin or native reference");
         Native reference(job["reference"], run.rate);
-        right = render(reference,run,b);
+        right = render(reference,run,b,-1,warmup);
     } else {
         check(plugins.size()==1, "Use inspect and select classId");
         Host host(plugins.front(),run.rate,run.block,job["parameters"]);
 
         b = describe(plugins.front());
         int shift = integer(job["alignSamples"], -1, 1048576, "alignSamples");
-        right = render(host,run,b,shift);
+        right = renderPlugin(host,run,b,shift,warmup);
         put(b, "parameters", host.parameters());
         if (run.signal=="impulse" && std::all_of(right.begin(), right.end(), [](float x){return x==0;}))
             put(b,"warning","Silent aligned impulse. Check latency, routing and plugin state.");
@@ -123,6 +124,7 @@ int batch(const var& cfg, File out) {
         put(job,"plugin",plugin.toString().isEmpty() ? String{} : resolve(plugin).getFullPathName());
         put(job,"classId",spec.getProperty("classId",cfg.getProperty("classId","")));
         put(job,"alignSamples",spec.getProperty("alignSamples",cfg.getProperty("alignSamples",-1)));
+        put(job,"warmupBlocks",cfg.getProperty("warmupBlocks",4));
         put(job,"samples",cfg.getProperty("samples",32768));
         put(job,"seed",cfg.getProperty("seed",42));
         put(job,"toneHz",cfg.getProperty("toneHz",1000));
