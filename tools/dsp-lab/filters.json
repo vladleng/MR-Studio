@@ -1,0 +1,12 @@
+{
+  "rates": [48000],
+  "blocks": [128],
+  "signals": ["impulse", "sine", "noise", "step", "sweep"],
+  "samples": 32768,
+  "cases": [
+    {"name": "Bell", "native": {"type": "peak", "hz": 1500, "gainDb": 6, "q": 2},
+     "reference": {"type": "peak", "hz": 1500, "gainDb": 4, "q": 1}},
+    {"name": "Butterworth", "native": {"type": "lowpass", "hz": 750, "q": 0.7071067811865476},
+     "reference": {"type": "highpass", "hz": 750, "q": 0.7071067811865476}}
+  ]
+}

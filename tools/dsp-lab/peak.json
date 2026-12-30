@@ -1,0 +1,13 @@
+{
+  "plugin": "build/dsp-lab/tools/dsp-lab/Release/lab_peak.vst3",
+  "rates": [44100, 48000, 96000],
+  "blocks": [64, 512],
+  "signals": ["impulse"],
+  "samples": 32768,
+  "levelDb": -18,
+  "cases": [
+    {"name": "Cut", "parameters": {"10": 0.25}, "native": {"type": "peak", "hz": 1500, "gainDb": -6, "q": 2}},
+    {"name": "Boost", "parameters": {"10": 0.75}, "native": {"type": "peak", "hz": 1500, "gainDb": 6, "q": 2}},
+    {"name": "Different Q", "parameters": {"10": 0.75}, "native": {"type": "peak", "hz": 1500, "gainDb": 6, "q": 1}}
+  ]
+}

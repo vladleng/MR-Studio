@@ -1,0 +1,23 @@
+if(NOT TARGET mrs_vst3)
+  message(FATAL_ERROR "MR DSP Lab needs MRS_BUILD_VST3=ON")
+endif()
+if(NOT TARGET juce::juce_dsp)
+  set(JUCE_MODULES_ONLY ON)
+  add_subdirectory("${MRS_JUCE_SDK_ROOT}" "${CMAKE_BINARY_DIR}/lab-juce" EXCLUDE_FROM_ALL)
+endif()
+add_executable(mr_dsp_lab main.cpp)
+target_compile_definitions(mr_dsp_lab PRIVATE JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0 NOMINMAX)
+target_link_libraries(mr_dsp_lab PRIVATE mrs_processing juce::juce_dsp ole32)
+if(BUILD_TESTING)
+  add_library(lab_peak MODULE test_peak.cpp
+    "${MRS_VST3_SDK_ROOT}/public.sdk/source/main/dllmain.cpp"
+    "${MRS_VST3_SDK_ROOT}/public.sdk/source/vst/vstsinglecomponenteffect.cpp")
+  target_include_directories(lab_peak SYSTEM PRIVATE "${MRS_VST3_SDK_ROOT}")
+  target_link_libraries(lab_peak PRIVATE sdk user32)
+  target_compile_features(lab_peak PRIVATE cxx_std_20)
+  set_target_properties(lab_peak PROPERTIES PREFIX "" SUFFIX ".vst3")
+  add_dependencies(mr_dsp_lab mrs_vst3_fixture lab_peak)
+  find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  add_test(NAME dsp_lab_cli COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test.py"
+    $<TARGET_FILE:mr_dsp_lab> $<TARGET_FILE:mrs_vst3_fixture> $<TARGET_FILE:lab_peak>)
+endif()

@@ -427,3 +427,8 @@ if(WIN32 AND MRS_BUILD_DESKTOP)
     set_tests_properties(desktop_gui_smoke PROPERTIES TIMEOUT 20)
   endif()
 endif()
+
+option(MRS_BUILD_DSP_LAB "Build the independent MR DSP Lab CLI" OFF)
+if(MRS_BUILD_DSP_LAB)
+  add_subdirectory(tools/dsp-lab)
+endif()

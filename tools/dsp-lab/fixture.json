@@ -1,0 +1,14 @@
+{
+  "plugin": "build/dsp-lab/Release/mrs_vst3_fixture.vst3",
+  "alignSamples": 0,
+  "rates": [44100, 48000],
+  "blocks": [64, 512],
+  "signals": ["impulse"],
+  "samples": 32768,
+  "levelDb": -18,
+  "cases": [
+    {"name": "Gain 25%", "parameters": {"100": 0.25}, "native": {"type": "gain", "gainDb": -12.04119982656}},
+    {"name": "Gain 50%", "parameters": {"100": 0.5}, "native": {"type": "gain", "gainDb": -6.02059991328}},
+    {"name": "Peak vs unity", "parameters": {"100": 1}, "native": {"type": "peak", "hz": 1500, "gainDb": 6, "q": 2}}
+  ]
+}
