@@ -143,7 +143,7 @@ public:
             for(int i=0;i<getNumChildComponents();++i)getChildComponent(i)->setVisible(false);
             for(auto* c:std::array<juce::Component*,6>{&bypass,&remove,&savePreset,&loadPreset,&library,&pin})c->setVisible(true);
             stripPanel=std::make_unique<StripEqPanel>(owner,target,slot);
-            addAndMakeVisible(*stripPanel);setSize(960,650);
+            addAndMakeVisible(*stripPanel);setSize(960,550);
         }else if(current().kind==mrs::InsertKind::rig){
             (void)owner.app.reverb_loader(target,slot,true);for(int i=0;i<getNumChildComponents();++i)getChildComponent(i)->setVisible(false);
             rigPanel=std::make_unique<RigPanel>(owner,target,slot);addAndMakeVisible(*rigPanel);setSize(1060,760);startTimerHz(20);
@@ -843,6 +843,20 @@ void nativeEditorSmoke(){
             check(mrs::strip::value(owner.chain(track).front(),16)==6&&owner.app.services().projects->state().revision==revision+1,"Strip gain gesture commits once");
             check(owner.app.undo()&&mrs::strip::value(owner.chain(track).front(),16)==0,"Strip gain Undo");
             check(owner.app.redo()&&mrs::strip::value(owner.chain(track).front(),16)==6,"Strip gain Redo");
+            auto* strip=dynamic_cast<StripEqPanel*>(eqModule);check(strip!=nullptr,"Strip graph panel");
+            const auto start=owner.chain(track).front();
+            revision=owner.app.services().projects->state().revision;
+            check(strip->beginPoint(15,{200,100}),"Strip graph starts gesture");
+            strip->movePoint({240,85});strip->movePoint({260,75});
+            check(owner.app.services().projects->state().revision==revision,"Strip graph preview outside history");
+            strip->finishPoint();
+            const auto moved=owner.chain(track).front();
+            check(mrs::strip::value(moved,15)>mrs::strip::value(start,15)&&mrs::strip::value(moved,16)>mrs::strip::value(start,16)&&owner.app.services().projects->state().revision==revision+1,"Strip graph commits frequency and gain in one Undo");
+            check(owner.app.undo()&&owner.chain(track).front()==start,"Strip graph Undo both values");
+            check(owner.app.redo()&&owner.chain(track).front()==moved,"Strip graph Redo both values");
+            check(strip->beginPoint(20,{400,100}),"Strip graph starts second gesture");
+            strip->movePoint({450,60});strip->cancel();
+            check(owner.chain(track).front()==moved,"Strip graph cancellation restores values");
             for(int i=0;i<20;++i)pump();
             auto image=content->createComponentSnapshot(content->getLocalBounds(),true,1.f,juce::SoftwareImageType{});
             auto stream=juce::File::getCurrentWorkingDirectory().getChildFile("mr-strip-eq.png").createOutputStream();
