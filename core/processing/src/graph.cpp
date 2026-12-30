@@ -808,6 +808,26 @@ bool PreparedGraph::set_automation_write(const Id& id,std::uint32_t parameter,st
     if(!empty)return false;
     empty->store(packed,std::memory_order_release);slots.count.fetch_add(1,std::memory_order_release);return true;
 }
+bool PreparedGraph::accepts_control_cc(const Id& id) const {
+    const auto it=impl_->index.find(id.value);
+    return it!=impl_->index.end()&&impl_->nodes[it->second].processor->accepts_control_cc();
+}
+std::optional<std::uint32_t> PreparedGraph::control_assignment(const Id& id,int channel,int cc){
+    const auto it=impl_->index.find(id.value);
+    if(it==impl_->index.end()||channel<0||channel>15||cc<0||cc>127)return {};
+    return impl_->nodes[it->second].processor->control_assignment(channel,cc);
+}
+bool PreparedGraph::control_parameter(const Id& id,std::uint32_t param,float value){
+    const auto it=impl_->index.find(id.value);
+    if(it==impl_->index.end()||!std::isfinite(value)||value<0||value>1)return false;
+    auto& node=impl_->nodes[it->second];
+    const auto info=std::ranges::find(node.infos,param,&ParameterInfo::id);
+    if(info==node.infos.end())return false;
+    if(info->steps)value=static_cast<float>(std::round(double(value)*info->steps)/info->steps);
+    if(!node.processor->control_parameter(param,value))return false;
+    ++impl_->control_revision;
+    return true;
+}
 std::vector<ParameterInfo> PreparedGraph::parameter_infos(const Id& id) const{auto it=impl_->index.find(id.value);return it==impl_->index.end()?std::vector<ParameterInfo>{}:[&]{auto infos=impl_->nodes[it->second].infos;if(impl_->snapshot.graph->nodes[it->second].format==ProcessorFormat::vst3)for(auto& p:infos)if(auto v=impl_->nodes[it->second].processor->parameter_value(p.id))p.initial=*v;return infos;}();}
 std::uint64_t PreparedGraph::instance_identity() const noexcept {return impl_->identity;}
 void PreparedGraph::restore_settings(const GraphState& target,bool& rollbackFailed) {

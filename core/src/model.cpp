@@ -280,6 +280,24 @@ void Project::validate() const {
         require(track.hardware_outputs.empty() || (!track.output && track.kind != TrackKind::midi),"hardware output conflicts with bus/MIDI routing");
         add_id(track.id);
         require(track.kind == TrackKind::audio || track.kind == TrackKind::midi || track.kind == TrackKind::bus || track.kind == TrackKind::instrument, "invalid track kind");
+        const auto& control=track.control;
+        if(control!=MidiControl{}){
+            require(track.kind==TrackKind::audio&&control.port.size()<=256&&control.channel>=-1&&control.channel<16&&
+                (control.port.empty()||std::ranges::none_of(tracks,[&](const auto& other){return other.midi_output==control.port;}))&&
+                control.effects.size()<=8&&
+                control.bindings.size()<=max_automation_lanes,"invalid audio MIDI control");
+            for(const auto& fx:control.effects)
+                require(!fx.value.empty()&&fx.value.size()<=256&&std::ranges::count(control.effects,fx)==1,"invalid MIDI effect");
+            for(const auto& b:control.bindings){
+                const auto& k=b.target;
+                require(!b.port.empty()&&b.port.size()<=256&&b.channel>=0&&b.channel<16&&b.cc>=0&&b.cc<128&&
+                    std::ranges::count(control.bindings,k,&MidiBinding::target)==1&&k.instance.value.size()<=256&&
+                    ((k.kind==TrackAutomationTarget::plugin&&!k.instance.value.empty())||
+                     (k.kind==TrackAutomationTarget::send&&!k.instance.value.empty()&&!k.parameter)||
+                     ((k.kind==TrackAutomationTarget::volume||k.kind==TrackAutomationTarget::pan)&&k.instance.value.empty()&&!k.parameter)),
+                    "invalid MIDI assignment");
+            }
+        }
         require(track.midi_input.size()<=256 && track.midi_channel>=-1 && track.midi_channel<=15,"invalid MIDI input");
         require(track.midi_output.size()<=256&&track.midi_output_channel>=-1&&track.midi_output_channel<=15,"invalid MIDI output");
         require(track.kind==TrackKind::instrument||(track.midi_output.empty()&&track.midi_output_channel==-1),"MIDI output requires an instrument track");

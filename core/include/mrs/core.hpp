@@ -323,6 +323,19 @@ struct TrackAutomationLane {
     std::vector<ClipAutomationRegion> clip_regions{};
     bool operator==(const TrackAutomationLane&) const = default;
 };
+struct MidiBinding {
+    std::string port;
+    int channel{}, cc{};
+    AutomationKey target;
+    bool operator==(const MidiBinding&)const=default;
+};
+struct MidiControl {
+    std::string port;
+    int channel{-1};
+    std::vector<Id> effects;
+    std::vector<MidiBinding> bindings;
+    bool operator==(const MidiControl&)const=default;
+};
 struct Track {
     Id id;
     std::string name;
@@ -367,6 +380,7 @@ struct Track {
     std::vector<std::string> articulation_lane_names{};
     std::vector<TrackAutomationLane> automation{};
     bool automation_expanded{};
+    MidiControl control{};
     std::uint32_t default_clip_color() const noexcept { return color.value_or(default_channel_color); }
     bool operator==(const Track&) const = default;
 };

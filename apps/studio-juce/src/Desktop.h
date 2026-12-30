@@ -631,6 +631,7 @@ public:
     void cancelPreview();
     void finishPreview();
     mrs::desktop::Application app;
+    std::unique_ptr<juce::Timer> midiControlTimer;
     Theme theme;
     std::unique_ptr<juce::DocumentWindow> separationModelsWindow; // Studio-only utility, no project state
     std::unique_ptr<juce::DocumentWindow> separationWindow;

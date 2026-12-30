@@ -1195,6 +1195,7 @@ Desktop::Desktop(bool test,bool startAtHome,bool liveApplication):standaloneLive
     home=std::make_unique<ProjectHome>(*this);addChildComponent(*home);if(!standaloneLive&&(!testing||startAtHome)){showProjectHome(true);if(!testing)home->rescan();}if(standaloneLive){liveDocument.emplace();prepareLiveInterface(true);showProjectHome(false);liveEmptyRevision=std::pair{app.services().projects->state().revision,app.graphs()->state().revision};}startTimerHz(30);
 }
 Desktop::~Desktop(){
+    midiControlTimer.reset();
     articulationWindows.clear();
     preferencesWindow.reset();
     exportWindow.reset(); // joins offline worker before Application/theme retirement
@@ -2364,6 +2365,18 @@ void Desktop::refresh(bool force,bool preserveEditorsOnTrackAppend){
         master=std::make_unique<Strip>(*this,std::nullopt);addAndMakeVisible(*master);arrangement->rows.clear();arrangement->rebuild();resized();}}
     const bool projectChanged=force||revision!=state.revision;
     if(projectChanged){
+        // Keep pedal delivery independent of the 30 Hz repaint cycle.
+        if(!standaloneLive&&std::ranges::any_of(p->tracks,[](const auto& t){return !t.control.port.empty();})){
+            struct ControlTimer final:juce::Timer {
+                Desktop& desktop;
+                explicit ControlTimer(Desktop& d):desktop(d){startTimer(8);}
+                void timerCallback()override{
+                    try{desktop.app.poll_controls();}
+                    catch(const std::exception& e){desktop.message=label(e.what());}
+                }
+            };
+            if(!midiControlTimer)midiControlTimer=std::make_unique<ControlTimer>(*this);
+        }else midiControlTimer.reset();
         mrs::diagnostics::event("project_snapshot title="+p->title+" tracks="+std::to_string(p->tracks.size())+" clips="+std::to_string(p->clips.size())+" revision="+std::to_string(state.revision)+" insert_generation="+std::to_string(app.insert_generation()));
         for(const auto& t:p->tracks)for(const auto& fx:t.inserts)if(fx.kind==mrs::InsertKind::vst3)mrs::diagnostics::event("plugin track="+t.name+" name="+fx.plugin_name+" path="+fx.plugin_path+" class="+fx.class_id);
         for(const auto& fx:p->master_inserts)if(fx.kind==mrs::InsertKind::vst3)mrs::diagnostics::event("plugin master name="+fx.plugin_name+" path="+fx.plugin_path+" class="+fx.class_id);
@@ -2762,9 +2775,57 @@ Strip::Strip(Desktop& d,std::optional<mrs::Id> id,bool small,std::optional<mrs::
         menu.addSeparator();
         for(const auto& lane:t->automation)if(std::ranges::find(choices,lane.target,&LaneChoice::key)==choices.end())
             choices.push_back({lane.target,"Unavailable",label(lane.target.instance.value)+" #"+juce::String(juce::int64(lane.target.parameter))});
+        std::vector<mrs::AutomationKey> learnTargets;
+        if(t->kind==mrs::TrackKind::audio&&!owner.standaloneLive&&owner.app.workspace()!=mrs::desktop::Workspace::live){
+            juce::PopupMenu control;
+            const auto add=[&](const mrs::AutomationKey& key,juce::String title,bool available){
+                const auto binding=std::ranges::find(t->control.bindings,key,&mrs::MidiBinding::target);
+                const bool assigned=binding!=t->control.bindings.end();
+                const bool waiting=owner.app.learning_control(id,key);
+                const int item=200000+2*static_cast<int>(learnTargets.size());
+                learnTargets.push_back(key);
+                juce::PopupMenu actions;
+                if(assigned){
+                    title+="  [Ch "+juce::String(binding->channel+1)+" CC "+juce::String(binding->cc)+"]";
+                    actions.addItem(item+1,"Remove assignment");
+                }
+                actions.addItem(item,waiting?"Cancel Learn":assigned?"Reassign MIDI CC":"Learn MIDI CC",
+                                available&&!t->control.port.empty());
+                control.addSubMenu(title,actions);
+            };
+            if(t->control.port.empty())control.addItem(199999,"Select MIDI Control in Input",false);
+            for(const auto& choice:choices){
+                const auto& key=choice.key;
+                if(key.kind==mrs::TrackAutomationTarget::plugin){
+                    const auto fx=std::ranges::find(t->inserts,key.instance,&mrs::NativeInsert::id);
+                    if(fx==t->inserts.end()||fx->kind!=mrs::InsertKind::vst3)continue;
+                    if(touched!=key&&std::ranges::find(t->control.bindings,key,&mrs::MidiBinding::target)==t->control.bindings.end())continue;
+                }
+                add(key,(touched==key?"Last Touched: ":"")+choice.title(),choice.group!="Unavailable");
+            }
+            for(const auto& b:t->control.bindings)if(std::ranges::find(learnTargets,b.target)==learnTargets.end())
+                add(b.target,"Unavailable #"+juce::String(juce::int64(b.target.parameter)),false);
+            menu.addSubMenu("MIDI Control",control);
+            menu.addSeparator();
+        }
         addTrackAutomationItems(menu,*t,choices);
         const auto store=owner.app.services().projects;juce::Component::SafePointer<Strip> safe(this);
-        menu.showMenuAsync(studioPopupOptions(nullptr,position),[safe,store,id,recentId,choices=std::move(choices)](int result){
+        menu.showMenuAsync(studioPopupOptions(nullptr,position),[safe,store,id,recentId,choices=std::move(choices),learnTargets=std::move(learnTargets)](int result){
+            if(result>=200000){
+                const auto i=static_cast<std::size_t>((result-200000)/2);
+                if(!safe||i>=learnTargets.size()||store!=safe->owner.app.services().projects)return;
+                safe->owner.run([&]{
+                    const auto project=safe->owner.project();
+                    const auto tr=std::ranges::find(project->tracks,id,&mrs::Track::id);
+                    if(tr==project->tracks.end())return;
+                    if(result%2){
+                        auto next=tr->control;
+                        std::erase_if(next.bindings,[&](const auto& b){return b.target==learnTargets[i];});
+                        safe->owner.app.set_midi_control(id,std::move(next));
+                    }else safe->owner.app.learn_control(id,learnTargets[i]);
+                });
+                return;
+            }
             const bool last=result==100001;if(last)result=recentId;
             if(!safe||result<1||result>int(choices.size()))return;
             safe->owner.run([&]{
@@ -3173,7 +3234,51 @@ void Strip::inputMenu(){if(!target)return;
     }
 juce::PopupMenu m;m.addItem(1,"Default");m.addItem(2,"Off");const auto names=owner.app.input_names();
     for(std::size_t i=0;i<names.size();++i){m.addItem(10+static_cast<int>(i),"Mono "+label(names[i]));if(i+1<names.size())m.addItem(100+static_cast<int>(i),"Stereo "+label(names[i])+" / "+label(names[i+1]));}
-    m.setLookAndFeel(&owner.theme);juce::Component::SafePointer<Strip> safe(this);m.showMenuAsync(popup(&input),[safe](int n){if(safe&&n)safe->owner.run([&]{safe->owner.app.set_track_input(*safe->target,n==1?-2:n==2?-1:n>=100?n-100:n-10,n>=100);safe->sync();});});
+    const auto current=track();
+    const auto store=owner.app.services().projects;
+    std::vector<mrs::desktop::MidiInputPort> ports;
+    if(current.kind==mrs::TrackKind::audio&&!owner.standaloneLive&&owner.app.workspace()!=mrs::desktop::Workspace::live){
+        const auto& c=current.control;
+        juce::PopupMenu control,channels,effects;
+        ports=mrs::desktop::MidiInputs::ports();
+        control.addItem(10000,"Off",true,c.port.empty());
+        for(std::size_t i=0;i<ports.size();++i)
+            control.addItem(11000+int(i),label(ports[i].name),true,c.port==ports[i].id);
+        if(!c.port.empty()&&std::ranges::find(ports,c.port,&mrs::desktop::MidiInputPort::id)==ports.end())
+            control.addItem(10001,"Missing: "+label(c.port),false,true);
+        channels.addItem(10100,"All",true,c.channel<0);
+        for(int ch=0;ch<16;++ch)channels.addItem(10101+ch,"Channel "+juce::String(ch+1),true,c.channel==ch);
+        control.addSubMenu("Channel",channels);
+        for(std::size_t i=0;i<current.inserts.size();++i){
+            const auto& fx=current.inserts[i];
+            if(fx.kind!=mrs::InsertKind::vst3)continue;
+            const bool selected=std::ranges::find(c.effects,fx.id)!=c.effects.end();
+            effects.addItem(10200+int(i),juce::String(int(i+1))+". "+insertName(fx),
+                            selected||owner.app.accepts_control_cc(current.id,fx.id),selected);
+        }
+        if(effects.getNumItems())control.addSubMenu("Send CC to FX",effects);
+        if(!c.port.empty())control.addItem(10002,label(owner.app.midi_status(current.id)),false);
+        m.addSeparator();m.addSubMenu("MIDI Control",control);
+    }
+    m.setLookAndFeel(&owner.theme);juce::Component::SafePointer<Strip> safe(this);
+    m.showMenuAsync(popup(&input),[safe,current,store,ports=std::move(ports)](int n){
+        if(!safe||!n||safe->target!=current.id||store!=safe->owner.app.services().projects)return;
+        safe->owner.run([&]{
+            if(n<10000)safe->owner.app.set_track_input(current.id,n==1?-2:n==2?-1:n>=100?n-100:n-10,n>=100);
+            else{
+                auto next=safe->track().control;
+                if(n==10000){next.port.clear();next.channel=-1;}
+                else if(n>=11000)next.port=ports.at(std::size_t(n-11000)).id;
+                else if(n>=10200){
+                    const auto fx=current.inserts.at(std::size_t(n-10200)).id;
+                    if(!std::erase(next.effects,fx))next.effects.push_back(fx);
+                }else if(n>=10100)next.channel=n-10101;
+                else return;
+                safe->owner.app.set_midi_control(current.id,std::move(next));
+            }
+            safe->sync();
+        });
+    });
 }
 bool Strip::isInterestedInDragSource(const SourceDetails& s){
     if(folder&&!target)return false;

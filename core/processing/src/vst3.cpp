@@ -13,6 +13,7 @@
 #include "pluginterfaces/vst/ivstevents.h"
 #include "pluginterfaces/vst/ivstnoteexpression.h"
 #include "pluginterfaces/vst/ivstmidicontrollers.h"
+#include "pluginterfaces/vst/ivstmidilearn.h"
 #include "pluginterfaces/gui/iplugview.h"
 #include <windows.h>
 #include <algorithm>
@@ -285,6 +286,28 @@ public:
     void warm() override{for(std::size_t i=0;i<infos_.size();++i)if(initial_pending_[i])controller_->setParamNormalized(infos_[i].id,values_[i].load());if(!active_){ok(component_->setActive(true),"activation failed");active_=true;}ok(processor_->setProcessing(true),"start processing failed");processing_=true;latency_=processor_->getLatencySamples();}
     void reset() noexcept override{context_.projectTimeSamples=0;reset_midi_=true;}
     bool edited() noexcept override{if(refresh_values_.exchange(false))for(std::size_t i=0;i<infos_.size();++i)values_[i]=static_cast<float>(controller_->getParamNormalized(infos_[i].id));return edited_.exchange(false);}
+    bool accepts_control_cc() const override {
+        if(!has_events_)return false;
+        FUnknownPtr<IMidiMapping> mapping(controller_);
+        FUnknownPtr<IMidiLearn> learn(controller_);
+        return mapping||learn;
+    }
+    std::optional<std::uint32_t> control_assignment(int channel,int cc) override {
+        if(!has_events_)return {};
+        const auto ch=static_cast<int16>(channel),number=static_cast<int16>(cc);
+        FUnknownPtr<IMidiLearn> learn(controller_);
+        if(learn)learn->onLiveMIDIControllerInput(0,ch,number);
+        FUnknownPtr<IMidiMapping> mapping(controller_);
+        ParamID id=kNoParamId;
+        if(mapping&&mapping->getMidiControllerAssignment(0,ch,number,id)==kResultOk&&index(id))return id;
+        return {};
+    }
+    bool control_parameter(std::uint32_t id,float value) override {
+        if(!index(id)||!editor_changes_.push({0,id,value}))return false;
+        sync_controller(id,value);
+        edited_=true;
+        return true;
+    }
     void sync_controller(std::uint32_t id,float value) override{controller_->setParamNormalized(id,value);if(auto i=index(id))values_[*i]=value;}
     ArticulationKeys articulation_keys() const override {
         ArticulationKeys keys{};

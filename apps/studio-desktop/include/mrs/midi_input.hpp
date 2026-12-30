@@ -10,7 +10,7 @@
 #include <vector>
 namespace mrs::desktop {
 struct MidiInputPort {std::string id,name;unsigned index{};bool operator==(const MidiInputPort&)const=default;};
-struct MidiInputRoute {std::string port;std::size_t track{};int channel{-1};bool operator==(const MidiInputRoute&)const=default;};
+struct MidiInputRoute {std::string port;std::size_t track{};int channel{-1};bool control_only{};bool operator==(const MidiInputRoute&)const=default;};
 inline constexpr double max_prelisten=25.;
 inline constexpr int prelisten_off=1; // ComboBox item IDs are positive; not a note division.
 using audio::prelisten_harmony;
@@ -86,6 +86,26 @@ struct TemporaryCcMapping {
 };
 // Windows driver callbacks -> bounded port queues -> one non-RT bridge producer
 // -> engine SPSC -> device-owned instrument processor. No graph pointers cross here.
+struct ControlCc {
+    std::string port;
+    int channel{}, number{}, value{};
+};
+// Bridge worker only. Bound UI work during floods, retaining switch edges
+// and the latest pedal position for each source.
+struct ControlInbox {
+    std::vector<ControlCc> pending;
+    void receive(const MidiInputRoute& route,const std::string& port,const processing::MidiEvent& event){
+        if(!route.control_only||event.kind!=processing::MidiKind::cc||route.port!=port||
+           (route.channel>=0&&route.channel!=event.channel))return;
+        for(auto it=pending.rbegin();it!=pending.rend();++it){
+            if(it->channel!=event.channel||it->number!=event.data1||it->port!=port)continue;
+            if((it->value>=64)==(event.data2>=64)){it->value=event.data2;return;}
+            break;
+        }
+        if(pending.size()==256)pending.erase(pending.begin());
+        pending.push_back({port,event.channel,event.data1,event.data2});
+    }
+};
 class MidiInputs {
 public:
     struct Keyswitch { Id instance; int pitch{}; std::uint64_t generation{}; };
@@ -98,6 +118,7 @@ public:
     std::string status(const std::string&) const;
     std::bitset<128> held_notes(const std::string& port, int channel) const;
     std::vector<Keyswitch> take_keyswitches();
+    std::vector<ControlCc> take_control_cc();
     void begin_cc_learn(std::size_t track,std::optional<MidiAutomationKey> output={});
     void clear_cc_learn();void update_cc_learn_track(std::size_t);
     std::optional<TemporaryCcMapping> cc_learn()const;

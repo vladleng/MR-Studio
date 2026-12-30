@@ -2711,7 +2711,43 @@ void buses() {
     CHECK(app.stop_recording()); const auto raw = audio::load_wav(take);
     CHECK(raw.frames() == 1024); for (const auto value : raw.samples) CHECK(value == 0.25f);
 }
+void midi_control_write(){
+    Directory dir;const auto source=dir.path/"cc.wav";
+    CHECK(audio::export_native_float_wav(source,48000,48000*2,[](const auto& sink){
+        std::vector<float> signal(48000*4,.25f);sink.write_stereo(signal);
+        return audio::OfflineRenderResult{true,48000*2,.25f};
+    }).completed);
+    Application app;app.import_wav(source);
+    const auto track=app.services().projects->state().project->tracks.front().id;
+    const auto bus=app.add_bus("CC Send");app.set_track_sends(track,{{bus,.1f,false}});
+    const AutomationKey volume{TrackAutomationTarget::volume},pan{TrackAutomationTarget::pan},send{TrackAutomationTarget::send,bus};
+    app.set_midi_control(track,{"pedal",-1,{},{{"pedal",0,7,volume},{"pedal",0,10,pan},{"pedal",0,12,send}}});
+    for(const auto& key:{volume,pan,send}){
+        TrackAutomationLane lane;lane.target=key;lane.points={{0,.25f},{ppq*2,.25f}};
+        app.set_track_automation(track,lane);
+    }
+    app.connect(std::make_unique<ManualDevice>(),{0,48000,128,{}, {0,1}});
+    std::array<float,256> output{};
+    auto process=[&]{app.engine()->process(nullptr,output.data(),128);app.poll();};
+    app.play();process();
+    app.receive_control({"pedal",0,7,0});process();
+    CHECK(!app.automation_write_value(track,volume)&&app.automation_control_value(track,volume)==.25f);
+    app.stop();process();
+    app.set_automation_mode(track,volume,AutomationMode::touch);
+    app.set_automation_mode(track,pan,AutomationMode::latch);
+    app.set_automation_mode(track,send,AutomationMode::write);
+    const auto rev=app.services().projects->state().revision;
+    app.play();process();
+    app.receive_control({"pedal",0,7,0});app.receive_control({"pedal",0,10,127});app.receive_control({"pedal",0,12,0});
+    process();
+    CHECK(app.automation_write_value(track,volume)==0&&app.automation_write_value(track,pan)==1&&app.automation_write_value(track,send)==0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(170));process();
+    CHECK(!app.automation_write_value(track,volume)&&app.automation_write_value(track,pan)==1&&app.automation_write_value(track,send)==0);
+    CHECK(app.services().projects->state().revision==rev);
+    app.stop();process();CHECK(app.services().projects->state().revision==rev+1);
+}
 void automation_write(){
+    midi_control_write();
     Directory dir;const auto source=dir.path/"write.wav";
     CHECK(audio::export_native_float_wav(source,48000,48000*4,[](const auto& sink){
         std::vector<float> signal(48000*8,.25f);sink.write_stereo(signal);

@@ -749,6 +749,19 @@ std::string serialize(const Project& p) {
             out<<'\n';
         }
     }
+    const auto controls=std::ranges::count_if(p.tracks,[](const auto& t){return t.control!=MidiControl{};});
+    if(controls){
+        out<<"MIDI_CONTROL_1 "<<controls<<'\n';
+        for(const auto& t:p.tracks)if(t.control!=MidiControl{}){
+            const auto& c=t.control;
+            out<<std::quoted(t.id.value)<<' '<<std::quoted(c.port)<<' '<<c.channel<<' '<<c.effects.size();
+            for(const auto& fx:c.effects)out<<' '<<std::quoted(fx.value);
+            out<<' '<<c.bindings.size()<<'\n';
+            for(const auto& b:c.bindings)
+                out<<std::quoted(b.port)<<' '<<b.channel<<' '<<b.cc<<' '<<int(b.target.kind)<<' '
+                   <<std::quoted(b.target.instance.value)<<' '<<b.target.parameter<<'\n';
+        }
+    }
     out << "END\n";
     auto result = out.str();
     if (result.size() > max_bytes) throw std::invalid_argument("snapshot byte limit exceeded");
@@ -1167,6 +1180,30 @@ Project deserialize(std::string_view bytes) {
         }
         in>>ending;
         check_stream(in);
+    }
+    if(ending=="MIDI_CONTROL_1"){
+        const auto tracks=count(in);
+        if(!tracks||tracks>p.tracks.size())throw std::invalid_argument("invalid MIDI controls");
+        for(std::size_t i=0;i<tracks;++i){
+            const auto t=std::ranges::find(p.tracks,Id{quoted(in)},&Track::id);
+            if(t==p.tracks.end()||t->control!=MidiControl{})throw std::invalid_argument("invalid MIDI control track");
+            auto& c=t->control;
+            c.port=quoted(in);in>>c.channel;
+            const auto effects=count(in);
+            if(effects>8)throw std::invalid_argument("too many MIDI effects");
+            for(std::size_t j=0;j<effects;++j)c.effects.push_back({quoted(in)});
+            const auto bindings=count(in);
+            if(bindings>max_automation_lanes)throw std::invalid_argument("too many MIDI bindings");
+            for(std::size_t j=0;j<bindings;++j){
+                MidiBinding b;int kind{};
+                b.port=quoted(in);in>>b.channel>>b.cc>>kind;
+                b.target.kind=static_cast<TrackAutomationTarget>(kind);
+                b.target.instance={quoted(in)};in>>b.target.parameter;check_stream(in);
+                c.bindings.push_back(std::move(b));
+            }
+            if(c==MidiControl{})throw std::invalid_argument("empty MIDI control");
+        }
+        in>>ending;check_stream(in);
     }
     if(ending!="END")throw std::invalid_argument("invalid snapshot ending");
     in >> std::ws;

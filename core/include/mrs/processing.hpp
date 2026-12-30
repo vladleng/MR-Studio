@@ -210,6 +210,10 @@ public:
     virtual std::string instrument_recovery_detail() const { return {}; } // control owner only
     virtual void begin_instrument_render(OfflineRenderSpeed) noexcept {}
     virtual void end_instrument_render() noexcept {}
+    // UI thread only. No controller queries on the render thread.
+    virtual bool accepts_control_cc() const {return false;}
+    virtual std::optional<std::uint32_t> control_assignment(int,int) {return {};}
+    virtual bool control_parameter(std::uint32_t,float) {return false;}
     virtual void sync_controller(std::uint32_t,float) {}
 };
 using ProcessorFactory = std::function<std::unique_ptr<IProcessor>(const NodeState&)>;
@@ -286,6 +290,9 @@ public:
     bool editor_touch_active(const Id&,std::uint32_t) const noexcept;
     // Control thread publishes a normalized write override; callback reads bounded atomic slots.
     bool set_automation_write(const Id&,std::uint32_t,std::optional<float>) noexcept;
+    bool accepts_control_cc(const Id&) const;
+    std::optional<std::uint32_t> control_assignment(const Id&,int channel,int cc);
+    bool control_parameter(const Id&,std::uint32_t,float);
     std::vector<ParameterInfo> parameter_infos(const Id&) const;
     bool open_editor(const Id&,void*,int&,int&);
     void close_editor(const Id&) noexcept;

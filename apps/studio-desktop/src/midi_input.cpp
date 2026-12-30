@@ -286,6 +286,7 @@ struct MidiInputs::Impl {
     std::bitset<audio::max_mixer_tracks> requested_arranged_tracks;
     std::shared_ptr<const audio::LiveVoicingTimeline> requested_harmony;
     std::vector<MidiInputs::Keyswitch> keyswitches;
+    ControlInbox controls;
     std::optional<TemporaryCcMapping> cc_mapping;std::vector<std::uint8_t> cc_values;
     std::uint64_t generation{},request_serial{};
     std::map<std::string,std::string> statuses;
@@ -388,6 +389,12 @@ struct MidiInputs::Impl {
                     std::optional<std::size_t> intercepted;
                     if(event.kind==Kind::cc){
                         std::lock_guard lock(requests);
+                        if(applied_request==request_serial){
+                            for(const auto& route:active)if(route.control_only&&route.port==port->info.id&&
+                                (route.channel<0||route.channel==event.channel)){
+                                controls.receive(route,port->info.id,event);break;
+                            }
+                        }
                         if(cc_mapping&&cc_mapping->accept(port->info.id,event)){
                             intercepted=cc_mapping->track;
                             if(cc_mapping->output){
@@ -401,7 +408,7 @@ struct MidiInputs::Impl {
                     const auto attack_sample=active_harmony?arranger_event_sample(position,poll_time,message.timestamp,active_harmony->sample_rate()):position.sample;
                     const auto attack_harmony=active_harmony?active_harmony->at(attack_sample):harmony;
                     const auto matches=[&](const MidiInputRoute& route){
-                        return route.port==port->info.id&&(route.channel<0||route.channel==event.channel);
+                        return !route.control_only&&route.port==port->info.id&&(route.channel<0||route.channel==event.channel);
                     };
                     auto suppressed=arranged_tracks;
                     for(const auto& arranger:active_config)if(arranger.preview &&
@@ -443,6 +450,7 @@ void MidiInputs::routes(std::vector<MidiInputRoute> routes,std::uint64_t generat
     std::lock_guard lock(impl_->requests);
     if(impl_->requested!=routes||impl_->generation!=generation||impl_->requested_arrangers!=arrangers||
        impl_->requested_arranged_tracks!=arranged_tracks||impl_->requested_harmony!=harmony){
+        if(impl_->requested!=routes||impl_->generation!=generation)impl_->controls.pending.clear();
         impl_->requested=std::move(routes);impl_->generation=generation;
         impl_->requested_arrangers=std::move(arrangers);impl_->requested_arranged_tracks=arranged_tracks;
         impl_->requested_harmony=std::move(harmony);++impl_->request_serial;
@@ -452,6 +460,10 @@ std::string MidiInputs::status(const std::string& port)const{if(port.empty())ret
 std::vector<MidiInputs::Keyswitch> MidiInputs::take_keyswitches(){
     std::lock_guard lock(impl_->requests);
     return std::exchange(impl_->keyswitches,{});
+}
+std::vector<ControlCc> MidiInputs::take_control_cc(){
+    std::lock_guard lock(impl_->requests);
+    return std::exchange(impl_->controls.pending,{});
 }
 void MidiInputs::begin_cc_learn(std::size_t track,std::optional<MidiAutomationKey> output){
     std::lock_guard lock(impl_->requests);impl_->cc_mapping=TemporaryCcMapping{track,output};impl_->cc_values.clear();

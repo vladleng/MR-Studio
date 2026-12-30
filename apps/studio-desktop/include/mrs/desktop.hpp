@@ -247,6 +247,12 @@ public:
     std::string midi_output_status(const Id&) const;
     void reconnect_midi();
     std::bitset<128> held_chord_notes(const Id& instrument) const;
+    void set_midi_control(const Id&,MidiControl);
+    bool accepts_control_cc(const Id&,const Id&)const;
+    void learn_control(const Id&,const AutomationKey&);
+    bool learning_control(const Id&,const AutomationKey&)const;
+    void receive_control(const ControlCc&);
+    void poll_controls();
     std::string midi_status(const Id&) const;
     bool audition_note(const Id& track,int pitch,int velocity,int channel=0,bool on=true,unsigned release_ms=0);
     bool preview_riff(const Id&,MidiClip,const std::optional<ArticulationMap>&,audio::RiffPreviewOptions options={});
@@ -712,6 +718,14 @@ private:
     std::vector<AutomationWriteEntry> automation_writes_;
     struct AutomationLearn {Id track;std::optional<Id> clip;std::optional<AutomationKey> target;std::optional<MidiAutomationKey> midi;std::chrono::steady_clock::time_point last{};bool touched{};};
     std::optional<AutomationLearn> automation_learn_;
+    std::optional<std::pair<Id,AutomationKey>> control_learn_;
+    struct ControlGesture {
+        Id track; AutomationKey target;
+        std::optional<float> mix;
+        std::chrono::steady_clock::time_point last;
+    };
+    std::vector<ControlGesture> control_gestures_;
+    void finish_controls(bool all);
     void poll_temporary_cc();
     bool automation_stop_pending_{};
     std::optional<Sample> automation_seek_from_;

@@ -17,15 +17,102 @@ std::string utf8(const std::filesystem::path& p){auto s=p.u8string();return {s.b
 struct ManualDevice final:IAudioDevice {
     DevicePhase phase{DevicePhase::closed};
     bool fail_start{};
-    std::vector<DeviceInfo> enumerate()override{return {{0,"Manual MIDI fixture",{}, {"L","R"},16,8192,128,1}};}
+    std::vector<DeviceInfo> enumerate()override{return {{0,"Manual MIDI fixture",{"DI"}, {"L","R"},16,8192,128,1}};}
     void control_panel(int)override{}
     void open(const DeviceConfig&,std::shared_ptr<AudioEngine>)override{phase=DevicePhase::open;}
     void start()override{if(fail_start){fail_start=false;throw std::runtime_error("fixture start failure");}phase=DevicePhase::running;}void stop()override{phase=DevicePhase::stopped;}void close()noexcept override{phase=DevicePhase::closed;}
     DeviceStatus status()override{return {phase,48000};}
 };
-void decode(){MidiEvent e;CHECK(decode_midi_short(0x643C92,e)&&e.kind==MidiKind::note_on&&e.channel==2&&e.data1==60&&e.data2==100);CHECK(decode_midi_short(0x003C92,e)&&e.kind==MidiKind::note_off);CHECK(decode_midi_short(0x0040B0,e)&&e.kind==MidiKind::cc);CHECK(decode_midi_short(0x407FE0,e)&&e.kind==MidiKind::pitch_bend);CHECK(!decode_midi_short(0xF8,e));}
+void decode(){
+    ControlInbox inbox;
+    MidiInputRoute route{"captain",0,2,true};
+    MidiEvent cc{0,MidiKind::cc,2,11,0};
+    inbox.receive(route,"other",cc);
+    cc.channel=1;inbox.receive(route,"captain",cc);
+    cc.channel=2;inbox.receive({"captain",0,-1},"captain",cc);
+    CHECK(inbox.pending.empty());
+    for(int i=0;i<10000;++i){cc.data2=i%128;inbox.receive(route,"captain",cc);}
+    CHECK(inbox.pending.size()<=256&&inbox.pending.back().value==9999%128);
+    route.channel=-1;cc.channel=8;cc.data1=7;cc.data2=127;inbox.receive(route,"captain",cc);
+    cc.data2=0;inbox.receive(route,"captain",cc);
+    CHECK(inbox.pending.back().value==0&&inbox.pending[inbox.pending.size()-2].value==127);
+    MidiEvent e;CHECK(decode_midi_short(0x643C92,e)&&e.kind==MidiKind::note_on&&e.channel==2&&e.data1==60&&e.data2==100);CHECK(decode_midi_short(0x003C92,e)&&e.kind==MidiKind::note_off);CHECK(decode_midi_short(0x0040B0,e)&&e.kind==MidiKind::cc);CHECK(decode_midi_short(0x407FE0,e)&&e.kind==MidiKind::pitch_bend);CHECK(!decode_midi_short(0xF8,e));}
 void model(){auto p=demo_project();Track t{new_id(),"Keys",TrackKind::instrument,{}};p.tracks.push_back(t);ProjectStore store{p};store.execute(SetMidiInput{t.id,"missing-port",3,true});CHECK(store.state().project->tracks.back().midi_channel==3);CHECK(store.undo()&&store.state().project->tracks.back().midi_input.empty());CHECK(store.redo());CHECK(deserialize(serialize(*store.state().project))==*store.state().project);
     auto old=without_midi_outputs(serialize(demo_project()));const std::string clipMidi="MIDI 0\nMIDIEVENTS 0\n";for(auto at=old.find(clipMidi);at!=std::string::npos;at=old.find(clipMidi))old.erase(at,clipMidi.size());const std::string line="\"\" -1 1\n";for(auto at=old.find(line);at!=std::string::npos;at=old.find(line))old.erase(at,line.size());old.replace(0,std::string("MRS_CORE_SNAPSHOT 14").size(),"MRS_CORE_SNAPSHOT 10");CHECK(deserialize(old)==demo_project());}
+void audio_control(const std::filesystem::path& fixture){
+    Directory dir;
+    const auto path=dir.path/"control-fx.vst3";
+    std::filesystem::copy_file(fixture,path);
+    const auto make=[](const auto& file){
+        const auto info=probe_vst3(utf8(file)).front();
+        NativeInsert fx;fx.id=new_id();fx.kind=InsertKind::vst3;fx.plugin_path=info.path;
+        fx.class_id=info.class_id;fx.plugin_name=info.name;return fx;
+    };
+    const auto fx=make(path),plain=make(fixture);
+    Application app;app.new_project();
+    const auto id=app.add_audio_track("Guitar"),other=app.add_audio_track("Unaffected");
+    app.set_inserts(id,{fx,plain});
+    app.set_track_input(id,0);app.set_track_monitoring(id,true);
+    app.connect(std::make_unique<ManualDevice>(),{0,48000,128,{0}, {0,1},1});
+    const auto project=[&]{return app.services().projects->state().project;};
+    const auto track=[&]{return *std::ranges::find(project()->tracks,id,&Track::id);};
+    const auto before=track();
+    CHECK(serialize(*project()).find("MIDI_CONTROL_1")==std::string::npos);
+    CHECK(app.accepts_control_cc(id,fx.id)&&!app.accepts_control_cc(id,plain.id));
+    const AutomationKey wah{TrackAutomationTarget::plugin,plain.id,100},native{TrackAutomationTarget::plugin,fx.id,100};
+    const AutomationKey volume{TrackAutomationTarget::volume};
+    app.set_midi_control(id,{"captain",2,{fx.id},{}});
+    app.learn_control(id,wah);
+    app.receive_control({"wrong",2,11,127});app.receive_control({"captain",1,11,127});
+    CHECK(app.learning_control(id,wah));
+    app.receive_control({"captain",2,11,127});
+    CHECK(!app.learning_control(id,wah));
+    CHECK(app.automation_control_value(id,wah)==1&&app.automation_control_value(id,native)==1);
+    std::array<float,128> input{};input.fill(.25f);
+    std::array<float,256> out{};
+    app.engine()->process(input.data(),out.data(),128);
+    CHECK(out.back()>0);
+    allocations=0;
+    for(int i=0;i<1024;++i){
+        app.receive_control({"captain",2,11,i%128});
+        const auto start=std::chrono::steady_clock::now();
+        probe=true;app.engine()->process(input.data(),out.data(),128);probe=false;
+        const auto duration=std::chrono::steady_clock::now()-start;
+        app.engine()->observe(std::chrono::duration_cast<std::chrono::nanoseconds>(duration).count(),128,0);
+        if(i%128==0)CHECK(out.back()==0);
+        if(i%128==127)CHECK(out.back()>0);
+    }
+    const auto stats=app.engine()->metrics();
+    CHECK(stats.measured_callbacks==1024&&allocations==0&&!stats.processing_fault&&!stats.invalid_blocks&&!stats.input_overflows&&!stats.output_underflows);
+    std::cout<<"Audio CC callbacks="<<stats.callbacks<<" measured="<<stats.measured_callbacks
+             <<" p99_load_percent="<<stats.p99_load_percent<<" max_ns="<<stats.max_callback_ns<<" deadline_misses="<<stats.deadline_misses
+             <<" allocations="<<allocations<<"\n";
+    app.learn_control(id,volume);app.receive_control({"captain",2,7,0});
+    CHECK(track().control.bindings.size()==2&&track().input==before.input&&track().input_stereo==before.input_stereo);
+    const auto revision=app.services().projects->state().revision;
+    for(int i=0;i<128;++i)app.receive_control({"captain",2,7,i});
+    CHECK(app.services().projects->state().revision==revision&&app.automation_write_value(id,volume)==16);
+    CHECK(!app.automation_write_value(other,volume));
+    const auto data=serialize(*project());CHECK(deserialize(data)==*project());
+    auto invalid=*project();invalid.tracks.front().control.bindings.front().cc=128;
+    bool rejected=false;try{invalid.validate();}catch(const std::exception&){rejected=true;}CHECK(rejected);
+    app.receive_control({"captain",2,11,0});
+    app.poll();app.engine()->process(input.data(),out.data(),128);
+    CHECK(app.automation_control_value(id,wah)==0&&app.automation_control_value(id,native)==0);
+    auto off=track().control;off.port.clear();app.set_midi_control(id,off);
+    app.receive_control({"captain",2,11,127});CHECK(app.automation_control_value(id,wah)==0);
+    CHECK(track().mix.gain==16&&app.undo()&&track().control.port=="captain");
+    app.set_inserts(id,{plain,fx});app.receive_control({"captain",2,11,64});
+    CHECK(std::abs(app.automation_control_value(id,wah)-64.f/127)<1e-6f);
+    app.set_inserts(id,{fx});app.receive_control({"captain",2,11,127});
+    CHECK(app.automation_control_value(id,native)==1);
+    app.rename_track(id,"Renamed guitar");
+    const auto saved=track().control;
+    const auto file=dir.path/"control.mrsproject";
+    app.save_project(file);app.open_project(file);
+    CHECK(track().control==saved&&track().name=="Renamed guitar");
+    app.receive_control({"captain",2,7,0});CHECK(app.automation_write_value(id,volume)==0);
+}
 void engine(const std::filesystem::path& fixture){
     Directory dir;const auto plugin=dir.path/"instrument.vst3";std::filesystem::copy_file(fixture,plugin);
     auto info=probe_vst3(utf8(plugin)).front();NativeInsert fx;fx.id=new_id();fx.kind=InsertKind::vst3;fx.plugin_path=info.path;fx.class_id=info.class_id;fx.plugin_name=info.name;
@@ -166,4 +253,4 @@ void create_instrument(const std::filesystem::path& fixture){
 }
 }
 void* operator new(std::size_t n){if(probe)++allocations;if(auto p=std::malloc(n?n:1))return p;throw std::bad_alloc{};}void operator delete(void* p)noexcept{std::free(p);}void operator delete(void* p,std::size_t)noexcept{std::free(p);}
-int main(int argc,char** argv){try{CHECK(argc==2);decode();model();create_instrument(std::filesystem::path(argv[1]));engine(std::filesystem::path(argv[1]));std::cout<<"PASS MIDI live\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(int argc,char** argv){try{CHECK(argc==2);decode();model();audio_control(std::filesystem::path(argv[1]));create_instrument(std::filesystem::path(argv[1]));engine(std::filesystem::path(argv[1]));std::cout<<"PASS MIDI live\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
